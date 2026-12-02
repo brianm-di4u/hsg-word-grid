@@ -65,6 +65,13 @@ import {
   getRivalClaimsUpTo,
   settleRivalMatch,
 } from '../src/js/rivals.js';
+import {
+  buildNaiveTrie,
+  refSolveBoard,
+  refScoreWord,
+  refSettleCancellation,
+  runParityAudit,
+} from '../tools/ref-solver.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dictB64Path = path.join(root, 'data/dict.b64.txt');
@@ -798,4 +805,112 @@ test('W6-S3-02: Contested-Claim cancellation zeroes both sides case-insensitivel
   );
   assert.equal(heavyCancel.contestedCount, 35);
   assert.ok(heavyCancel.beat1BTotalMs <= 800, `Beat 1B total ${heavyCancel.beat1BTotalMs}ms <= 800ms`);
+});
+
+// ── W3-S5-03: Independent Reference Solver Parity & Collision Matrix ─────────
+test('W3-S5-03: independent naive Trie ref-solver matches board.js + scoring.js 100% across 240 random 4x4 & 5x5 boards (<1.5ms avg)', async () => {
+  const dict = await getDict();
+  const audit = await runParityAudit({ seedsPerGrid: 120, grid: 'both', dict });
+  assert.equal(audit.boardsChecked, 240);
+  assert.equal(audit.passed, true, `0 parity mismatches (got ${JSON.stringify(audit.mismatches.slice(0, 3))})`);
+  assert.equal(audit.mismatches.length, 0);
+  assert.ok(audit.totalWordsVerified > 30000, `verified ${audit.totalWordsVerified} word entries`);
+  assert.ok(audit.avgSolveMs < 1.5, `avg sync DAWG DFS ${audit.avgSolveMs}ms < 1.5ms`);
+  assert.ok(audit.perGridStats[4].avgSolveMs < 1.5);
+  assert.ok(audit.perGridStats[5].avgSolveMs < 1.5);
+});
+
+test('W3-S5-03: anti-false-bridge single-path Vein check, Qu edge cases & exhaustive scoring/cancellation oracle matrix', async () => {
+  const dict = await getDict();
+
+  // Anti-false-bridge check: CAT exists via [0,1,2] (hits Vein 0 ONLY) AND via [15,14,13] (hits Vein 15 ONLY).
+  // Neither single path hits BOTH Vein 0 and Vein 15, so maxVeinHits MUST be 1, NOT 2!
+  const splitFaces = [
+    'C', 'A', 'T', 'Z',
+    'Z', 'Z', 'Z', 'Z',
+    'Z', 'Z', 'Z', 'Z',
+    'Z', 'T', 'A', 'C',
+  ];
+  const engSplit = solveBoard(splitFaces, dict, { gridSize: 4, veinIndices: [0, 15], ruleset: 'quartz' });
+  const miniTrie = buildNaiveTrie(['CAT', 'ACT', 'TAC', 'QUARTZ', 'AQUA', 'EQUAL']);
+  const refSplit = refSolveBoard(splitFaces, miniTrie, { gridSize: 4, veinIndices: [0, 15] });
+  assert.equal(engSplit.words.get('CAT').maxVeinHits, 1, 'distinct paths hitting separate veins must NOT form a 3x bridge');
+  assert.equal(refSplit.get('CAT').maxVeinHits, 1);
+
+  // Single-path bridge check: QUARTZ via [0,1,2,3,7] hitting Veins 0 and 7 -> maxVeinHits === 2 (3x bridge)
+  const quBridgeFaces = [
+    'Qu', 'A', 'R', 'T',
+    'Z', 'Q', 'U', 'Z',
+    'E', 'L', 'A', 'X',
+    'X', 'X', 'X', 'X',
+  ];
+  // Put Z at 7 so path Qu(0)-A(1)-R(2)-T(3)-Z(7) hits veins [0, 7] (Chebyshev = max(1,3) = 3 >= 2)
+  const engQu = solveBoard(quBridgeFaces, dict, { gridSize: 4, veinIndices: [0, 7], ruleset: 'quartz' });
+  const refQu = refSolveBoard(quBridgeFaces, miniTrie, { gridSize: 4, veinIndices: [0, 7] });
+  assert.equal(engQu.words.get('QUARTZ').maxVeinHits, 2);
+  assert.equal(engQu.words.get('QUARTZ').length, 6);
+  assert.equal(refQu.get('QUARTZ').maxVeinHits, 2);
+  assert.equal(refQu.get('QUARTZ').length, 6);
+  assert.equal(engQu.words.has('AQUA'), true);
+  assert.equal(refQu.has('AQUA'), true);
+
+  // Exhaustive Scoring Collision Matrix cross-checked against independent refScoreWord
+  for (const gridSize of [4, 5]) {
+    for (let len = 2; len <= 12; len++) {
+      const word = 'A'.repeat(len);
+      for (const veinHits of [0, 1, 2, 3]) {
+        for (const ruleset of ['quartz', 'classic']) {
+          for (const specCase of ['none', 'newCard', 'repeatCard']) {
+            const specimenCardId = specCase === 'none' ? null : 'AR-GQ-01';
+            const awarded = specCase === 'repeatCard' ? new Set(['AR-GQ-01']) : new Set();
+            const eng = scoreWord({
+              word,
+              gridSize,
+              veinHits,
+              ruleset,
+              specimenCardId,
+              awardedSpecimenCards: awarded,
+            });
+            const refPts = refScoreWord({
+              word,
+              gridSize,
+              veinHits,
+              ruleset,
+              specimenCardId,
+              awardedCards: awarded,
+            });
+            assert.equal(
+              eng.totalPoints,
+              refPts,
+              `matrix mismatch grid=${gridSize} len=${len} veins=${veinHits} ruleset=${ruleset} spec=${specCase}`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // Independent cancellation oracle parity
+  const pClaims = [
+    { word: 'quartz', points: 26, specimenCardId: 'AR-GQ-01', isSpecimen: true },
+    { word: 'SPRING', points: 12, specimenCardId: 'AR-TS-01', isSpecimen: true },
+    { word: 'SHALE', points: 4, specimenCardId: null, isSpecimen: false },
+  ];
+  const rClaims = [
+    { word: 'QUARTZ', points: 19, specimenCardId: 'AR-GQ-01', isSpecimen: true },
+    { word: 'PINE', points: 16, specimenCardId: null, isSpecimen: false },
+  ];
+  const engSettle = settleRivalMatch(
+    pClaims,
+    { rivalId: 'mercer', rivalName: 'Arthur "Old Seam" Mercer', tier: 4, gridSize: 4, durationSec: 180, ruleset: 'quartz', cCommon: 100, claims: rClaims },
+    { gridSize: 4, durationSec: 180, ruleset: 'quartz', cCommon: 100 },
+  );
+  const refSettle = refSettleCancellation(pClaims, rClaims);
+  assert.equal(engSettle.playerGrossScore, refSettle.playerGross);
+  assert.equal(engSettle.playerNetScore, refSettle.playerNet);
+  assert.equal(engSettle.rivalGrossScore, refSettle.rivalGross);
+  assert.equal(engSettle.rivalNetScore, refSettle.rivalNet);
+  assert.equal(engSettle.contestedCount, refSettle.contestedCount);
+  assert.equal(engSettle.outcome, refSettle.outcome);
+  assert.deepEqual(engSettle.playerUnlockedSpecimens.sort(), refSettle.unlockedSpecimens.sort());
 });
