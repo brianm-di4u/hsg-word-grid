@@ -35,6 +35,10 @@ import {
   findWordPaths,
   findBestPathForWord,
   selectVeinIndices,
+  buildSpecimenWordMap,
+  extractSpecimenWords,
+  shouldRequireSpecimen,
+  findTraySpecimens,
   generateBoard,
   generateDailyBoard,
   createBoardFromFaces,
@@ -913,4 +917,105 @@ test('W3-S5-03: anti-false-bridge single-path Vein check, Qu edge cases & exhaus
   assert.equal(engSettle.contestedCount, refSettle.contestedCount);
   assert.equal(engSettle.outcome, refSettle.outcome);
   assert.deepEqual(engSettle.playerUnlockedSpecimens.sort(), refSettle.unlockedSpecimens.sort());
+});
+
+// ── W6-P-N03: 28 Sourced Specimen Cards, Lexicon Mapping & Deterministic Sampling ─
+test('W6-P-N03: 28 Specimen cards map cleanly to board.js Visit-1/Daily/anti-drought sampling & once-per-card +5 cap', async () => {
+  const dict = await getDict();
+  const cubes = getCubes();
+  const specData = JSON.parse(fs.readFileSync(path.join(root, 'data/specimens.json'), 'utf8'));
+
+  assert.equal(specData.cards.length, 28);
+  const specMap = buildSpecimenWordMap(specData);
+  const specWords = extractSpecimenWords(specData);
+  assert.equal(specMap.size, specWords.size);
+  assert.ok(specMap.size >= 140 && specMap.size <= 180, `unique specimen words ${specMap.size} in [140, 180]`);
+  assert.equal(specMap.get('QUARTZ'), 'AR-GQ-01');
+  assert.equal(specMap.get('TUFA'), 'AR-TS-03');
+  assert.equal(specMap.get('SUNSET'), 'AR-OF-02');
+  assert.equal(specMap.get('PROMENADE'), 'AR-VH-04');
+
+  // ERR-05 shouldRequireSpecimen matrix across all modes & drought thresholds
+  assert.equal(shouldRequireSpecimen({ mode: 'daily', completedRounds: 5, consecutiveZeroSpecimenRounds: 0 }), true);
+  assert.equal(shouldRequireSpecimen({ mode: 'solo', completedRounds: 0, consecutiveZeroSpecimenRounds: 0 }), true);
+  assert.equal(shouldRequireSpecimen({ mode: 'rivals', completedRounds: 0, consecutiveZeroSpecimenRounds: 0 }), true);
+  assert.equal(shouldRequireSpecimen({ mode: 'solo', completedRounds: 3, consecutiveZeroSpecimenRounds: 0 }), false);
+  assert.equal(shouldRequireSpecimen({ mode: 'solo', completedRounds: 3, consecutiveZeroSpecimenRounds: 1 }), false);
+  assert.equal(shouldRequireSpecimen({ mode: 'solo', completedRounds: 3, consecutiveZeroSpecimenRounds: 2 }), true);
+  assert.equal(shouldRequireSpecimen({ mode: 'relaxed', completedRounds: 3, consecutiveZeroSpecimenRounds: 2 }), true);
+  assert.equal(shouldRequireSpecimen({ mode: 'rivals', completedRounds: 3, consecutiveZeroSpecimenRounds: 2 }), false, 'anti-drought is strictly Solo/Relaxed per ERR-05');
+
+  // Verify 100% Specimen sampling on Visit-1, Solo/Relaxed anti-drought, and Daily Dig across 40 seeds each
+  let naturalZeroCount = 0;
+  for (let i = 1; i <= 40; i++) {
+    const seed = `w6-p-n03-seed-${i}`;
+    const natural = generateBoard(dict, cubes, {
+      gridSize: 4,
+      seed,
+      mode: 'solo',
+      completedRounds: 5,
+      consecutiveZeroSpecimenRounds: 0,
+      specimens: specData,
+    });
+    assert.equal(natural.specimenRequired, false);
+    if (natural.specimenHits === 0) naturalZeroCount++;
+
+    const visit1 = generateBoard(dict, cubes, {
+      gridSize: 4,
+      seed,
+      mode: 'solo',
+      completedRounds: 0,
+      specimens: specData,
+    });
+    assert.equal(visit1.specimenRequired, true);
+    assert.equal(visit1.passedAllGates, true);
+    assert.ok(visit1.specimenHits >= 1, `Visit-1 seed ${seed} must have >=1 Specimen`);
+    assert.ok(visit1.specimenWordsFound.length >= 1);
+    assert.ok(visit1.specimenCardIds.length >= 1);
+
+    const drought = generateBoard(dict, cubes, {
+      gridSize: 4,
+      seed,
+      mode: 'relaxed',
+      completedRounds: 4,
+      consecutiveZeroSpecimenRounds: 2,
+      specimens: specData,
+    });
+    assert.equal(drought.specimenRequired, true);
+    assert.equal(drought.passedAllGates, true);
+    assert.ok(drought.specimenHits >= 1, `Anti-drought seed ${seed} must have >=1 Specimen`);
+    assert.deepEqual(drought.faces, visit1.faces, 'same seed + requireSpecimen=true yields identical tray');
+  }
+  assert.ok(naturalZeroCount > 0, 'some natural 4x4 trays have 0 Specimens, proving Visit-1/anti-drought actively promoted them');
+
+  // Daily Dig 100% Specimen guarantee + Official vs Pure Classic parity with real data/specimens.json
+  for (let day = 1; day <= 15; day++) {
+    const dateStr = `2026-12-${String(day).padStart(2, '0')}`;
+    const dQ = generateDailyBoard(dict, cubes, dateStr, { ruleset: 'quartz', specimens: specData });
+    const dC = generateDailyBoard(dict, cubes, dateStr, { ruleset: 'classic', specimens: specData });
+    assert.equal(dQ.specimenRequired, true);
+    assert.ok(dQ.specimenHits >= 1, `Daily ${dateStr} must contain >=1 Specimen`);
+    assert.deepEqual(dQ.faces, dC.faces);
+    assert.deepEqual(dQ.specimenCardIds, dC.specimenCardIds);
+    const verifyFound = findTraySpecimens(dQ.solved.words, specMap);
+    assert.deepEqual(verifyFound.specimenWordsFound, dQ.specimenWordsFound);
+  }
+
+  // Real data/specimens.json once-per-card +5 cap via scoreClaimedWords (SPRING & STEAM share AR-TS-01)
+  const round = scoreClaimedWords(
+    [
+      { word: 'SPRING', veinHits: 0 }, // AR-TS-01 first -> 7 + 5 = 12
+      { word: 'STEAM', veinHits: 1 }, // AR-TS-01 repeat -> 4*2 + 0 = 8 (no 2nd +5!)
+      { word: 'PINE', veinHits: 0 }, // AR-OF-01 distinct -> 2 + 5 = 7
+    ],
+    { gridSize: 4, ruleset: 'quartz', specimenMap: specMap },
+  );
+  assert.equal(round.entries[0].specimenCardId, 'AR-TS-01');
+  assert.equal(round.entries[0].specimenBonus, 5);
+  assert.equal(round.entries[1].specimenCardId, 'AR-TS-01');
+  assert.equal(round.entries[1].specimenBonus, 0);
+  assert.equal(round.entries[1].isSpecimenRepeat, true);
+  assert.equal(round.entries[2].specimenCardId, 'AR-OF-01');
+  assert.equal(round.entries[2].specimenBonus, 5);
+  assert.equal(round.totalPoints, 12 + 8 + 7);
 });

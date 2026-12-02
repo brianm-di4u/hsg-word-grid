@@ -1,0 +1,577 @@
+{
+  "format": "hsg-word-grid-specimens-v1",
+  "stamps": [
+    "quartz-point",
+    "druse-cluster",
+    "novaculite-blade",
+    "tufa-terrace",
+    "steam-plume",
+    "pine-cone",
+    "sluice-box",
+    "stone-arch"
+  ],
+  "trays": [
+    {
+      "id": "geology",
+      "label": "Geology & Quartz",
+      "serialPrefix": "AR-GQ",
+      "vignette": "tray-geology.webp"
+    },
+    {
+      "id": "springs",
+      "label": "Thermal Springs",
+      "serialPrefix": "AR-TS",
+      "vignette": "tray-springs.webp"
+    },
+    {
+      "id": "forest",
+      "label": "Ouachita Forest & Trails",
+      "serialPrefix": "AR-OF",
+      "vignette": "tray-forest.webp"
+    },
+    {
+      "id": "history",
+      "label": "Valley History",
+      "serialPrefix": "AR-VH",
+      "vignette": "tray-history.webp"
+    }
+  ],
+  "cards": [
+    {
+      "id": "AR-GQ-01",
+      "trayId": "geology",
+      "title": "Clear Mount Ida Quartz",
+      "note": "Governor Winthrop Rockefeller signed Act 128 on Feb. 22, 1967, naming clear quartz Arkansas's official state mineral. Mount Ida's Ouachita veins yield some of the clearest crystals in the world.",
+      "source": "Encyclopedia of Arkansas: Official State Mineral (hs-0129)",
+      "sourceUrl": "https://encyclopediaofarkansas.net/entries/official-state-mineral-3138/",
+      "habitatWhisper": "Sunlit crystal seams west toward Mount Ida",
+      "stampId": "quartz-point",
+      "ownerReviewed": false,
+      "words": [
+        "QUARTZ",
+        "CRYSTAL",
+        "SPIRE",
+        "SHEEN",
+        "GLINT",
+        "CLEAR",
+        "POINT"
+      ]
+    },
+    {
+      "id": "AR-GQ-02",
+      "trayId": "geology",
+      "title": "Arkansas Novaculite",
+      "note": "Named from Latin for 'razor stone,' dense microcrystalline novaculite forms the valley's hard ridges. Native peoples quarried it for thousands of years, and Garland County whetstones became famous.",
+      "source": "Encyclopedia of Arkansas: Novaculite (hs-0143, hs-0472)",
+      "sourceUrl": "https://encyclopediaofarkansas.net/entries/novaculite-2220/",
+      "habitatWhisper": "Razor-hard ridge stone shaped by ancient hands",
+      "stampId": "novaculite-blade",
+      "ownerReviewed": false,
+      "words": [
+        "NOVACULITE",
+        "WHETSTONE",
+        "HONE",
+        "BLADE",
+        "WHET",
+        "RAZOR",
+        "ARROW",
+        "SHARP"
+      ]
+    },
+    {
+      "id": "AR-GQ-03",
+      "trayId": "geology",
+      "title": "Bigfork Chert & Shale",
+      "note": "Fractured Bigfork Chert and Stanley Shale lie folded beneath the Ouachita ridges. Rainfall seeps down through broken chert and novaculite outcrops to recharge Hot Springs' deep thermal water.",
+      "source": "USGS Professional Paper 1044-C (hs-0150)",
+      "sourceUrl": "https://npshistory.com/publications/geology/pp/1044-C/abstract.htm",
+      "habitatWhisper": "Folded valley rock guiding deep rainwater",
+      "stampId": "novaculite-blade",
+      "ownerReviewed": false,
+      "words": [
+        "CHERT",
+        "SHALE",
+        "STRATA",
+        "LAYER",
+        "CRAG",
+        "FOLD"
+      ]
+    },
+    {
+      "id": "AR-GQ-04",
+      "trayId": "geology",
+      "title": "Ouachita Crystal Veins",
+      "note": "After the ancient Ouachita mountain-building uplift, silica-rich fluids crystallized along deep fissures. Today, Lake Ouachita holds one of the largest quartz crystal veins in the world, marked by Geo-Float trails.",
+      "source": "Wikipedia: Ouachita Mountains; Lake Ouachita",
+      "sourceUrl": "https://en.wikipedia.org/wiki/Lake_Ouachita",
+      "habitatWhisper": "Glinting silica veins beneath clear waters",
+      "stampId": "quartz-point",
+      "ownerReviewed": false,
+      "words": [
+        "VEIN",
+        "RIFT",
+        "BAND",
+        "FLOAT",
+        "SILICA",
+        "FISSURE"
+      ]
+    },
+    {
+      "id": "AR-GQ-05",
+      "trayId": "geology",
+      "title": "Druse & Crystal Clusters",
+      "note": "Cavity walls inside Ouachita sandstone and shale often bloom with druse—tiny sparkling quartz terminations coating host rock—alongside larger prismatic points hunted each October near Mount Ida.",
+      "source": "Encyclopedia of Arkansas: World Championship Quartz Crystal Dig",
+      "sourceUrl": "https://encyclopediaofarkansas.net/entries/World-Championship-Quartz-Crystal-Dig-4414",
+      "habitatWhisper": "Sparkling mineral pockets along sandstone ledges",
+      "stampId": "druse-cluster",
+      "ownerReviewed": false,
+      "words": [
+        "DRUSE",
+        "GEODE",
+        "PRISM",
+        "FACET",
+        "SCREE"
+      ]
+    },
+    {
+      "id": "AR-GQ-06",
+      "trayId": "geology",
+      "title": "Magnet Cove Minerals",
+      "note": "Just southeast of Hot Springs, the Cretaceous igneous complex at Magnet Cove yields natural magnetic lodestone, rutile, brookite, and rare-earth minerals prized by field geologists for generations.",
+      "source": "Wikipedia: Magnet Cove, Arkansas (hs-0180)",
+      "sourceUrl": "https://en.wikipedia.org/wiki/Magnet_Cove,_Arkansas",
+      "habitatWhisper": "Iron-rich mineral cove southeast of town",
+      "stampId": "druse-cluster",
+      "ownerReviewed": false,
+      "words": [
+        "MAGNET",
+        "MAGNETITE",
+        "RUTILE",
+        "LODESTONE",
+        "CORE",
+        "MINERAL"
+      ]
+    },
+    {
+      "id": "AR-GQ-07",
+      "trayId": "geology",
+      "title": "Prospector's Sluice & Quarry",
+      "note": "Over 120 prehistoric novaculite quarry pits dot Arkansas's Ouachita hills, and commercial whetstone digging began by 1818. Modern rockhounds still pan and dig clear quartz at public Montgomery County mines.",
+      "source": "Arkansas Archeological Survey: Arkansas Novaculite (hs-0012)",
+      "sourceUrl": "https://archeology.uark.edu/wp-content/uploads/2021/07/Arkansas-Novaculite.pdf",
+      "habitatWhisper": "Red clay pits and timber sluice screens",
+      "stampId": "sluice-box",
+      "ownerReviewed": false,
+      "words": [
+        "SLUICE",
+        "QUARRY",
+        "MINE",
+        "MINER",
+        "SIEVE",
+        "ASSAY"
+      ]
+    },
+    {
+      "id": "AR-TS-01",
+      "trayId": "springs",
+      "title": "Forty-Seven Thermal Springs",
+      "note": "About 47 thermal springs emerge along Hot Springs Mountain's western slope, averaging 143°F—the hottest east of the Rockies—and releasing over 700,000 gallons of clear water each day.",
+      "source": "NPS: Maurice Historic Display Spring; USGS (hs-0146, hs-0147, hs-0148)",
+      "sourceUrl": "https://www.nps.gov/places/maurice-historic-display-spring.htm",
+      "habitatWhisper": "Steaming vents along Hot Springs Mountain's base",
+      "stampId": "steam-plume",
+      "ownerReviewed": false,
+      "words": [
+        "SPRING",
+        "SPRINGS",
+        "THERMAL",
+        "STEAM",
+        "BOIL",
+        "VENT"
+      ]
+    },
+    {
+      "id": "AR-TS-02",
+      "trayId": "springs",
+      "title": "Four-Thousand-Year Rainwater",
+      "note": "The springs are non-volcanic. Tritium and carbon-14 dating show rainwater takes about 4,400 years to seep deep underground, warm through the geothermal gradient, and rise along thrust faults.",
+      "source": "USGS Professional Paper 1044-C (hs-0145, hs-0149); NPS FAQ",
+      "sourceUrl": "https://npshistory.com/publications/geology/pp/1044-C/abstract.htm",
+      "habitatWhisper": "Ancient rainwater warmed miles beneath the hills",
+      "stampId": "steam-plume",
+      "ownerReviewed": false,
+      "words": [
+        "RAINWATER",
+        "AQUIFER",
+        "FAULT",
+        "FAULTS",
+        "HEAT",
+        "DEPTH",
+        "SINK"
+      ]
+    },
+    {
+      "id": "AR-TS-03",
+      "trayId": "springs",
+      "title": "Tufa Terraces & Evaporite",
+      "note": "As steaming spring water reaches open air and evaporates, dissolved carbonate minerals precipitate into porous travertine called tufa. Deep parent rock gives Hot Springs' hillside tufa a drab-gray tone.",
+      "source": "NPS: What is tufa? (hs-0156); Wikipedia: HSNP",
+      "sourceUrl": "https://www.nps.gov/hosp/learn/photosmultimedia/tufa.htm",
+      "habitatWhisper": "Gray mineral ledges built by evaporating springs",
+      "stampId": "tufa-terrace",
+      "ownerReviewed": false,
+      "words": [
+        "TUFA",
+        "TRAVERTINE",
+        "SINTER",
+        "STONE",
+        "CRUST",
+        "LEDGE",
+        "ROCK"
+      ]
+    },
+    {
+      "id": "AR-TS-04",
+      "trayId": "springs",
+      "title": "Blue-Green Thermal Algae",
+      "note": "Where steaming springs meet daylight and air, rare blue-green algae including Phormidium treleasei thrive beside mosses—first noted by Dunbar and Hunter's 1804 expedition as life inside hot water.",
+      "source": "NPS: Thermophiles (hs-0548); EOA: Hunter-Dunbar Expedition",
+      "sourceUrl": "https://www.nps.gov/hosp/learn/thermophiles.htm",
+      "habitatWhisper": "Emerald living mats beside open steaming pools",
+      "stampId": "tufa-terrace",
+      "ownerReviewed": false,
+      "words": [
+        "ALGAE",
+        "MOSS",
+        "FLORA",
+        "POOL",
+        "DIATOM"
+      ]
+    },
+    {
+      "id": "AR-TS-05",
+      "trayId": "springs",
+      "title": "Display Spring & Thermal Cascade",
+      "note": "Uncovered in the 1930s behind the Maurice Bathhouse, the open-air Display Spring reveals steaming 143°F water in its natural state, while a 1982 cascade tumbles down the hillside.",
+      "source": "NPS: Maurice Historic Display Spring (hs-0120); EOA: HSNP",
+      "sourceUrl": "https://www.nps.gov/places/maurice-historic-display-spring.htm",
+      "habitatWhisper": "Open steaming pool behind Bathhouse Row",
+      "stampId": "steam-plume",
+      "ownerReviewed": false,
+      "words": [
+        "VAPOR",
+        "CASCADE",
+        "BASIN",
+        "GRATE",
+        "MIST",
+        "GUSH"
+      ]
+    },
+    {
+      "id": "AR-TS-06",
+      "trayId": "springs",
+      "title": "Free Jug Fountains & Cold Springs",
+      "note": "The park provides spring water free of charge at its public jug fountains—including the 1966 Administration Building fountain—while Happy Hollow and Whittington offer ozone-filtered cold springs.",
+      "source": "NPS: Experience the Water; Wikipedia: HSNP (hs-0092, hs-0157)",
+      "sourceUrl": "https://www.nps.gov/hosp/planyourvisit/thermal-springs.htm",
+      "habitatWhisper": "Steaming spouts and cold mountain drinking taps",
+      "stampId": "tufa-terrace",
+      "ownerReviewed": false,
+      "words": [
+        "FOUNTAIN",
+        "SPOUT",
+        "JUGS",
+        "PURE",
+        "WATER",
+        "POUR",
+        "GLASS"
+      ]
+    },
+    {
+      "id": "AR-TS-07",
+      "trayId": "springs",
+      "title": "Alpha & Beta Faults and Baths",
+      "note": "Two deep thrust faults—alpha and beta—channel heated water beneath Central Avenue and Hot Springs Mountain, feeding traditional soaking tubs and vapor cabinets across Bathhouse Row.",
+      "source": "NPS: Maurice Historic Display Spring (hs-0151, hs-0152); Traditional Baths",
+      "sourceUrl": "https://www.nps.gov/places/maurice-historic-display-spring.htm",
+      "habitatWhisper": "Deep fractured channels warming traditional bath halls",
+      "stampId": "steam-plume",
+      "ownerReviewed": false,
+      "words": [
+        "BATH",
+        "BATHS",
+        "SOAK",
+        "TUBS",
+        "WARM",
+        "TONIC",
+        "TOWEL"
+      ]
+    },
+    {
+      "id": "AR-OF-01",
+      "trayId": "forest",
+      "title": "East-West Ouachita Ridges",
+      "note": "Unlike most North American ranges, the Ouachita Mountains trend east-west. Sun-drenched southern slopes grow shortleaf pine woodlands, while cooler northern slopes shelter lush oak-hickory hardwood stands.",
+      "source": "Encyclopedia of Arkansas: Ouachita Mountains; Wikipedia (hs-0168)",
+      "sourceUrl": "https://encyclopediaofarkansas.net/entries/ouachita-mountains-442/",
+      "habitatWhisper": "Pine-clad south ridges and shady oak hollows",
+      "stampId": "pine-cone",
+      "ownerReviewed": false,
+      "words": [
+        "PINE",
+        "RIDGE",
+        "BARK",
+        "PITCH",
+        "CANOPY"
+      ]
+    },
+    {
+      "id": "AR-OF-02",
+      "trayId": "forest",
+      "title": "Sunset Trail & Music Mountain",
+      "note": "Winding about 10 miles across West Mountain, Sugarloaf, and Stonebridge Road, the Sunset Trail is the park's longest path, climbing to Sunset Trail's high ridge on Music Mountain.",
+      "source": "NPS: Sunset Trail (hs-0160, hs-0161, hs-0162)",
+      "sourceUrl": "https://www.nps.gov/hosp/planyourvisit/sunset-trail.htm",
+      "habitatWhisper": "Long backcountry footpath across the western summits",
+      "stampId": "pine-cone",
+      "ownerReviewed": false,
+      "words": [
+        "TRAIL",
+        "SUNSET",
+        "PEAK",
+        "SLOPE",
+        "SUMMIT"
+      ]
+    },
+    {
+      "id": "AR-OF-03",
+      "trayId": "forest",
+      "title": "Old-Growth Oaks & Maple-Leaf Oak",
+      "note": "Over 300 acres of old-growth shortleaf pine, white oak, and blackjack oak stand inside the park, while the rare maple-leaf oak grows naturally at just four Ouachita sites worldwide.",
+      "source": "Wikipedia: Hot Springs National Park; Ouachita Mountains (hs-0170)",
+      "sourceUrl": "https://en.wikipedia.org/wiki/Ouachita_Mountains",
+      "habitatWhisper": "Ancient oak canopies rooted in rocky glades",
+      "stampId": "pine-cone",
+      "ownerReviewed": false,
+      "words": [
+        "OAKS",
+        "MAPLE",
+        "HICKORY",
+        "GROVE",
+        "FERN"
+      ]
+    },
+    {
+      "id": "AR-OF-04",
+      "trayId": "forest",
+      "title": "Rustic 1924 Trail Shelters",
+      "note": "Beginning in May 1924 on the ridge between North and Hot Springs mountains, workers built five rustic trail shelters from native stone and logs; three still welcome hikers today.",
+      "source": "HMdb Marker 234366: Trail Shelters",
+      "sourceUrl": "https://www.hmdb.org/m.asp?m=234366",
+      "habitatWhisper": "Native stone and cedar rest spots overhead",
+      "stampId": "sluice-box",
+      "ownerReviewed": false,
+      "words": [
+        "CEDAR",
+        "SHELTER",
+        "CABIN",
+        "TIMBER",
+        "LOGS"
+      ]
+    },
+    {
+      "id": "AR-OF-05",
+      "trayId": "forest",
+      "title": "Gulpha Gorge & Pink Blazes",
+      "note": "Marked with pink blazes, the Gulpha Gorge Trail links the park's valley campground to mountain overlooks. In 1804 the Dunbar-Hunter party camped nearby along what they called Calfait Creek.",
+      "source": "NPS: Hot Springs & North Mountain Trails (hs-0166); EOA (hs-0115)",
+      "sourceUrl": "https://www.nps.gov/hosp/planyourvisit/hot-springs-and-north-mountain-trails.htm",
+      "habitatWhisper": "Shaded creek gorge leading up the ridge",
+      "stampId": "stone-arch",
+      "ownerReviewed": false,
+      "words": [
+        "GORGE",
+        "CREEK",
+        "STREAM",
+        "PATH",
+        "GLADE",
+        "VALE"
+      ]
+    },
+    {
+      "id": "AR-OF-06",
+      "trayId": "forest",
+      "title": "Ouachita Lakes & Winter Eagles",
+      "note": "Three Ouachita River dams—Remmel (1924), Carpenter (1931), and Blakely Mountain (1948–53)—created Lakes Catherine, Hamilton, and Ouachita, where wintering bald eagles roost above clear waters and cedar brush piles.",
+      "source": "Wikipedia: Lake Ouachita, Hamilton, Catherine (hs-0121, hs-0123, hs-0126, hs-0175)",
+      "sourceUrl": "https://en.wikipedia.org/wiki/Lake_Ouachita",
+      "habitatWhisper": "Clear dammed reservoirs beneath winter eagle perches",
+      "stampId": "pine-cone",
+      "ownerReviewed": false,
+      "words": [
+        "LAKE",
+        "EAGLE",
+        "ISLAND",
+        "TAILRACE"
+      ]
+    },
+    {
+      "id": "AR-OF-07",
+      "trayId": "forest",
+      "title": "Ouachita Wildlife & Clear-Water Bass",
+      "note": "White-tailed deer, wild turkeys, and gray foxes roam the park's ridges, while Ouachita reservoirs and Carpenter Dam's tailrace hold largemouth bass, crappie, walleye, bream, and winter rainbow trout.",
+      "source": "Wikipedia: Hot Springs National Park; AGFC (hs-0173)",
+      "sourceUrl": "https://en.wikipedia.org/wiki/Hot_Springs_National_Park",
+      "habitatWhisper": "Forest ridges and clear brush-pile fishing coves",
+      "stampId": "pine-cone",
+      "ownerReviewed": false,
+      "words": [
+        "BASS",
+        "TROUT",
+        "BREAM",
+        "CRAPPIE",
+        "WALLEYE",
+        "TURKEY"
+      ]
+    },
+    {
+      "id": "AR-VH-01",
+      "trayId": "history",
+      "title": "Hot Springs Creek Arch",
+      "note": "To tame valley floods and clear space for downtown streets, Hot Springs Creek was enclosed under Central Avenue in the 1880s, flowing south in stone before reaching Lake Hamilton.",
+      "source": "NPS: History & Culture; Wikipedia: Hot Springs, AR (hs-0117, hs-0159)",
+      "sourceUrl": "https://www.nps.gov/hosp/learn/historyculture/index.htm",
+      "habitatWhisper": "Buried stone waterway running beneath Central Avenue",
+      "stampId": "stone-arch",
+      "ownerReviewed": false,
+      "words": [
+        "ARCH",
+        "TUNNEL",
+        "CULVERT",
+        "DRAIN",
+        "STREET"
+      ]
+    },
+    {
+      "id": "AR-VH-02",
+      "trayId": "history",
+      "title": "1832 Federal Reservation",
+      "note": "On April 20, 1832, President Andrew Jackson set aside four sections around the thermal springs as a federal reservation—forty years before Yellowstone—becoming the eighteenth national park in 1921.",
+      "source": "NPS: History & Culture (hs-0001, hs-0002, hs-0033, hs-0034)",
+      "sourceUrl": "https://www.nps.gov/hosp/learn/historyculture/index.htm",
+      "habitatWhisper": "Protected federal valley predating Yellowstone by decades",
+      "stampId": "stone-arch",
+      "ownerReviewed": false,
+      "words": [
+        "RESERVE",
+        "PARK",
+        "DEED",
+        "TITLE",
+        "OATH",
+        "COURT",
+        "TREATY"
+      ]
+    },
+    {
+      "id": "AR-VH-03",
+      "trayId": "history",
+      "title": "Bathhouse Row Landmarks",
+      "note": "Eight masonry bathhouses built from 1892 to 1923 line Central Avenue's east side on leased federal land. Named a National Historic Landmark District in 1987, the Fordyce houses the museum.",
+      "source": "NPS: Bathhouse Row; Wikipedia: Bathhouse Row (hs-0093, hs-0098)",
+      "sourceUrl": "https://www.nps.gov/hosp/learn/historyculture/bathhouse-row.htm",
+      "habitatWhisper": "Tiled domes and brick facades on Central",
+      "stampId": "stone-arch",
+      "ownerReviewed": false,
+      "words": [
+        "BATHHOUSE",
+        "DOME",
+        "CUPOLA",
+        "MARBLE",
+        "BRASS",
+        "PANEL"
+      ]
+    },
+    {
+      "id": "AR-VH-04",
+      "trayId": "history",
+      "title": "The Grand Promenade",
+      "note": "Begun in the 1930s behind Bathhouse Row, the half-mile brick Grand Promenade winds from Reserve Avenue to Fountain Street beneath magnolias, framing hillside tufa outcrops and open display springs.",
+      "source": "NPS: Hot Springs & North Mountain Trails (hs-0086, hs-0163)",
+      "sourceUrl": "https://www.nps.gov/hosp/planyourvisit/hot-springs-and-north-mountain-trails.htm",
+      "habitatWhisper": "Brick hillside walkway shaded behind the bathhouses",
+      "stampId": "stone-arch",
+      "ownerReviewed": false,
+      "words": [
+        "PROMENADE",
+        "MAGNOLIA",
+        "TERRACE",
+        "LAWN",
+        "PAVE",
+        "SHADE",
+        "ARBOR",
+        "CURB",
+        "STROLL"
+      ]
+    },
+    {
+      "id": "AR-VH-05",
+      "trayId": "history",
+      "title": "Diamond Jo's Narrow-Gauge Rail",
+      "note": "Chicago trader Joseph 'Diamond Jo' Reynolds built a narrow-gauge railroad from Malvern in 1875–76, trimming the rough stagecoach ride to one hour and ushering in Hot Springs' gilded-spa boom.",
+      "source": "Encyclopedia of Arkansas: Hot Springs Railroad",
+      "sourceUrl": "https://encyclopediaofarkansas.net/entries/hot-springs-railroad-14157",
+      "habitatWhisper": "Iron tracks cutting the dusty Malvern stage",
+      "stampId": "sluice-box",
+      "ownerReviewed": false,
+      "words": [
+        "RAILROAD",
+        "TRAIN",
+        "STAGE",
+        "DEPOT",
+        "WAGON",
+        "GAUGE",
+        "AXLE"
+      ]
+    },
+    {
+      "id": "AR-VH-06",
+      "trayId": "history",
+      "title": "Mountain Towers & Valley Fires",
+      "note": "After valley fires in 1878, 1905, and 1913 drove brick construction downtown, Hot Springs Mountain rose from an 1877 wooden lookout and 1906 steel Rix Tower to today's 1983 tower.",
+      "source": "NPS: Hot Springs Mountain Tower (hs-0071, hs-0099); EOA: Fires",
+      "sourceUrl": "https://www.nps.gov/places/hot-springs-mountain-tower.htm",
+      "habitatWhisper": "High iron lookouts overlooking brick downtown blocks",
+      "stampId": "stone-arch",
+      "ownerReviewed": false,
+      "words": [
+        "TOWER",
+        "FIRE",
+        "HOTEL",
+        "BRICK",
+        "BELL",
+        "SMOKE"
+      ]
+    },
+    {
+      "id": "AR-VH-07",
+      "trayId": "history",
+      "title": "Dunbar-Hunter & Valley Legends",
+      "note": "President Jefferson sent William Dunbar and George Hunter up the Ouachita in 1804 to study the 'boiling springs,' while tales of Hernando de Soto's 1541 visit remain unproven local legend.",
+      "source": "Encyclopedia of Arkansas: Hunter-Dunbar (hs-0003, hs-0004); Garland County (hs-0471)",
+      "sourceUrl": "https://encyclopediaofarkansas.net/entries/hunter-dunbar-expedition-2205/",
+      "habitatWhisper": "River journals and campfire tales of early explorers",
+      "stampId": "sluice-box",
+      "ownerReviewed": false,
+      "words": [
+        "GARLAND",
+        "FRONTIER",
+        "LEGEND",
+        "BOAT",
+        "DIARY",
+        "COIN",
+        "SCOUT"
+      ]
+    }
+  ]
+}

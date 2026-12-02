@@ -2,7 +2,7 @@
 // Authoritative spec: WF-1 §3/§5, WF-3 §5C, WF-6 ERR-05/ERR-08/ERR-09, CD-WF1-04/CD-WF1-05/CD-WF1-14.
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
 
-import { DAILY_DIG_CONFIG, GRID_CONFIGS, SCORING } from './config.js';
+import { DAILY_DIG_CONFIG, GRID_CONFIGS, SCORING, SPECIMEN_CONFIG } from './config.js';
 import {
   BLOCKED,
   CHILD_SHIFT,
@@ -548,13 +548,127 @@ function extractCubeArray(cubeSets, gridSize) {
   throw new Error(`Missing cube set for gridSize ${gridSize}`);
 }
 
-function toSpecimenLookupSet(specimenWords) {
-  if (!specimenWords) return null;
-  if (specimenWords instanceof Set) return specimenWords;
-  if (specimenWords instanceof Map) return specimenWords;
-  if (Array.isArray(specimenWords)) return new Set(specimenWords.map(normalizeWord));
-  if (typeof specimenWords === 'object') return new Set(Object.keys(specimenWords).map(normalizeWord));
-  return null;
+// Build a normalized Map<WORD, cardId> from data/specimens.json ({ cards }), card array, Map, or plain object.
+export function buildSpecimenWordMap(specimensInput) {
+  const out = new Map();
+  if (!specimensInput) return out;
+  if (specimensInput instanceof Map) {
+    for (const [k, v] of specimensInput.entries()) {
+      const w = normalizeWord(k);
+      const cid = typeof v === 'string' ? v : v && typeof v === 'object' ? (v.cardId || v.id || '') : '';
+      if (w && cid) out.set(w, cid);
+    }
+    return out;
+  }
+  const cards = Array.isArray(specimensInput)
+    ? specimensInput
+    : typeof specimensInput === 'object' && Array.isArray(specimensInput.cards)
+      ? specimensInput.cards
+      : null;
+  if (cards) {
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      if (!card || typeof card !== 'object' || typeof card.id !== 'string' || !Array.isArray(card.words)) continue;
+      for (let j = 0; j < card.words.length; j++) {
+        const w = normalizeWord(card.words[j]);
+        if (w) out.set(w, card.id);
+      }
+    }
+    return out;
+  }
+  if (typeof specimensInput === 'object' && !(specimensInput instanceof Set)) {
+    for (const [k, v] of Object.entries(specimensInput)) {
+      const w = normalizeWord(k);
+      const cid = typeof v === 'string' ? v : v && typeof v === 'object' ? (v.cardId || v.id || '') : '';
+      if (w && cid) out.set(w, cid);
+    }
+  }
+  return out;
+}
+
+// Extract a normalized Set<WORD> from any supported specimen collection format.
+export function extractSpecimenWords(specimensInput) {
+  const out = new Set();
+  if (!specimensInput) return out;
+  if (specimensInput instanceof Set) {
+    for (const w of specimensInput) {
+      const nw = normalizeWord(w);
+      if (nw) out.add(nw);
+    }
+    return out;
+  }
+  if (specimensInput instanceof Map) {
+    for (const k of specimensInput.keys()) {
+      const nw = normalizeWord(k);
+      if (nw) out.add(nw);
+    }
+    return out;
+  }
+  if (Array.isArray(specimensInput)) {
+    for (let i = 0; i < specimensInput.length; i++) {
+      const item = specimensInput[i];
+      if (typeof item === 'string') {
+        const nw = normalizeWord(item);
+        if (nw) out.add(nw);
+      } else if (item && typeof item === 'object' && Array.isArray(item.words)) {
+        for (let j = 0; j < item.words.length; j++) {
+          const nw = normalizeWord(item.words[j]);
+          if (nw) out.add(nw);
+        }
+      }
+    }
+    return out;
+  }
+  if (typeof specimensInput === 'object') {
+    if (Array.isArray(specimensInput.cards)) {
+      return extractSpecimenWords(specimensInput.cards);
+    }
+    for (const k of Object.keys(specimensInput)) {
+      const nw = normalizeWord(k);
+      if (nw) out.add(nw);
+    }
+  }
+  return out;
+}
+
+// WF-6 ERR-05 / CD-WF6-05 deterministic Specimen sampling gate:
+// Strictly guarantees >= 1 Specimen on:
+//   (1) Daily Dig (100%)
+//   (2) Visit-1 Round 1 (completedRounds === 0, 100%)
+//   (3) Solo/Relaxed anti-drought after >= 2 consecutive zero-Specimen completed rounds.
+export function shouldRequireSpecimen(opts = {}) {
+  if (!opts || typeof opts !== 'object') return false;
+  const mode = typeof opts.mode === 'string' ? opts.mode.toLowerCase() : 'solo';
+  if (opts.isDaily === true || mode === 'daily') return true;
+  if (opts.isVisit1 === true) return true;
+  if (Number.isInteger(opts.completedRounds) && opts.completedRounds === 0) return true;
+  const droughtCount = Number(opts.consecutiveZeroSpecimenRounds) || 0;
+  if (
+    (mode === 'solo' || mode === 'relaxed') &&
+    droughtCount >= SPECIMEN_CONFIG.antiDroughtZeroRoundsThreshold
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function resolveSpecimenLookup(opts) {
+  const src = opts.specimens ?? opts.specimenMap ?? opts.specimenWords;
+  if (!src) return { wordSet: null, wordMap: null };
+  if (src instanceof Set) {
+    const wordSet = extractSpecimenWords(src);
+    return { wordSet, wordMap: null };
+  }
+  if (Array.isArray(src) && src.every((x) => typeof x === 'string')) {
+    const wordSet = extractSpecimenWords(src);
+    return { wordSet, wordMap: null };
+  }
+  const wordMap = buildSpecimenWordMap(src);
+  if (wordMap.size > 0) {
+    return { wordSet: wordMap, wordMap };
+  }
+  const wordSet = extractSpecimenWords(src);
+  return { wordSet: wordSet.size > 0 ? wordSet : null, wordMap: null };
 }
 
 function countSpecimenMatches(wordsMap, specimenLookup) {
@@ -564,6 +678,34 @@ function countSpecimenMatches(wordsMap, specimenLookup) {
     if (specimenLookup.has(w)) hits++;
   }
   return hits;
+}
+
+export function findTraySpecimens(wordsMap, specimensInput) {
+  const { wordSet, wordMap } =
+    specimensInput && specimensInput.wordSet !== undefined
+      ? specimensInput
+      : resolveSpecimenLookup({ specimens: specimensInput });
+  if (!wordSet || wordSet.size === 0 || !wordsMap) {
+    return { specimenHits: 0, specimenWordsFound: [], specimenCardIds: [] };
+  }
+  const foundWords = [];
+  const cardIds = new Set();
+  const iter = wordsMap instanceof Map ? wordsMap.keys() : wordsMap;
+  for (const w of iter) {
+    if (wordSet.has(w)) {
+      foundWords.push(w);
+      if (wordMap) {
+        const cid = wordMap.get(w);
+        if (cid) cardIds.add(cid);
+      }
+    }
+  }
+  foundWords.sort();
+  return {
+    specimenHits: foundWords.length,
+    specimenWordsFound: foundWords,
+    specimenCardIds: Array.from(cardIds).sort(),
+  };
 }
 
 export function rollRawFaces(gridSize, cubeSets, rng) {
@@ -600,8 +742,11 @@ export function generateBoard(dict, cubeSets, opts = {}) {
   const rawSeed = opts.seed ?? 1;
   const baseSeed = normalizeSeed(rawSeed);
   const maxNonces = Math.max(1, Math.min(SCORING.maxNonceAttempts, opts.maxNonces ?? SCORING.maxNonceAttempts));
-  const specimenLookup = toSpecimenLookupSet(opts.specimenWords);
-  const requireSpecimen = Boolean(opts.requireSpecimen && specimenLookup && specimenLookup.size > 0);
+  const specimenLookup = resolveSpecimenLookup(opts);
+  const hasSpecimens = Boolean(specimenLookup.wordSet && specimenLookup.wordSet.size > 0);
+  const wantsSpecimen =
+    typeof opts.requireSpecimen === 'boolean' ? opts.requireSpecimen : shouldRequireSpecimen(opts);
+  const requireSpecimen = Boolean(wantsSpecimen && hasSpecimens);
 
   let bestFallback = null;
 
@@ -621,7 +766,7 @@ export function generateBoard(dict, cubeSets, opts = {}) {
     const commonOk = rawSolve.commonCount >= gates.minScowl35Words;
     const w6Ok = rawSolve.words6PlusCount >= gates.minWords6Plus;
     const w7Ok = !gates.minWords7Plus || rawSolve.words7PlusCount >= gates.minWords7Plus;
-    const specimenHits = countSpecimenMatches(rawSolve.words, specimenLookup);
+    const specimenHits = countSpecimenMatches(rawSolve.words, specimenLookup.wordSet);
     const specimenOk = !requireSpecimen || specimenHits >= 1;
 
     const veinRng = createRng(deriveSeed(baseSeed, 'vein', gridSize, nonce));
@@ -636,6 +781,7 @@ export function generateBoard(dict, cubeSets, opts = {}) {
         ruleset,
         rotation,
       });
+      const traySpec = findTraySpecimens(solved.words, specimenLookup);
       return {
         gridSize,
         minLen: cfg.minLen,
@@ -649,7 +795,10 @@ export function generateBoard(dict, cubeSets, opts = {}) {
         bridges5Plus: veinRes.bridges5Plus,
         vowelCount,
         rareCount,
-        specimenHits,
+        specimenRequired: requireSpecimen,
+        specimenHits: traySpec.specimenHits,
+        specimenWordsFound: traySpec.specimenWordsFound,
+        specimenCardIds: traySpec.specimenCardIds,
         ruleset,
         rotation,
         solved,
@@ -687,6 +836,7 @@ export function generateBoard(dict, cubeSets, opts = {}) {
     ruleset,
     rotation,
   });
+  const traySpec = findTraySpecimens(solved.words, specimenLookup);
   return {
     gridSize,
     minLen: cfg.minLen,
@@ -700,7 +850,10 @@ export function generateBoard(dict, cubeSets, opts = {}) {
     bridges5Plus: fb.veinRes.bridges5Plus,
     vowelCount: fb.vowelCount,
     rareCount: fb.rareCount,
-    specimenHits: fb.specimenHits,
+    specimenRequired: requireSpecimen,
+    specimenHits: traySpec.specimenHits,
+    specimenWordsFound: traySpec.specimenWordsFound,
+    specimenCardIds: traySpec.specimenCardIds,
     ruleset,
     rotation,
     solved,
@@ -709,12 +862,15 @@ export function generateBoard(dict, cubeSets, opts = {}) {
 
 export function generateDailyBoard(dict, cubeSets, dateOrMs = Date.now(), opts = {}) {
   const daily = getDailySeed(dateOrMs);
-  const specimenLookup = toSpecimenLookupSet(opts.specimenWords);
+  const specimenLookup = resolveSpecimenLookup(opts);
+  const hasSpecimens = Boolean(specimenLookup.wordSet && specimenLookup.wordSet.size > 0);
   const board = generateBoard(dict, cubeSets, {
     ...opts,
+    mode: 'daily',
+    isDaily: true,
     gridSize: DAILY_DIG_CONFIG.gridSize,
     seed: daily.seedString,
-    requireSpecimen: opts.requireSpecimen ?? Boolean(specimenLookup && specimenLookup.size > 0),
+    requireSpecimen: opts.requireSpecimen ?? hasSpecimens,
   });
   return {
     ...board,
@@ -734,7 +890,7 @@ export function createBoardFromFaces(rawFaces, dict, opts = {}) {
   const ruleset = opts.ruleset === 'classic' ? 'classic' : 'quartz';
   const rotation = normalizeRotation(opts.rotation || 0);
   const baseSeed = normalizeSeed(opts.seed ?? 1);
-  const specimenLookup = toSpecimenLookupSet(opts.specimenWords);
+  const specimenLookup = resolveSpecimenLookup(opts);
 
   let veinIndices;
   let bridges5Plus = 0;
@@ -752,7 +908,7 @@ export function createBoardFromFaces(rawFaces, dict, opts = {}) {
 
   const solved = solveBoard(faces, dict, { gridSize, veinIndices, ruleset, rotation });
   const { vowelCount, rareCount } = countTrayFaceStats(faces);
-  const specimenHits = countSpecimenMatches(solved.words, specimenLookup);
+  const traySpec = findTraySpecimens(solved.words, specimenLookup);
 
   return {
     gridSize,
@@ -767,7 +923,10 @@ export function createBoardFromFaces(rawFaces, dict, opts = {}) {
     bridges5Plus,
     vowelCount,
     rareCount,
-    specimenHits,
+    specimenRequired: false,
+    specimenHits: traySpec.specimenHits,
+    specimenWordsFound: traySpec.specimenWordsFound,
+    specimenCardIds: traySpec.specimenCardIds,
     ruleset,
     rotation,
     solved,
