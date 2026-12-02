@@ -1,0 +1,455 @@
+// Single-source material taxonomy, WCAG-verified tokens, 7-signal dark on-quartz
+// polarity (ERR-02), and shared pure analytic 315° NW octagon bevel renderer.
+// Authoritative source: WF-6 CONTRACT.md §2 (ERR-01, ERR-02, ERR-06) & WF-3 §2B.
+// Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
+
+import { MICRO_ANATOMY } from './config.js';
+
+function deepFreeze(obj) {
+  if (!obj || typeof obj !== 'object') return obj;
+  Object.freeze(obj);
+  for (const key of Object.keys(obj)) {
+    const val = obj[key];
+    if (val && typeof val === 'object' && !Object.isFrozen(val)) {
+      deepFreeze(val);
+    }
+  }
+  return obj;
+}
+
+// ── Fixed Screen-Space 315° NW Directional Light (WF-2 §1B, WF-3 §2B) ────────
+const LIGHT_RAW_X = -1;
+const LIGHT_RAW_Y = -1;
+const LIGHT_RAW_Z = 0.7;
+const LIGHT_LEN = Math.hypot(LIGHT_RAW_X, LIGHT_RAW_Y, LIGHT_RAW_Z);
+
+export const LIGHTING = deepFreeze({
+  angleDeg: 315,
+  kelvin: 4800,
+  dir: {
+    x: LIGHT_RAW_X / LIGHT_LEN,
+    y: LIGHT_RAW_Y / LIGHT_LEN,
+    z: LIGHT_RAW_Z / LIGHT_LEN,
+  },
+  lastLightCubeTint: 0.0, // CD-WF3-06: strictly zero warm tint on L2 quartz cubes
+  lightLock: 'screen_315_nw',
+});
+
+// ── 7-State Clear Mount Ida Quartz Taxonomy (M1, WF-3 §2B) ───────────────────
+export const CUBE_STATES = deepFreeze([
+  'idle',
+  'vein_2x',
+  'active_body',
+  'active_head',
+  'bridge_3x',
+  'assay_dim',
+  'assay_path_lit',
+]);
+
+export const QUARTZ_STATES = deepFreeze({
+  idle: {
+    face: '#EDEAE2',
+    bevelHighlight: '#FFFFFF',
+    bevelMid: '#DCD7CC',
+    bevelShadow: '#B9B3A6',
+    glyphInk: '#2B2A27',
+    globalAlpha: 1.0,
+  },
+  vein_2x: {
+    face: '#E3F3F0',
+    bevelHighlight: '#FFFFFF',
+    bevelMid: '#C5E1DC',
+    bevelShadow: '#93BDB6',
+    glyphInk: '#2B2A27',
+    globalAlpha: 1.0,
+  },
+  active_body: {
+    face: '#D8F2EC',
+    bevelHighlight: '#FFFFFF',
+    bevelMid: '#B9E2D9',
+    bevelShadow: '#88BCB1',
+    glyphInk: '#2B2A27',
+    globalAlpha: 1.0,
+  },
+  active_head: {
+    face: '#F4F6F5',
+    bevelHighlight: '#FFFFFF',
+    bevelMid: '#DCE7E4',
+    bevelShadow: '#A7C3BD',
+    glyphInk: '#2B2A27',
+    globalAlpha: 1.0,
+  },
+  bridge_3x: {
+    face: '#F4F6F5',
+    bevelHighlight: '#FFFFFF',
+    bevelMid: '#D2ECE7',
+    bevelShadow: '#8EC4BA',
+    glyphInk: '#2B2A27',
+    globalAlpha: 1.0,
+  },
+  assay_dim: {
+    // CD-WF2-03 & CD-WF3-06: 100%-opaque #969B93 (5.06:1 AA), flat-matte bevel max #9FA49C (<= 1.15:1)
+    face: '#969B93',
+    bevelHighlight: '#9FA49C',
+    bevelMid: '#969B93',
+    bevelShadow: '#949991',
+    glyphInk: '#2B2A27',
+    globalAlpha: 1.0,
+  },
+  assay_path_lit: {
+    face: '#F4F6F5',
+    bevelHighlight: '#FFFFFF',
+    bevelMid: '#E2E6E4',
+    bevelShadow: '#BDC4C0',
+    glyphInk: '#2B2A27',
+    globalAlpha: 1.0,
+  },
+});
+
+// ── Exhaustive 7-Signal On-Quartz Dark Mineral Palette (ERR-02, CD-WF6-02) ───
+// Bright L3 accents stay strictly inside dark #231B15 pockets; ALL on-quartz cues
+// invert to verified dark mineral tones (>= 4.5:1 / >= 3.0:1 SC 1.4.11).
+export const ON_QUARTZ_SIGNALS = deepFreeze({
+  // 1. Reduced-Motion Inner-Bevel Claim Flash (paired with #4CE3D0 under-face seam)
+  reducedMotionClaimInnerBevel: '#174A54',
+  // 2. Glowing 2x Vein Inner Prism Ring & 2px Inset Active-Head Collar
+  veinInnerPrismRing: '#174A54',
+  veinInnerPrismRingAlt: '#1F5F6B',
+  activeHeadCollar: '#174A54',
+  activeHeadCollarAlt: '#1F5F6B',
+  activeHeadCollarWidthPx: 2,
+  // 3. Specimen Outer-Bevel Rim Pulse (exclusively Hot Springs Specimens)
+  specimenOuterBevelPulse: '#7A3B34',
+  // 4. Too-Short Reduced-Motion Rim
+  tooShortReducedMotionRim: '#574332',
+  // 5. Already Claimed Twin Rim Echo (dark outline on quartz + #EDEAE2 echo strictly in dark pocket)
+  alreadyClaimedInnerOutline: '#2B2A27',
+  alreadyClaimedPocketEcho: '#EDEAE2',
+  // 6. Relaxed [ ] Dashed Glint Bracket (dark pocket groove OR dark on-quartz bevel)
+  relaxedGlintPocketBracket: '#3AD4C2',
+  relaxedGlintBevelBracket: '#174A54',
+  // 7. NK-06 Pure Classic Nameplate / DOM Chip contrast pairs
+  nk06CedarPlate: {
+    ink: '#EDEAE2',
+    bg: '#3A2C21',
+    brassBevel: '#8C7652',
+    interactiveOuterRim: '#BFC7B0',
+  },
+  nk06BrassPlate: {
+    ink: '#F4F6F5',
+    bg: '#7A6646',
+    brassBevel: '#8C7652',
+    interactiveOuterRim: '#BFC7B0',
+  },
+});
+
+// ── M2 Cedar, M3 Decorative Matte Brass, M4 Dark-Folio Chrome, M5 Semantic ───
+export const CEDAR = deepFreeze({
+  frame: '#3A2C21',
+  bevelLip: '#574332',
+  grain: '#4B3A2B',
+  grainAccent: '#A08A6A',
+  grainAccentMaxAlpha: 0.15,
+  well: '#231B15',
+  pocketShadow: '#140F0B',
+  pocketShadowAlpha: 0.7,
+  pocketCatchLight: '#6B5642',
+  pocketCatchLightAlpha: 0.3,
+  pocketDustColor: '#A08A6A',
+  pocketDustMinAlpha: 0.04,
+  pocketDustMaxAlpha: 0.08,
+  maxLocalContrastRatio: 1.35,
+  cedarTableMaxContrastRatio: 1.4,
+});
+
+// CD-WF5-05 & CD-WF3-06: Decorative cedar hardware/dividers ONLY (<= 3.5:1 on cedar).
+// NEVER use matte brass as interactive DOM button/tab/track borders.
+export const BRASS_DECORATIVE = deepFreeze({
+  base: '#7A6646', // 2.44:1 vs #3A2C21
+  highlight: '#8C7652', // 3.09:1 <= 3.5:1 vs #3A2C21
+  crevice: '#3D3120',
+  maxContrastOnCedar: 3.5,
+});
+
+export const CHROME = deepFreeze({
+  bgBench: '#1F3324',
+  bgScrim: '#142117',
+  surfaceFolio: '#263B28',
+  surfaceChrome: '#2F4A2C',
+  surfaceChromeHover: '#395935',
+  surfaceChromePress: '#233821',
+  surfaceCaution: '#2B2A27',
+  surfaceDisabled: '#253726',
+
+  ctaPrimary: '#174A54',
+  ctaPrimaryHover: '#1F5F6B',
+  ctaPrimaryPress: '#113840',
+
+  textPrimary: '#EDEAE2',
+  textPeak: '#F4F6F5',
+  textSecondary: '#BFC7B0',
+  textCancelled: '#ADB3A8', // ERR-01, CD-WF5-05: opaque Graphite Contested Cancellations
+  textDisabled: '#A5B09B', // zero opacity < 1.0 text dimming (CD-WF5-05)
+
+  // WCAG 2.1 SC 1.4.11 verified >= 3.0:1 interactive control boundaries
+  borderPrimaryCta: '#4CE3D0',
+  borderControl: '#BFC7B0',
+  borderSliderFill: '#2A9D8F',
+  borderCaution: '#F0B24A',
+  borderHighContrast: '#EDEAE2',
+});
+
+// Three strictly disjoint color+shape semantic channels + neutral focus + graphite cancel
+export const SEMANTIC_CHANNELS = deepFreeze({
+  thermalTeal: {
+    // Traces & Veins ONLY
+    seam: '#4CE3D0', // under-face Z-Layer 2 seam on #231B15 (10.66:1)
+    seamHaloAlpha: 0.28,
+    seamHaloWidthPx: 10,
+    seamCoreWidthPx: 5,
+    bridgeCore: '#FFFFFF',
+    bridgeCoreWidthPx: 2,
+    pocketAccent: '#3AD4C2',
+    sliderFillNonText: '#2A9D8F',
+    pillBg: '#174A54',
+    pillInk: '#F4F6F5',
+    symbol2x: '◇ 2x',
+    symbol2xCompact: '◇2',
+    symbol3x: '◇—◇ 3x',
+  },
+  novaculiteRose: {
+    // EXCLUSIVELY Hot Springs Specimens & Buried Specimen Forensics (CD-WF2-04, CD-WF5-05)
+    pillBg: '#7A3B34',
+    pillInk: '#F4F6F5',
+    darkSurfaceAccent: '#C99A92', // strictly non-text or paired with #2B2A27 on dark surfaces
+    onQuartzRim: '#7A3B34',
+    symbol: '✦',
+  },
+  duskOchre: {
+    // EXCLUSIVELY off-cube: Last-Light Timer, outer cedar rim, Assay Rank pips, caution border
+    accent: '#F0B24A',
+    symbol: '⌛',
+    allowedOnCubeFace: false,
+  },
+  contestedGraphite: {
+    // ERR-01, ENC-15: AI Rivals Contested Cancellations (never Novaculite Rose)
+    text: '#ADB3A8',
+    strikePx: 1.5,
+    symbol: '✕',
+  },
+  neutralFocus: {
+    outer: '#FFFFFF',
+    inner: '#2B2A27',
+    ringWidthPx: 2,
+  },
+  offDictShale: {
+    speckColor: '#6E726B',
+    seamColor: '#6E726B',
+  },
+});
+
+export const BANNED_TOKENS = deepFreeze({
+  bathhouseCreamParchment: ['#E6D7B5', '#EFE8DA', '#F2EFE8'],
+  highGlareBrass: ['#9B855E'],
+  brightAssayDimBevel: ['#A9AEA6'],
+  lightOnQuartzRims: ['#4CE3D0', '#3AD4C2', '#C99A92', '#A08A6A', '#EDEAE2', '#2A9D8F'],
+});
+
+export const MATERIAL_PARAMS = deepFreeze({
+  LIGHTING,
+  CUBE_STATES,
+  QUARTZ_STATES,
+  ON_QUARTZ_SIGNALS,
+  CEDAR,
+  BRASS_DECORATIVE,
+  CHROME,
+  SEMANTIC_CHANNELS,
+  BANNED_TOKENS,
+  chamferRatio: MICRO_ANATOMY.chamferRatio,
+  glyphSafeZoneRatio: MICRO_ANATOMY.glyphSafeZoneRatio,
+});
+
+// ── sRGB Parsing, Blending & WCAG Luminance Helpers ──────────────────────────
+export function parseHexRgb(hex) {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+    throw new Error(`Invalid 6-digit hex color: ${hex}`);
+  }
+  return {
+    r: parseInt(clean.slice(0, 2), 16),
+    g: parseInt(clean.slice(2, 4), 16),
+    b: parseInt(clean.slice(4, 6), 16),
+  };
+}
+
+export function rgbToHex({ r, g, b }) {
+  const ch = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0').toUpperCase();
+  return `#${ch(r)}${ch(g)}${ch(b)}`;
+}
+
+export function relativeLuminance(hex) {
+  const { r, g, b } = typeof hex === 'string' ? parseHexRgb(hex) : hex;
+  const lin = (c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+export function contrastRatio(hexA, hexB) {
+  const l1 = relativeLuminance(hexA);
+  const l2 = relativeLuminance(hexB);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function lerpHex(hexA, hexB, t) {
+  const a = parseHexRgb(hexA);
+  const b = parseHexRgb(hexB);
+  const k = Math.max(0, Math.min(1, t));
+  return rgbToHex({
+    r: a.r + (b.r - a.r) * k,
+    g: a.g + (b.g - a.g) * k,
+    b: a.b + (b.b - a.b) * k,
+  });
+}
+
+// ── Bounded Scale-Compensated Rotation & Octagon Geometry (CD-WF2-06, CD-WF3-03)
+export function rotationScale(thetaRad) {
+  const denom = Math.abs(Math.cos(thetaRad)) + Math.abs(Math.sin(thetaRad));
+  return denom > 0 ? 1 / denom : 1;
+}
+
+export function octagonVertices(cx, cy, size, thetaRad = 0, chamferRatio = MICRO_ANATOMY.chamferRatio) {
+  const h = size * 0.5;
+  const cut = size * chamferRatio;
+  const a = h - cut;
+  // 8 vertices clockwise starting from top-left chamfer top edge
+  const local = [
+    [-a, -h],
+    [a, -h],
+    [h, -a],
+    [h, a],
+    [a, h],
+    [-a, h],
+    [-h, a],
+    [-h, -a],
+  ];
+  const cos = Math.cos(thetaRad);
+  const sin = Math.sin(thetaRad);
+  const verts = new Array(8);
+  for (let i = 0; i < 8; i++) {
+    const lx = local[i][0];
+    const ly = local[i][1];
+    verts[i] = {
+      x: cx + lx * cos - ly * sin,
+      y: cy + lx * sin + ly * cos,
+    };
+  }
+  return verts;
+}
+
+function tracePoly(ctx, pts) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineTo(pts[i].x, pts[i].y);
+  }
+  ctx.closePath();
+}
+
+// ── Single Pure Analytic Rotation Bevel Renderer (WF-3 §2B, CD-WF3-03) ───────
+// Used identically for theta=0 cubeCache baking AND theta∈(0, π/2) rotation frames,
+// guaranteeing 0-RGB handoff delta and fixed screen-space 315° NW lighting.
+export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', params = MATERIAL_PARAMS) {
+  const spec = (params.QUARTZ_STATES && params.QUARTZ_STATES[state]) || QUARTZ_STATES.idle;
+  const light = (params.LIGHTING && params.LIGHTING.dir) || LIGHTING.dir;
+  const chamferRatio = params.chamferRatio != null ? params.chamferRatio : MICRO_ANATOMY.chamferRatio;
+  const safeRatio = params.glyphSafeZoneRatio != null ? params.glyphSafeZoneRatio : MICRO_ANATOMY.glyphSafeZoneRatio;
+  const signals = params.ON_QUARTZ_SIGNALS || ON_QUARTZ_SIGNALS;
+
+  const outer = octagonVertices(cx, cy, size, theta, chamferRatio);
+  // Inner top-table spans >= 72% flat safe zone (outer 12% rim on each side -> 76% top table)
+  const topScale = Math.max(safeRatio, 1 - 2 * chamferRatio);
+  const inner = octagonVertices(cx, cy, size * topScale, theta, chamferRatio);
+
+  ctx.save();
+  ctx.globalAlpha = spec.globalAlpha != null ? spec.globalAlpha : 1.0;
+
+  // Shade each of the 8 trapezoidal bevel facets against fixed screen-space 315° NW light
+  const facetColors = new Array(8);
+  for (let i = 0; i < 8; i++) {
+    const j = (i + 1) % 8;
+    const p0 = outer[i];
+    const p1 = outer[j];
+    const ex = p1.x - p0.x;
+    const ey = p1.y - p0.y;
+    const elen = Math.hypot(ex, ey) || 1;
+    // Clockwise polygon in canvas Y-down space: outward normal is (ey, -ex) / len
+    const nx = ey / elen;
+    const ny = -ex / elen;
+    // Dot against directional light coming FROM (-1, -1, 0.7): a facet facing NW has nx<0, ny<0 -> positive dot
+    const dot = nx * light.x + ny * light.y + 0.35 * light.z;
+    const t = Math.max(-1, Math.min(1, dot));
+    const color =
+      t >= 0
+        ? lerpHex(spec.bevelMid, spec.bevelHighlight, t)
+        : lerpHex(spec.bevelMid, spec.bevelShadow, -t);
+    facetColors[i] = color;
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(outer[i].x, outer[i].y);
+    ctx.lineTo(outer[j].x, outer[j].y);
+    ctx.lineTo(inner[j].x, inner[j].y);
+    ctx.lineTo(inner[i].x, inner[i].y);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Flat frosted central top-table face (0% texture/cracks inside 72% glyph safe zone)
+  ctx.fillStyle = spec.face;
+  tracePoly(ctx, inner);
+  ctx.fill();
+
+  // Glowing 2x Vein & 3x Bridge: dark mineral inner prism ring + 4 diagonal corner ticks (ERR-02)
+  if (state === 'vein_2x' || state === 'bridge_3x') {
+    const prismOuter = octagonVertices(cx, cy, size * 0.84, theta, chamferRatio);
+    const prismInner = octagonVertices(cx, cy, size * 0.76, theta, chamferRatio);
+    ctx.strokeStyle = signals.veinInnerPrismRing;
+    ctx.lineWidth = Math.max(1, size * 0.024);
+    tracePoly(ctx, prismOuter);
+    ctx.stroke();
+    ctx.lineWidth = Math.max(1, size * 0.016);
+    tracePoly(ctx, prismInner);
+    ctx.stroke();
+
+    // 4 outward diagonal micro-ticks on the 4 chamfer edges (indices 1, 3, 5, 7)
+    ctx.beginPath();
+    for (const edgeIdx of [1, 3, 5, 7]) {
+      const nextIdx = (edgeIdx + 1) % 8;
+      const mxInner = (inner[edgeIdx].x + inner[nextIdx].x) * 0.5;
+      const myInner = (inner[edgeIdx].y + inner[nextIdx].y) * 0.5;
+      const mxOuter = (outer[edgeIdx].x + outer[nextIdx].x) * 0.5;
+      const myOuter = (outer[edgeIdx].y + outer[nextIdx].y) * 0.5;
+      ctx.moveTo(mxInner, myInner);
+      ctx.lineTo(mxOuter, myOuter);
+    }
+    ctx.stroke();
+  }
+
+  // Active-Head: strictly inset 2px dark mineral collar inside outer chamfer rim (RC-03, ERR-02)
+  if (state === 'active_head') {
+    const collarWidth = signals.activeHeadCollarWidthPx || 2;
+    const insetSize = Math.max(0, size - collarWidth);
+    const collarPoly = octagonVertices(cx, cy, insetSize, theta, chamferRatio);
+    ctx.strokeStyle = signals.activeHeadCollar;
+    ctx.lineWidth = collarWidth;
+    tracePoly(ctx, collarPoly);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+  return { state, face: spec.face, facetColors, outer, inner };
+}
