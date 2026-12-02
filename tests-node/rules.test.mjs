@@ -939,6 +939,24 @@ test('W6-P-N03: 28 Specimen cards map cleanly to board.js Visit-1/Daily/anti-dro
   assert.equal(specMap.get('SUNSET'), 'AR-OF-02');
   assert.equal(specMap.get('PROMENADE'), 'AR-VH-04');
 
+  // W1-B05-hotfix fact & copy accuracy guards for AR-VH-04, AR-VH-03, AR-OF-04, AR-TS-04
+  const cardById = new Map(specData.cards.map((c) => [c.id, c]));
+  const arVh04 = cardById.get('AR-VH-04');
+  assert.ok(arVh04 && !/beneath\s+magnolias/i.test(arVh04.note), 'AR-VH-04 must not conflate Grand Promenade with Magnolia Promenade ("beneath magnolias")');
+  assert.ok(/Grand\s+Promenade/i.test(arVh04.note) && /Magnolia\s+Promenade/i.test(arVh04.note), 'AR-VH-04 accurately distinguishes both Grand Promenade and 1890s Magnolia Promenade');
+  assert.ok(/Central\s+Avenue/i.test(arVh04.note) && /1890s/.test(arVh04.note), 'AR-VH-04 grounds Magnolia Promenade on Central Avenue in the 1890s');
+
+  const arVh03 = cardById.get('AR-VH-03');
+  assert.ok(arVh03 && !/Named a National Historic Landmark District in 1987,\s+the Fordyce/i.test(arVh03.note), 'AR-VH-03 must not have a dangling NHLD modifier attributing 1987 status to Fordyce alone');
+  assert.ok(/Bathhouse\s+Row\b[^.]*National Historic Landmark District[^.]*1987/i.test(arVh03.note), 'AR-VH-03 attributes 1987 National Historic Landmark District status to Bathhouse Row');
+
+  const arOf04 = cardById.get('AR-OF-04');
+  assert.ok(arOf04 && !/\bcedar\b/i.test(arOf04.habitatWhisper), 'AR-OF-04 habitatWhisper must not claim unsourced cedar construction');
+  assert.ok(/\b(timber|logs?)\b/i.test(arOf04.habitatWhisper), 'AR-OF-04 habitatWhisper matches sourced native stone and logs/timber');
+
+  const arTs04 = cardById.get('AR-TS-04');
+  assert.ok(arTs04 && /\bpossibly\b/i.test(arTs04.note), 'AR-TS-04 restores the EOA "possibly" hedge on Dunbar and Hunter\'s 1804 report');
+
   // ERR-05 shouldRequireSpecimen matrix across all modes & drought thresholds
   assert.equal(shouldRequireSpecimen({ mode: 'daily', completedRounds: 5, consecutiveZeroSpecimenRounds: 0 }), true);
   assert.equal(shouldRequireSpecimen({ mode: 'solo', completedRounds: 0, consecutiveZeroSpecimenRounds: 0 }), true);
