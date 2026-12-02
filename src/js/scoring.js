@@ -77,9 +77,12 @@ export function scoreWord(params = {}) {
     };
   }
 
-  const rawVeinHits = Array.isArray(params.path)
-    ? countVeinHits(params.path, params.veinIndices)
-    : Math.max(0, Math.floor(Number(params.veinHits) || 0));
+  const rawVeinHits =
+    Array.isArray(params.path) && Array.isArray(params.veinIndices) && params.veinIndices.length > 0
+      ? countVeinHits(params.path, params.veinIndices)
+      : Number.isFinite(Number(params.veinHits))
+        ? Math.max(0, Math.floor(Number(params.veinHits)))
+        : 0;
   const veinHits = ruleset === 'classic' ? 0 : rawVeinHits;
   const veinMultiplier = veinMultiplierForHits(veinHits, ruleset);
   const isBridge = ruleset !== 'classic' && veinHits >= 2;

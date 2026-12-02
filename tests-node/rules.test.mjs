@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { DAILY_DIG_CONFIG, GRID_CONFIGS, SCORING } from '../src/js/config.js';
+import { DAILY_DIG_CONFIG, GRID_CONFIGS, RIVAL_IDS, RIVALS, SCORING } from '../src/js/config.js';
 import { loadDict } from '../src/js/dict.js';
 import {
   fnv1a32,
@@ -54,6 +54,17 @@ import {
   selectRelaxedGlintTarget,
   shouldClearRelaxedGlint,
 } from '../src/js/scoring.js';
+
+import {
+  SHARED_CLAIM_TIE_LABEL,
+  RIVAL_META,
+  getRivalProfile,
+  listRivals,
+  rootStem,
+  precommitRivalPlan,
+  getRivalClaimsUpTo,
+  settleRivalMatch,
+} from '../src/js/rivals.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dictB64Path = path.join(root, 'data/dict.b64.txt');
@@ -586,4 +597,205 @@ test('W6-S3-01: Relaxed Harvest counts SCOWL-35 only, and Vein Glint prioritizes
   assert.equal(shouldClearRelaxedGlint(5, [5, 6, 7, 11]), true, 'clears when claimed word starts on glinted cube');
   assert.equal(shouldClearRelaxedGlint(5, [4, 5, 6, 7]), false, 'does NOT clear when glinted cube is mid-path');
   assert.equal(shouldClearRelaxedGlint(null, [5, 6, 7]), false);
+});
+
+// ── W6-S3-02: 4 Pre-Committed Fictional Ouachita AI Rivals (OQ-WF6-04, ERR-09) ─
+test('W6-S3-02: 4 fictional Ouachita rivals pre-commit deterministically within SCOWL tiers, human 5x5 ceilings & Pure Classic fallback', async () => {
+  const dict = await getDict();
+  const cubes = getCubes();
+
+  // Verify approved fictional personas (OQ-WF6-04) & inline.mjs / zero Math.random hygiene
+  const roster = listRivals();
+  assert.deepEqual(roster.map((r) => r.id), ['boone', 'holloway', 'vance', 'mercer']);
+  assert.equal(getRivalProfile('boone').name, 'Caleb "Creekside" Boone');
+  assert.equal(getRivalProfile('holloway').name, 'Nora Holloway');
+  assert.equal(getRivalProfile('vance').name, 'Dr. Evelyn Vance');
+  assert.equal(getRivalProfile('mercer').name, 'Arthur "Old Seam" Mercer');
+  const rivalSrc = fs.readFileSync(path.join(root, 'src/js/rivals.js'), 'utf8');
+  assert.ok(!/\bMath\.random\b/.test(rivalSrc), 'src/js/rivals.js must not use Math.random()');
+  assert.ok(!/^\s*export\s+\*/m.test(rivalSrc));
+  assert.ok(!/^\s*export\s+let\b/m.test(rivalSrc));
+
+  // Verify morphological root stemmer groups inflections cleanly
+  assert.equal(rootStem('QUARTZES'), 'QUARTZ');
+  assert.equal(rootStem('PANNING'), 'PANN');
+  assert.equal(rootStem('TRAILS'), 'TRAIL');
+
+  const specMap = new Map([
+    ['QUARTZ', 'AR-GQ-01'],
+    ['SPRING', 'AR-TS-01'],
+    ['STEAM', 'AR-TS-02'],
+    ['TRAIL', 'AR-OF-01'],
+    ['PINE', 'AR-OF-02'],
+    ['STONE', 'AR-GQ-02'],
+    ['CREEK', 'AR-OF-03'],
+    ['SHALE', 'AR-GQ-03'],
+    ['TUFA', 'AR-TS-03'],
+  ]);
+
+  // Across 20 seeded boards on 4x4 and 5x5, verify determinism, SCOWL tier ceilings,
+  // 0% raw obscure ENABLE jargon, <=1 Hot Springs roll (Tiers 3-4 only), human 5x5 ceilings, and strict tier monotonicity
+  for (const gridSize of [4, 5]) {
+    const avgWords = { boone: 0, holloway: 0, vance: 0, mercer: 0 };
+    const avgGross = { boone: 0, holloway: 0, vance: 0, mercer: 0 };
+    const TRIALS = 20;
+
+    for (let s = 1; s <= TRIALS; s++) {
+      const board = generateBoard(dict, cubes, { gridSize, seed: `rival-sweep-${gridSize}-${s}` });
+      for (const rivalId of RIVAL_IDS) {
+        const cfg = RIVALS[rivalId];
+        const plan1 = precommitRivalPlan(board, rivalId, { durationSec: 180, ruleset: 'quartz', specimenMap: specMap });
+        const plan2 = precommitRivalPlan(board, rivalId, { durationSec: 180, ruleset: 'quartz', specimenMap: specMap });
+        assert.deepEqual(plan1.claims, plan2.claims, 'rival pre-commitment is 100% deterministic');
+        assert.ok(plan1.totalWords <= cfg.wordBounds[gridSize][1], `${rivalId} respects ${gridSize}x${gridSize} human maxWords ceiling`);
+        assert.ok(plan1.hotSpringsRollsUsed <= cfg.maxHotSpringsRolls, `${rivalId} obeys maxHotSpringsRolls`);
+
+        // Strictly ascending timestamps inside [1000, 179500], 0% raw obscure ENABLE jargon
+        let prevT = 0;
+        const seen = new Set();
+        for (const c of plan1.claims) {
+          assert.ok(!seen.has(c.word), 'no duplicate words in rival plan');
+          seen.add(c.word);
+          assert.ok(c.foundAtMs > prevT && c.foundAtMs < 180000, `chronological timestamp ${c.foundAtMs}`);
+          prevT = c.foundAtMs;
+          const isCuratedSpecimen = specMap.has(c.word);
+          if (!(cfg.maxHotSpringsRolls > 0 && isCuratedSpecimen)) {
+            assert.ok(c.scowlTier > 0 && c.scowlTier <= cfg.scowlMaxTier, `${rivalId} word ${c.word} tier ${c.scowlTier} <= ${cfg.scowlMaxTier} (never raw ENABLE 0)`);
+          }
+        }
+
+        // Quiet telemetry pip monotonic from 0 to totalWords with zero live score lead
+        assert.equal(getRivalClaimsUpTo(plan1, 0).claimsFiled, 0);
+        assert.equal(getRivalClaimsUpTo(plan1, 180000).claimsFiled, plan1.totalWords);
+        assert.equal('lead' in getRivalClaimsUpTo(plan1, 90000), false);
+
+        avgWords[rivalId] += plan1.totalWords;
+        avgGross[rivalId] += plan1.grossScore;
+      }
+    }
+
+    assert.ok(avgWords.boone < avgWords.holloway && avgWords.holloway < avgWords.vance && avgWords.vance < avgWords.mercer,
+      `${gridSize}x${gridSize} rival word counts strictly monotonic across Tiers 1..4`);
+    assert.ok(avgGross.boone < avgGross.holloway && avgGross.holloway < avgGross.vance && avgGross.vance < avgGross.mercer,
+      `${gridSize}x${gridSize} rival gross scores strictly monotonic across Tiers 1..4`);
+  }
+
+  // Pure Classic fallback: zero Vein weights, 1x multiplier on every claim, zero bridges
+  const classicBoard = generateBoard(dict, cubes, { gridSize: 4, seed: 'rival-classic-check' });
+  const mercerClassic = precommitRivalPlan(classicBoard, 'mercer', { durationSec: 180, ruleset: 'classic' });
+  for (const c of mercerClassic.claims) {
+    assert.equal(c.veinMultiplier, 1, 'Pure Classic rival claims are strictly 1x');
+    assert.equal(c.isBridge, false);
+    assert.equal(c.veinHits, 0);
+  }
+
+  // Duration scaling: 2m < 3m < 5m on 4x4
+  const bDur = generateBoard(dict, cubes, { gridSize: 4, seed: 'rival-duration-scale' });
+  const h2m = precommitRivalPlan(bDur, 'holloway', { durationSec: 120, ruleset: 'quartz' });
+  const h3m = precommitRivalPlan(bDur, 'holloway', { durationSec: 180, ruleset: 'quartz' });
+  const h5m = precommitRivalPlan(bDur, 'holloway', { durationSec: 300, ruleset: 'quartz' });
+  assert.ok(h2m.totalWords <= h3m.totalWords && h3m.totalWords <= h5m.totalWords, 'duration scaling 2m <= 3m <= 5m');
+});
+
+// ── W6-S3-02: Case-Insensitive Cancellation, Specimen Immunity, Gross vs Net & Tie ─
+test('W6-S3-02: Contested-Claim cancellation zeroes both sides case-insensitively, preserves Specimen unlock immunity, evaluates Gross Assay Rank vs Net outcome, and resolves ties', () => {
+  const specMap = new Map([
+    ['QUARTZ', 'AR-GQ-01'],
+    ['SPRING', 'AR-TS-01'],
+  ]);
+
+  const rivalPlan = {
+    rivalId: 'vance',
+    rivalName: 'Dr. Evelyn Vance',
+    tier: 3,
+    gridSize: 4,
+    durationSec: 180,
+    ruleset: 'quartz',
+    cCommon: 100,
+    claims: [
+      { word: 'QUARTZ', length: 6, path: [15, 14, 13, 12, 8], points: 19, isBridge: false, isSpecimen: true, specimenCardId: 'AR-GQ-01' },
+      { word: 'STONE', length: 5, path: [4, 5, 6, 7, 11], points: 12, isBridge: true, isSpecimen: false, specimenCardId: null },
+      { word: 'TRAIL', length: 5, path: [0, 4, 8, 9, 10], points: 8, isBridge: false, isSpecimen: false, specimenCardId: null },
+    ],
+    totalWords: 3,
+    grossScore: 39,
+  };
+
+  // Player claims 'quartz' (lowercase, DIFFERENT path!) + 'SPRING' (unique Specimen) + 'stone' (contested)
+  const playerClaims = [
+    { word: 'quartz', path: [0, 1, 2, 3, 7], veinHits: 2 }, // 7*3 + 5 = 26 (CONTESTED w/ rival!)
+    { word: 'stone', path: [1, 2, 6, 10, 14], veinHits: 0 }, // 4*1 = 4 (CONTESTED w/ rival!)
+    { word: 'SPRING', path: [3, 2, 1, 5, 9, 13], veinHits: 0 }, // 7*1 + 5 = 12 (CLEAR)
+  ];
+
+  const settled = settleRivalMatch(playerClaims, rivalPlan, {
+    gridSize: 4,
+    durationSec: 180,
+    ruleset: 'quartz',
+    veinIndices: [0, 7],
+    cCommon: 100,
+    specimenMap: specMap,
+  });
+
+  // Exact ledger reconciliation: Gross - Contested = Net for BOTH sides
+  assert.equal(settled.playerGrossScore, 26 + 4 + 12);
+  assert.equal(settled.playerContestedScore, 26 + 4);
+  assert.equal(settled.playerNetScore, 12);
+  assert.equal(settled.playerGrossScore - settled.playerContestedScore, settled.playerNetScore);
+
+  assert.equal(settled.rivalGrossScore, 19 + 12 + 8);
+  assert.equal(settled.rivalContestedScore, 19 + 12);
+  assert.equal(settled.rivalNetScore, 8);
+  assert.equal(settled.rivalGrossScore - settled.rivalContestedScore, settled.rivalNetScore);
+
+  assert.equal(settled.contestedCount, 2, 'case-insensitive & path-independent word-string cancellation');
+  assert.equal(settled.heartbreaker.word, 'QUARTZ');
+  assert.equal(settled.heartbreaker.playerPoints, 26);
+
+  // Specimen unlock immunity: AR-GQ-01 STILL unlocks even though QUARTZ cancelled to 0 pts!
+  assert.ok(settled.playerUnlockedSpecimens.includes('AR-GQ-01'), 'contested Specimen retains unlock immunity');
+  assert.ok(settled.playerUnlockedSpecimens.includes('AR-TS-01'), 'clear Specimen unlocks');
+  assert.equal(settled.contestedSpecimensStillUnlocked.length, 1);
+  assert.equal(settled.contestedSpecimensStillUnlocked[0].specimenCardId, 'AR-GQ-01');
+
+  // Personal Assay Rank evaluates Gross Tray Haul (42 / 100 -> Crystal Cluster 36%), NOT Net Clear Claims (12 / 100 -> Pebble)
+  assert.equal(settled.playerAssayRank.score, 42);
+  assert.equal(settled.playerAssayRank.currentRank.id, 'crystal_cluster');
+  assert.equal(settled.outcome, 'win');
+  assert.equal(settled.netMargin, 4);
+
+  // Explicit Shared Claim — Tie resolution (ERR-09) when Net Clear Claims are equal (even if Gross differs!)
+  const tieMatch = settleRivalMatch(
+    [
+      { word: 'QUARTZ', points: 26, specimenCardId: 'AR-GQ-01', isSpecimen: true }, // contested
+      { word: 'PINE', points: 8, specimenCardId: null, isSpecimen: false }, // clear = 8
+    ],
+    {
+      ...rivalPlan,
+      claims: [
+        { word: 'QUARTZ', points: 19, specimenCardId: 'AR-GQ-01', isSpecimen: true }, // contested
+        { word: 'TRAIL', points: 8, specimenCardId: null, isSpecimen: false }, // clear = 8
+      ],
+    },
+    { gridSize: 4, durationSec: 180, ruleset: 'quartz', cCommon: 100, specimenMap: specMap },
+  );
+  assert.equal(tieMatch.playerGrossScore, 34);
+  assert.equal(tieMatch.rivalGrossScore, 27);
+  assert.equal(tieMatch.playerNetScore, 8);
+  assert.equal(tieMatch.rivalNetScore, 8);
+  assert.equal(tieMatch.netMargin, 0);
+  assert.equal(tieMatch.outcome, 'tie');
+  assert.equal(tieMatch.isTie, true);
+  assert.equal(tieMatch.outcomeLabel, SHARED_CLAIM_TIE_LABEL);
+  assert.equal(tieMatch.outcomeLabel, 'Shared Claim — Tie');
+
+  // Dynamic Beat 1B strike-through stride stays <= 800ms even on 35 contested 5x5 words (ERR-01)
+  const manyWords = Array.from({ length: 35 }, (_, i) => ({ word: `WORD${String.fromCharCode(65 + (i % 26))}${i}`, points: 4 }));
+  const heavyCancel = settleRivalMatch(
+    manyWords,
+    { ...rivalPlan, claims: manyWords },
+    { gridSize: 5, durationSec: 180, ruleset: 'quartz', cCommon: 200 },
+  );
+  assert.equal(heavyCancel.contestedCount, 35);
+  assert.ok(heavyCancel.beat1BTotalMs <= 800, `Beat 1B total ${heavyCancel.beat1BTotalMs}ms <= 800ms`);
 });
