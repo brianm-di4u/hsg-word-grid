@@ -43,6 +43,13 @@ import {
   drawOctagonBevel,
 } from '../src/js/materials.js';
 
+import {
+  CLOCK_MODES,
+  createVirtualClock,
+  RoundClockScheduler,
+  createRoundClockScheduler,
+} from '../src/js/clock.js';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function makeMockCtx() {
@@ -291,8 +298,8 @@ test('W6-S1-15: drawOctagonBevel guarantees 0-RGB handoff, 0 shadowBlur, and s(t
   assert.equal(ctxDim.shadowBlurWrites, 0);
 });
 
-test('W6-S1-15: config.js and materials.js satisfy inline.mjs export hygiene', () => {
-  for (const rel of ['src/js/config.js', 'src/js/materials.js']) {
+test('W6-S1-15 & W6-S3-12: config.js, materials.js, and clock.js satisfy inline.mjs export hygiene', () => {
+  for (const rel of ['src/js/config.js', 'src/js/materials.js', 'src/js/clock.js']) {
     const src = fs.readFileSync(path.join(root, rel), 'utf8');
     assert.ok(!/^\s*export\s+\*/m.test(src), `${rel}: no export *`);
     assert.ok(!/^\s*export\s+\{[^}]*\}\s+from\b/m.test(src), `${rel}: no re-export from`);
@@ -300,4 +307,206 @@ test('W6-S1-15: config.js and materials.js satisfy inline.mjs export hygiene', (
     assert.ok(!/from\s+['"]node:/m.test(src), `${rel}: no node: imports in browser src`);
     assert.ok(!/https?:\/\//i.test(src), `${rel}: zero remote URLs`);
   }
+  const clockSrc = fs.readFileSync(path.join(root, 'src/js/clock.js'), 'utf8');
+  assert.ok(!/\brequestAnimationFrame\b/.test(clockSrc), 'clock.js is 100% decoupled from rAF');
+});
+
+// ── W6-S3-12: Unified Injectable Virtual Clock Adapter & RoundClockScheduler ─
+test('W6-S3-12: virtual clock supports realtime and frozen_deterministic step(ms) clamping dt > 200ms', () => {
+  let fakeLiveNow = 1000;
+  let fakeEpoch = 1700000000000;
+  const liveHandles = new Map();
+  let liveSeq = 1;
+
+  const clock = createVirtualClock({
+    mode: CLOCK_MODES.REALTIME,
+    perfNow: () => fakeLiveNow,
+    wallEpochNow: () => fakeEpoch,
+    setTimer: (fn, delay) => {
+      const id = liveSeq++;
+      liveHandles.set(id, { fn, delay });
+      return id;
+    },
+    clearTimer: (id) => {
+      liveHandles.delete(id);
+    },
+  });
+
+  assert.equal(clock.getMode(), CLOCK_MODES.REALTIME);
+  assert.equal(clock.isDeterministic(), false);
+  assert.equal(clock.shouldResolveCssImmediately(), false);
+  assert.equal(clock.now(), 1000);
+  assert.equal(clock.epochNow(), 1700000000000);
+
+  // Schedule a timer in realtime mode, then freeze -> live timer must be disarmed and migrated
+  const fired = [];
+  clock.setTimeout(() => fired.push(clock.now()), 150);
+  assert.equal(liveHandles.size, 1);
+
+  clock.freeze();
+  assert.equal(clock.getMode(), CLOCK_MODES.FROZEN_DETERMINISTIC);
+  assert.equal(clock.isDeterministic(), true);
+  assert.equal(clock.shouldResolveCssImmediately(), true);
+  assert.equal(liveHandles.size, 0, 'freezing disarms live timers');
+  assert.equal(clock.getPendingTimerCount(), 1);
+
+  // Wall clock drifting while frozen must not affect deterministic clock
+  fakeLiveNow = 99999;
+  assert.equal(clock.now(), 1000);
+
+  // step(500) must clamp dt strictly to 200ms
+  const stepLog = [];
+  const unsub = clock.onStep((dt, nowMs) => stepLog.push({ dt, nowMs }));
+  const res = clock.step(500);
+  assert.equal(res.dt, 200, 'step(500) clamps dt to 200ms');
+  assert.equal(res.clamped, true);
+  assert.equal(res.now, 1200);
+  assert.equal(res.epochNow, 1700000000200);
+  assert.equal(res.firedTimers, 1);
+  assert.deepEqual(fired, [1150], 'migrated timer fires at exact scheduled timestamp');
+  assert.deepEqual(stepLog, [{ dt: 200, nowMs: 1200 }]);
+
+  // Negative/zero steps never rewind time
+  const neg = clock.step(-50);
+  assert.equal(neg.dt, 0);
+  assert.equal(clock.now(), 1200);
+
+  // Frame governor dt clamp ignores >200ms spikes
+  assert.equal(clock.clampFrameDt(16.5), 16.5);
+  assert.equal(clock.clampFrameDt(200), 200);
+  assert.equal(clock.clampFrameDt(201), 0);
+  assert.equal(clock.clampSimDt(500), 200);
+
+  // Unfreezing migrates pending virtual timers back to live timers
+  clock.setTimeout(() => fired.push('live'), 300);
+  assert.equal(liveHandles.size, 0);
+  clock.unfreeze();
+  assert.equal(clock.getMode(), CLOCK_MODES.REALTIME);
+  assert.equal(liveHandles.size, 1);
+  unsub();
+  clock.reset();
+  assert.equal(liveHandles.size, 0);
+});
+
+test('W6-S3-12: RoundClockScheduler maintains 1 timer, exact pause/resume accounting, boundaries & 0:00.0 expiry', () => {
+  const clock = createVirtualClock({
+    mode: CLOCK_MODES.FROZEN_DETERMINISTIC,
+    initialNowMs: 0,
+    initialEpochMs: 1700000000000,
+  });
+  const sched = createRoundClockScheduler(clock);
+  assert.ok(sched instanceof RoundClockScheduler);
+
+  const ticks = [];
+  const rivalPips = [];
+  const boundaries = [];
+  let ghostCount = 0;
+  let expireCount = 0;
+  let expirePayload = null;
+
+  // 120s (2-min) round -> midway=60s, last_light=100s (20s left), final_15s=105s, final_5s=115s
+  sched.start({
+    durationMs: 120000,
+    rivalTimestampsMs: [50, 150, 60000],
+    ghostTraceDelayMs: 4000,
+    onSecondTick: (ev) => ticks.push(ev.wholeSec),
+    onRivalPip: (ev) => rivalPips.push({ index: ev.index, at: ev.timestampMs, now: clock.now() }),
+    onActBoundary: (ev) => boundaries.push({ id: ev.id, at: ev.atElapsedMs }),
+    onGhostTrace: () => { ghostCount++; },
+    onExpire: (ev) => { expireCount++; expirePayload = ev; },
+  });
+
+  // Only 1 timer armed at any time
+  assert.equal(clock.getPendingTimerCount(), 1);
+  assert.equal(sched.hasPendingTimer(), true);
+
+  // Single 200ms step fires both rival pips at 50ms and 150ms in exact chronological order
+  clock.step(200);
+  assert.deepEqual(rivalPips, [
+    { index: 0, at: 50, now: 50 },
+    { index: 1, at: 150, now: 150 },
+  ]);
+  assert.equal(clock.getPendingTimerCount(), 1);
+
+  // Advance to 1000ms -> first whole second drop (119)
+  clock.advance(800);
+  assert.equal(sched.getElapsedMs(), 1000);
+  assert.equal(sched.getRemainingMs(), 119000);
+  assert.deepEqual(ticks, [119]);
+
+  // Pause synchronously in 0ms -> 0 timers armed, remaining frozen across 5000ms pause
+  assert.equal(sched.pause(), true);
+  assert.equal(sched.isPaused(), true);
+  assert.equal(clock.getPendingTimerCount(), 0, 'paused scheduler holds 0 timers (0% idle CPU)');
+  clock.advance(5000);
+  assert.equal(sched.getElapsedMs(), 1000, 'elapsed does not advance while paused');
+  assert.equal(sched.getRemainingMs(), 119000, 'remaining stays frozen while paused');
+  assert.equal(sched.getAccumulatedPausedMs(), 5000);
+
+  // Resume on exact first visible frame -> zero free-peek overhang
+  assert.equal(sched.resume(), true);
+  assert.equal(clock.getPendingTimerCount(), 1);
+  clock.advance(1000);
+  assert.equal(sched.getElapsedMs(), 2000);
+  assert.equal(sched.getRemainingMs(), 118000);
+
+  // Cancel Visit-1 ghost trace before 4000ms elapsed -> must never fire
+  assert.equal(sched.cancelGhostTrace(), true);
+  clock.advance(3000);
+  assert.equal(ghostCount, 0, 'cancelled ghost trace never fires');
+
+  // Advance to exact 120s expiry (elapsed currently 5000ms -> need 115000ms)
+  clock.advance(115000);
+  assert.equal(sched.isExpired(), true);
+  assert.equal(sched.isRunning(), false);
+  assert.equal(sched.getRemainingMs(), 0);
+  assert.equal(clock.getPendingTimerCount(), 0, 'expired scheduler clears timer');
+  assert.deepEqual(expirePayload, { elapsedMs: 120000, remainingMs: 0 });
+  assert.equal(rivalPips.length, 3, 'third rival pip at 60s fired');
+  assert.deepEqual(
+    boundaries.map((b) => b.id),
+    ['midway', 'last_light', 'final_15s', 'final_5s'],
+    'all act boundaries fired once in order',
+  );
+  // Stepping past expiry never double-fires onExpire
+  assert.equal(expireCount, 1);
+  clock.advance(1000);
+  assert.equal(expireCount, 1, 'onExpire fires strictly once');
+  assert.equal(sched.getRemainingMs(), 0);
+});
+
+test('W6-S3-12: RoundClockScheduler handles mid-round resume, immediate expiry, setRemainingMs & untimed mode', () => {
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 500 });
+  const sched = createRoundClockScheduler(clock);
+
+  // Immediate expiry when initialElapsedMs >= durationMs (e.g., crashed Daily Dig reload)
+  let expiredNow = false;
+  sched.start({
+    durationMs: 180000,
+    initialElapsedMs: 185000,
+    onExpire: () => { expiredNow = true; },
+  });
+  assert.equal(expiredNow, true);
+  assert.equal(sched.getRemainingMs(), 0);
+  assert.equal(clock.getPendingTimerCount(), 0);
+
+  // setRemainingMs jumps forward cleanly and triggers last_light / expiry
+  const seen = [];
+  sched.start({
+    durationMs: 180000,
+    onActBoundary: (ev) => seen.push(ev.id),
+    onExpire: () => seen.push('expire'),
+  });
+  sched.setRemainingMs(6000);
+  assert.equal(sched.getRemainingMs(), 6000);
+  clock.advance(6000);
+  assert.deepEqual(seen, ['final_5s', 'expire']);
+
+  // Untimed Relaxed mode with no ghost trace holds 0 timers
+  sched.start({ untimed: true });
+  assert.equal(sched.getRemainingMs(), Infinity);
+  assert.equal(clock.getPendingTimerCount(), 0);
+  clock.advance(2500);
+  assert.equal(sched.getElapsedMs(), 2500);
+  sched.destroy();
 });
