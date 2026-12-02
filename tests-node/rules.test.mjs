@@ -46,6 +46,13 @@ import {
   lookupSpecimenCardId,
   scoreWord,
   scoreClaimedWords,
+  computeCCommon,
+  getAssayRankScaleK,
+  computeAssayRankThresholds,
+  evaluateAssayRank,
+  computeRelaxedHarvest,
+  selectRelaxedGlintTarget,
+  shouldClearRelaxedGlint,
 } from '../src/js/scoring.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -409,4 +416,174 @@ test('W1-S1-04: generateBoard enforces <=32-nonce gates, Chebyshev>=2 Vein Bridg
   const forcedValid = createBoardFromFaces(sparseFaces, dict, { gridSize: 4, veinIndices: [0, 2] });
   assert.equal(forcedValid.solved.words.has('CAT'), true);
   assert.equal(forcedValid.solved.words.get('CAT').maxVeinHits, 2);
+});
+
+// ── W6-S3-01: Board-Normalized C_common Assay Ranks & Scaling (ERR-09) ───────
+test('W6-S3-01: C_common sums unique SCOWL-35 best active-ruleset paths (excluding +5 Specimen) and scales Assay Ranks with <=0.95 clamp', async () => {
+  const dict = await getDict();
+  const cubes = getCubes();
+
+  // Synthetic solved board mixing SCOWL-10/20/35, SCOWL-40, SCOWL-50, and raw ENABLE (tier 0)
+  const syntheticSolved = {
+    gridSize: 4,
+    ruleset: 'quartz',
+    words: new Map([
+      // SCOWL-10, 5L -> base 4, maxVeinHits 2 -> 4*3=12 (quartz) / 4 (classic)
+      ['QUART', { word: 'QUART', length: 5, scowlCode: 1, scowlTier: 10, isCommon: true, maxVeinHits: 2, bestPath: [0, 1, 2, 3] }],
+      // SCOWL-35, 6L -> base 7, maxVeinHits 1 -> 7*2=14 (quartz) / 7 (classic)
+      ['QUARTZ', { word: 'QUARTZ', length: 6, scowlCode: 3, scowlTier: 35, isCommon: true, maxVeinHits: 1, bestPath: [0, 1, 2, 3, 7] }],
+      // SCOWL-20, 4L -> base 2, maxVeinHits 0 -> 2 (both)
+      ['PINE', { word: 'PINE', length: 4, scowlCode: 2, scowlTier: 20, isCommon: true, maxVeinHits: 0, bestPath: [4, 5, 6, 7] }],
+      // SCOWL-40 (NOT common) -> MUST be excluded from C_common!
+      ['DRUSE', { word: 'DRUSE', length: 5, scowlCode: 4, scowlTier: 40, isCommon: false, maxVeinHits: 2, bestPath: [8, 9, 10, 11, 15] }],
+      // Raw ENABLE tier 0 (NOT common) -> MUST be excluded from C_common!
+      ['NOVACULITE', { word: 'NOVACULITE', length: 10, scowlCode: 0, scowlTier: 0, isCommon: false, maxVeinHits: 2, bestPath: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }],
+    ]),
+  };
+
+  const ccQuartz = computeCCommon(syntheticSolved, { gridSize: 4, ruleset: 'quartz' });
+  const ccClassic = computeCCommon(syntheticSolved, { gridSize: 4, ruleset: 'classic' });
+  assert.equal(ccQuartz.commonWordCount, 3, 'excludes SCOWL-40 and raw ENABLE');
+  assert.equal(ccQuartz.cCommon, 12 + 14 + 2, 'quartz C_common = 28 (zero +5 Specimen bonus added)');
+  assert.equal(ccClassic.cCommon, 4 + 7 + 2, 'classic C_common = 13 (1x base length)');
+  assert.equal(ccQuartz.cCommonClassic, 13);
+  assert.equal(ccClassic.cCommonQuartz, 28);
+
+  // Real generated board: Quartz C_common strictly > Classic C_common because bridges exist
+  const board4 = generateBoard(dict, cubes, { gridSize: 4, seed: 'c-common-real-4' });
+  const realQ = computeCCommon(board4, { ruleset: 'quartz' });
+  const realC = computeCCommon(board4, { ruleset: 'classic' });
+  assert.equal(realQ.commonWordCount, board4.solved.commonCount);
+  assert.ok(realQ.cCommon > realC.cCommon, 'Glowing Quartz C_common exceeds Pure Classic C_common');
+
+  // Verify scaling factor k(grid, durationSec) & 0.95 ceiling clamp on 4x4 · 5m (ERR-09)
+  assert.equal(getAssayRankScaleK(4, 120), 0.72);
+  assert.equal(getAssayRankScaleK(4, 180), 1.0);
+  assert.equal(getAssayRankScaleK(4, 300), 1.3);
+  assert.equal(getAssayRankScaleK(5, 120), 0.52);
+  assert.equal(getAssayRankScaleK(5, 180), 0.72);
+  assert.equal(getAssayRankScaleK(5, 300), 0.94);
+
+  // 4x4 · 3m (k=1.0) on C_common = 200: exact 10/22/36/52/68/82% -> 20, 44, 72, 104, 136, 164
+  const t4_3m = computeAssayRankThresholds(200, 4, 180);
+  assert.deepEqual(
+    t4_3m.thresholds.map((r) => [r.id, r.points]),
+    [
+      ['pebble', 20],
+      ['quartz_seam', 44],
+      ['crystal_cluster', 72],
+      ['cathedral_point', 104],
+      ['motherlode', 136],
+      ['crown', 164],
+    ],
+  );
+
+  // 4x4 · 5m (k=1.3) on C_common = 200: Crown 0.82*1.3 = 1.066 -> clamped to 0.95 * 200 = 190!
+  const t4_5m = computeAssayRankThresholds(200, 4, 300);
+  const crown5m = t4_5m.thresholds[5];
+  assert.equal(crown5m.effectiveRatio, 0.95, 'Crown ratio clamped to <= 0.95');
+  assert.equal(crown5m.points, 190, 'Crown points clamped to 0.95 * C_common');
+
+  // 5x5 · 3m (k=0.72) scales down vs 4x4 · 3m
+  const t5_3m = computeAssayRankThresholds(400, 5, 180);
+  assert.equal(t5_3m.thresholds[0].points, Math.round(400 * 0.1 * 0.72));
+  assert.equal(t5_3m.thresholds[5].points, Math.round(400 * 0.82 * 0.72));
+
+  // Rank progression & Slot 2 labels
+  const rZero = evaluateAssayRank(0, 200, 4, 180);
+  assert.equal(rZero.currentRank, null);
+  assert.equal(rZero.nextRank.id, 'pebble');
+  assert.equal(rZero.pointsToNext, 20);
+  assert.equal(rZero.slot2Label, '+20 to Pebble');
+
+  const rSeam = evaluateAssayRank(50, 200, 4, 180);
+  assert.equal(rSeam.currentRank.id, 'quartz_seam');
+  assert.equal(rSeam.nextRank.id, 'crystal_cluster');
+  assert.equal(rSeam.pointsToNext, 22);
+  assert.equal(rSeam.isCrown, false);
+
+  const rCrown = evaluateAssayRank(172, 200, 4, 180);
+  assert.equal(rCrown.currentRank.id, 'crown');
+  assert.equal(rCrown.nextRank, null);
+  assert.equal(rCrown.isCrown, true);
+  assert.equal(rCrown.pctOfCCommon, 86);
+  assert.equal(rCrown.slot2Label, 'Crown ★ · 86%');
+});
+
+// ── W6-S3-01: Relaxed Harvest % & Unfound-SCOWL-35 Vein Glint Selector (ERR-09) ─
+test('W6-S3-01: Relaxed Harvest counts SCOWL-35 only, and Vein Glint prioritizes Specimen/Bridge 5+L -> 4L -> 3L with 0-charge 100% disable', () => {
+  const solved = {
+    gridSize: 4,
+    ruleset: 'quartz',
+    words: new Map([
+      // 4 common words (SCOWL-35) + 1 non-common (SCOWL-50)
+      ['STEAM', { word: 'STEAM', length: 5, scowlCode: 2, scowlTier: 20, isCommon: true, maxVeinHits: 1, bestPath: [1, 2, 3, 7, 11] }],
+      ['TRAIL', { word: 'TRAIL', length: 5, scowlCode: 2, scowlTier: 20, isCommon: true, maxVeinHits: 2, bestPath: [5, 6, 7, 11, 15] }],
+      ['STONE', { word: 'STONE', length: 5, scowlCode: 1, scowlTier: 10, isCommon: true, maxVeinHits: 0, bestPath: [8, 9, 10, 11, 12] }],
+      ['PINE', { word: 'PINE', length: 4, scowlCode: 2, scowlTier: 20, isCommon: true, maxVeinHits: 2, bestPath: [4, 5, 6, 7] }],
+      ['SPA', { word: 'SPA', length: 3, scowlCode: 3, scowlTier: 35, isCommon: true, maxVeinHits: 0, bestPath: [12, 13, 14] }],
+      ['DRUSE', { word: 'DRUSE', length: 5, scowlCode: 5, scowlTier: 50, isCommon: false, maxVeinHits: 2, bestPath: [0, 1, 2, 3, 4] }],
+    ]),
+  };
+  const specMap = new Map([['STEAM', 'AR-TS-02']]);
+
+  // Finding only a non-common word (DRUSE) -> 0% Harvest, but canAssay = true (>= 1 valid word)
+  const hNonCommon = computeRelaxedHarvest(['DRUSE'], solved);
+  assert.equal(hNonCommon.foundCommonCount, 0);
+  assert.equal(hNonCommon.totalCommonCount, 5);
+  assert.equal(hNonCommon.pct, 0);
+  assert.equal(hNonCommon.canAssay, true);
+
+  // Finding 2 of 5 common words (40%) -> hits 25% milestone & finish pulse, not 50%
+  const h40 = computeRelaxedHarvest(['STEAM', 'TRAIL', 'DRUSE'], solved);
+  assert.equal(h40.foundCommonCount, 2);
+  assert.equal(h40.pct, 40);
+  assert.deepEqual(h40.milestonesReached, [0.25]);
+  assert.deepEqual(h40.finishPulseMilestonesReached, [0.25]);
+
+  // Glint Priority 1: unfound 5+L Specimen ('STEAM', start cube 1) beats Bridge ('TRAIL') and plain 5L ('STONE')
+  const g1 = selectRelaxedGlintTarget(solved, [], { ruleset: 'quartz', specimenMap: specMap, remainingGlints: 3 });
+  assert.equal(g1.available, true);
+  assert.equal(g1.consumeCharge, true);
+  assert.equal(g1.word, 'STEAM');
+  assert.equal(g1.targetCube, 1);
+  assert.equal(g1.isSpecimen, true);
+  assert.equal(g1.message, 'Glint: 5+ letter word starts here');
+
+  // After claiming STEAM: Glint Priority 2 picks unfound 5+L Bridge ('TRAIL', start cube 5) over plain 5L ('STONE')
+  const g2 = selectRelaxedGlintTarget(solved, ['STEAM'], { ruleset: 'quartz', specimenMap: specMap, remainingGlints: 2 });
+  assert.equal(g2.word, 'TRAIL');
+  assert.equal(g2.targetCube, 5);
+  assert.equal(g2.isBridge, true);
+
+  // After claiming all 5+L SCOWL-35 words (even while non-common 5L DRUSE is unfound!): falls back to 4L ('PINE')
+  const g3 = selectRelaxedGlintTarget(solved, ['STEAM', 'TRAIL', 'STONE'], { ruleset: 'quartz', specimenMap: specMap, remainingGlints: 1 });
+  assert.equal(g3.word, 'PINE');
+  assert.equal(g3.targetCube, 4);
+  assert.equal(g3.lengthBucket, '4');
+  assert.equal(g3.message, 'Glint: 4-letter word starts here');
+
+  // After claiming 4L too: falls back to 3L ('SPA')
+  const g4 = selectRelaxedGlintTarget(solved, ['STEAM', 'TRAIL', 'STONE', 'PINE'], { ruleset: 'quartz', remainingGlints: 1 });
+  assert.equal(g4.word, 'SPA');
+  assert.equal(g4.targetCube, 12);
+  assert.equal(g4.lengthBucket, '3');
+
+  // At 100% SCOWL-35 Harvest (even with DRUSE still unfound!): disables cleanly with 0 charge spent
+  const gDone = selectRelaxedGlintTarget(solved, ['STEAM', 'TRAIL', 'STONE', 'PINE', 'SPA'], { remainingGlints: 3 });
+  assert.equal(gDone.available, false);
+  assert.equal(gDone.reason, 'all_common_found');
+  assert.equal(gDone.consumeCharge, false);
+  assert.equal(gDone.message, 'All everyday words found!');
+
+  // Zero charges left disables cleanly
+  const gEmpty = selectRelaxedGlintTarget(solved, [], { remainingGlints: 0 });
+  assert.equal(gEmpty.available, false);
+  assert.equal(gEmpty.reason, 'no_charges');
+  assert.equal(gEmpty.consumeCharge, false);
+
+  // ERR-09 Glint clear law: clears ONLY when claiming an unfound word STARTING on activeGlintCube
+  assert.equal(shouldClearRelaxedGlint(5, [5, 6, 7, 11]), true, 'clears when claimed word starts on glinted cube');
+  assert.equal(shouldClearRelaxedGlint(5, [4, 5, 6, 7]), false, 'does NOT clear when glinted cube is mid-path');
+  assert.equal(shouldClearRelaxedGlint(null, [5, 6, 7]), false);
 });
