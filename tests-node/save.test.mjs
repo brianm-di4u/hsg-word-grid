@@ -50,6 +50,19 @@ import {
   createRoundClockScheduler,
 } from '../src/js/clock.js';
 
+import {
+  SAVE_STORAGE_KEY,
+  SAVE_SCHEMA_VERSION,
+  STALE_DAILY_NOTICE,
+  PRACTICE_UNRANKED_LABEL,
+  createDefaultSave,
+  sanitizeSave,
+  mergeSaves,
+  createStorageManager,
+  getLocalDateString,
+  addLocalCalendarDays,
+} from '../src/js/storage.js';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function makeMockCtx() {
@@ -298,8 +311,8 @@ test('W6-S1-15: drawOctagonBevel guarantees 0-RGB handoff, 0 shadowBlur, and s(t
   assert.equal(ctxDim.shadowBlurWrites, 0);
 });
 
-test('W6-S1-15 & W6-S3-12: config.js, materials.js, and clock.js satisfy inline.mjs export hygiene', () => {
-  for (const rel of ['src/js/config.js', 'src/js/materials.js', 'src/js/clock.js']) {
+test('W6-S1-15, W6-S3-12 & W6-S6-01: all batch modules satisfy inline.mjs export hygiene', () => {
+  for (const rel of ['src/js/config.js', 'src/js/materials.js', 'src/js/clock.js', 'src/js/storage.js']) {
     const src = fs.readFileSync(path.join(root, rel), 'utf8');
     assert.ok(!/^\s*export\s+\*/m.test(src), `${rel}: no export *`);
     assert.ok(!/^\s*export\s+\{[^}]*\}\s+from\b/m.test(src), `${rel}: no re-export from`);
@@ -509,4 +522,443 @@ test('W6-S3-12: RoundClockScheduler handles mid-round resume, immediate expiry, 
   clock.advance(2500);
   assert.equal(sched.getElapsedMs(), 2500);
   sched.destroy();
+});
+
+// ── W6-S6-01: Canonical Storage, Owner Decision 1, Two-Tab Sync & Daily Dig ──
+function makeMockStorage(initial = {}) {
+  const store = new Map(Object.entries(initial));
+  let setCalls = 0;
+  let getCalls = 0;
+  return {
+    getItem(k) {
+      getCalls++;
+      return store.has(k) ? store.get(k) : null;
+    },
+    setItem(k, v) {
+      setCalls++;
+      store.set(k, String(v));
+    },
+    removeItem(k) {
+      store.delete(k);
+    },
+    get setCalls() { return setCalls; },
+    get getCalls() { return getCalls; },
+    raw(k) { return store.has(k) ? store.get(k) : null; },
+    seedRaw(k, v) { store.set(k, v); },
+  };
+}
+
+function makeMockEventTarget() {
+  const map = new Map();
+  return {
+    addEventListener(type, fn) {
+      if (!map.has(type)) map.set(type, new Set());
+      map.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (map.has(type)) map.get(type).delete(fn);
+    },
+    dispatch(type, ev) {
+      if (!map.has(type)) return;
+      for (const fn of Array.from(map.get(type))) fn(ev);
+    },
+    listenerCount(type) {
+      return map.has(type) ? map.get(type).size : 0;
+    },
+  };
+}
+
+test('W6-S6-01: canonical schema uses hsg_word_grid_save_v1, all Section 3B fields, and bans daily_quartz', () => {
+  assert.equal(SAVE_STORAGE_KEY, 'hsg_word_grid_save_v1');
+  assert.equal(SAVE_SCHEMA_VERSION, 1);
+
+  const def = createDefaultSave();
+  assert.equal(def.schemaVersion, 1);
+  assert.deepEqual(Object.keys(def).sort(), [
+    'career',
+    'dailyInProgress',
+    'dailyStreak',
+    'daily_classic',
+    'daily_official',
+    'onboarding',
+    'relaxed',
+    'rivals',
+    'schemaVersion',
+    'settings',
+    'solo_classic',
+    'solo_quartz',
+    'specimens',
+  ]);
+  assert.equal(Object.prototype.hasOwnProperty.call(def, 'daily_quartz'), false);
+  assert.equal(def.settings.audio.sfxVolume, 0.85);
+  assert.equal(def.settings.audio.musicVolume, 0.55);
+  assert.deepEqual(Object.keys(def.rivals).sort(), ['boone', 'holloway', 'mercer', 'vance']);
+
+  // Sanitizer drops deprecated daily_quartz alias cleanly
+  const cleaned = sanitizeSave({ schemaVersion: 1, daily_quartz: { '2026-12-02': { score: 99 } } });
+  assert.equal(Object.prototype.hasOwnProperty.call(cleaned, 'daily_quartz'), false);
+});
+
+test('W6-S6-01: Owner Decision 1 blocks writes at boot and mid-session pre-write when schemaVersion > 1', () => {
+  // Case A: newer save already present at boot
+  const futurePayload = JSON.stringify({ schemaVersion: 2, futureFeature: { keep: 'intact' } });
+  const backendA = makeMockStorage({ [SAVE_STORAGE_KEY]: futurePayload });
+  const noticesA = [];
+  const mgrA = createStorageManager({ backend: backendA, eventTarget: null });
+  mgrA.subscribe((ev) => noticesA.push(ev));
+
+  const loadRes = mgrA.load();
+  assert.equal(loadRes.newerVersionBlocked, true);
+  assert.equal(mgrA.isNewerVersionBlocked(), true);
+  assert.equal(mgrA.canPersist(), false);
+  assert.equal(mgrA.canResetSave(), false);
+  assert.equal(backendA.setCalls, 0, 'loading v2 save makes 0 writes');
+  assert.ok(noticesA.some((n) => n.type === 'newer_version_blocked'));
+
+  // Gameplay actions still work in memory without overwriting localStorage
+  const soloRes = mgrA.recordSoloRound({ gridSize: 4, durationSec: 180, ruleset: 'quartz', score: 84, rank: 'motherlode', wordCount: 22 });
+  assert.equal(soloRes.persisted, false);
+  assert.equal(soloRes.isNewBest, false, 'does not falsely claim New Best Saved when read-only');
+  assert.equal(mgrA.getState().solo_quartz['4x4_180s'].bestScore, 84);
+  mgrA.updateSettings({ motion: 'reduced' });
+  const resetRes = mgrA.resetSave();
+  assert.equal(resetRes.ok, false);
+  assert.equal(resetRes.reason, 'newer_version_blocked');
+  assert.equal(backendA.setCalls, 0, 'zero writes across entire session on v2 save');
+  assert.equal(backendA.raw(SAVE_STORAGE_KEY), futurePayload, 'v2 save bytes untouched verbatim');
+
+  // Case B: tab booted on v1, another tab upgrades localStorage to v2 BEFORE this tab writes
+  const backendB = makeMockStorage({ [SAVE_STORAGE_KEY]: JSON.stringify(createDefaultSave()) });
+  const noticesB = [];
+  const mgrB = createStorageManager({ backend: backendB, eventTarget: null });
+  mgrB.subscribe((ev) => noticesB.push(ev));
+  mgrB.load();
+  assert.equal(mgrB.isNewerVersionBlocked(), false);
+
+  // External upgrade happens behind our back in localStorage
+  const upgradedPayload = JSON.stringify({ schemaVersion: 3, newLedger: [1, 2, 3] });
+  backendB.seedRaw(SAVE_STORAGE_KEY, upgradedPayload);
+
+  // Pre-write check MUST re-read schemaVersion before setItem and abort
+  const writeRes = mgrB.recordSoloRound({ gridSize: 4, durationSec: 180, ruleset: 'quartz', score: 50, rank: 'pebble', wordCount: 10 });
+  assert.equal(writeRes.persisted, false);
+  assert.equal(mgrB.isNewerVersionBlocked(), true);
+  assert.equal(mgrB.getStatus().detectedSchemaVersion, 3);
+  assert.equal(backendB.setCalls, 0, 'pre-write guard aborts before any setItem call');
+  assert.equal(backendB.raw(SAVE_STORAGE_KEY), upgradedPayload, 'upgraded v3 save remains intact');
+  assert.ok(noticesB.some((n) => n.type === 'newer_version_blocked'));
+});
+
+test('W6-S6-01: two-tab storage event merges monotonically and flags concurrent Daily Dig as Practice (Unranked)', () => {
+  const backend = makeMockStorage();
+  const win = makeMockEventTarget();
+  let fakeEpoch = 1700000000000;
+  const mgr = createStorageManager({ backend, eventTarget: win, nowEpoch: () => fakeEpoch });
+  const events = [];
+  mgr.subscribe((ev) => events.push(ev));
+  mgr.load();
+  mgr.attachStorageSync();
+  assert.equal(win.listenerCount('storage'), 1);
+
+  // Local tab unlocks AR-GQ-01 in Relaxed and sets a Solo Classic best
+  mgr.recordSpecimenDiscovery({ cardId: 'AR-GQ-01', rootWord: 'quartz', isRelaxed: true });
+  mgr.recordSoloRound({ gridSize: 4, durationSec: 180, ruleset: 'classic', score: 42, rank: 'quartz_seam', wordCount: 14 });
+
+  // Remote tab upgrades AR-GQ-01 to field_assayed, discovers AR-TS-02, beats Boone, and plays Solo Quartz
+  const remoteSave = createDefaultSave();
+  remoteSave.specimens['AR-GQ-01'] = { count: 2, roots: ['DRUSE'], seal: 'field_assayed' };
+  remoteSave.specimens['AR-TS-02'] = { count: 1, roots: ['TUFA'], seal: 'field_assayed' };
+  remoteSave.solo_quartz['4x4_180s'] = { bestScore: 95, bestRank: 'cathedral_point', bestWordCount: 25, roundsPlayed: 2 };
+  remoteSave.rivals.boone = { wins: 2, losses: 0, ties: 1, bestMargin: 18 };
+  remoteSave.career = { longestWord: 'NOVACULITE', bestBridgeScore: 48, totalWords: 60 };
+
+  win.dispatch('storage', { key: SAVE_STORAGE_KEY, newValue: JSON.stringify(remoteSave) });
+  const merged = mgr.getState();
+  assert.equal(merged.specimens['AR-GQ-01'].seal, 'field_assayed', 'seal upgrades monotonically to field_assayed');
+  assert.deepEqual(merged.specimens['AR-GQ-01'].roots, ['DRUSE', 'QUARTZ'], 'specimen roots union monotonically');
+  assert.equal(merged.specimens['AR-TS-02'].seal, 'field_assayed');
+  assert.equal(merged.solo_classic['4x4_180s'].bestScore, 42, 'local solo_classic preserved');
+  assert.equal(merged.solo_quartz['4x4_180s'].bestScore, 95, 'remote solo_quartz merged');
+  assert.deepEqual(merged.rivals.boone, { wins: 2, losses: 0, ties: 1, bestMargin: 18 });
+  assert.equal(merged.career.longestWord, 'NOVACULITE');
+
+  // Ensure seal never downgrades even if a later event sends relaxed_study
+  const downgradeAttempt = createDefaultSave();
+  downgradeAttempt.specimens['AR-GQ-01'] = { count: 1, roots: ['QUARTZ'], seal: 'relaxed_study' };
+  const mergedNoDowngrade = mergeSaves(merged, downgradeAttempt);
+  assert.equal(mergedNoDowngrade.specimens['AR-GQ-01'].seal, 'field_assayed', 'field_assayed never downgrades');
+
+  // Concurrent Daily Dig flagging: Tab 1 starts 2026-12-02 Daily Dig, Tab 2 also writes to 2026-12-02
+  const startRes = mgr.startDailyCheckpoint({ startDate: '2026-12-02', ruleset: 'quartz', nowEpochMs: fakeEpoch });
+  assert.equal(startRes.official, true);
+  assert.equal(mgr.isConcurrentDailyPractice(), false);
+
+  const tab2State = mgr.getState();
+  tab2State.daily_official['2026-12-02'] = {
+    score: 77,
+    rank: 'crystal_cluster',
+    words: 19,
+    gridSize: 4,
+    durationSec: 180,
+    ruleset: 'quartz',
+    completedAtEpochMs: fakeEpoch + 5000,
+    specimensFound: 1,
+  };
+  tab2State.dailyInProgress = null;
+  win.dispatch('storage', { key: SAVE_STORAGE_KEY, newValue: JSON.stringify(tab2State) });
+
+  assert.equal(mgr.isConcurrentDailyPractice(), true, 'concurrent Daily Dig flagged as Practice (Unranked)');
+  assert.ok(events.some((e) => e.type === 'concurrent_daily_flagged' && e.label === PRACTICE_UNRANKED_LABEL));
+
+  // Tab 1 completing its flagged run MUST NOT overwrite Tab 2's official Daily record
+  const tab1Complete = mgr.completeDailyRun({
+    startDate: '2026-12-02',
+    ruleset: 'quartz',
+    score: 120,
+    rank: 'crown',
+    words: 30,
+    nowEpochMs: fakeEpoch + 10000,
+  });
+  assert.equal(tab1Complete.savedAsOfficial, false);
+  assert.equal(tab1Complete.practiceUnranked, true);
+  assert.equal(mgr.getState().daily_official['2026-12-02'].score, 77, 'Tab 2 official score preserved');
+
+  mgr.detachStorageSync();
+  assert.equal(win.listenerCount('storage'), 0);
+});
+
+test('W6-S6-01: Daily Dig checkpoints deduct unpaused elapsed time, preserve paused time & handle midnight rollover', () => {
+  const backend = makeMockStorage();
+  const baseEpoch = 1764680000000;
+  const mgr = createStorageManager({ backend, eventTarget: null, nowEpoch: () => baseEpoch });
+  mgr.load();
+
+  // Start Pure Classic Daily Dig and flush words + remainingMs while UNPAUSED
+  const started = mgr.startDailyCheckpoint({
+    startDate: '2026-12-02',
+    ruleset: 'classic',
+    boardSeed: 'hsg-word-grid:daily:2026-12-02:v1',
+    durationMs: 180000,
+    nowEpochMs: baseEpoch,
+  });
+  assert.equal(started.official, true);
+
+  mgr.flushDailyCheckpoint({
+    foundWords: ['quartz', 'vein'],
+    remainingMs: 120000,
+    paused: false,
+    nowEpochMs: baseEpoch + 60000,
+  });
+
+  // Simulate F5 reload 45s later -> unpaused elapsed time (45s) MUST be deducted and ruleset locked
+  const reloaded = createStorageManager({ backend, eventTarget: null, nowEpoch: () => baseEpoch + 105000 });
+  reloaded.load();
+  const res = reloaded.resolveDailyCheckpointOnLoad('2026-12-02', baseEpoch + 105000);
+  assert.equal(res.action, 'resume');
+  assert.equal(res.deductedMs, 45000);
+  assert.equal(res.checkpoint.remainingMs, 75000);
+  assert.equal(res.lockedRuleset, 'classic');
+  assert.deepEqual(res.checkpoint.foundWords, ['QUARTZ', 'VEIN']);
+
+  // Backward system-clock jump must NOT grant free extra time
+  const backJump = reloaded.resolveDailyCheckpointOnLoad('2026-12-02', baseEpoch + 10000);
+  assert.equal(backJump.deductedMs, 0);
+  assert.equal(backJump.checkpoint.remainingMs, 120000);
+
+  // Unpaused reload past 0:00.0 routes directly to Assay Workbench
+  const expired = reloaded.resolveDailyCheckpointOnLoad('2026-12-02', baseEpoch + 200000);
+  assert.equal(expired.action, 'expired_to_assay');
+  assert.equal(expired.checkpoint.remainingMs, 0);
+
+  // Paused checkpoint loses ZERO time across reload (safe Pause Save & Exit)
+  reloaded.flushDailyCheckpoint({ remainingMs: 75000, paused: true, nowEpochMs: baseEpoch + 105000 });
+  const reloadedPaused = createStorageManager({ backend, eventTarget: null, nowEpoch: () => baseEpoch + 165000 });
+  reloadedPaused.load();
+  const pausedRes = reloadedPaused.resolveDailyCheckpointOnLoad('2026-12-02', baseEpoch + 165000);
+  assert.equal(pausedRes.action, 'resume');
+  assert.equal(pausedRes.deductedMs, 0, 'paused checkpoint deducts 0ms across reload');
+  assert.equal(pausedRes.checkpoint.remainingMs, 75000);
+
+  // Cross-midnight rollover on next calendar day -> stale prior-day checkpoint flagged without spoiling today
+  const staleRes = reloadedPaused.resolveDailyCheckpointOnLoad('2026-12-03', baseEpoch + 90000000);
+  assert.equal(staleRes.action, 'finalize_stale');
+  assert.equal(staleRes.notice, STALE_DAILY_NOTICE);
+  assert.equal(staleRes.checkpoint.startDate, '2026-12-02');
+});
+
+test('W6-S6-01: OQ-WF6-03 enforces 1 official Daily shot per date across daily_official/daily_classic with single streak', () => {
+  const backend = makeMockStorage();
+  const mgr = createStorageManager({ backend, eventTarget: null });
+  mgr.load();
+
+  // Day 1: official Glowing Quartz shot
+  const day1 = mgr.completeDailyRun({
+    startDate: '2026-12-02',
+    ruleset: 'quartz',
+    score: 88,
+    rank: 'cathedral_point',
+    words: 21,
+    specimensFound: 2,
+    nowEpochMs: 1000,
+  });
+  assert.equal(day1.savedAsOfficial, true);
+  assert.equal(day1.bucket, 'daily_official');
+  assert.deepEqual(day1.streak, { current: 1, best: 1, lastOfficialDate: '2026-12-02' });
+
+  // Same day replay on Pure Classic MUST be Practice (Unranked) and NOT populate daily_classic
+  const day1ClassicReplay = mgr.completeDailyRun({
+    startDate: '2026-12-02',
+    ruleset: 'classic',
+    score: 64,
+    rank: 'crystal_cluster',
+    words: 18,
+    nowEpochMs: 2000,
+  });
+  assert.equal(day1ClassicReplay.savedAsOfficial, false);
+  assert.equal(day1ClassicReplay.practiceUnranked, true);
+  assert.equal(mgr.getState().daily_classic['2026-12-02'], undefined);
+  assert.equal(mgr.getDailyStatus('2026-12-02').isPracticeOnly, true);
+
+  // Day 2: official Pure Classic shot logs strictly to daily_classic & continues SINGLE Daily Streak
+  const day2 = mgr.completeDailyRun({
+    startDate: '2026-12-03',
+    ruleset: 'classic',
+    score: 71,
+    rank: 'motherlode',
+    words: 24,
+    nowEpochMs: 86401000,
+  });
+  assert.equal(day2.savedAsOfficial, true);
+  assert.equal(day2.bucket, 'daily_classic');
+  assert.equal(mgr.getState().daily_official['2026-12-03'], undefined);
+  assert.equal(mgr.getState().daily_classic['2026-12-03'].score, 71);
+  assert.deepEqual(day2.streak, { current: 2, best: 2, lastOfficialDate: '2026-12-03' });
+
+  // Same-day Day 2 replay on Glowing Quartz is Practice (Unranked)
+  const day2QuartzReplay = mgr.startDailyCheckpoint({ startDate: '2026-12-03', ruleset: 'quartz' });
+  assert.equal(day2QuartzReplay.official, false);
+  assert.equal(day2QuartzReplay.practiceUnranked, true);
+
+  // Day 4 (skipped Day 3): streak resets current=1 while preserving best=2
+  const day4 = mgr.completeDailyRun({
+    startDate: '2026-12-05',
+    ruleset: 'quartz',
+    score: 55,
+    rank: 'quartz_seam',
+    words: 15,
+    nowEpochMs: 259201000,
+  });
+  assert.deepEqual(day4.streak, { current: 1, best: 2, lastOfficialDate: '2026-12-05' });
+
+  // Solo Glowing Quartz and Solo Pure Classic ledgers stay strictly segregated (CD-WF1-10)
+  mgr.recordSoloRound({ gridSize: 4, durationSec: 180, ruleset: 'quartz', score: 110, rank: 'crown', wordCount: 28 });
+  mgr.recordSoloRound({ gridSize: 4, durationSec: 180, ruleset: 'classic', score: 62, rank: 'crystal_cluster', wordCount: 20 });
+  const st = mgr.getState();
+  assert.equal(st.solo_quartz['4x4_180s'].bestScore, 110);
+  assert.equal(st.solo_classic['4x4_180s'].bestScore, 62);
+  assert.equal(addLocalCalendarDays('2026-02-28', 1), '2026-03-01');
+  assert.match(getLocalDateString(new Date(2026, 11, 2)), /^2026-12-02$/);
+});
+
+test('W6-S6-01: corrupt JSON repairs cleanly and sanitizer clamps NaN/out-of-range/invalid fields', () => {
+  const backend = makeMockStorage({ [SAVE_STORAGE_KEY]: '{not valid json!!!' });
+  const mgr = createStorageManager({ backend, eventTarget: null });
+  const res = mgr.load();
+  assert.equal(res.repairedFromCorruption, true);
+  assert.equal(res.persisted, true);
+  assert.equal(res.state.schemaVersion, 1);
+  assert.doesNotThrow(() => JSON.parse(backend.raw(SAVE_STORAGE_KEY)));
+
+  const dirty = sanitizeSave({
+    schemaVersion: 1,
+    daily_quartz: { '2026-12-02': { score: 10 } },
+    solo_quartz: {
+      '4x4_180s': { bestScore: -50, bestRank: 'invalid_rank', bestWordCount: NaN, roundsPlayed: Infinity },
+      '9x9_999s': { bestScore: 100 },
+    },
+    daily_official: {
+      '2026-02-30': { score: 99 },
+      '2026-12-02': { score: 45, rank: 'pebble', words: 12, completedAtEpochMs: 500 },
+    },
+    daily_classic: {
+      '2026-12-02': { score: 88, rank: 'crown', words: 20, completedAtEpochMs: 900 },
+    },
+    dailyStreak: { current: -3, best: NaN, lastOfficialDate: 'not-a-date' },
+    rivals: {
+      boone: { wins: -2, losses: 3.9, ties: NaN, bestMargin: -4 },
+      unknownRival: { wins: 99 },
+    },
+    relaxed: { completedTrays: -1, bestHarvestPct: 145 },
+    specimens: {
+      'AR-GQ-01': { count: 0, roots: ['quartz', 'QUARTZ', 42, 'bad word!'], seal: 'bogus_seal' },
+    },
+    career: { longestWord: '123', bestBridgeScore: -5, totalWords: NaN },
+    settings: {
+      audio: { muted: 'yes', sfxVolume: 5, musicVolume: -2 },
+      motion: 'turbo',
+      contrast: 'neon',
+      uiScale: 9.5,
+      tapOnly: 1,
+      handedness: 'ambidextrous',
+    },
+  });
+
+  assert.equal(Object.prototype.hasOwnProperty.call(dirty, 'daily_quartz'), false);
+  assert.equal(dirty.solo_quartz['9x9_999s'], undefined);
+  assert.deepEqual(dirty.solo_quartz['4x4_180s'], { bestScore: 0, bestRank: null, bestWordCount: 0, roundsPlayed: 0 });
+  assert.equal(dirty.daily_official['2026-02-30'], undefined);
+  assert.equal(dirty.daily_official['2026-12-02'].score, 45);
+  assert.equal(dirty.daily_classic['2026-12-02'], undefined, 'sanitizer enforces 1 official daily per date (earlier timestamp wins)');
+  assert.deepEqual(dirty.dailyStreak, { current: 0, best: 0, lastOfficialDate: null });
+  assert.equal(dirty.rivals.unknownRival, undefined);
+  assert.deepEqual(dirty.rivals.boone, { wins: 0, losses: 3, ties: 0, bestMargin: -4 });
+  assert.deepEqual(dirty.relaxed, { completedTrays: 0, bestHarvestPct: 100 });
+  assert.deepEqual(dirty.specimens['AR-GQ-01'], { count: 1, roots: ['QUARTZ'], seal: 'relaxed_study' });
+  assert.deepEqual(dirty.career, { longestWord: '', bestBridgeScore: 0, totalWords: 0 });
+  assert.equal(dirty.settings.audio.sfxVolume, 1);
+  assert.equal(dirty.settings.audio.musicVolume, 0);
+  assert.equal(dirty.settings.motion, 'auto');
+  assert.equal(dirty.settings.contrast, 'standard');
+  assert.equal(dirty.settings.uiScale, 1.0);
+  assert.equal(dirty.settings.handedness, 'right');
+});
+
+test('W6-S6-01: SecurityError and QuotaExceededError fall back cleanly to stateless in-memory play', () => {
+  // SecurityError on getItem/setItem
+  const secErr = Object.assign(new Error('Access denied'), { name: 'SecurityError' });
+  const lockedBackend = {
+    getItem() { throw secErr; },
+    setItem() { throw secErr; },
+  };
+  const mgrSec = createStorageManager({ backend: lockedBackend, eventTarget: null });
+  const loadSec = mgrSec.load();
+  assert.equal(loadSec.ok, true);
+  assert.equal(loadSec.storageAvailable, false);
+  assert.equal(mgrSec.canPersist(), false);
+  assert.equal(mgrSec.getStatus().statelessReason, 'SecurityError');
+
+  // Full in-memory gameplay works without throwing
+  const soloRes = mgrSec.recordSoloRound({ gridSize: 5, durationSec: 300, ruleset: 'quartz', score: 92, rank: 'motherlode', wordCount: 26 });
+  assert.equal(soloRes.persisted, false);
+  assert.equal(mgrSec.getState().solo_quartz['5x5_300s'].bestScore, 92);
+  mgrSec.recordSpecimenDiscovery({ cardId: 'AR-VH-01', rootWord: 'sluice', isRelaxed: false });
+  assert.equal(mgrSec.getState().specimens['AR-VH-01'].seal, 'field_assayed');
+
+  // QuotaExceededError on setItem after successful load
+  const quotaErr = Object.assign(new Error('Quota exceeded'), { name: 'QuotaExceededError' });
+  const quotaBackend = {
+    getItem() { return null; },
+    setItem() { throw quotaErr; },
+  };
+  const notices = [];
+  const mgrQuota = createStorageManager({ backend: quotaBackend, eventTarget: null });
+  mgrQuota.subscribe((ev) => notices.push(ev));
+  mgrQuota.load();
+  assert.equal(mgrQuota.isStorageAvailable(), true);
+  const saveRes = mgrQuota.updateSettings({ tapOnly: true });
+  assert.equal(saveRes.ok, false);
+  assert.equal(saveRes.reason, 'QuotaExceededError');
+  assert.equal(mgrQuota.isStorageAvailable(), false);
+  assert.equal(mgrQuota.getState().settings.tapOnly, true, 'in-memory setting still applies');
+  assert.ok(notices.some((n) => n.type === 'storage_unavailable' && n.reason === 'QuotaExceededError'));
 });

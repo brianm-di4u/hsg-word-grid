@@ -1,0 +1,974 @@
+// Canonical hsg_word_grid_save_v1 persistence layer for Quartz Scramble.
+// Authoritative source: WF-6 CONTRACT.md §3B, Owner Decisions 1 & 14, OQ-WF6-03, OQ-WF6-07, CD-WF6-08.
+// Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
+
+import {
+  AUDIO, ASSAY_RANKS, DAILY_DIG_CONFIG, INPUT_GUARDS,
+  LAYOUT, RIVAL_IDS, SPECIMEN_CONFIG, STORAGE_CONFIG,
+} from './config.js';
+
+export const SAVE_STORAGE_KEY = STORAGE_CONFIG.key; // 'hsg_word_grid_save_v1'
+export const SAVE_SCHEMA_VERSION = STORAGE_CONFIG.schemaVersion; // 1
+export const STALE_DAILY_NOTICE = "Yesterday's unfinished Daily Dig closed — today's tray is ready!";
+export const PRACTICE_UNRANKED_LABEL = 'Practice (Unranked)';
+
+const OD1_NOTICE = 'A newer version of Quartz Scramble saved data here. This visit will not overwrite it.';
+const VALID_MOTION = new Set(['auto', 'reduced', 'full']);
+const VALID_CONTRAST = new Set(['standard', 'high']);
+const VALID_HANDEDNESS = new Set(['right', 'left']);
+const VALID_RULESETS = new Set(['quartz', 'classic']);
+const VALID_SEALS = new Set([SPECIMEN_CONFIG.seals.fieldAssayed, SPECIMEN_CONFIG.seals.relaxedStudy]);
+const VALID_UI_SCALES = new Set(LAYOUT.uiScaleOptions);
+const RANK_ORDER = Object.freeze(ASSAY_RANKS.reduce((a, r, i) => ((a[r.id] = i), a), {}));
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SOLO_BUCKET_RE = /^(4x4|5x5)_(120|180|300)s$/;
+
+const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const cloneJson = (v) => JSON.parse(JSON.stringify(v));
+const nonNegInt = (v, fb = 0) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fb; };
+const finiteNum = (v, fb = 0) => { const n = Number(v); return Number.isFinite(n) ? n : fb; };
+const clampUnit = (v, fb) => { const n = Number(v); return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : fb; };
+const rankIdx = (id) => (typeof id === 'string' && hasOwn(RANK_ORDER, id) ? RANK_ORDER[id] : -1);
+const higherRank = (a, b) => (rankIdx(a) < 0 && rankIdx(b) < 0 ? null : rankIdx(b) > rankIdx(a) ? b : a);
+
+function isValidDateString(s) {
+  if (typeof s !== 'string' || !DATE_RE.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+export function getLocalDateString(dateOrEpochMs = Date.now()) {
+  const d = dateOrEpochMs instanceof Date ? dateOrEpochMs : new Date(Number(dateOrEpochMs));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function addLocalCalendarDays(dateStr, deltaDays) {
+  if (!isValidDateString(dateStr)) return null;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return getLocalDateString(new Date(y, m - 1, d + deltaDays));
+}
+
+function normalizeWordList(arr) {
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of arr) {
+    if (typeof item !== 'string') continue;
+    const w = item.trim().toUpperCase();
+    if (!w || !/^[A-Z]{2,25}$/.test(w) || seen.has(w)) continue;
+    seen.add(w);
+    out.push(w);
+  }
+  return out;
+}
+
+export function isNewerSchemaVersion(rawObj) {
+  if (!isObj(rawObj)) return false;
+  const v = rawObj.schemaVersion;
+  if (typeof v === 'number') return Number.isFinite(v) && v > SAVE_SCHEMA_VERSION;
+  if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim())) return Number(v.trim()) > SAVE_SCHEMA_VERSION;
+  return false;
+}
+
+export function createDefaultSave() {
+  const rivals = {};
+  for (const id of RIVAL_IDS) rivals[id] = { wins: 0, losses: 0, ties: 0, bestMargin: null };
+  return {
+    schemaVersion: SAVE_SCHEMA_VERSION,
+    solo_quartz: {},
+    solo_classic: {},
+    daily_official: {},
+    daily_classic: {},
+    dailyStreak: { current: 0, best: 0, lastOfficialDate: null },
+    dailyInProgress: null,
+    rivals,
+    relaxed: { completedTrays: 0, bestHarvestPct: 0 },
+    specimens: {},
+    career: { longestWord: '', bestBridgeScore: 0, totalWords: 0 },
+    onboarding: {
+      roundsCompleted: 0,
+      round1CueDismissed: false,
+      hasUsedRotate: false,
+      rivalRuleSeen: false,
+      hasUnlockedSpecimen: false,
+    },
+    settings: {
+      audio: { muted: AUDIO.defaultMuted, sfxVolume: AUDIO.defaultSfxVolume, musicVolume: AUDIO.defaultMusicVolume },
+      motion: 'auto',
+      contrast: 'standard',
+      uiScale: 1.0,
+      tapOnly: false,
+      handedness: 'right',
+      controls: {
+        rotateCcw: INPUT_GUARDS.defaultControls.rotateCcw,
+        rotateCw: INPUT_GUARDS.defaultControls.rotateCw,
+        mute: INPUT_GUARDS.defaultControls.mute,
+      },
+    },
+  };
+}
+
+function sanitizeSoloMap(raw) {
+  const out = {};
+  if (!isObj(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (!SOLO_BUCKET_RE.test(k) || !isObj(v)) continue;
+    out[k] = {
+      bestScore: nonNegInt(v.bestScore),
+      bestRank: rankIdx(v.bestRank) >= 0 ? v.bestRank : null,
+      bestWordCount: nonNegInt(v.bestWordCount),
+      roundsPlayed: nonNegInt(v.roundsPlayed),
+    };
+  }
+  return out;
+}
+
+function sanitizeDailyMap(raw, ruleset) {
+  const out = {};
+  if (!isObj(raw)) return out;
+  for (const [d, v] of Object.entries(raw)) {
+    if (!isValidDateString(d) || !isObj(v)) continue;
+    out[d] = {
+      score: nonNegInt(v.score),
+      rank: rankIdx(v.rank) >= 0 ? v.rank : null,
+      words: nonNegInt(v.words),
+      gridSize: DAILY_DIG_CONFIG.gridSize,
+      durationSec: DAILY_DIG_CONFIG.durationSec,
+      ruleset,
+      completedAtEpochMs: nonNegInt(v.completedAtEpochMs),
+      specimensFound: nonNegInt(v.specimensFound),
+    };
+  }
+  return out;
+}
+
+function sanitizeDailyCp(raw) {
+  if (!isObj(raw) || !isValidDateString(raw.startDate)) return null;
+  const maxMs = DAILY_DIG_CONFIG.durationSec * 1000;
+  const seed =
+    typeof raw.boardSeed === 'string' || (typeof raw.boardSeed === 'number' && Number.isFinite(raw.boardSeed))
+      ? raw.boardSeed
+      : `${DAILY_DIG_CONFIG.seedPrefix}${raw.startDate}${DAILY_DIG_CONFIG.seedSuffix}`;
+  return {
+    startDate: raw.startDate,
+    ruleset: VALID_RULESETS.has(raw.ruleset) ? raw.ruleset : 'quartz',
+    boardSeed: seed,
+    foundWords: normalizeWordList(raw.foundWords),
+    remainingMs: Math.max(0, Math.min(maxMs, finiteNum(raw.remainingMs, 0))),
+    lastSavedEpochMs: nonNegInt(raw.lastSavedEpochMs),
+    paused: Boolean(raw.paused),
+  };
+}
+
+function sanitizeSettings(raw, def) {
+  if (!isObj(raw)) return cloneJson(def);
+  const a = isObj(raw.audio) ? raw.audio : {};
+  const c = isObj(raw.controls) ? raw.controls : {};
+  const scale = Number(raw.uiScale);
+  const key = (v, fb) => (typeof v === 'string' && v.trim().length > 0 && v.trim().length <= 24 ? v.trim() : fb);
+  return {
+    audio: {
+      muted: Boolean(a.muted),
+      sfxVolume: clampUnit(a.sfxVolume, def.audio.sfxVolume),
+      musicVolume: clampUnit(a.musicVolume, def.audio.musicVolume),
+    },
+    motion: VALID_MOTION.has(raw.motion) ? raw.motion : def.motion,
+    contrast: VALID_CONTRAST.has(raw.contrast) ? raw.contrast : def.contrast,
+    uiScale: VALID_UI_SCALES.has(scale) ? scale : def.uiScale,
+    tapOnly: Boolean(raw.tapOnly),
+    handedness: VALID_HANDEDNESS.has(raw.handedness) ? raw.handedness : def.handedness,
+    controls: {
+      rotateCcw: key(c.rotateCcw, def.controls.rotateCcw),
+      rotateCw: key(c.rotateCw, def.controls.rotateCw),
+      mute: key(c.mute, def.controls.mute),
+    },
+  };
+}
+
+export function sanitizeSave(raw) {
+  const def = createDefaultSave();
+  if (!isObj(raw)) return def;
+
+  // Strictly canonical keys only — deprecated 'daily_quartz' alias is never emitted (CD-WF6-01)
+  const solo_quartz = sanitizeSoloMap(raw.solo_quartz);
+  const solo_classic = sanitizeSoloMap(raw.solo_classic);
+  const daily_official = sanitizeDailyMap(raw.daily_official, 'quartz');
+  const daily_classic = sanitizeDailyMap(raw.daily_classic, 'classic');
+
+  // Enforce OQ-WF6-03: at most one official entry per calendar date across both buckets
+  for (const d of Object.keys(daily_classic)) {
+    if (hasOwn(daily_official, d)) {
+      const offTs = daily_official[d].completedAtEpochMs || 0;
+      const clsTs = daily_classic[d].completedAtEpochMs || 0;
+      if (clsTs > 0 && (offTs === 0 || clsTs < offTs)) delete daily_official[d];
+      else delete daily_classic[d];
+    }
+  }
+
+  const rs = isObj(raw.dailyStreak) ? raw.dailyStreak : {};
+  const curStreak = nonNegInt(rs.current);
+  const dailyStreak = {
+    current: curStreak,
+    best: Math.max(curStreak, nonNegInt(rs.best)),
+    lastOfficialDate: isValidDateString(rs.lastOfficialDate) ? rs.lastOfficialDate : null,
+  };
+
+  const rivals = {};
+  const rr = isObj(raw.rivals) ? raw.rivals : {};
+  for (const id of RIVAL_IDS) {
+    const r = isObj(rr[id]) ? rr[id] : {};
+    const m = r.bestMargin == null ? null : finiteNum(r.bestMargin, null);
+    rivals[id] = {
+      wins: nonNegInt(r.wins),
+      losses: nonNegInt(r.losses),
+      ties: nonNegInt(r.ties),
+      bestMargin: m === null ? null : Math.trunc(m),
+    };
+  }
+
+  const rx = isObj(raw.relaxed) ? raw.relaxed : {};
+  const hp = Number(rx.bestHarvestPct);
+  const relaxed = {
+    completedTrays: nonNegInt(rx.completedTrays),
+    bestHarvestPct: Number.isFinite(hp) ? Math.max(0, Math.min(100, hp)) : 0,
+  };
+
+  const specimens = {};
+  if (isObj(raw.specimens)) {
+    for (const [id, v] of Object.entries(raw.specimens)) {
+      if (typeof id !== 'string' || !id.trim() || !isObj(v)) continue;
+      const roots = normalizeWordList(v.roots);
+      const count = Math.max(roots.length, nonNegInt(v.count));
+      if (count <= 0) continue;
+      specimens[id.trim()] = {
+        count,
+        roots,
+        seal: VALID_SEALS.has(v.seal) ? v.seal : SPECIMEN_CONFIG.seals.relaxedStudy,
+      };
+    }
+  }
+
+  const rc = isObj(raw.career) ? raw.career : {};
+  const lw = typeof rc.longestWord === 'string' ? rc.longestWord.trim().toUpperCase() : '';
+  const career = {
+    longestWord: /^[A-Z]{3,25}$/.test(lw) ? lw : '',
+    bestBridgeScore: nonNegInt(rc.bestBridgeScore),
+    totalWords: nonNegInt(rc.totalWords),
+  };
+
+  const ro = isObj(raw.onboarding) ? raw.onboarding : {};
+  const onboarding = {
+    roundsCompleted: nonNegInt(ro.roundsCompleted),
+    round1CueDismissed: Boolean(ro.round1CueDismissed),
+    hasUsedRotate: Boolean(ro.hasUsedRotate),
+    rivalRuleSeen: Boolean(ro.rivalRuleSeen),
+    hasUnlockedSpecimen: Boolean(ro.hasUnlockedSpecimen) || Object.keys(specimens).length > 0,
+  };
+
+  return {
+    schemaVersion: SAVE_SCHEMA_VERSION,
+    solo_quartz,
+    solo_classic,
+    daily_official,
+    daily_classic,
+    dailyStreak,
+    dailyInProgress: sanitizeDailyCp(raw.dailyInProgress),
+    rivals,
+    relaxed,
+    specimens,
+    career,
+    onboarding,
+    settings: sanitizeSettings(raw.settings, def.settings),
+  };
+}
+
+function mergeSoloMaps(a, b) {
+  const out = {};
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const va = a[k];
+    const vb = b[k];
+    out[k] = va && vb
+      ? {
+          bestScore: Math.max(va.bestScore, vb.bestScore),
+          bestRank: higherRank(va.bestRank, vb.bestRank),
+          bestWordCount: Math.max(va.bestWordCount, vb.bestWordCount),
+          roundsPlayed: Math.max(va.roundsPlayed, vb.roundsPlayed),
+        }
+      : cloneJson(va || vb);
+  }
+  return out;
+}
+
+function pickEarlierDaily(a, b) {
+  if (!a && !b) return null;
+  if (!a) return cloneJson(b);
+  if (!b) return cloneJson(a);
+  if (a.completedAtEpochMs && b.completedAtEpochMs && b.completedAtEpochMs < a.completedAtEpochMs) {
+    return cloneJson(b);
+  }
+  return cloneJson(a);
+}
+
+// Monotonic two-tab merge (WF-6 §3B.2, Owner Decision 14, OQ-WF6-03)
+export function mergeSaves(localRaw, remoteRaw) {
+  const local = sanitizeSave(localRaw);
+  const remote = sanitizeSave(remoteRaw);
+
+  const daily_official = {};
+  const daily_classic = {};
+  const dates = new Set([
+    ...Object.keys(local.daily_official),
+    ...Object.keys(remote.daily_official),
+    ...Object.keys(local.daily_classic),
+    ...Object.keys(remote.daily_classic),
+  ]);
+  for (const d of dates) {
+    const off = pickEarlierDaily(local.daily_official[d], remote.daily_official[d]);
+    const cls = pickEarlierDaily(local.daily_classic[d], remote.daily_classic[d]);
+    if (off && cls) {
+      const offTs = off.completedAtEpochMs || 0;
+      const clsTs = cls.completedAtEpochMs || 0;
+      if (clsTs > 0 && (offTs === 0 || clsTs < offTs)) daily_classic[d] = cls;
+      else daily_official[d] = off;
+    } else if (off) daily_official[d] = off;
+    else if (cls) daily_classic[d] = cls;
+  }
+
+  const ld = local.dailyStreak.lastOfficialDate;
+  const rd = remote.dailyStreak.lastOfficialDate;
+  let lastOfficialDate = ld;
+  let current = local.dailyStreak.current;
+  if (rd && (!ld || rd > ld)) {
+    lastOfficialDate = rd;
+    current = remote.dailyStreak.current;
+  } else if (rd && ld && rd === ld) {
+    current = Math.max(local.dailyStreak.current, remote.dailyStreak.current);
+  }
+  const dailyStreak = {
+    current,
+    best: Math.max(local.dailyStreak.best, remote.dailyStreak.best, current),
+    lastOfficialDate,
+  };
+
+  let dailyInProgress = null;
+  const doneDate = (d) => Boolean(d && (daily_official[d] || daily_classic[d]));
+  const lcp = local.dailyInProgress && !doneDate(local.dailyInProgress.startDate) ? local.dailyInProgress : null;
+  const rcp = remote.dailyInProgress && !doneDate(remote.dailyInProgress.startDate) ? remote.dailyInProgress : null;
+  if (lcp && rcp) {
+    const newer = rcp.lastSavedEpochMs >= lcp.lastSavedEpochMs ? rcp : lcp;
+    dailyInProgress =
+      lcp.startDate === rcp.startDate && lcp.ruleset === rcp.ruleset
+        ? {
+            ...cloneJson(newer),
+            foundWords: normalizeWordList([...lcp.foundWords, ...rcp.foundWords]),
+            remainingMs: Math.min(lcp.remainingMs, rcp.remainingMs),
+          }
+        : cloneJson(newer);
+  } else if (lcp || rcp) {
+    dailyInProgress = cloneJson(lcp || rcp);
+  }
+
+  const rivals = {};
+  for (const id of RIVAL_IDS) {
+    const a = local.rivals[id];
+    const b = remote.rivals[id];
+    rivals[id] = {
+      wins: Math.max(a.wins, b.wins),
+      losses: Math.max(a.losses, b.losses),
+      ties: Math.max(a.ties, b.ties),
+      bestMargin:
+        a.bestMargin !== null && b.bestMargin !== null
+          ? Math.max(a.bestMargin, b.bestMargin)
+          : a.bestMargin !== null
+            ? a.bestMargin
+            : b.bestMargin,
+    };
+  }
+
+  const specimens = {};
+  const fieldSeal = SPECIMEN_CONFIG.seals.fieldAssayed;
+  for (const id of new Set([...Object.keys(local.specimens), ...Object.keys(remote.specimens)])) {
+    const a = local.specimens[id];
+    const b = remote.specimens[id];
+    if (a && b) {
+      const roots = normalizeWordList([...a.roots, ...b.roots]).sort();
+      specimens[id] = {
+        count: Math.max(a.count, b.count, roots.length),
+        roots,
+        seal: a.seal === fieldSeal || b.seal === fieldSeal ? fieldSeal : SPECIMEN_CONFIG.seals.relaxedStudy,
+      };
+    } else {
+      specimens[id] = cloneJson(a || b);
+    }
+  }
+
+  return {
+    schemaVersion: SAVE_SCHEMA_VERSION,
+    solo_quartz: mergeSoloMaps(local.solo_quartz, remote.solo_quartz),
+    solo_classic: mergeSoloMaps(local.solo_classic, remote.solo_classic),
+    daily_official,
+    daily_classic,
+    dailyStreak,
+    dailyInProgress,
+    rivals,
+    relaxed: {
+      completedTrays: Math.max(local.relaxed.completedTrays, remote.relaxed.completedTrays),
+      bestHarvestPct: Math.max(local.relaxed.bestHarvestPct, remote.relaxed.bestHarvestPct),
+    },
+    specimens,
+    career: {
+      longestWord:
+        remote.career.longestWord.length > local.career.longestWord.length
+          ? remote.career.longestWord
+          : local.career.longestWord,
+      bestBridgeScore: Math.max(local.career.bestBridgeScore, remote.career.bestBridgeScore),
+      totalWords: Math.max(local.career.totalWords, remote.career.totalWords),
+    },
+    onboarding: {
+      roundsCompleted: Math.max(local.onboarding.roundsCompleted, remote.onboarding.roundsCompleted),
+      round1CueDismissed: local.onboarding.round1CueDismissed || remote.onboarding.round1CueDismissed,
+      hasUsedRotate: local.onboarding.hasUsedRotate || remote.onboarding.hasUsedRotate,
+      rivalRuleSeen: local.onboarding.rivalRuleSeen || remote.onboarding.rivalRuleSeen,
+      hasUnlockedSpecimen:
+        local.onboarding.hasUnlockedSpecimen || remote.onboarding.hasUnlockedSpecimen || Object.keys(specimens).length > 0,
+    },
+    settings: cloneJson(remote.settings),
+  };
+}
+
+function getDefaultBackend() {
+  try {
+    return typeof globalThis !== 'undefined' && globalThis.localStorage ? globalThis.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+// ── Stateful Storage Manager (Owner Decision 1 + Two-Tab Sync + Checkpoints) ─
+export function createStorageManager(options = {}) {
+  const key = typeof options.key === 'string' && options.key ? options.key : SAVE_STORAGE_KEY;
+  const hasBackend = hasOwn(options, 'backend');
+  const getBackend = () => (hasBackend ? options.backend : getDefaultBackend());
+  const nowEpoch = typeof options.nowEpoch === 'function' ? options.nowEpoch : () => Date.now();
+  const defaultTarget =
+    typeof globalThis !== 'undefined' && typeof globalThis.addEventListener === 'function' ? globalThis : null;
+  const eventTarget = hasOwn(options, 'eventTarget') ? options.eventTarget : defaultTarget;
+
+  let state = createDefaultSave();
+  let storageAvailable = true;
+  let statelessReason = null;
+  let newerVersionBlocked = false;
+  let detectedSchemaVersion = null;
+  let repairedFromCorruption = false;
+  let activeDailyRun = null;
+  let concurrentDailyPractice = false;
+
+  const listeners = new Set();
+  let storageListenerBound = null;
+
+  const emit = (ev) => {
+    for (const fn of Array.from(listeners)) {
+      try { fn(ev); } catch { /* isolate listener failure */ }
+    }
+  };
+
+  function subscribe(fn) {
+    if (typeof fn !== 'function') throw new TypeError('storage.subscribe requires a function');
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  }
+
+  function flagNewerVersion(version) {
+    newerVersionBlocked = true;
+    detectedSchemaVersion = Number(version);
+    emit({ type: 'newer_version_blocked', detectedSchemaVersion, notice: OD1_NOTICE });
+  }
+
+  function readRawSafe() {
+    let backend = null;
+    try {
+      backend = getBackend();
+    } catch (err) {
+      storageAvailable = false;
+      statelessReason = (err && err.name) || 'SecurityError';
+      return { ok: false, raw: null, error: err };
+    }
+    if (!backend || typeof backend.getItem !== 'function' || typeof backend.setItem !== 'function') {
+      storageAvailable = false;
+      statelessReason = 'storage_unavailable';
+      return { ok: false, raw: null, error: null };
+    }
+    try {
+      return { ok: true, raw: backend.getItem(key), backend, error: null };
+    } catch (err) {
+      storageAvailable = false;
+      statelessReason = (err && err.name) || 'SecurityError';
+      return { ok: false, raw: null, error: err };
+    }
+  }
+
+  // Owner Decision 1 & CD-WF6-08: Pre-write re-read of schemaVersion before EVERY setItem
+  function persist() {
+    if (newerVersionBlocked) {
+      return { ok: false, persisted: false, reason: 'newer_version_blocked', detectedSchemaVersion };
+    }
+    if (!storageAvailable) {
+      return { ok: false, persisted: false, reason: statelessReason || 'storage_unavailable' };
+    }
+    const readRes = readRawSafe();
+    if (!readRes.ok) {
+      emit({ type: 'storage_unavailable', reason: statelessReason });
+      return { ok: false, persisted: false, reason: statelessReason || 'storage_unavailable' };
+    }
+    if (typeof readRes.raw === 'string' && readRes.raw.length > 0) {
+      try {
+        const stored = JSON.parse(readRes.raw);
+        if (isNewerSchemaVersion(stored)) {
+          flagNewerVersion(stored.schemaVersion);
+          return { ok: false, persisted: false, reason: 'newer_version_blocked', detectedSchemaVersion };
+        }
+      } catch { /* corrupt existing JSON is repaired on write per Owner Decision 1 */ }
+    }
+    state = sanitizeSave(state);
+    try {
+      readRes.backend.setItem(key, JSON.stringify(state));
+      return { ok: true, persisted: true, reason: null };
+    } catch (err) {
+      storageAvailable = false;
+      statelessReason = (err && err.name) || 'QuotaExceededError';
+      emit({ type: 'storage_unavailable', reason: statelessReason });
+      return { ok: false, persisted: false, reason: statelessReason, error: err };
+    }
+  }
+
+  const loadSnapshot = (persisted) => ({
+    ok: true,
+    persisted,
+    storageAvailable,
+    newerVersionBlocked,
+    detectedSchemaVersion,
+    repairedFromCorruption,
+    state: cloneJson(state),
+  });
+
+  function load() {
+    repairedFromCorruption = false;
+    const readRes = readRawSafe();
+    if (!readRes.ok) {
+      state = createDefaultSave();
+      emit({ type: 'storage_unavailable', reason: statelessReason });
+      return loadSnapshot(false);
+    }
+    storageAvailable = true;
+    statelessReason = null;
+    if (!readRes.raw) {
+      state = createDefaultSave();
+      return loadSnapshot(false);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(readRes.raw);
+    } catch {
+      state = createDefaultSave();
+      repairedFromCorruption = true;
+      const w = persist();
+      emit({ type: 'repaired_from_corruption' });
+      return loadSnapshot(w.persisted);
+    }
+    if (!isObj(parsed)) {
+      state = createDefaultSave();
+      repairedFromCorruption = true;
+      const w = persist();
+      emit({ type: 'repaired_from_corruption' });
+      return loadSnapshot(w.persisted);
+    }
+    if (isNewerSchemaVersion(parsed)) {
+      state = createDefaultSave();
+      flagNewerVersion(parsed.schemaVersion);
+      return loadSnapshot(false);
+    }
+    state = sanitizeSave(parsed);
+    return loadSnapshot(false);
+  }
+
+  function handleStorageEvent(ev) {
+    if (!ev || ev.key !== key) return { handled: false };
+    if (!ev.newValue) return { handled: true, merged: false, cleared: true };
+    let parsed;
+    try { parsed = JSON.parse(ev.newValue); } catch { return { handled: true, merged: false, invalidJson: true }; }
+    if (!isObj(parsed)) return { handled: true, merged: false, invalidJson: true };
+    if (isNewerSchemaVersion(parsed)) {
+      flagNewerVersion(parsed.schemaVersion);
+      return { handled: true, merged: false, newerVersionBlocked: true, detectedSchemaVersion };
+    }
+
+    const remote = sanitizeSave(parsed);
+    let flagReason = null;
+    if (activeDailyRun) {
+      const d = activeDailyRun.startDate;
+      if (remote.daily_official[d] || remote.daily_classic[d]) flagReason = 'completed_in_other_tab';
+      else if (remote.dailyInProgress && remote.dailyInProgress.startDate === d) flagReason = 'active_in_other_tab';
+      if (flagReason) concurrentDailyPractice = true;
+    }
+
+    state = mergeSaves(state, remote);
+    if (flagReason) {
+      emit({
+        type: 'concurrent_daily_flagged',
+        startDate: activeDailyRun.startDate,
+        reason: flagReason,
+        label: PRACTICE_UNRANKED_LABEL,
+        notice: 'Another tab is playing today’s Daily Dig — this run continues as Practice (Unranked).',
+      });
+    } else {
+      emit({ type: 'external_merge', notice: 'Synced newer progress from another open tab.' });
+    }
+    return { handled: true, merged: true, concurrentDailyPractice, flagReason, state: cloneJson(state) };
+  }
+
+  function attachStorageSync(target = eventTarget) {
+    if (!target || typeof target.addEventListener !== 'function') return false;
+    if (storageListenerBound) detachStorageSync();
+    const fn = (ev) => handleStorageEvent(ev);
+    target.addEventListener('storage', fn);
+    storageListenerBound = { target, fn };
+    return true;
+  }
+
+  function detachStorageSync() {
+    if (!storageListenerBound) return false;
+    if (typeof storageListenerBound.target.removeEventListener === 'function') {
+      storageListenerBound.target.removeEventListener('storage', storageListenerBound.fn);
+    }
+    storageListenerBound = null;
+    return true;
+  }
+
+  const hasOfficialDaily = (d) => isValidDateString(d) && Boolean(state.daily_official[d] || state.daily_classic[d]);
+
+  function getDailyStatus(dateStr = getLocalDateString(nowEpoch())) {
+    const off = state.daily_official[dateStr] || null;
+    const cls = state.daily_classic[dateStr] || null;
+    const completed = Boolean(off || cls);
+    const cp = !completed && state.dailyInProgress && state.dailyInProgress.startDate === dateStr
+      ? state.dailyInProgress
+      : null;
+    return {
+      date: dateStr,
+      completed,
+      officialRuleset: off ? 'quartz' : cls ? 'classic' : null,
+      entry: completed ? cloneJson(off || cls) : null,
+      inProgress: Boolean(cp),
+      checkpoint: cp ? cloneJson(cp) : null,
+      isPracticeOnly: completed || concurrentDailyPractice,
+    };
+  }
+
+  function startDailyCheckpoint({
+    startDate = getLocalDateString(nowEpoch()),
+    ruleset = 'quartz',
+    boardSeed,
+    durationMs = DAILY_DIG_CONFIG.durationSec * 1000,
+    nowEpochMs = nowEpoch(),
+  } = {}) {
+    if (!isValidDateString(startDate)) throw new Error(`Invalid Daily Dig startDate: ${startDate}`);
+    if (hasOfficialDaily(startDate)) {
+      return { official: false, practiceUnranked: true, label: PRACTICE_UNRANKED_LABEL, checkpoint: null, persisted: false };
+    }
+    const safeRuleset = VALID_RULESETS.has(ruleset) ? ruleset : 'quartz';
+    const maxMs = DAILY_DIG_CONFIG.durationSec * 1000;
+    const savedAt = nonNegInt(nowEpochMs);
+    if (state.dailyInProgress && state.dailyInProgress.startDate === startDate) {
+      state.dailyInProgress.lastSavedEpochMs = savedAt;
+      state.dailyInProgress.paused = false;
+      activeDailyRun = {
+        startDate,
+        ruleset: state.dailyInProgress.ruleset,
+        boardSeed: state.dailyInProgress.boardSeed,
+      };
+    } else {
+      const seed = boardSeed ?? `${DAILY_DIG_CONFIG.seedPrefix}${startDate}${DAILY_DIG_CONFIG.seedSuffix}`;
+      state.dailyInProgress = {
+        startDate,
+        ruleset: safeRuleset,
+        boardSeed: seed,
+        foundWords: [],
+        remainingMs: Math.max(0, Math.min(maxMs, finiteNum(durationMs, maxMs))),
+        lastSavedEpochMs: savedAt,
+        paused: false,
+      };
+      activeDailyRun = { startDate, ruleset: safeRuleset, boardSeed: seed };
+    }
+    concurrentDailyPractice = false;
+    const res = persist();
+    return { official: true, practiceUnranked: false, checkpoint: cloneJson(state.dailyInProgress), persisted: res.persisted };
+  }
+
+  function flushDailyCheckpoint({ foundWords, remainingMs, paused, nowEpochMs = nowEpoch() } = {}) {
+    if (!state.dailyInProgress) return { ok: false, reason: 'no_active_checkpoint', persisted: false };
+    if (concurrentDailyPractice) return { ok: false, reason: 'concurrent_daily_practice', persisted: false };
+    const cp = state.dailyInProgress;
+    if (Array.isArray(foundWords)) cp.foundWords = normalizeWordList([...cp.foundWords, ...foundWords]);
+    if (remainingMs !== undefined) {
+      cp.remainingMs = Math.max(0, Math.min(DAILY_DIG_CONFIG.durationSec * 1000, finiteNum(remainingMs, cp.remainingMs)));
+    }
+    if (paused !== undefined) cp.paused = Boolean(paused);
+    cp.lastSavedEpochMs = nonNegInt(nowEpochMs, cp.lastSavedEpochMs);
+    const res = persist();
+    return { ok: true, checkpoint: cloneJson(cp), persisted: res.persisted };
+  }
+
+  function resolveDailyCheckpointOnLoad(today = getLocalDateString(nowEpoch()), nowEpochMs = nowEpoch()) {
+    const cp = state.dailyInProgress;
+    if (!cp) return { action: 'none', checkpoint: null };
+    if (hasOfficialDaily(cp.startDate)) {
+      state.dailyInProgress = null;
+      persist();
+      return { action: 'already_completed', checkpoint: null };
+    }
+    if (cp.startDate !== today) {
+      return { action: 'finalize_stale', checkpoint: cloneJson(cp), lockedRuleset: cp.ruleset, notice: STALE_DAILY_NOTICE };
+    }
+    let deductedMs = 0;
+    let remainingMs = cp.remainingMs;
+    if (!cp.paused) {
+      deductedMs = Math.max(0, nonNegInt(nowEpochMs, cp.lastSavedEpochMs) - cp.lastSavedEpochMs);
+      remainingMs = Math.max(0, cp.remainingMs - deductedMs);
+    }
+    const resolved = { ...cloneJson(cp), remainingMs };
+    return {
+      action: remainingMs <= 0 ? 'expired_to_assay' : 'resume',
+      checkpoint: resolved,
+      lockedRuleset: cp.ruleset,
+      deductedMs,
+    };
+  }
+
+  function completeDailyRun({
+    startDate = getLocalDateString(nowEpoch()),
+    ruleset = 'quartz',
+    score = 0,
+    rank = null,
+    words = 0,
+    specimensFound = 0,
+    nowEpochMs = nowEpoch(),
+    isPractice = false,
+  } = {}) {
+    if (!isValidDateString(startDate)) throw new Error(`Invalid Daily Dig completion date: ${startDate}`);
+    const safeRuleset = VALID_RULESETS.has(ruleset) ? ruleset : 'quartz';
+    const wasPractice = Boolean(isPractice) || concurrentDailyPractice || hasOfficialDaily(startDate);
+    if (activeDailyRun && activeDailyRun.startDate === startDate) activeDailyRun = null;
+    concurrentDailyPractice = false;
+    if (wasPractice) {
+      return {
+        savedAsOfficial: false,
+        practiceUnranked: true,
+        label: PRACTICE_UNRANKED_LABEL,
+        bucket: null,
+        streak: cloneJson(state.dailyStreak),
+        persisted: false,
+      };
+    }
+
+    const bucket = safeRuleset === 'classic' ? STORAGE_CONFIG.buckets.dailyClassic : STORAGE_CONFIG.buckets.dailyOfficial;
+    state[bucket][startDate] = {
+      score: nonNegInt(score),
+      rank: rankIdx(rank) >= 0 ? rank : null,
+      words: nonNegInt(words),
+      gridSize: DAILY_DIG_CONFIG.gridSize,
+      durationSec: DAILY_DIG_CONFIG.durationSec,
+      ruleset: safeRuleset,
+      completedAtEpochMs: nonNegInt(nowEpochMs),
+      specimensFound: nonNegInt(specimensFound),
+    };
+
+    const prev = state.dailyStreak.lastOfficialDate;
+    if (prev !== startDate && (!prev || startDate > prev)) {
+      state.dailyStreak.current = prev && addLocalCalendarDays(prev, 1) === startDate ? state.dailyStreak.current + 1 : 1;
+      state.dailyStreak.lastOfficialDate = startDate;
+      state.dailyStreak.best = Math.max(state.dailyStreak.best, state.dailyStreak.current);
+    }
+    state.onboarding.roundsCompleted += 1;
+    if (state.dailyInProgress && state.dailyInProgress.startDate === startDate) state.dailyInProgress = null;
+
+    const res = persist();
+    return {
+      savedAsOfficial: true,
+      practiceUnranked: false,
+      bucket,
+      entry: cloneJson(state[bucket][startDate]),
+      streak: cloneJson(state.dailyStreak),
+      persisted: res.persisted,
+    };
+  }
+
+  function clearDailyCheckpoint() {
+    state.dailyInProgress = null;
+    activeDailyRun = null;
+    concurrentDailyPractice = false;
+    return persist();
+  }
+
+  function recordSoloRound({ gridSize = 4, durationSec = 180, ruleset = 'quartz', score = 0, rank = null, wordCount = 0 } = {}) {
+    const bucket = ruleset === 'classic' ? STORAGE_CONFIG.buckets.soloClassic : STORAGE_CONFIG.buckets.soloQuartz;
+    const keyName = `${gridSize}x${gridSize}_${durationSec}s`;
+    if (!SOLO_BUCKET_RE.test(keyName)) throw new Error(`Invalid solo ledger bucket: ${keyName}`);
+    const prev = state[bucket][keyName] || { bestScore: 0, bestRank: null, bestWordCount: 0, roundsPlayed: 0 };
+    const nextScore = nonNegInt(score);
+    const isNewBest = nextScore > prev.bestScore;
+    state[bucket][keyName] = {
+      bestScore: Math.max(prev.bestScore, nextScore),
+      bestRank: higherRank(prev.bestRank, rank),
+      bestWordCount: Math.max(prev.bestWordCount, nonNegInt(wordCount)),
+      roundsPlayed: prev.roundsPlayed + 1,
+    };
+    state.onboarding.roundsCompleted += 1;
+    const res = persist();
+    return { bucket, key: keyName, isNewBest: isNewBest && res.persisted, record: cloneJson(state[bucket][keyName]), persisted: res.persisted };
+  }
+
+  function recordRivalMatch({ rivalId, outcome, margin = 0 } = {}) {
+    if (!hasOwn(state.rivals, rivalId)) throw new Error(`Unknown rivalId: ${rivalId}`);
+    const rec = state.rivals[rivalId];
+    if (outcome === 'win') rec.wins += 1;
+    else if (outcome === 'loss') rec.losses += 1;
+    else if (outcome === 'tie') rec.ties += 1;
+    else throw new Error(`Invalid rival outcome: ${outcome}`);
+    const m = Math.trunc(finiteNum(margin, 0));
+    rec.bestMargin = rec.bestMargin === null ? m : Math.max(rec.bestMargin, m);
+    state.onboarding.roundsCompleted += 1;
+    const res = persist();
+    return { rivalId, record: cloneJson(rec), persisted: res.persisted };
+  }
+
+  function recordRelaxedTray({ harvestPct = 0 } = {}) {
+    state.relaxed.completedTrays += 1;
+    state.relaxed.bestHarvestPct = Math.max(state.relaxed.bestHarvestPct, Math.max(0, Math.min(100, finiteNum(harvestPct, 0))));
+    state.onboarding.roundsCompleted += 1;
+    const res = persist();
+    return { record: cloneJson(state.relaxed), persisted: res.persisted };
+  }
+
+  function recordSpecimenDiscovery({ cardId, rootWord, isRelaxed = false } = {}) {
+    if (typeof cardId !== 'string' || !cardId.trim()) throw new Error('recordSpecimenDiscovery requires non-empty cardId');
+    const id = cardId.trim();
+    const root = typeof rootWord === 'string' ? rootWord.trim().toUpperCase() : '';
+    const seal = isRelaxed ? SPECIMEN_CONFIG.seals.relaxedStudy : SPECIMEN_CONFIG.seals.fieldAssayed;
+    const prev = state.specimens[id];
+    const isNewCard = !prev;
+    let upgradedSeal = false;
+    if (!prev) {
+      state.specimens[id] = { count: 1, roots: root ? [root] : [], seal };
+    } else {
+      prev.count += 1;
+      if (root && !prev.roots.includes(root)) {
+        prev.roots.push(root);
+        prev.roots.sort();
+      }
+      if (prev.seal === SPECIMEN_CONFIG.seals.relaxedStudy && seal === SPECIMEN_CONFIG.seals.fieldAssayed) {
+        prev.seal = SPECIMEN_CONFIG.seals.fieldAssayed;
+        upgradedSeal = true;
+      }
+    }
+    state.onboarding.hasUnlockedSpecimen = true;
+    const res = persist();
+    return { cardId: id, isNewCard, upgradedSeal, record: cloneJson(state.specimens[id]), persisted: res.persisted };
+  }
+
+  function recordCareerWord({ word, bridgeScore = 0 } = {}) {
+    const w = typeof word === 'string' ? word.trim().toUpperCase() : '';
+    if (/^[A-Z]{3,25}$/.test(w) && w.length > state.career.longestWord.length) state.career.longestWord = w;
+    state.career.bestBridgeScore = Math.max(state.career.bestBridgeScore, nonNegInt(bridgeScore));
+    state.career.totalWords += 1;
+    return persist();
+  }
+
+  function updateSettings(partial = {}) {
+    if (!isObj(partial)) return { ok: false, persisted: false };
+    state.settings = sanitizeSettings(
+      {
+        ...state.settings,
+        ...partial,
+        audio: isObj(partial.audio) ? { ...state.settings.audio, ...partial.audio } : state.settings.audio,
+        controls: isObj(partial.controls) ? { ...state.settings.controls, ...partial.controls } : state.settings.controls,
+      },
+      createDefaultSave().settings,
+    );
+    return persist();
+  }
+
+  function updateOnboarding(partial = {}) {
+    if (!isObj(partial)) return { ok: false, persisted: false };
+    if (partial.roundsCompleted !== undefined) {
+      state.onboarding.roundsCompleted = Math.max(state.onboarding.roundsCompleted, nonNegInt(partial.roundsCompleted));
+    }
+    for (const flag of ['round1CueDismissed', 'hasUsedRotate', 'rivalRuleSeen', 'hasUnlockedSpecimen']) {
+      if (partial[flag]) state.onboarding[flag] = true;
+    }
+    return persist();
+  }
+
+  function resetSave() {
+    if (newerVersionBlocked) {
+      return { ok: false, persisted: false, reason: 'newer_version_blocked', detectedSchemaVersion };
+    }
+    const readRes = readRawSafe();
+    if (readRes.ok && typeof readRes.raw === 'string' && readRes.raw.length > 0) {
+      try {
+        const stored = JSON.parse(readRes.raw);
+        if (isNewerSchemaVersion(stored)) {
+          flagNewerVersion(stored.schemaVersion);
+          return { ok: false, persisted: false, reason: 'newer_version_blocked', detectedSchemaVersion };
+        }
+      } catch { /* corrupt save can be reset */ }
+    }
+    state = createDefaultSave();
+    activeDailyRun = null;
+    concurrentDailyPractice = false;
+    return persist();
+  }
+
+  return {
+    key,
+    schemaVersion: SAVE_SCHEMA_VERSION,
+    load,
+    save: persist,
+    getState: () => cloneJson(state),
+    getStatus: () => ({
+      storageAvailable,
+      statelessReason,
+      newerVersionBlocked,
+      detectedSchemaVersion,
+      repairedFromCorruption,
+      canPersist: storageAvailable && !newerVersionBlocked,
+      canResetSave: storageAvailable && !newerVersionBlocked,
+      concurrentDailyPractice,
+    }),
+    canPersist: () => storageAvailable && !newerVersionBlocked,
+    canResetSave: () => storageAvailable && !newerVersionBlocked,
+    isNewerVersionBlocked: () => newerVersionBlocked,
+    isStorageAvailable: () => storageAvailable,
+    isConcurrentDailyPractice: () => concurrentDailyPractice,
+    subscribe,
+    attachStorageSync,
+    detachStorageSync,
+    handleStorageEvent,
+    getDailyStatus,
+    startDailyCheckpoint,
+    flushDailyCheckpoint,
+    resolveDailyCheckpointOnLoad,
+    completeDailyRun,
+    clearDailyCheckpoint,
+    recordSoloRound,
+    recordRivalMatch,
+    recordRelaxedTray,
+    recordSpecimenDiscovery,
+    recordCareerWord,
+    updateSettings,
+    updateOnboarding,
+    resetSave,
+  };
+}
