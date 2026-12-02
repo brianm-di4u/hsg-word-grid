@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -76,6 +77,8 @@ import {
   refSettleCancellation,
   runParityAudit,
 } from '../tools/ref-solver.mjs';
+import { checkFacts } from '../tools/check-facts.mjs';
+import { checkPipeline, checkStaticConfigAndMaterials } from '../tools/check-pipeline.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dictB64Path = path.join(root, 'data/dict.b64.txt');
@@ -1018,4 +1021,83 @@ test('W6-P-N03: 28 Specimen cards map cleanly to board.js Visit-1/Daily/anti-dro
   assert.equal(round.entries[2].specimenCardId, 'AR-OF-01');
   assert.equal(round.entries[2].specimenBonus, 5);
   assert.equal(round.totalPoints, 12 + 8 + 7);
+});
+
+// ── W3-S3-15: Fact Checker (--release & Conflict Guards) & Static Pipeline Gate ─
+test('W3-S3-15: tools/check-facts.mjs passes dev, blocks --release until ownerReviewed, and catches all conflict/filler/ENABLE violations', async () => {
+  const dict = await getDict();
+  const liveSpec = JSON.parse(fs.readFileSync(path.join(root, 'data/specimens.json'), 'utf8'));
+
+  // Dev mode passes cleanly while ownerReviewed === false
+  const devRes = await checkFacts({ rootDir: root, dict, release: false });
+  assert.equal(devRes.ok, true, `dev check-facts errors: ${devRes.errors.join('; ')}`);
+  assert.equal(devRes.stats.cards, 28);
+  assert.equal(devRes.stats.trays, 4);
+  assert.equal(devRes.stats.unreviewedCount, 28);
+
+  // --release fails strictly until all 28 cards carry ownerReviewed: true
+  const relFail = await checkFacts({ rootDir: root, dict, release: true });
+  assert.equal(relFail.ok, false);
+  assert.ok(relFail.errors.some((e) => e.includes('--release gate FAILED')));
+
+  // --release passes once all 28 cards have ownerReviewed: true
+  const reviewedClone = structuredClone(liveSpec);
+  for (const c of reviewedClone.cards) c.ownerReviewed = true;
+  const relPass = await checkFacts({ rootDir: root, dict, specData: reviewedClone, release: true });
+  assert.equal(relPass.ok, true, `reviewed clone errors: ${relPass.errors.join('; ')}`);
+
+  // Break-guard negative cases: every authenticity, conflict, ENABLE, filler, whisper & length ban must trigger
+  const cases = [
+    ['wrong 1976 state mineral', (s) => { s.cards[0].note = s.cards[0].note.replace('1967', '1976'); }, /1976/],
+    ['creek arch 1882-83 conflict', (s) => { s.cards[21].note += ' (1882-83)'; }, /1882/],
+    ['creek arch 1886 conflict', (s) => { s.cards[21].note += ' 1886'; }, /1886/],
+    ['music mtn 1,405 conflict', (s) => { s.cards[15].note += ' at 1,405 ft'; }, /1,?405/],
+    ['music mtn 1418 conflict', (s) => { s.cards[15].note += ' at 1418 ft'; }, /1,?418/],
+    ['amethyst falsehood', (s) => { s.cards[0].note += ' Purple amethyst shines.'; }, /amethyst/i],
+    ['un-negated volcanic claim', (s) => { s.cards[8].note = 'Heated by volcanic rock below.'; }, /volcanic/i],
+    ['3L generic filler HOT', (s) => { s.cards[7].words.push('HOT'); }, /filler/i],
+    ['non-ENABLE word OUACHITA', (s) => { s.cards[0].words.push('OUACHITA'); }, /ENABLE/],
+    ['whisper word-length leak', (s) => { s.cards[0].habitatWhisper = 'Clear 6-letter crystal vein near town'; }, /length clue/i],
+    ['note exceeding 35 words', (s) => { s.cards[0].note = `${s.cards[0].note} ${'quartz '.repeat(20)}`; }, /1\.\.35 words/],
+  ];
+
+  for (const [label, mutate, expectedPattern] of cases) {
+    const mutated = structuredClone(liveSpec);
+    mutate(mutated);
+    const r = await checkFacts({ rootDir: root, dict, specData: mutated, release: false });
+    assert.equal(r.ok, false, `check-facts must fail on ${label}`);
+    assert.ok(r.errors.some((e) => expectedPattern.test(e)), `check-facts error for ${label} matched ${expectedPattern} (got: ${r.errors.join(' | ')})`);
+  }
+});
+
+test('W3-S3-15: tools/check-pipeline.mjs --static locks WF-6 §3A config/materials, CSS/URL hygiene & manifest parity', () => {
+  assert.deepEqual(checkStaticConfigAndMaterials(), [], 'live config.js & materials.js match WF-6 §3A');
+  const liveRes = checkPipeline({ rootDir: root, staticOnly: true });
+  assert.equal(liveRes.ok, true, `live check-pipeline errors: ${liveRes.errors.join('; ')}`);
+
+  // Negative break-guard using an isolated temporary workspace directory
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hsg-pipe-guard-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'src/styles'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'src/js'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src/styles/bad.css'), 'body { background: url(../assets/bg.webp); }');
+    fs.writeFileSync(path.join(tmpDir, 'src/js/bad.js'), 'export let leaky = 1;\nexport * from "./x.js";\n');
+    fs.writeFileSync(path.join(tmpDir, 'assets/manifest.json'), JSON.stringify({ files: ['missing.webp'] }));
+    fs.writeFileSync(
+      path.join(tmpDir, 'index.html'),
+      '<!doctype html><link rel="stylesheet" href="https://example.com/x.css"><script>const ART_MANIFEST = {"files":[]};</script>',
+    );
+
+    const badRes = checkPipeline({ rootDir: tmpDir, staticOnly: true });
+    assert.equal(badRes.ok, false);
+    assert.ok(badRes.errors.some((e) => e.includes('url(../assets/')), 'catches relative CSS url(../assets/...)');
+    assert.ok(badRes.errors.some((e) => e.includes('export let')), 'catches export let');
+    assert.ok(badRes.errors.some((e) => e.includes('export re-export')), 'catches export *');
+    assert.ok(badRes.errors.some((e) => e.includes('missing asset file')), 'catches missing manifest asset');
+    assert.ok(badRes.errors.some((e) => e.includes('external http(s)')), 'catches external URL in index.html');
+    assert.ok(badRes.errors.some((e) => e.includes('out of sync')), 'catches ART_MANIFEST mismatch');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
