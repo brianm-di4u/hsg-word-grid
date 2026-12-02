@@ -1,0 +1,412 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { DAILY_DIG_CONFIG, GRID_CONFIGS, SCORING } from '../src/js/config.js';
+import { loadDict } from '../src/js/dict.js';
+import {
+  fnv1a32,
+  normalizeSeed,
+  deriveSeed,
+  mulberry32,
+  createRng,
+  formatLocalDate,
+  getDailySeedString,
+  getDailySeed,
+} from '../src/js/rng.js';
+import {
+  VOWEL_SET,
+  RARE_SET,
+  chebyshevDistance,
+  areAdjacent,
+  normalizeRotation,
+  logicalToVisualCoords,
+  visualToLogicalCoords,
+  logicalToVisualIndex,
+  visualToLogicalIndex,
+  isValidPath,
+  pathToWord,
+  expandedPathLength,
+  countVeinHits,
+  hasValidVeinSpacing,
+  solveBoard,
+  findWordPaths,
+  findBestPathForWord,
+  selectVeinIndices,
+  generateBoard,
+  generateDailyBoard,
+  createBoardFromFaces,
+} from '../src/js/board.js';
+import {
+  baseLengthPoints,
+  veinMultiplierForHits,
+  veinMultiplierForPath,
+  lookupSpecimenCardId,
+  scoreWord,
+  scoreClaimedWords,
+} from '../src/js/scoring.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dictB64Path = path.join(root, 'data/dict.b64.txt');
+const cubesPath = path.join(root, 'data/cubes.json');
+
+let cachedDict = null;
+let cachedCubes = null;
+
+async function getDict() {
+  if (!cachedDict) {
+    cachedDict = await loadDict(fs.readFileSync(dictB64Path, 'utf8').trim());
+  }
+  return cachedDict;
+}
+
+function getCubes() {
+  if (!cachedCubes) {
+    cachedCubes = JSON.parse(fs.readFileSync(cubesPath, 'utf8'));
+  }
+  return cachedCubes;
+}
+
+// ── W1-S1-04: Seeded RNG, Daily Dig Local-Date Determinism & Hygiene ─────────
+test('W1-S1-04: Mulberry32 RNG, FNV-1a stream derivation & local-date Daily Dig seeds are deterministic', () => {
+  assert.equal(fnv1a32('quartz'), fnv1a32('quartz'));
+  assert.notEqual(fnv1a32('quartz'), fnv1a32('shale'));
+  assert.notEqual(deriveSeed(42, 'a', 'b'), deriveSeed(42, 'ab'), 'field separator prevents concatenation collision');
+
+  const r1 = createRng('ouachita-seed-1');
+  const r2 = createRng('ouachita-seed-1');
+  const seq1 = Array.from({ length: 16 }, () => r1.nextUint32());
+  const seq2 = Array.from({ length: 16 }, () => r2.nextUint32());
+  assert.deepEqual(seq1, seq2);
+
+  // Raw mulberry32 closure matches createRng().next()
+  const raw = mulberry32('ouachita-seed-1');
+  const r3 = createRng('ouachita-seed-1');
+  for (let i = 0; i < 10; i++) assert.equal(raw(), r3.next());
+
+  // State snapshot/restore & independent forks
+  const snap = r1.getState();
+  const fA = r1.fork('gameplay');
+  const fB = r1.fork('particles');
+  assert.notEqual(fA.nextUint32(), fB.nextUint32());
+  const a1 = r1.nextUint32();
+  r1.setState(snap);
+  assert.equal(r1.nextUint32(), a1);
+
+  // Daily Dig local-date seed format (WF-1 §4)
+  const localDt = new Date(2026, 11, 2, 23, 45, 0); // Dec 2, 2026 local time
+  assert.equal(formatLocalDate(localDt), '2026-12-02');
+  const dailyA = getDailySeed(localDt);
+  const dailyB = getDailySeed('2026-12-02');
+  assert.equal(dailyA.seedString, `${DAILY_DIG_CONFIG.seedPrefix}2026-12-02${DAILY_DIG_CONFIG.seedSuffix}`);
+  assert.equal(dailyA.seedString, getDailySeedString('2026-12-02'));
+  assert.deepEqual(dailyA, dailyB);
+  assert.notEqual(getDailySeed('2026-12-02').seedInt, getDailySeed('2026-12-03').seedInt);
+  assert.throws(() => formatLocalDate('2026-02-30'), /Invalid local calendar date/);
+
+  // Zero Math.random() & inline.mjs export hygiene in rng.js, board.js, scoring.js
+  for (const rel of ['src/js/rng.js', 'src/js/board.js', 'src/js/scoring.js']) {
+    const src = fs.readFileSync(path.join(root, rel), 'utf8');
+    assert.ok(!/\bMath\.random\b/.test(src), `${rel} must not use Math.random()`);
+    assert.ok(!/^\s*export\s+\*/m.test(src), `${rel} must not use export *`);
+    assert.ok(!/^\s*export\s+let\b/m.test(src), `${rel} must not use export let`);
+  }
+});
+
+// ── W1-S1-04: Convex Scoring Curve, Capped 3x Veins, +5 Post-Mult Specimen Cap & Qu ─
+test('W1-S1-04: convex 4x4 & 5x5 scoring curves, capped 3x Vein multiplier, once-per-card +5 Specimen & Pure Classic', () => {
+  // 4x4 convex curve: 3L=1, 4L=2, 5L=4, 6L=7, 7L=11, 8L=16, +5/letter beyond 8
+  assert.equal(baseLengthPoints(2, 4), 0);
+  assert.equal(baseLengthPoints(3, 4), 1);
+  assert.equal(baseLengthPoints(4, 4), 2);
+  assert.equal(baseLengthPoints(5, 4), 4);
+  assert.equal(baseLengthPoints(6, 4), 7);
+  assert.equal(baseLengthPoints(7, 4), 11);
+  assert.equal(baseLengthPoints(8, 4), 16);
+  assert.equal(baseLengthPoints(9, 4), 21);
+  assert.equal(baseLengthPoints(10, 4), 26);
+
+  // 5x5 convex curve: 4L=2, 5L=4, 6L=7, 7L=11, 8L=16, 9L=22, +6/letter beyond 9
+  assert.equal(baseLengthPoints(3, 5), 0);
+  assert.equal(baseLengthPoints(4, 5), 2);
+  assert.equal(baseLengthPoints(5, 5), 4);
+  assert.equal(baseLengthPoints(6, 5), 7);
+  assert.equal(baseLengthPoints(7, 5), 11);
+  assert.equal(baseLengthPoints(8, 5), 16);
+  assert.equal(baseLengthPoints(9, 5), 22);
+  assert.equal(baseLengthPoints(10, 5), 28);
+  assert.equal(baseLengthPoints(11, 5), 34);
+
+  // Vein multiplier strictly capped at 3x (never 4x), Pure Classic always 1x
+  assert.equal(veinMultiplierForHits(0, 'quartz'), 1);
+  assert.equal(veinMultiplierForHits(1, 'quartz'), 2);
+  assert.equal(veinMultiplierForHits(2, 'quartz'), 3);
+  assert.equal(veinMultiplierForHits(3, 'quartz'), 3, 'capped at 3x even if >2');
+  assert.equal(veinMultiplierForHits(2, 'classic'), 1, 'Pure Classic ignores Veins');
+  assert.equal(veinMultiplierForPath([0, 1, 2], [0, 2], 'quartz'), 3);
+  assert.equal(veinMultiplierForPath([0, 1, 2], [0, 2], 'classic'), 1);
+
+  // Formula: (BaseLengthPoints * VeinMultiplier) + FlatSpecimenBonus (+5 strictly post-multiplier)
+  const specMap = new Map([
+    ['QUARTZ', 'AR-GQ-01'],
+    ['QUARTZES', 'AR-GQ-01'],
+    ['SPRING', 'AR-TS-01'],
+  ]);
+  assert.equal(lookupSpecimenCardId('quartz', specMap), 'AR-GQ-01');
+
+  // 6L QUARTZ with 1 Vein (2x) + Specimen (+5) => (7 * 2) + 5 = 19 (NOT (7+5)*2 = 24)
+  const q1 = scoreWord({
+    faces: ['Qu', 'A', 'R', 'T', 'Z', 'E', 'S', 'P', 'R', 'I', 'N', 'G', 'A', 'B', 'C', 'D'],
+    path: [0, 1, 2, 3, 4], // Qu-A-R-T-Z -> 5 cubes, 6 expanded letters!
+    gridSize: 4,
+    veinIndices: [0, 4], // touches BOTH veins -> 3x Twin-Vein Bridge!
+    ruleset: 'quartz',
+    specimenMap: specMap,
+  });
+  assert.equal(q1.word, 'QUARTZ');
+  assert.equal(q1.letterLength, 6, 'Qu expands to 2 letters');
+  assert.equal(q1.basePoints, 7);
+  assert.equal(q1.veinMultiplier, 3, 'capped 3x bridge');
+  assert.equal(q1.isBridge, true);
+  assert.equal(q1.specimenBonus, 5);
+  assert.equal(q1.totalPoints, 7 * 3 + 5, '(7 * 3) + 5 = 26, post-multiplier');
+
+  // Pure Classic on same path: (7 * 1) + 5 = 12
+  const qClassic = scoreWord({
+    faces: ['Qu', 'A', 'R', 'T', 'Z', 'E', 'S', 'P', 'R', 'I', 'N', 'G', 'A', 'B', 'C', 'D'],
+    path: [0, 1, 2, 3, 4],
+    gridSize: 4,
+    veinIndices: [0, 4],
+    ruleset: 'classic',
+    specimenMap: specMap,
+  });
+  assert.equal(qClassic.veinMultiplier, 1);
+  assert.equal(qClassic.isBridge, false);
+  assert.equal(qClassic.specimenBonus, 5);
+  assert.equal(qClassic.totalPoints, 12);
+
+  // Once-per-card +5 Specimen anti-farming cap across a round (ERR-05, CD-WF6-05)
+  const round = scoreClaimedWords(
+    [
+      { word: 'QUARTZ', veinHits: 1 }, // AR-GQ-01 first -> 7*2 + 5 = 19
+      { word: 'QUARTZES', veinHits: 0 }, // AR-GQ-01 repeat -> 16*1 + 0 = 16 (no second +5!)
+      { word: 'SPRING', veinHits: 2 }, // AR-TS-01 new card -> 7*3 + 5 = 26
+      { word: 'quartz', veinHits: 2 }, // duplicate word ignored
+    ],
+    { gridSize: 4, ruleset: 'quartz', specimenMap: specMap },
+  );
+  assert.equal(round.entries.length, 3);
+  assert.equal(round.entries[0].specimenBonus, 5);
+  assert.equal(round.entries[0].specimenBonusAwarded, true);
+  assert.equal(round.entries[1].isSpecimen, true);
+  assert.equal(round.entries[1].specimenBonus, 0, 'same Specimen card capped to once per round');
+  assert.equal(round.entries[1].isSpecimenRepeat, true);
+  assert.equal(round.entries[2].specimenBonus, 5, 'distinct Specimen card awards +5');
+  assert.equal(round.totalPoints, 19 + 16 + 26);
+
+  // Qu satisfies minLen via expandedLetterLength (Qu+A = 3L on 4x4; Qu+I+T = 4L on 5x5)
+  const quFaces4 = ['Qu', 'A', 'R', 'T', 'E', 'S', 'I', 'N', 'O', 'L', 'D', 'C', 'M', 'P', 'B', 'G'];
+  assert.equal(expandedPathLength(quFaces4, [0, 1]), 3);
+  assert.equal(pathToWord(quFaces4, [0, 1]), 'QUA');
+  assert.equal(scoreWord({ faces: quFaces4, path: [0, 1], gridSize: 4 }).basePoints, 1);
+  assert.equal(scoreWord({ faces: quFaces4, path: [0, 1], gridSize: 5 }).validLength, false, '3L invalid on 5x5');
+  const quFaces5 = ['Qu', 'I', 'T', ...Array(22).fill('A')];
+  assert.equal(expandedPathLength(quFaces5, [0, 1, 2]), 4);
+  assert.equal(scoreWord({ faces: quFaces5, path: [0, 1, 2], gridSize: 5 }).basePoints, 2);
+});
+
+// ── W1-S1-04: Chebyshev>=2 Spacing, Rotation Bijection & Visual Tie-Break (ERR-08) ─
+test('W1-S1-04: Chebyshev>=2 forbids diagonal neighbors, rotations are bijective, and path disambiguation respects visual rotation', () => {
+  // Diagonal neighbors (0,0) and (1,1) have Manhattan=2 but Chebyshev=1 -> FORBIDDEN (CD-WF1-04)
+  assert.equal(chebyshevDistance(0, 5, 4), 1);
+  assert.equal(areAdjacent(0, 5, 4), true);
+  assert.equal(hasValidVeinSpacing([0, 5], 4), false, 'diagonal neighbors fail Chebyshev >= 2');
+  assert.equal(hasValidVeinSpacing([0, 1], 4), false, 'orthogonal neighbors fail Chebyshev >= 2');
+  assert.equal(hasValidVeinSpacing([0, 2], 4), true, 'distance 2 horizontally passes');
+  assert.equal(hasValidVeinSpacing([0, 10], 4), true, 'distance 2 diagonally passes');
+  assert.equal(hasValidVeinSpacing([0, 6], 5), false, '5x5 diagonal neighbors fail Chebyshev >= 2');
+  assert.equal(hasValidVeinSpacing([0, 12], 5), true, '5x5 distance 2 diagonally passes');
+
+  // Rotation bijection across all 4 quarter-turns for both 4x4 and 5x5
+  for (const N of [4, 5]) {
+    for (let rot = -4; rot <= 7; rot++) {
+      const nr = normalizeRotation(rot);
+      assert.ok(nr >= 0 && nr <= 3);
+      const seen = new Set();
+      for (let idx = 0; idx < N * N; idx++) {
+        const r = Math.floor(idx / N);
+        const c = idx % N;
+        const vis = logicalToVisualCoords(r, c, N, nr);
+        const back = visualToLogicalCoords(vis.r, vis.c, N, nr);
+        assert.deepEqual(back, { r, c });
+        const vIdx = logicalToVisualIndex(idx, N, nr);
+        assert.equal(visualToLogicalIndex(vIdx, N, nr), idx);
+        seen.add(vIdx);
+      }
+      assert.equal(seen.size, N * N, `rotation ${nr} is a bijection on ${N}x${N}`);
+    }
+  }
+
+  // Optimal path disambiguation: 3x > 2x > 1x, then lowest VISUAL rotated row-major start index (ERR-08)
+  // Construct 4x4 board with two separate paths for "CAT":
+  // Top-left (row 0): C(0)-A(1)-T(2)
+  // Bottom-right (row 3): C(15)-A(14)-T(13)
+  const faces = [
+    'C', 'A', 'T', 'X',
+    'X', 'X', 'X', 'X',
+    'X', 'X', 'X', 'X',
+    'X', 'T', 'A', 'C',
+  ];
+
+  // Case 1: Vein on bottom-right C(15) + T(13) -> 3x Bridge beats top-left 1x regardless of rotation
+  const withBridge = findBestPathForWord(faces, 'CAT', {
+    gridSize: 4,
+    veinIndices: [13, 15],
+    ruleset: 'quartz',
+    rotation: 0,
+  });
+  assert.deepEqual(withBridge.path, [15, 14, 13]);
+  assert.equal(withBridge.veinMultiplier, 3);
+
+  // Case 2: Single Vein on bottom-right A(14) (2x) beats top-left 1x
+  const withSingle = findBestPathForWord(faces, 'CAT', {
+    gridSize: 4,
+    veinIndices: [14, 0], // Wait: 0 is C(0) so both would be 2x; put vein at 14 and 3 (unused)
+    ruleset: 'quartz',
+    rotation: 0,
+  });
+  // Both [0,1,2] and [15,14,13] have 1 vein (2x) -> at rot=0, visual start 0 < 15 -> [0,1,2] wins!
+  assert.deepEqual(withSingle.path, [0, 1, 2]);
+  assert.equal(withSingle.veinMultiplier, 2);
+
+  // At rot=2 (180 deg), logical 15 maps to visual 0 while logical 0 maps to visual 15 -> [15,14,13] MUST win!
+  const withSingleRot180 = findBestPathForWord(faces, 'CAT', {
+    gridSize: 4,
+    veinIndices: [14, 0],
+    ruleset: 'quartz',
+    rotation: 2,
+  });
+  assert.deepEqual(withSingleRot180.path, [15, 14, 13], '180-deg rotation flips visual row-major tie-break');
+  assert.equal(withSingleRot180.visualStart, 0);
+
+  // Pure Classic ignores veins completely -> pure visual rotated row-major tie-break
+  const classicRot0 = findBestPathForWord(faces, 'CAT', {
+    gridSize: 4,
+    veinIndices: [13, 15],
+    ruleset: 'classic',
+    rotation: 0,
+  });
+  assert.deepEqual(classicRot0.path, [0, 1, 2], 'Pure Classic ignores 3x bridge');
+  assert.equal(classicRot0.veinMultiplier, 1);
+
+  // 5x5 dual-Qu keyboard typing ('Q' matches BOTH Qu faces for Tab cycling per ERR-08)
+  const faces5 = Array(25).fill('X');
+  faces5[0] = 'Qu';
+  faces5[1] = 'I';
+  faces5[2] = 'T';
+  faces5[24] = 'Qu';
+  faces5[23] = 'I';
+  faces5[22] = 'T';
+  const qPrefixPaths = findWordPaths(faces5, 'Q', { gridSize: 5, allowTrailingQ: true, rotation: 0 });
+  assert.equal(qPrefixPaths.length, 2, 'trailing Q matches both Qu cubes on 5x5');
+  assert.deepEqual(qPrefixPaths[0].path, [0]);
+  assert.deepEqual(qPrefixPaths[1].path, [24]);
+  const quitPathsRot180 = findWordPaths(faces5, 'QUIT', { gridSize: 5, rotation: 2 });
+  assert.equal(quitPathsRot180.length, 2);
+  assert.deepEqual(quitPathsRot180[0].path, [24, 23, 22]);
+  assert.equal(quitPathsRot180[0].expandedLength, 4);
+
+  // Path validation checks
+  assert.equal(isValidPath([0, 1, 5], 4), true);
+  assert.equal(isValidPath([0, 1, 0], 4), false, 'reused cell invalid');
+  assert.equal(isValidPath([0, 2], 4), false, 'non-adjacent jump invalid');
+});
+
+// ── W1-S1-04: Board Generation, Quality Gates, Vein Bridges, Speed & Daily Dig ─
+test('W1-S1-04: generateBoard enforces <=32-nonce gates, Chebyshev>=2 Vein Bridges, <1.5ms DFS & Daily Dig determinism', async () => {
+  const dict = await getDict();
+  const cubes = getCubes();
+
+  let totalSolveMs = 0;
+  let solveCount = 0;
+
+  for (const gridSize of [4, 5]) {
+    const cfg = GRID_CONFIGS[gridSize];
+    for (let s = 1; s <= 25; s++) {
+      const seed = `w1-b03-gate-${gridSize}x${gridSize}-${s}`;
+      const b1 = generateBoard(dict, cubes, { gridSize, seed });
+      const b2 = generateBoard(dict, cubes, { gridSize, seed });
+      assert.deepEqual(b1.faces, b2.faces, 'same seed generates identical faces');
+      assert.deepEqual(b1.veinIndices, b2.veinIndices, 'same seed generates identical veins');
+      assert.ok(b1.nonce < SCORING.maxNonceAttempts, 'nonce within 32-attempt cap');
+      assert.equal(b1.passedAllGates, true, `seed ${seed} passes all ${gridSize}x${gridSize} quality gates`);
+
+      // Quality gates verified directly
+      assert.ok(b1.vowelCount >= cfg.gates.minVowels && b1.vowelCount <= cfg.gates.maxVowels);
+      assert.ok(b1.rareCount <= cfg.gates.maxRare);
+      assert.ok(b1.solved.wordCount >= cfg.gates.minEnableWords);
+      assert.ok(b1.solved.commonCount >= cfg.gates.minScowl35Words);
+      assert.ok(b1.solved.words6PlusCount >= cfg.gates.minWords6Plus);
+      if (cfg.gates.minWords7Plus) {
+        assert.ok(b1.solved.words7PlusCount >= cfg.gates.minWords7Plus);
+      }
+
+      // Uniform Chebyshev >= 2 Vein spacing & participation & >= 2 5+L SCOWL-35 bridges
+      assert.equal(b1.veinIndices.length, 2);
+      assert.equal(hasValidVeinSpacing(b1.veinIndices, gridSize), true);
+      assert.ok(chebyshevDistance(b1.veinIndices[0], b1.veinIndices[1], gridSize) >= 2);
+      assert.ok(b1.solved.cubeWordCounts[b1.veinIndices[0]] >= cfg.veinMinCubeWords);
+      assert.ok(b1.solved.cubeWordCounts[b1.veinIndices[1]] >= cfg.veinMinCubeWords);
+      assert.ok(b1.bridges5Plus >= cfg.minBridges5Plus, `bridges5Plus ${b1.bridges5Plus} >= 2`);
+
+      // Independently verify >= 2 distinct 5+L SCOWL-35 words in solved.words have maxVeinHits === 2
+      let verifiedBridges = 0;
+      for (const entry of b1.solved.words.values()) {
+        if (entry.isCommon && entry.length >= 5 && entry.maxVeinHits >= 2) verifiedBridges++;
+      }
+      assert.equal(verifiedBridges, b1.bridges5Plus, 'reported bridge count matches solver maxVeinHits===2 exactly');
+
+      totalSolveMs += b1.solved.solveMs;
+      solveCount++;
+    }
+  }
+
+  const avgSolveMs = totalSolveMs / solveCount;
+  assert.ok(avgSolveMs < 1.5, `average sync DAWG DFS ${avgSolveMs.toFixed(3)} ms must be < 1.5 ms`);
+
+  // Daily Dig determinism & Official vs Pure Classic tray parity (OQ-WF6-03)
+  const sampleSpecimens = new Set(['PINE', 'TRAIL', 'SPRING', 'STONE', 'CREEK', 'STEAM', 'ROCK', 'WATER', 'QUARTZ', 'RIDGE']);
+  const dOfficial = generateDailyBoard(dict, cubes, '2026-12-02', { ruleset: 'quartz', specimenWords: sampleSpecimens });
+  const dClassic = generateDailyBoard(dict, cubes, '2026-12-02', { ruleset: 'classic', specimenWords: sampleSpecimens });
+  const dNextDay = generateDailyBoard(dict, cubes, '2026-12-03', { ruleset: 'quartz', specimenWords: sampleSpecimens });
+  assert.equal(dOfficial.dailyDate, '2026-12-02');
+  assert.equal(dOfficial.dailySeedString, 'hsg-word-grid:daily:2026-12-02:v1');
+  assert.deepEqual(dOfficial.faces, dClassic.faces, 'Official and Pure Classic Daily Dig share identical letter tray');
+  assert.deepEqual(dOfficial.veinIndices, dClassic.veinIndices);
+  assert.ok(dOfficial.specimenHits >= 1, 'Daily Dig enforces >= 1 Specimen when specimenWords provided');
+  assert.notDeepEqual(dOfficial.faces, dNextDay.faces, 'distinct dates roll distinct trays');
+
+  // Forced board validation & graceful fallback to 1 Vein Cube on sparse topology (WF-1 §3)
+  const sparseFaces = [
+    'C', 'A', 'T', 'Z',
+    'Z', 'Z', 'Z', 'Z',
+    'Z', 'Z', 'Z', 'Z',
+    'Z', 'Z', 'Z', 'Z',
+  ];
+  const sparsePre = solveBoard(sparseFaces, dict, { gridSize: 4, trackBridgeMasks: true });
+  const fallbackVein = selectVeinIndices(sparsePre, 4, createRng(7));
+  assert.equal(fallbackVein.fallback, true);
+  assert.equal(fallbackVein.veinIndices.length, 1, 'graceful fallback to 1 high-connectivity Vein Cube');
+  assert.ok([0, 1, 2].includes(fallbackVein.veinIndices[0]));
+
+  assert.throws(
+    () => createBoardFromFaces(sparseFaces, dict, { gridSize: 4, veinIndices: [0, 5] }),
+    /Chebyshev/,
+    'createBoardFromFaces rejects adjacent Vein indices',
+  );
+  const forcedValid = createBoardFromFaces(sparseFaces, dict, { gridSize: 4, veinIndices: [0, 2] });
+  assert.equal(forcedValid.solved.words.has('CAT'), true);
+  assert.equal(forcedValid.solved.words.get('CAT').maxVeinHits, 2);
+});
