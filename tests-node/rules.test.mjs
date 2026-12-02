@@ -79,6 +79,7 @@ import {
 } from '../tools/ref-solver.mjs';
 import { checkFacts } from '../tools/check-facts.mjs';
 import { checkPipeline, checkStaticConfigAndMaterials } from '../tools/check-pipeline.mjs';
+import { evaluateM4Gates, runCalibration } from '../tools/calibrate-cubes.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dictB64Path = path.join(root, 'data/dict.b64.txt');
@@ -1099,5 +1100,55 @@ test('W3-S3-15: tools/check-pipeline.mjs --static locks WF-6 §3A config/materia
     assert.ok(badRes.errors.some((e) => e.includes('out of sync')), 'catches ART_MANIFEST mismatch');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ── W6-S1-07: M4 Monte Carlo Calibration Gate & Failure-Detector Break-Guards ─
+test('W6-S1-07: tools/calibrate-cubes.mjs passes deterministic mini-sweep & evaluateM4Gates catches every threshold breach', async () => {
+  const dict = await getDict();
+  const cubes = getCubes();
+  const specData = JSON.parse(fs.readFileSync(path.join(root, 'data/specimens.json'), 'utf8'));
+
+  // Deterministic mini-sweep verifying full pipeline (2000 seeds/grid, 100 rival matches/tier, 30 Daily Dig days)
+  const cal = await runCalibration({
+    rootDir: root,
+    dict,
+    cubes,
+    specData,
+    seedsPerGrid: 2000,
+    rivalMatchesPerTier: 100,
+    dailyDays: 30,
+    samplingTrials: 60,
+    checkPerCardFloor: false, // full 10,000-seed per-card >=2% gate verified via CLI run
+  });
+  assert.equal(cal.ok, true, `M4 mini-sweep failures: ${cal.failures.join('; ')}`);
+  assert.equal(cal.results.sampling.daily.days, 30);
+  assert.equal(cal.results.sampling.daily.distinctTrays, 30);
+  assert.equal(cal.results.sampling.daily.specimenGuaranteeRate, 1);
+  assert.equal(cal.results.sampling.visit1.specimenGuaranteeRate, 1);
+  assert.equal(cal.results.sampling.antiDrought.specimenGuaranteeRate, 1);
+
+  // Break-guard checks on evaluateM4Gates: verify every single M4 gate triggers failure when breached
+  const guardCases = [
+    ['reroll >= 10%', (r) => { r.grids[4].rerollRate = 0.11; }, /rerollRate/],
+    ['solvability < 99%', (r) => { r.grids[5].solvabilityRate = 0.985; }, /solvability/],
+    ['5+L bridge rate < 92%', (r) => { r.grids[4].firstTryBridgeRate = 0.9; }, /Bridge rate/],
+    ['4x4 natural Specimen > 55%', (r) => { r.grids[4].naturalSpecimenRate = 0.6; }, /outside \[40%, 55%\]/],
+    ['4x4 natural Specimen < 40%', (r) => { r.grids[4].naturalSpecimenRate = 0.35; }, /outside \[40%, 55%\]/],
+    ['minCard < 2.0%', (r) => { r.grids[4].minCard = { id: 'AR-VH-04', rate: 0.015 }; }, /< 2\.0%/],
+    ['non-monotonic rival win-rate', (r) => { r.rivals[4].tiers.vance.humanWinRate = r.rivals[4].tiers.holloway.humanWinRate; }, /not strictly monotonic/],
+    ['unauthorized raw-ENABLE rival word', (r) => { r.rivals[5].tiers.mercer.unauthorizedRawEnableWords = 1; }, /raw-ENABLE/],
+    ['5x5 rival wordBounds breach', (r) => { r.rivals[5].tiers.mercer.boundsViolations = 1; }, /wordBounds/],
+    ['Daily Dig Specimen miss', (r) => { r.sampling.daily.specimenGuaranteeRate = 0.96; }, /Daily Dig Specimen/],
+    ['Visit-1 Specimen miss', (r) => { r.sampling.visit1.specimenGuaranteeRate = 0.98; }, /Visit-1 Specimen/],
+  ];
+
+  for (const [label, mutate, pat] of guardCases) {
+    const clone = structuredClone(cal.results);
+    clone.grids[4].minCard = { id: 'AR-VH-04', rate: 0.025 };
+    clone.grids[5].minCard = { id: 'AR-GQ-02', rate: 0.035 };
+    mutate(clone);
+    const errs = evaluateM4Gates(clone, { checkPerCardFloor: true, checkNaturalEnvelope: true });
+    assert.ok(errs.some((e) => pat.test(e)), `evaluateM4Gates must catch ${label} (got: ${errs.join(' | ')})`);
   }
 });

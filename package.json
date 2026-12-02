@@ -6,13 +6,17 @@
   "license": "MIT",
   "scripts": {
     "setup": "cd shared/test-harness && npm install && npx playwright install chromium",
-    "data": "node tools/fetch-wordlists.mjs && node tools/build-dict.mjs && node tools/derive-cubes.mjs && node tools/check-facts.mjs",
+    "data": "node tools/fetch-wordlists.mjs && node tools/build-dict.mjs && node tools/derive-cubes.mjs && node tools/check-facts.mjs && node tools/calibrate-cubes.mjs",
     "build": "node shared/tools/inline.mjs .",
     "art": "node tools/build-art.mjs",
     "check:facts": "node tools/check-facts.mjs",
-    "check:pipeline": "node tools/check-pipeline.mjs",
+    "check:calibrate": "node tools/calibrate-cubes.mjs",
+    "check:pipeline": "node tools/check-pipeline.mjs --static",
     "test": "node shared/test-harness/run.mjs .",
     "test:save": "node --test tests-node/save.test.mjs",
-    "pretest": "npm run test:save && npm run check:pipeline"
+    "test:dict": "node --test tests-node/dict.test.mjs",
+    "test:rules": "node --test tests-node/rules.test.mjs",
+    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/rules.test.mjs",
+    "pretest": "npm run test:node && npm run check:facts && npm run check:pipeline"
   }
 }
