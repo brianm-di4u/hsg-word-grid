@@ -85,8 +85,8 @@ export function checkStaticConfigAndMaterials() {
   expect(RENDER_BUDGETS.imageSmoothingHighAllowed === false, 'imageSmoothingHighAllowed must be false');
 
   expect(ASSET_BUDGETS.maxDawgBase64Bytes === 385 * 1024, 'maxDawgBase64Bytes must be 385 KB');
-  expect(ASSET_BUDGETS.maxIndexHtmlRawBytes === 580 * 1024, 'maxIndexHtmlRawBytes must be 580 KB');
-  expect(ASSET_BUDGETS.maxIndexHtmlGzipBytes === 350 * 1024, 'maxIndexHtmlGzipBytes must be 350 KB');
+  expect(ASSET_BUDGETS.maxIndexHtmlRawBytes === 850 * 1024, 'maxIndexHtmlRawBytes must be 850 KB (OD-W1-01)');
+  expect(ASSET_BUDGETS.maxIndexHtmlGzipBytes === 425 * 1024, 'maxIndexHtmlGzipBytes must be 425 KB (OD-W1-01)');
   expect(ASSET_BUDGETS.maxBootWebpBytes === 250 * 1024, 'maxBootWebpBytes must be 250 KB');
   expect(ASSET_BUDGETS.maxTotalWebpBytes === 450 * 1024, 'maxTotalWebpBytes must be 450 KB');
   expect(ASSET_BUDGETS.maxSyncDfsMs === 1.5, 'maxSyncDfsMs must be 1.5 ms');

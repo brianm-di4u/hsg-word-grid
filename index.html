@@ -242,6 +242,48 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 .frontispiece-card{padding:12px;border-radius:6px;background:var(--folio);border:1.5px solid var(--br2)}
 .frontispiece-card__title{margin:6px 0 4px;font-family:var(--f-hd);font-size:1rem;color:var(--ink0)}
 .frontispiece-card__note{margin:0;color:var(--ink);font-size:calc(14px * var(--ui-scale))}
+.tray-banner{display:flex;align-items:center;gap:10px;padding:8px;border-radius:6px;background:var(--folio);border:1px solid var(--ced2)}
+.tray-banner__vignette{position:relative;width:112px;aspect-ratio:16/9;flex:none;border-radius:4px;overflow:hidden;background:var(--scrim);border:1px solid var(--br2)}
+.tray-banner__img,.tray-banner__svg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.tray-banner__info{min-width:0;display:flex;flex-direction:column;gap:2px}
+.tray-banner__title{margin:0;font-family:var(--f-hd);font-size:1rem;color:var(--ink0)}
+.tray-banner__sub{margin:0;font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.specimen-grid{display:grid;grid-template-columns:1fr;gap:8px}
+.specimen-card{border-radius:6px;background:var(--folio);border:1px solid var(--ced2);overflow:hidden}
+.specimen-card--locked{background:var(--scrim);border-style:dashed}
+.specimen-card__head,.specimen-card__toggle{width:100%;min-height:56px;padding:10px;display:flex;align-items:center;gap:10px;background:transparent;color:var(--ink);text-align:left;border:0}
+.specimen-card__toggle{cursor:pointer;border:1.5px solid var(--bd);border-radius:6px;background:var(--folio)}
+.specimen-card__toggle:hover{background:var(--ch)}
+.specimen-card__toggle[aria-expanded="true"]{border-color:var(--bd1)}
+.specimen-card__toggle[aria-expanded="true"] .specimen-card__chev{transform:rotate(180deg)}
+.specimen-card__chev{flex:none;transition:transform 140ms var(--e-det)}
+.specimen-card__stamp{width:40px;height:40px;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;background:var(--well);border:1px solid var(--br2);color:var(--ink0)}
+.specimen-card__stamp--silhouette{background:var(--well);border-color:var(--ced2);color:var(--ink2)}
+.specimen-stamp{width:26px;height:26px;display:block}
+.specimen-card__meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.specimen-card__toprow{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.specimen-card__title{margin:0;font-family:var(--f-hd);font-size:15px;color:var(--ink0)}
+.specimen-card__whisper{margin:0;font-size:13px;font-style:italic;color:var(--ink2)}
+.specimen-card__roots{margin:0;font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.specimen-seal{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:4px;font-size:11px;font-weight:700}
+.specimen-seal--assayed{background:var(--cta);color:var(--ink0);border:1px solid var(--bd1)}
+.specimen-seal--relaxed{background:var(--ced);color:var(--ink);border:1px solid var(--br2)}
+.specimen-seal--locked{background:var(--folio);color:var(--ink2);border:1px solid var(--ced2)}
+.specimen-card__detail{padding:8px 12px 10px;border-top:1px solid var(--ced2);background:var(--scrim);display:flex;flex-direction:column;gap:5px}
+.specimen-card__note{margin:0;font-size:calc(13px * var(--ui-scale));color:var(--ink)}
+.specimen-card__source{margin:0;font-size:12px;color:var(--ink2)}
+.specimen-card__upgrade{margin:0;font-size:12px;font-weight:600;color:var(--och)}
+.field-record__kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:8px}
+.fr-kpi{padding:6px 8px;border-radius:4px;background:var(--folio);border:1px solid var(--ced2);display:flex;flex-direction:column;gap:2px}
+.fr-kpi__lbl{font-size:11px;color:var(--ink2);text-transform:uppercase;letter-spacing:.04em}
+.fr-kpi__val{font-size:14px;font-weight:700;color:var(--ink0);font-variant-numeric:tabular-nums}
+.field-record__section{margin-top:8px;display:flex;flex-direction:column;gap:4px}
+.field-record__title{margin:0;font-size:12px;font-weight:700;color:var(--ink2);text-transform:uppercase;letter-spacing:.04em}
+.fr-rival-grid,.fr-best-list{display:flex;flex-direction:column;gap:4px}
+.fr-rival-row,.fr-best-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 8px;border-radius:4px;background:var(--folio);font-variant-numeric:tabular-nums}
+.fr-rival-row__name,.fr-best-row__grp{color:var(--ink);font-weight:600}
+.fr-rival-row__stat,.fr-best-row__val{color:var(--ink2)}
+.fr-empty{margin:0;color:var(--ink2)}
 .howto-grid{display:grid;grid-template-columns:1fr;gap:8px}
 .howto-card h3{margin:0 0 2px;font-family:var(--f-hd);font-size:15px;color:var(--ink0)}
 .howto-card p{margin:0;font-size:calc(14px * var(--ui-scale))}
@@ -292,7 +334,8 @@ html[data-hand="left"] .bench-root:is([data-screen^="S10"],[data-screen^="S11"])
 .cabinet-layout{flex-direction:row}.tablist--cabinet{flex-direction:column;width:112px;flex:none}
 }
 @media (min-width: 600px) and (max-width: 959px) and (min-height: 501px){
-.title-layout{max-width:560px;gap:12px}.howto-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.title-layout{max-width:560px;gap:12px}.howto-grid,.specimen-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.field-record__kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
 .assay-word-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start}
 }
 @media (min-width: 960px) and (min-height: 600px){
@@ -313,7 +356,8 @@ html[data-hand="left"] .bench-root:is([data-screen^="S10"],[data-screen^="S11"])
 .workbench-rail{max-height:580px}
 .sheet--drawer{top:0;left:auto;width:420px;max-height:100dvh;border-top:0;border-left:2px solid var(--bd);border-radius:0}
 .sheet--folio,.sheet--cabinet{max-width:920px;left:50%;right:auto;width:100%;transform:translate3d(-50%,0,0);border-left:1.5px solid var(--bd);border-right:1.5px solid var(--bd)}
-.howto-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.howto-grid,.specimen-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.field-record__kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
 }
 html[data-motion="reduced"] *,html[data-motion="reduced"] *::before,html[data-motion="reduced"] *::after{transition-duration:0ms!important;animation-duration:0ms!important}
 html[data-motion="reduced"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__surface,.hud-specimen-pip.is-flash,.crystal-seal-btn.is-gleam,.specimen-unlock-card.is-flipping){transform:none!important}
@@ -694,29 +738,9 @@ html[data-motion="auto"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__sur
 <script>const ART_MANIFEST = {"files":[]};</script>
 <script>
 "use strict";
-// ── js/main.js
-const __m0 = (() => {
-const state = {
-  screen: 'S02_TITLE_BENCH',
-  seed: 1,
-  ready: true,
-};
-
-window.__game = {
-  version: '0.1.0-scaffold',
-  ready: true,
-  isIdle: () => true,
-  seed(n) { state.seed = Number(n) || 1; return state.seed; },
-  getState: () => ({ ...state }),
-  getLayoutMetrics: () => ({ vw: window.innerWidth, vh: window.innerHeight }),
-  getRenderStats: () => ({ atlasVramBytes: 0, totalCanvasVramBytes: 0, shadowBlurCalls: 0, activeMotes: 0, rafTicks: 0 }),
-  getAudioLog: () => [],
-  audioList: () => ({ music: [], ambience: [], cues: [] }),
-  step: () => true,
-  act: () => ({ ok: true }),
-};
-
-return {  };
+const __m0=(()=>{
+const state={screen:'S02_TITLE_BENCH',seed:1,ready:true,};window.__game={version:'0.1.0-scaffold',ready:true,isIdle:()=>true,seed(n){state.seed=Number(n)||1;return state.seed;},getState:()=>({...state}),getLayoutMetrics:()=>({vw:window.innerWidth,vh:window.innerHeight}),getRenderStats:()=>({atlasVramBytes:0,totalCanvasVramBytes:0,shadowBlurCalls:0,activeMotes:0,rafTicks:0}),getAudioLog:()=>[],audioList:()=>({music:[],ambience:[],cues:[]}),step:()=>true,act:()=>({ok:true}),};
+return{};
 })();
 </script>
 </body>

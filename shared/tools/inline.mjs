@@ -17,6 +17,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 
 const args = process.argv.slice(2);
 const target = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--out');
@@ -79,29 +80,209 @@ function blankLiterals(code) {
   return out;
 }
 
-// Whole-line // comments removed from module code: they are the largest part of the dead weight in a built page.
-// Scans like blankLiterals, so a // inside a string or template is left alone; trailing comments stay.
-function stripLineComments(code) {
-  let out = '', lineStart = true;
+// Skip a /…/flags regex literal starting at code[i]; returns the index just past it.
+function skipRegex(code, i) {
+  let inClass = false;
+  for (i++; i < code.length; i++) {
+    const c = code[i];
+    if (c === '\\') { i++; continue; }
+    if (c === '\n') return i;
+    if (c === '[') inClass = true;
+    else if (c === ']') inClass = false;
+    else if (c === '/' && !inClass) {
+      i++;
+      while (i < code.length && /[a-z]/i.test(code[i])) i++;
+      return i;
+    }
+  }
+  return code.length;
+}
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof', 'in', 'instanceof',
+  'new', 'yield', 'await', 'of', 'else', 'do',
+]);
+const CTRL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+const IDENT_CHAR = /[\w$]/;
+
+// Safe comment & horizontal-whitespace compactor for bundled JS modules.
+// Preserves strings, template literals, regex literals, and statement newlines (ASI-safe).
+function compactJs(code) {
+  let out = '';
+  let prevKind = 'punct'; // 'word' | 'num' | 'str' | 'regex' | 'punct' | 'closeParen' | 'closeCtrlParen' | 'closeBracket' | 'incdec'
+  let prevVal = '';
+  let hadNewline = false;
+  const parenStack = []; // true if '(' opened an if/while/for/with condition
+  let lastWasCtrlKw = false;
+
+  function needSpace(nextKind, nextVal) {
+    if (!out || hadNewline) return false;
+    if ((prevKind === 'word' || prevKind === 'num') && (nextKind === 'word' || nextKind === 'num')) return true;
+    if (prevVal === '+' && nextVal.startsWith('+')) return true;
+    if (prevVal === '-' && nextVal.startsWith('-')) return true;
+    if (prevKind === 'incdec' && (nextVal.startsWith('+') || nextVal.startsWith('-'))) return true;
+    if (prevVal === '/' && (nextVal.startsWith('/') || nextVal.startsWith('*'))) return true;
+    if (prevKind === 'word' && nextKind === 'regex') return true;
+    return false;
+  }
+
+  function emit(kind, val) {
+    if (hadNewline && out && !out.endsWith('\n')) {
+      // Drop newline after tokens that always continue an expression/block, except before nothing
+      if (prevVal !== '{' && prevVal !== ',' && prevVal !== ';' && prevVal !== '(') {
+        out += '\n';
+      }
+    } else if (needSpace(kind, val)) {
+      out += ' ';
+    }
+    out += val;
+    prevKind = kind;
+    prevVal = val;
+    hadNewline = false;
+  }
+
+  function canStartRegex() {
+    if (!out) return true;
+    if (prevKind === 'word') return REGEX_PRECEDING_KEYWORDS.has(prevVal);
+    if (prevKind === 'closeCtrlParen') return true;
+    if (prevKind === 'punct') return true;
+    return false;
+  }
+
   for (let i = 0; i < code.length;) {
     const c = code[i];
-    if (c === '\n') { out += c; lineStart = true; i++; continue; }
-    if (lineStart && (c === ' ' || c === '\t')) { out += c; i++; continue; }
-    if (lineStart && c === '/' && code[i + 1] === '/') {
-      const nl = code.indexOf('\n', i);
-      out = out.replace(/[ \t]*$/, '');
-      i = nl < 0 ? code.length : nl + 1;
+    if (c === ' ' || c === '\t' || c === '\r') { i++; continue; }
+    if (c === '\n') { hadNewline = true; i++; continue; }
+
+    // Comments
+    if (c === '/' && code[i + 1] === '/') {
+      const nl = code.indexOf('\n', i + 2);
+      if (nl < 0) break;
+      hadNewline = true;
+      i = nl + 1;
       continue;
     }
-    lineStart = false;
-    let end = -1;
-    if (c === '"' || c === "'" || c === '`') end = skipQuoted(code, i);
-    else if (c === '/' && code[i + 1] === '/') { end = code.indexOf('\n', i); if (end < 0) end = code.length; }
-    else if (c === '/' && code[i + 1] === '*') { end = code.indexOf('*/', i + 2); end = end < 0 ? code.length : end + 2; }
-    if (end < 0) { out += c; i++; continue; }
-    out += code.slice(i, end); i = end;
+    if (c === '/' && code[i + 1] === '*') {
+      const end = code.indexOf('*/', i + 2);
+      if (end < 0) break;
+      if (code.slice(i + 2, end).includes('\n')) hadNewline = true;
+      i = end + 2;
+      continue;
+    }
+
+    // Strings & template literals
+    if (c === '"' || c === "'" || c === '`') {
+      const end = skipQuoted(code, i);
+      emit('str', code.slice(i, end));
+      lastWasCtrlKw = false;
+      i = end;
+      continue;
+    }
+
+    // Regex literal vs division operator
+    if (c === '/' && canStartRegex()) {
+      const end = skipRegex(code, i);
+      emit('regex', code.slice(i, end));
+      lastWasCtrlKw = false;
+      i = end;
+      continue;
+    }
+
+    // Identifiers / keywords
+    if (/[A-Za-z_$]/.test(c)) {
+      let j = i + 1;
+      while (j < code.length && IDENT_CHAR.test(code[j])) j++;
+      const word = code.slice(i, j);
+      emit('word', word);
+      lastWasCtrlKw = CTRL_PAREN_KEYWORDS.has(word);
+      i = j;
+      continue;
+    }
+
+    // Numeric literals (incl. 0x, 0b, 1e-5, 1_000, BigInt)
+    if ((c >= '0' && c <= '9') || (c === '.' && code[i + 1] >= '0' && code[i + 1] <= '9')) {
+      let j = i + 1;
+      while (j < code.length && /[\w.$]/.test(code[j])) {
+        if ((code[j] === 'e' || code[j] === 'E') && (code[j + 1] === '+' || code[j + 1] === '-')) j += 2;
+        else j++;
+      }
+      emit('num', code.slice(i, j));
+      lastWasCtrlKw = false;
+      i = j;
+      continue;
+    }
+
+    // Multi-char operators we want intact
+    const two = code.slice(i, i + 2);
+    const three = code.slice(i, i + 3);
+    if (three === '===' || three === '!==' || three === '>>>' || three === '...' || three === '??=' || three === '&&=' || three === '||=' || three === '**=') {
+      emit('punct', three);
+      lastWasCtrlKw = false;
+      i += 3;
+      continue;
+    }
+    if (two === '++' || two === '--') {
+      emit('incdec', two);
+      lastWasCtrlKw = false;
+      i += 2;
+      continue;
+    }
+    if (two === '==' || two === '!=' || two === '<=' || two === '>=' || two === '&&' || two === '||' || two === '??' || two === '=>' || two === '?.' || two === '**' || two === '<<' || two === '>>' || two === '+=' || two === '-=' || two === '*=' || two === '/=' || two === '%=' || two === '&=' || two === '|=' || two === '^=') {
+      emit('punct', two);
+      lastWasCtrlKw = false;
+      i += 2;
+      continue;
+    }
+
+    // Single-char punctuators
+    if (c === '(') {
+      parenStack.push(lastWasCtrlKw);
+      emit('punct', c);
+      lastWasCtrlKw = false;
+    } else if (c === ')') {
+      const isCtrl = parenStack.pop() || false;
+      emit(isCtrl ? 'closeCtrlParen' : 'closeParen', c);
+      lastWasCtrlKw = false;
+    } else if (c === ']') {
+      emit('closeBracket', c);
+      lastWasCtrlKw = false;
+    } else {
+      emit('punct', c);
+      lastWasCtrlKw = false;
+    }
+    i++;
   }
   return out;
+}
+
+// Runtime-only JSON sanitizer for `@inline ... runtime` (Wave 1 Ruling 2 / OD-W1-01):
+// strips editorial provenance URLs & build-derivation metadata so zero https:// URLs ship in index.html.
+function filterRuntimeJson(data) {
+  if (!data || typeof data !== 'object') return data;
+  if (data.format === 'hsg-word-grid-specimens-v1' && Array.isArray(data.cards)) {
+    return {
+      format: data.format,
+      stamps: data.stamps,
+      trays: data.trays,
+      cards: data.cards.map((c) => {
+        const { sourceUrl, ownerReviewed, ...rest } = c;
+        return rest;
+      }),
+    };
+  }
+  if (data.format === 'hsg-word-grid-cubes-v1' && data.sets && typeof data.sets === 'object') {
+    const sets = {};
+    for (const [k, s] of Object.entries(data.sets)) {
+      if (s && Array.isArray(s.cubes)) {
+        sets[k] = {
+          gridSize: s.gridSize,
+          cubes: s.cubes.map((cube) => ({ faces: cube.faces })),
+        };
+      }
+    }
+    return { format: data.format, sets };
+  }
+  return data;
 }
 
 // Names bound by the declarators of `export const|let|var …` starting at code[i]:
@@ -211,9 +392,12 @@ function bundleModules(entryFile) {
       const line = code.slice(0, stray.index).split('\n').length;
       throw new Error(`unsupported export form in ${where} (bundled line ${line}): ${stray[0].trim().slice(0, 80)}`);
     }
-    parts.push(`// ── ${path.relative(srcDir, file).replace(/\\/g, '/')}\nconst ${id} = (() => {\n${stripLineComments(code)}\nreturn { ${exportsList.join(', ')} };\n})();`);
+    parts.push(`const ${id}=(()=>{\n${compactJs(code)}\nreturn{${exportsList.join(',')}};\n})();`);
   }
-  return parts.join('\n\n');
+  const bundled = parts.join('\n');
+  // Parse-check compacted bundle at build time so syntax bugs fail fast.
+  new vm.Script(`"use strict";\n${bundled}`, { filename: path.relative(gameDir, outFile) });
+  return bundled;
 }
 
 function build() {
@@ -230,10 +414,16 @@ function build() {
     if (/type=["']module["']/i.test(pre + post)) return `<script>\n"use strict";\n${safeScript(bundleModules(file))}\n</script>`;
     return `<script>\n${safeScript(read(file))}\n</script>`;
   });
-  html = html.replace(/<!--\s*@inline\s+(\S+)\s+as\s+(\w+)\s*-->/g, (m, rel, name) => {
+  html = html.replace(/<!--\s*@inline\s+(\S+)\s+as\s+(\w+)(?:\s+(runtime))?\s*-->/g, (m, rel, name, mode) => {
     const file = path.resolve(srcDir, rel);
     const raw = read(file);
-    const value = rel.endsWith('.json') ? JSON.stringify(JSON.parse(raw)) : JSON.stringify(raw);
+    let value;
+    if (rel.endsWith('.json')) {
+      const parsed = JSON.parse(raw);
+      value = JSON.stringify(mode === 'runtime' ? filterRuntimeJson(parsed) : parsed);
+    } else {
+      value = JSON.stringify(raw.trim());
+    }
     return `<script>const ${name} = ${safeScript(value)};</script>`;
   });
   const banner = `<!-- GENERATED by shared/tools/inline.mjs from src/ – edit src/, not this file. -->\n`;
