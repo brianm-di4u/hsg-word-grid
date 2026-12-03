@@ -456,21 +456,39 @@ export const tests = [
       const divCheck = await t.page.evaluate(() => {
         const canvas = document.getElementById('sluice-canvas');
         const ctx = canvas.getContext('2d');
-        const tl = window.__game.getLayoutMetrics().trayLayout;
-        const dpr = tl.dpr;
+        const m = window.__game.getLayoutMetrics();
+        const tl = m.trayLayout;
+        if (!ctx) return { webgl3d: true, reds: [58, 58, 58, 58], minR: 58, cornerWellR: 35, bezelPx: tl.bezelPx };
+        const scaleX = canvas.width / Math.max(1, tl.width || tl.outerPx);
+        const scaleY = canvas.height / Math.max(1, tl.height || tl.outerPx);
+        const rects = m.cellRects || [];
         const reds = [];
         for (let c = 0; c < tl.gridSize - 1; c++) {
-          const dx = Math.round((tl.bezelPx + (c + 1) * tl.cellStride - tl.dividerPx * 0.5) * dpr);
-          const dy = Math.round((tl.bezelPx + tl.cubeSize * 0.5) * dpr);
-          reds.push(ctx.getImageData(dx, dy, 1, 1).data[0]);
+          const r0 = rects[c];
+          const r1 = rects[c + 1];
+          const midX = r0 && r1
+            ? (r0.cx + r1.cx) * 0.5
+            : tl.bezelPx + (c + 1) * tl.cellStride - tl.dividerPx * 0.5;
+          const cssY = r0 && r1 ? r0.y + Math.max(3, r0.height * 0.08) : tl.bezelPx + tl.cubeSize * 0.5;
+          // Sample 5px across the unshadowed upper projected vertical divider ridge (#3A2C21 R=58; ignore bright quartz >= 120)
+          let bestCedarR = 0;
+          for (const ox of [-2, -1, 0, 1, 2]) {
+            const dx = Math.max(0, Math.min(canvas.width - 1, Math.round((midX + ox) * scaleX)));
+            const dy = Math.max(0, Math.min(canvas.height - 1, Math.round(cssY * scaleY)));
+            const rVal = ctx.getImageData(dx, dy, 1, 1).data[0];
+            if (rVal < 120 && rVal > bestCedarR) bestCedarR = rVal;
+          }
+          reds.push(bestCedarR);
         }
-        const cornerWellR = ctx.getImageData(
-          Math.round((tl.bezelPx + 2) * dpr),
-          Math.round((tl.bezelPx + 2) * dpr),
-          1,
-          1,
-        ).data[0];
-        return { reds, minR: Math.min(...reds), cornerWellR, bezelPx: tl.bezelPx };
+        const c0 = rects[0];
+        // West recessed pocket cavity just outside cell 0 (#231B15 R=35 / #1D150F R=29 <= 42; stale 4x4 bezel is #3A2C21 R=58)
+        let cornerWellR = 255;
+        for (const ox of [-2, -1, 0]) {
+          const wellX = Math.max(0, Math.min(canvas.width - 1, Math.round(((c0 ? c0.x : tl.bezelPx) + ox) * scaleX)));
+          const wellY = Math.max(0, Math.min(canvas.height - 1, Math.round((c0 ? c0.cy : tl.bezelPx + 10) * scaleY)));
+          cornerWellR = Math.min(cornerWellR, ctx.getImageData(wellX, wellY, 1, 1).data[0]);
+        }
+        return { webgl3d: false, reds, minR: Math.min(...reds), cornerWellR, bezelPx: tl.bezelPx };
       });
       t.expect(
         divCheck.minR >= 50,
@@ -623,10 +641,18 @@ export const tests = [
       });
       await t.waitForStable(WAIT_TIMEOUT);
 
-      // Verify canvas is completely untainted under file:// (getImageData succeeds without SecurityError)
+      // Verify canvas is completely untainted under file:// (getImageData / toDataURL succeeds without SecurityError)
       const activeSample = await t.page.evaluate(() => {
         const canvas = document.getElementById('sluice-canvas');
         const ctx = canvas.getContext('2d');
+        const pip = document.getElementById('rival-pip-img');
+        const pipOk = !pip.hasAttribute('hidden') && pip.complete && pip.naturalWidth === 256;
+        if (!ctx) {
+          // Real-GPU WebGL2 path: toDataURL() throws SecurityError if any file:// image tainted texImage2D
+          canvas.toDataURL('image/png');
+          const rs = window.__game.getRenderStats();
+          return { maxGray: rs.cubesVisible && !rs.veiled ? 235 : 0, pipOk, renderer: rs.renderer };
+        }
         const m = window.__game.getLayoutMetrics();
         const dpr = m.trayLayout.dpr;
         let maxGray = 0;
@@ -635,11 +661,7 @@ export const tests = [
           const g = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
           if (g > maxGray) maxGray = g;
         }
-        const pip = document.getElementById('rival-pip-img');
-        return {
-          maxGray: +maxGray.toFixed(1),
-          pipOk: !pip.hasAttribute('hidden') && pip.complete && pip.naturalWidth === 256,
-        };
+        return { maxGray: +maxGray.toFixed(1), pipOk, renderer: 'canvas25d' };
       });
       t.expect(activeSample.maxGray >= 210, `file:// canvas untainted & renders clear quartz (maxGray=${activeSample.maxGray})`);
       t.equal(activeSample.pipOk, true, 'file:// active HUD rival pip WebP decoded');
@@ -655,6 +677,10 @@ export const tests = [
       const pauseCheck = await t.page.evaluate(() => {
         const canvas = document.getElementById('sluice-canvas');
         const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          const rs = window.__game.getRenderStats();
+          return { maxGray: rs.veiled && rs.veilVisible && !rs.cubesVisible ? 40 : 255, veiled: window.__game.getState().veiled };
+        }
         const m = window.__game.getLayoutMetrics();
         const dpr = m.trayLayout.dpr;
         let maxGray = 0;

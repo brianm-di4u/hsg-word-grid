@@ -791,3 +791,21 @@ test('W5-OD-03: S05 Settings & S03 Mode Drawer mount Auto/Aligned/Random Cube Or
   assert.ok(doc.getElementById('s03-orient-hint').textContent.includes('0°/90°/180°/270°'));
   ui.destroy();
 });
+
+test('W5-OD-01D: desktop full-bleed cedar workbench split-pane CSS & brass-trimmed dark-folio HUD invariants', () => {
+  const deskStart = CSS.indexOf('@media (min-width: 960px) and (min-height: 600px){');
+  assert.ok(deskStart > 0, 'Desktop Class D media query present');
+  const deskBlock = CSS.slice(deskStart);
+
+  // Full-bleed desktop workbench removes the boxy 920px outer cap & side margins
+  assert.match(deskBlock, /\.view--workbench\{max-width:none;width:100%;height:100dvh;padding:0;gap:0;grid-template-columns:minmax\(0,1fr\) clamp\(316px,25vw,368px\)/);
+  assert.match(deskBlock, /html\[data-hand="left"\] \.view--workbench\{grid-template-columns:clamp\(316px,25vw,368px\) minmax\(0,1fr\)/);
+  assert.match(deskBlock, /\.tray-wrap,html\[data-art="painted"\] \.tray-wrap\{width:100%;height:100%;border:0;border-radius:0;background:transparent;box-shadow:none\}/);
+
+  // Right dark-folio HUD cabinet carries brass divider trim & Assay splits cleanly without crowding tray
+  assert.match(deskBlock, /border-left:2px solid var\(--br2\)/);
+  assert.match(deskBlock, /clamp\(344px,27\.5vw,404px\)/);
+
+  // Pre-start & Pause veil panels sit as crisp centered brass-trimmed cards over full-bleed veiled tabletop
+  assert.match(deskBlock, /\.veil-panel\{inset:auto;left:50%;top:50%;transform:translate3d\(-50%,-50%,0\)/);
+});

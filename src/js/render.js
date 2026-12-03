@@ -1305,16 +1305,19 @@ function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale
 // ── Z-Layer 5: Stationary CellSocket Concentric Dual-Ring Focus (RC-02) ──────
 function drawStationaryFocusRing(ctx, rect) {
   if (!rect) return;
-  const { x, y, width, height } = rect;
+  const sx = Math.round(rect.x);
+  const sy = Math.round(rect.y);
+  const sw = Math.max(4, Math.round(rect.width));
+  const sh = Math.max(4, Math.round(rect.height));
   const w = SEMANTIC_CHANNELS.neutralFocus.ringWidthPx; // 2px
 
   ctx.save();
   ctx.strokeStyle = SEMANTIC_CHANNELS.neutralFocus.outer; // #FFFFFF
   ctx.lineWidth = w;
-  ctx.strokeRect(x - 1, y - 1, width + 2, height + 2);
+  ctx.strokeRect(sx - 1, sy - 1, sw + 2, sh + 2);
   ctx.strokeStyle = SEMANTIC_CHANNELS.neutralFocus.inner; // #2B2A27
   ctx.lineWidth = w;
-  ctx.strokeRect(x + 1, y + 1, Math.max(2, width - 2), Math.max(2, height - 2));
+  ctx.strokeRect(sx + 1, sy + 1, Math.max(2, sw - 2), Math.max(2, sh - 2));
   ctx.restore();
 }
 

@@ -62,6 +62,9 @@ export const tests = [
 
       // Mount full-viewport 3D test stage and load board3d.js + real cedar tabletop art via local harness origin
       const boot = await t.page.evaluate(async ({ faces4, cubeFaces4, orients4, isGpu }) => {
+        // index.html now bundles three-lib.js inline; clear Three's global multi-import guard so this
+        // isolated standalone ESM unit check can import src/js/board3d.js cleanly without a duplicate warning.
+        try { delete window.__THREE__; } catch {}
         const board3d = await import('./src/js/board3d.js');
         const { CLOCK_MODES, createVirtualClock } = await import('./src/js/clock.js');
         const { createParticlePool } = await import('./src/js/particles.js');
@@ -380,6 +383,240 @@ export const tests = [
       });
 
       t.expect(webglWarnings.length === 0, `zero WebGL warnings expected, got: ${webglWarnings.join(' | ')}`);
+    },
+  },
+  {
+    name: 'board3d: live index.html dual-renderer lifecycle, full-bleed workbench, tumble, ARIA parity & 3D->2.5D fallback (W5-OD-01D)',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      const webglWarnings = [];
+      t.page.on('console', (msg) => {
+        if (msg.type() === 'warning' && /webgl|three|gl_|shader|framebuffer/i.test(msg.text())) {
+          if (!t.gpu && /GPU stall due to ReadPixels/i.test(msg.text())) return;
+          webglWarnings.push(msg.text());
+        }
+      });
+
+      const expectedRenderer = t.gpu ? 'webgl3d' : 'canvas25d';
+      const initStats = await t.game('getRenderStats');
+      const initState = await t.state();
+      t.equal(initStats.renderer, expectedRenderer, `live app boots onto ${expectedRenderer} (gpu=${t.gpu})`);
+      t.equal(initState.renderer, expectedRenderer, 'getState().renderer mirrors active renderer');
+
+      const appAttr = await t.page.evaluate(() => ({
+        app: document.getElementById('app')?.getAttribute('data-renderer'),
+        tray: document.getElementById('tray-wrap')?.getAttribute('data-renderer'),
+      }));
+      t.equal(appAttr.app, expectedRenderer, '#app[data-renderer] stamped cleanly');
+      t.equal(appAttr.tray, expectedRenderer, '#tray-wrap[data-renderer] stamped cleanly');
+
+      if (t.viewport === 'desktop') {
+        await t.shot('live3d-01-title-bench');
+      }
+
+      // 1. Pre-round tumble on live app with frozen deterministic clock
+      await t.game('act', 'freezeFx', true);
+      await t.game('act', 'startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 20261203, skipVeil: false });
+      const stStart = await t.state();
+      t.equal(stStart.screen, 'S07_ACTIVE_PLAY', 'Quick Dig launches directly into S07_ACTIVE_PLAY');
+      t.equal(stStart.tumbleActive, true, 'pre-round cube tumble active on launch');
+      t.equal(stStart.remainingMs, 180000, 'round clock paused during pre-round tumble');
+
+      await t.game('step', 240);
+      if (t.viewport === 'desktop') {
+        await t.shot('live3d-02-tumble-mid', { wait: false });
+      }
+      for (let i = 0; i < 6; i++) await t.game('step', 150);
+      const stSettled = await t.state();
+      t.equal(stSettled.tumbleActive, false, 'pre-round tumble settles cleanly');
+
+      // 2. Desktop full-bleed workbench & ultrawide verification (zero dark-green side margin gap!)
+      if (t.viewport === 'desktop') {
+        const deskBounds = await t.page.evaluate(() => {
+          const vw = window.innerWidth;
+          const vh = window.innerHeight;
+          const wb = document.getElementById('screen-workbench').getBoundingClientRect();
+          const tray = document.getElementById('tray-wrap').getBoundingClientRect();
+          const hud = document.getElementById('hud-top').getBoundingClientRect();
+          return { vw, vh, wbW: wb.width, trayW: tray.width, trayH: tray.height, hudW: hud.width, overflowX: document.documentElement.scrollWidth > vw + 1 };
+        });
+        t.expect(deskBounds.wbW >= deskBounds.vw - 2, `desktop full-bleed workbench fills viewport (${deskBounds.wbW} >= ${deskBounds.vw})`);
+        t.expect(deskBounds.trayW >= 900 && deskBounds.trayH >= deskBounds.vh - 2, `desktop full-bleed cedar stage spans left pane (${deskBounds.trayW}x${deskBounds.trayH})`);
+        t.expect(deskBounds.hudW >= 312 && deskBounds.hudW <= 372, `desktop HUD rail stays crisp & compact (${deskBounds.hudW}px)`);
+        t.equal(deskBounds.overflowX, false, 'zero horizontal overflow on full-bleed desktop');
+
+        if (t.gpu) {
+          const st3d = await t.game('getRenderStats');
+          t.expect(
+            st3d.propsVisible?.quartz && st3d.propsVisible?.loupe && st3d.propsVisible?.notebook,
+            `real-GPU desktop full-bleed stage displays all 3 ambient 3D props: ${JSON.stringify(st3d.propsVisible)}`,
+          );
+        }
+      }
+
+      // 3. Forced 4x4 board with Twin-Vein 3x Bridge trace & 16/16 ARIA + hitTest parity before and after 90-deg rotation
+      await t.game('act', 'setForcedBoard', {
+        faces: FACES_4X4,
+        veinIndices: [1, 10],
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+      });
+      await t.game('act', 'tracePath', { path: [1, 5, 10, 6], submit: false });
+      await t.game('step', 40);
+
+      const checkAriaParity = async (expectedCount) => t.page.evaluate((exp) => {
+        const m = window.__game.getLayoutMetrics();
+        const canvas = document.getElementById('sluice-canvas');
+        const box = canvas.getBoundingClientRect();
+        const cells = document.querySelectorAll('[role="gridcell"]');
+        let matches = 0;
+        let minW = Infinity;
+        let minH = Infinity;
+        for (const r of m.cellRects) {
+          minW = Math.min(minW, r.width);
+          minH = Math.min(minH, r.height);
+          const el = document.elementFromPoint(box.left + r.cx, box.top + r.cy);
+          if (el && el.getAttribute('role') === 'gridcell' && Number(el.dataset.vidx) === r.vIdx) matches++;
+        }
+        return { domCount: cells.length, rectCount: m.cellRects.length, matches, expected: exp, minW: +minW.toFixed(1), minH: +minH.toFixed(1) };
+      }, expectedCount);
+
+      const p4Rot0 = await checkAriaParity(16);
+      t.expect(p4Rot0.domCount === 16 && p4Rot0.matches === 16, `4x4 rot=0 16/16 ARIA overlay parity: ${JSON.stringify(p4Rot0)}`);
+      await t.shot('live3d-03-active-4x4', { wait: false });
+
+      await t.game('act', 'rotate', 1);
+      await t.game('step', 240);
+      const p4Rot1 = await checkAriaParity(16);
+      t.expect(p4Rot1.domCount === 16 && p4Rot1.matches === 16, `4x4 rot=1 16/16 ARIA overlay parity: ${JSON.stringify(p4Rot1)}`);
+
+      // 4. 5x5 Random orientation + engraved underlines + 25/25 ARIA parity (>= 44px touch targets!)
+      await t.game('act', 'setCubeOrientation', 'random');
+      await t.game('act', 'setForcedBoard', {
+        faces: FACES_5X5,
+        veinIndices: [0, 12],
+        gridSize: 5,
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+      });
+      await t.game('act', 'tracePath', { path: [0, 1, 2, 3], submit: true }); // QUART
+      await t.game('step', 40);
+      const p5 = await checkAriaParity(25);
+      t.expect(p5.domCount === 25 && p5.matches === 25, `5x5 25/25 ARIA overlay parity: ${JSON.stringify(p5)}`);
+      t.expect(p5.minW >= 44 && p5.minH >= 44, `5x5 cells >= 44px on ${t.viewport}: ${p5.minW}x${p5.minH}px`);
+      await t.shot('live3d-04-active-5x5-random', { wait: false });
+
+      // 5. Assay Review forensics
+      await t.game('act', 'finishRound', { immediateAssay: true });
+      await t.game('step', 60);
+      if (t.viewport === 'desktop') {
+        await t.shot('live3d-05-assay-forensics', { wait: false });
+      }
+
+      // 6. Airtight 0ms Pause Veil + live 3D -> 2.5D fallback under slow_frames & context_lost!
+      await t.game('act', 'setForcedBoard', {
+        faces: FACES_4X4,
+        veinIndices: [1, 10],
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+      });
+      await t.game('act', 'tracePath', { path: [8, 9, 10, 11], submit: true }); // PINE
+      const scoreBeforePause = (await t.state()).score;
+      await t.game('act', 'pause');
+      const pausedState = await t.state();
+      t.equal(pausedState.screen, 'S08_PAUSED_VEILED', 'Pause enters S08_PAUSED_VEILED');
+      t.equal(pausedState.veiled, true, 'Pause sets veiled=true synchronously');
+      const ariaPaused = await t.page.evaluate(() => document.querySelectorAll('[role="gridcell"]').length);
+      t.equal(ariaPaused, 0, 'Pause Veil strips 100% of ARIA gridcells');
+      if (t.viewport === 'desktop') {
+        await t.shot('live3d-06-pause-veil', { wait: false });
+      }
+
+      if (t.gpu) {
+        // Trigger slow-frame watchdog downgrade while veiled -> must keep 0-leak Pause Veil & score intact!
+        await t.game('act', 'simulateSlowFrames');
+        const afterSlow = await t.game('getRenderStats');
+        const afterSlowSt = await t.state();
+        t.equal(afterSlow.renderer, 'canvas25d', 'simulateSlowFrames downgrades live webgl3d -> canvas25d');
+        t.equal(afterSlowSt.veiled, true, 'slow-frame fallback preserves active 0-leak Pause Veil');
+        t.equal(afterSlowSt.score, scoreBeforePause, 'slow-frame fallback preserves score');
+        t.equal(await t.page.evaluate(() => document.querySelectorAll('[role="gridcell"]').length), 0, 'ARIA grid stays stripped after veiled fallback');
+
+        // Re-promote to webgl3d, resume, pause again, and test context_lost downgrade
+        await t.game('act', 'setRenderer', 'webgl3d');
+        t.equal((await t.game('getRenderStats')).renderer, 'webgl3d', 'setRenderer("webgl3d") restores 3D renderer cleanly');
+        await t.game('act', 'resume');
+        await t.game('act', 'pause');
+        await t.game('act', 'simulateContextLost');
+        const afterLost = await t.game('getRenderStats');
+        const afterLostSt = await t.state();
+        t.equal(afterLost.renderer, 'canvas25d', 'simulateContextLost downgrades live webgl3d -> canvas25d cleanly');
+        t.equal(afterLostSt.veiled, true, 'context-loss fallback preserves active 0-leak Pause Veil');
+        t.equal(afterLostSt.score, scoreBeforePause, 'context-loss fallback preserves score');
+
+        // Resume on 2.5D fallback and verify full 16/16 ARIA parity after canvas swap!
+        await t.game('act', 'resume');
+        await t.game('step', 40);
+        const postFallbackParity = await checkAriaParity(16);
+        t.expect(postFallbackParity.domCount === 16 && postFallbackParity.matches === 16,
+          `post-fallback canvas25d preserves 16/16 ARIA parity: ${JSON.stringify(postFallbackParity)}`);
+      }
+
+      // 7. Ultrawide 2560x1080 desktop check (full-bleed cedar stage, zero dark-green gap, compact HUD rail)
+      if (t.viewport === 'desktop') {
+        await t.page.setViewportSize({ width: 2560, height: 1080 });
+        await t.page.evaluate(() => window.dispatchEvent(new Event('resize')));
+        await t.game('step', 40);
+        const uw = await t.page.evaluate(() => {
+          const wb = document.getElementById('screen-workbench').getBoundingClientRect();
+          const tray = document.getElementById('tray-wrap').getBoundingClientRect();
+          const hud = document.getElementById('hud-top').getBoundingClientRect();
+          return { wbW: wb.width, trayW: tray.width, hudW: hud.width, overflowX: document.documentElement.scrollWidth > 2561 };
+        });
+        t.expect(uw.wbW >= 2558, `2560x1080 full-bleed workbench fills ultrawide (${uw.wbW}px)`);
+        t.expect(uw.trayW >= 2100, `2560x1080 full-bleed cedar tabletop spans ultrawide stage (${uw.trayW}px)`);
+        t.expect(uw.hudW <= 372, `2560x1080 HUD rail stays ergonomically capped <= 372px (${uw.hudW}px)`);
+        t.equal(uw.overflowX, false, '2560x1080 zero horizontal overflow');
+      }
+
+      await t.game('act', 'freezeFx', false);
+      t.expect(webglWarnings.length === 0, `zero WebGL warnings expected on live app, got: ${webglWarnings.join(' | ')}`);
+    },
+  },
+  {
+    name: 'board3d: ?gl=0 forces angled Canvas 2.5D fallback even under real GPU with 1:1 ARIA parity',
+    viewports: ['desktop', 'mobile'],
+    url: 'index.html?gl=0',
+    async run(t) {
+      const stats = await t.game('getRenderStats');
+      t.equal(stats.renderer, 'canvas25d', '?gl=0 forces canvas25d renderer even on real GPU');
+      await t.game('act', 'freezeFx', true);
+      await t.game('act', 'setForcedBoard', {
+        faces: FACES_4X4,
+        veinIndices: [1, 10],
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+      });
+      await t.game('act', 'tracePath', { path: [1, 5, 10, 6], submit: false });
+      await t.game('step', 40);
+
+      const parity = await t.page.evaluate(() => {
+        const m = window.__game.getLayoutMetrics();
+        const box = document.getElementById('sluice-canvas').getBoundingClientRect();
+        let matches = 0;
+        for (const r of m.cellRects) {
+          const el = document.elementFromPoint(box.left + r.cx, box.top + r.cy);
+          if (el && el.getAttribute('role') === 'gridcell' && Number(el.dataset.vidx) === r.vIdx) matches++;
+        }
+        return { total: m.cellRects.length, matches };
+      });
+      t.expect(parity.total === 16 && parity.matches === 16, `?gl=0 2.5D angled fallback 16/16 ARIA parity: ${JSON.stringify(parity)}`);
+      await t.shot('live25d-gl0-4x4-active', { wait: false });
+      await t.game('act', 'freezeFx', false);
     },
   },
 ];

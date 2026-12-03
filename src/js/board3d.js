@@ -1822,9 +1822,9 @@ export function createBoard3DRenderer(options = {}) {
     camera.updateMatrixWorld(true);
   }
 
-  function fitCameraDistance(pitchDeg, margin, tz) {
-    const half = TRAY_3D_METRICS.outerSpan * 0.5 + 0.08;
-    const topY = TRAY_3D_METRICS.wallHeight + 0.14;
+  function fitCameraDistance(pitchDeg, margin, tz, pad = 0.08) {
+    const half = TRAY_3D_METRICS.outerSpan * 0.5 + pad;
+    const topY = TRAY_3D_METRICS.wallHeight + Math.min(0.14, pad + 0.04);
     const corners = [
       [-half, 0, -half], [half, 0, -half], [-half, 0, half], [half, 0, half],
       [-half, topY, -half], [half, topY, -half], [-half, topY, half], [half, topY, half],
@@ -1869,33 +1869,61 @@ export function createBoard3DRenderer(options = {}) {
   function updateCameraFraming() {
     const aspect = viewW / Math.max(1, viewH);
     const isPortrait = aspect < 0.94;
-    const isCompactLandscape = !isPortrait && viewH <= 460;
+    const isCompactSquare = !isPortrait && aspect <= 1.08 && Math.min(viewW, viewH) <= 520;
+    const isCompactLandscape = !isPortrait && !isCompactSquare && viewH <= 460;
+    const isSplitDesktop = !isPortrait && !isCompactSquare && !isCompactLandscape && aspect >= 1.18 && aspect < 1.48 && viewW >= 540;
 
     camera.aspect = aspect;
-    camera.fov = isPortrait ? CAMERA_CONFIG.fovPortrait : CAMERA_CONFIG.fovDesktop;
+    camera.fov = isCompactSquare ? 22 : isPortrait ? CAMERA_CONFIG.fovPortrait : CAMERA_CONFIG.fovDesktop;
     camera.updateProjectionMatrix();
 
-    camPitchDeg = isPortrait
-      ? CAMERA_CONFIG.pitchPortraitDeg
-      : isCompactLandscape
-        ? CAMERA_CONFIG.pitchLandscapeCompactDeg
-        : CAMERA_CONFIG.pitchDesktopDeg;
-    const margin = isPortrait
-      ? CAMERA_CONFIG.marginPortrait
-      : isCompactLandscape
-        ? CAMERA_CONFIG.marginLandscapeCompact
-        : CAMERA_CONFIG.marginDesktop;
-    camTargetZ = isPortrait ? 0.04 : 0.14;
+    camPitchDeg = isCompactSquare
+      ? 72
+      : isPortrait
+        ? CAMERA_CONFIG.pitchPortraitDeg
+        : isCompactLandscape
+          ? CAMERA_CONFIG.pitchLandscapeCompactDeg
+          : CAMERA_CONFIG.pitchDesktopDeg;
+    const margin = isCompactSquare
+      ? 0.004
+      : isPortrait
+        ? CAMERA_CONFIG.marginPortrait
+        : isCompactLandscape
+          ? CAMERA_CONFIG.marginLandscapeCompact
+          : isSplitDesktop
+            ? 0.215
+            : CAMERA_CONFIG.marginDesktop;
+    camTargetZ = isPortrait || isCompactSquare ? 0.01 : 0.14;
 
-    camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ);
+    camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, isCompactSquare ? 0.0 : 0.08);
     applyCameraPose(camDist, camPitchDeg, camTargetZ);
 
+    // Position 3D ambient workbench props responsively so desktop split-pane (1280x800 -> 960x800)
+    // and ultrawide viewports both frame clear Mount Ida quartz, brass loupe & field notebook cleanly
+    const halfOuter = TRAY_3D_METRICS.outerSpan * 0.5;
+    if (isSplitDesktop) {
+      quartzGroup.position.set(-halfOuter - 0.62, 0, -0.30);
+      quartzGroup.scale.setScalar(0.80);
+      loupeGroup.position.set(halfOuter + 0.62, 0, -1.00);
+      loupeGroup.scale.setScalar(0.82);
+      notebookGroup.position.set(halfOuter + 0.58, 0, 0.40);
+      notebookGroup.scale.setScalar(0.62);
+    } else {
+      quartzGroup.position.set(-halfOuter - 0.88, 0, -0.38);
+      quartzGroup.scale.setScalar(1.0);
+      loupeGroup.position.set(halfOuter + 0.86, 0, -1.16);
+      loupeGroup.scale.setScalar(1.0);
+      notebookGroup.position.set(halfOuter + 0.78, 0, 0.62);
+      notebookGroup.scale.setScalar(0.76);
+    }
+
     // Show 3D ambient workbench props strictly when viewport margins fit cleanly (wide screens)
-    const allowProps = !isPortrait && aspect >= 1.18 && viewW >= 540;
+    const allowProps = !isPortrait && !isCompactSquare && aspect >= 1.18 && viewW >= 540;
+    const ps = isSplitDesktop ? 0.82 : 1.0;
     propsVisibility = {
-      quartz: allowProps && propFitsInView(quartzGroup, 0.48, 0.48),
-      loupe: allowProps && propFitsInView(loupeGroup, 0.46, 0.42),
-      notebook: allowProps && propFitsInView(notebookGroup, 0.48, 0.62),
+      quartz: allowProps && propFitsInView(quartzGroup, 0.44 * ps, 0.44 * ps),
+      loupe: allowProps && propFitsInView(loupeGroup, 0.42 * ps, 0.38 * ps),
+      notebook: allowProps && propFitsInView(notebookGroup, 0.44 * ps, 0.56 * ps),
     };
     quartzGroup.visible = propsVisibility.quartz;
     loupeGroup.visible = propsVisibility.loupe;

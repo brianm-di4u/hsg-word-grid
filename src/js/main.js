@@ -23,6 +23,7 @@ import { getRivalClaimsUpTo, precommitRivalPlan, rootStem, settleRivalMatch } fr
 import { createParticlePool } from './particles.js';
 import { RENDER_MODES, createTrayRig } from './rig.js';
 import { createTrayRenderer, getCellRects } from './render.js';
+import { createBoard3DRenderer, probe as probeWebGL3D } from './board3d.js';
 import { createAriaGridOverlay } from './aria-grid.js';
 import { createInputController } from './input.js';
 import { SCREENS, createUiController, formatRivalShortName } from './ui.js';
@@ -136,7 +137,25 @@ export function createGameController(opts = {}) {
   let resolveDict = null;
   const dictPromise = dictReady ? Promise.resolve(dict) : new Promise((res) => { resolveDict = res; });
 
-  const art = createArtLoader({ document: doc, window: win, manifest: artManifest, Image: opts.Image });
+  const canUploadTableArtToCanvas = () => {
+    try {
+      return !win?.location || win.location.protocol !== 'file:';
+    } catch {
+      return false;
+    }
+  };
+  let tableArtImg = null;
+  const art = createArtLoader({
+    document: doc,
+    window: win,
+    manifest: artManifest,
+    Image: opts.Image,
+    onTableArtLoaded: (imgEl) => {
+      if (!imgEl || !canUploadTableArtToCanvas()) return;
+      tableArtImg = imgEl;
+      renderer?.setTableArtImage?.(imgEl);
+    },
+  });
   const artOff = art.isArtDisabled();
   let lastMountedPipRivalId = null;
   let queuedStart = null;
@@ -252,12 +271,287 @@ export function createGameController(opts = {}) {
   });
   rig.setArtFallback(artOff);
 
-  const renderer = createTrayRenderer({
-    canvas: opts.canvas !== undefined ? opts.canvas : $('sluice-canvas'),
-    createCanvas: opts.createCanvas,
-    rig, particles, clock: clk, outerPx: initLay.activeTrayPx, gridSize: 4, dpr: initLay.dpr,
-    faces: [...DEFAULT_FACES_4], veinIndices: [], ruleset: 'quartz', dailyDateStr: '', seed: seedSeq,
-  });
+  function computeStageDimensions(lay, screen = ui.getScreen()) {
+    const assay = inAssayScreen(screen);
+    const outerPx = assay ? lay.assayTrayPx : lay.activeTrayPx;
+    if (lay.vpClass !== 'D') {
+      return { width: outerPx, height: outerPx, outerPx };
+    }
+    if (screen === S.S06_PRE_START_VEILED) {
+      return { width: Math.max(outerPx, lay.vw), height: Math.max(outerPx, lay.dvh), outerPx };
+    }
+    const wrap = $('tray-wrap');
+    const measuredW = wrap && Number(wrap.clientWidth) > 120 ? Math.round(wrap.clientWidth) : 0;
+    const measuredH = wrap && Number(wrap.clientHeight) > 120 ? Math.round(wrap.clientHeight) : 0;
+    const railW = assay
+      ? Math.max(344, Math.min(404, Math.round(lay.vw * 0.275)))
+      : Math.max(316, Math.min(368, Math.round(lay.vw * 0.25)));
+    const fallbackW = Math.max(outerPx, lay.vw - railW);
+    const fallbackH = Math.max(outerPx, lay.dvh);
+    return {
+      width: measuredW || fallbackW,
+      height: measuredH || fallbackH,
+      outerPx,
+    };
+  }
+
+  // ── Dual-Renderer Lifecycle: WebGL 3D (board3d.js) + Angled 2.5D Fallback (render.js) ──
+  const initStage = computeStageDimensions(initLay, S.S02_TITLE_BENCH);
+  let activeCanvas = opts.canvas !== undefined ? opts.canvas : $('sluice-canvas');
+  let activeRenderer = null;
+  let activeRendererType = 'canvas25d';
+  let fallbackReason = null;
+  let webglProbeResult = { ok: false, why: 'node-mock', name: '', forced: false };
+  let lastBoardSpec = {
+    faces: [...DEFAULT_FACES_4],
+    cubeFaces: [],
+    cubeOrientations: new Array(16).fill(0),
+    orientationMode: 'random',
+    veinIndices: [],
+    gridSize: 4,
+    ruleset: 'quartz',
+    dailyDateStr: '',
+    seed: seedSeq,
+    rotation: 0,
+  };
+  let lastViewState = {
+    tracePath: [],
+    assayPath: [],
+    assayPathIsSpecimen: false,
+    focusedVisualIndex: -1,
+    glintCellIndex: -1,
+    hoverLogicalIndex: -1,
+    highContrast: initSt.contrast === 'high',
+    isAssay: false,
+    motionProfile: getMotion(),
+  };
+
+  function stampRendererAttr(type) {
+    $('app')?.setAttribute?.('data-renderer', type);
+    $('tray-wrap')?.setAttribute?.('data-renderer', type);
+  }
+
+  function replaceSluiceCanvas() {
+    if (opts.canvas !== undefined) return opts.canvas;
+    const oldEl = $('sluice-canvas') || activeCanvas;
+    if (!doc?.createElement || !oldEl?.parentNode) return oldEl;
+    const fresh = doc.createElement('canvas');
+    fresh.id = 'sluice-canvas';
+    fresh.className = 'sluice-canvas';
+    fresh.setAttribute('aria-hidden', 'true');
+    oldEl.parentNode.insertBefore(fresh, oldEl);
+    oldEl.parentNode.removeChild(oldEl);
+    activeCanvas = fresh;
+    return fresh;
+  }
+
+  function create25DInstance(canvasEl, stage) {
+    return createTrayRenderer({
+      canvas: canvasEl,
+      createCanvas: opts.createCanvas,
+      rig,
+      particles,
+      clock: clk,
+      outerPx: stage.outerPx,
+      width: stage.width,
+      height: stage.height,
+      gridSize: lastBoardSpec.gridSize,
+      dpr: ui.getLayout().dpr,
+      faces: lastBoardSpec.faces,
+      cubeFaces: lastBoardSpec.cubeFaces,
+      cubeOrientations: lastBoardSpec.cubeOrientations,
+      orientationMode: lastBoardSpec.orientationMode,
+      veinIndices: lastBoardSpec.veinIndices,
+      ruleset: lastBoardSpec.ruleset,
+      dailyDateStr: lastBoardSpec.dailyDateStr,
+      seed: lastBoardSpec.seed,
+      rotation: lastBoardSpec.rotation,
+      startVeiled: rig.isVeiled(),
+      motionProfile: getMotion(),
+      tableArtImage: tableArtImg,
+    });
+  }
+
+  function create3DInstance(canvasEl, stage, forceFlag) {
+    if (opts.canvas !== undefined || typeof opts.createCanvas === 'function') {
+      return { ok: false, reason: 'mock-canvas', probeResult: { ok: false, why: 'mock-canvas', name: '', forced: false } };
+    }
+    return createBoard3DRenderer({
+      canvas: canvasEl,
+      document: doc,
+      window: win,
+      clock: clk,
+      rig,
+      particles,
+      forceWebGL: forceFlag,
+      tableArtImage: tableArtImg,
+      width: stage.width,
+      height: stage.height,
+      dpr: ui.getLayout().dpr,
+      gridSize: lastBoardSpec.gridSize,
+      seed: lastBoardSpec.seed,
+      faces: lastBoardSpec.faces,
+      cubeFaces: lastBoardSpec.cubeFaces,
+      cubeOrientations: lastBoardSpec.cubeOrientations,
+      veinIndices: lastBoardSpec.veinIndices,
+      orientationMode: lastBoardSpec.orientationMode,
+      ruleset: lastBoardSpec.ruleset,
+      dailyDateStr: lastBoardSpec.dailyDateStr,
+      startVeiled: rig.isVeiled(),
+      motionProfile: getMotion(),
+      onSlowFrames: () => downgradeTo25D('slow_frames'),
+      onContextLost: () => downgradeTo25D('context_lost'),
+    });
+  }
+
+  function initActiveRenderer(preferred = 'auto') {
+    const stage = computeStageDimensions(ui.getLayout(), ui.getScreen());
+    if (preferred !== 'canvas25d' && opts.canvas === undefined && typeof opts.createCanvas !== 'function') {
+      const forceFlag = preferred === 'webgl3d' ? 'on' : opts.forceWebGL;
+      webglProbeResult = probeWebGL3D(forceFlag, win);
+      if (webglProbeResult.ok) {
+        const b3 = create3DInstance(activeCanvas, stage, forceFlag);
+        if (b3 && b3.ok) {
+          activeRenderer = b3;
+          activeRendererType = 'webgl3d';
+          fallbackReason = null;
+          stampRendererAttr('webgl3d');
+          return activeRendererType;
+        }
+        fallbackReason = b3?.reason || 'webgl-init-failed';
+        activeCanvas = replaceSluiceCanvas();
+      } else {
+        fallbackReason = webglProbeResult.why || 'webgl-unavailable';
+      }
+    } else if (preferred === 'canvas25d') {
+      fallbackReason = 'manual-canvas25d';
+    }
+    activeRenderer = create25DInstance(activeCanvas, stage);
+    activeRendererType = 'canvas25d';
+    stampRendererAttr('canvas25d');
+    return activeRendererType;
+  }
+
+  function downgradeTo25D(reason = 'fallback') {
+    if (destroyed || activeRendererType === 'canvas25d') return false;
+    const wasVeiled = rig.isVeiled();
+    const prev = activeRenderer;
+    fallbackReason = String(reason || 'fallback');
+    try { prev?.destroy?.({ fromContextLoss: reason === 'context_lost' }); } catch {}
+    const freshCanvas = replaceSluiceCanvas();
+    const stage = computeStageDimensions(ui.getLayout(), ui.getScreen());
+    activeRenderer = create25DInstance(freshCanvas, stage);
+    activeRendererType = 'canvas25d';
+    stampRendererAttr('canvas25d');
+    activeRenderer.setBoard({ ...lastBoardSpec, rotation: R.rotation });
+    activeRenderer.setState({ ...lastViewState, veiled: wasVeiled });
+    if (wasVeiled) activeRenderer.snapVeilClosed();
+    else activeRenderer.openFromPause();
+    if (input) {
+      input.setLayout(activeRenderer.getLayout());
+      input.setGeometryProvider({
+        hitTestCell: (x, y) => activeRenderer.hitTestCell(x, y),
+        getCellRects: () => activeRenderer.projectCellRects(),
+      });
+    }
+    if (ariaGrid) {
+      if (wasVeiled) ariaGrid.stripForVeil();
+      else if (R.board) syncAria();
+      else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
+    }
+    activeRenderer.renderFrame();
+    return true;
+  }
+
+  function switchRenderer(target = 'canvas25d') {
+    if (destroyed) return activeRendererType;
+    const want = target === 'webgl3d' ? 'webgl3d' : 'canvas25d';
+    if (want === activeRendererType) return activeRendererType;
+    if (want === 'canvas25d') {
+      downgradeTo25D('manual-switch');
+      return activeRendererType;
+    }
+    const wasVeiled = rig.isVeiled();
+    const prev = activeRenderer;
+    const freshCanvas = replaceSluiceCanvas();
+    const stage = computeStageDimensions(ui.getLayout(), ui.getScreen());
+    const b3 = create3DInstance(freshCanvas, stage, 'on');
+    if (!b3 || !b3.ok) {
+      activeCanvas = replaceSluiceCanvas();
+      activeRenderer = create25DInstance(activeCanvas, stage);
+      activeRendererType = 'canvas25d';
+      fallbackReason = b3?.reason || 'webgl-switch-failed';
+      stampRendererAttr('canvas25d');
+      activeRenderer.renderFrame();
+      return activeRendererType;
+    }
+    try { prev?.destroy?.(); } catch {}
+    activeRenderer = b3;
+    activeRendererType = 'webgl3d';
+    fallbackReason = null;
+    stampRendererAttr('webgl3d');
+    activeRenderer.setBoard({ ...lastBoardSpec, rotation: R.rotation });
+    activeRenderer.setState({ ...lastViewState, veiled: wasVeiled });
+    if (wasVeiled) activeRenderer.snapVeilClosed();
+    else activeRenderer.openFromPause();
+    if (input) {
+      input.setLayout(activeRenderer.getLayout());
+      input.setGeometryProvider({
+        hitTestCell: (x, y) => activeRenderer.hitTestCell(x, y),
+        getCellRects: () => activeRenderer.projectCellRects(),
+      });
+    }
+    if (ariaGrid) {
+      if (wasVeiled) ariaGrid.stripForVeil();
+      else if (R.board) syncAria();
+      else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
+    }
+    activeRenderer.renderFrame();
+    return activeRendererType;
+  }
+
+  initActiveRenderer('auto');
+
+  const renderer = {
+    getType: () => activeRendererType,
+    fallbackTo25D: downgradeTo25D,
+    switchRenderer,
+    renderFrame: () => activeRenderer?.renderFrame?.(),
+    requestRender: () => activeRenderer?.requestRender?.(),
+    step: (dtMs) => activeRenderer?.step?.(dtMs),
+    resize: (next = {}) => activeRenderer?.resize?.(next),
+    setBoard: (next = {}) => {
+      lastBoardSpec = { ...lastBoardSpec, ...next };
+      return activeRenderer?.setBoard?.(next);
+    },
+    setState: (next = {}) => {
+      lastViewState = { ...lastViewState, ...next };
+      return activeRenderer?.setState?.(next);
+    },
+    setTableArtImage: (img) => activeRenderer?.setTableArtImage?.(img),
+    startTumble: (tOpts = {}) => activeRenderer?.startTumble?.(tOpts) || { durationMs: 0, landingTimestampsMs: [] },
+    skipTumble: () => Boolean(activeRenderer?.skipTumble?.()),
+    isTumbling: () => Boolean(activeRenderer?.isTumbling?.()),
+    snapVeilClosed: () => activeRenderer?.snapVeilClosed?.(),
+    openFromPause: () => activeRenderer?.openFromPause?.(),
+    rotate: (dir, rOpts) => activeRenderer?.rotate?.(dir, rOpts),
+    projectCellRects: () => activeRenderer?.projectCellRects?.() || [],
+    getCellRects: () => activeRenderer?.projectCellRects?.() || [],
+    hitTestCell: (x, y) => activeRenderer?.hitTestCell?.(x, y) || null,
+    raycastCell: (cx, cy) => activeRenderer?.raycastCell?.(cx, cy) || null,
+    isIdle: () => (activeRenderer?.isIdle ? activeRenderer.isIdle() : true),
+    getLayout: () => activeRenderer?.getLayout?.() || initLay.activeTrayLayout,
+    getRenderStats: () => {
+      const base = activeRenderer?.getRenderStats?.() || {};
+      return {
+        renderer: activeRendererType,
+        fallbackReason,
+        probeResult: { ...webglProbeResult },
+        ...base,
+      };
+    },
+    destroy: () => activeRenderer?.destroy?.(),
+  };
 
   const ariaGrid = createAriaGridOverlay({
     document: doc, clock: clk, container: $('aria-grid-mount'),
@@ -416,7 +710,15 @@ export function createGameController(opts = {}) {
     const st = storage.getState().settings;
     const lay = ui.applyViewportLayout({ gridSize: R.gridSize, uiScale: st.uiScale, handedness: st.handedness });
     const assay = inAssayScreen();
-    const tl = renderer.resize({ outerPx: assay ? lay.assayTrayPx : lay.activeTrayPx, gridSize: R.gridSize, dpr: lay.dpr, immediate: Boolean(opt.immediate) });
+    const stage = computeStageDimensions(lay, ui.getScreen());
+    const tl = renderer.resize({
+      outerPx: stage.outerPx,
+      width: stage.width,
+      height: stage.height,
+      gridSize: R.gridSize,
+      dpr: lay.dpr,
+      immediate: Boolean(opt.immediate),
+    });
     input.setLayout(tl);
     if (rig.isVeiled()) ariaGrid.stripForVeil();
     else if (R.board) syncAria();
@@ -686,7 +988,8 @@ export function createGameController(opts = {}) {
       if (best) commitWord(best.path, 'resume', { isResume: true, skipVisuals: true, silentReject: true });
     }
     const lay = ui.applyViewportLayout({ gridSize: R.gridSize, uiScale: storage.getState().settings.uiScale, handedness: storage.getState().settings.handedness });
-    renderer.resize({ outerPx: lay.activeTrayPx, gridSize: R.gridSize, dpr: lay.dpr, immediate: true });
+    const stage = computeStageDimensions(lay, S.S07_ACTIVE_PLAY);
+    renderer.resize({ outerPx: stage.outerPx, width: stage.width, height: stage.height, gridSize: R.gridSize, dpr: lay.dpr, immediate: true });
     renderer.setBoard({
       faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset,
       dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed, rotation: 0,
@@ -816,6 +1119,7 @@ export function createGameController(opts = {}) {
         rivalName: prep.mode === 'rival' ? RIVALS[R.rivalId]?.name : '',
         roundsCompleted: storage.getState().onboarding.roundsCompleted,
       });
+      syncLayoutAll({ immediate: true });
       renderer.renderFrame();
       return getState();
     }
@@ -844,6 +1148,7 @@ export function createGameController(opts = {}) {
       mode: 'daily', gridSize: DAILY_DIG_CONFIG.gridSize, ruleset, dateStr: today,
       dailyInProgress: res ? cp.checkpoint : null, roundsCompleted: storage.getState().onboarding.roundsCompleted, isPracticeDaily: prac,
     });
+    syncLayoutAll({ immediate: true });
     renderer.renderFrame();
     return getState();
   }
@@ -1289,6 +1594,7 @@ export function createGameController(opts = {}) {
       artState: art.getState(),
       headingFontLoaded: art.isHeadingFontLoaded(), headingFontSettled: art.isFontSettled(),
       screen: ui.getScreen(), mode: R.mode, ruleset: R.ruleset, gridSize: R.gridSize, durationSec: R.durationSec,
+      renderer: activeRendererType, tumbleActive: renderer.isTumbling(),
       rotation: R.rotation, veiled: rf.veiled, paused: ui.getScreen() === S.S08_PAUSED_VEILED, expired: scheduler.isExpired(),
       score: R.score, wordCount: R.claims.length, foundWords: R.claims.map((c) => c.word),
       specimenCount: R.awardedSpec.size, unlockedSpecimens: R.unlockedSpecs.map((s) => s.cardId),
@@ -1365,6 +1671,9 @@ export function createGameController(opts = {}) {
       case 'openSluice': return openSluiceFromS06(p);
       case 'rotate': return rotateBoard(typeof payload === 'number' ? payload : (p.dir ?? 1));
       case 'skipTumble': return skipActiveTumble();
+      case 'setRenderer': return switchRenderer(typeof payload === 'string' ? payload : p.renderer);
+      case 'simulateSlowFrames': return downgradeTo25D('slow_frames');
+      case 'simulateContextLost': return downgradeTo25D('context_lost');
       case 'tracePath': {
         skipActiveTumble();
         const path = Array.isArray(payload) ? payload : (p.path || []);

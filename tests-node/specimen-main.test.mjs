@@ -468,7 +468,7 @@ function makeWorkbenchMockDoc() {
 
   // Mount minimal key IDs inspected by ui.js, specimen-ui.js, aria-grid.js & main.js
   const ids = [
-    'app', 'screen-boot', 'screen-title', 'screen-workbench', 'aria-grid-mount',
+    'app', 'screen-boot', 'screen-title', 'screen-workbench', 'tray-wrap', 'aria-grid-mount',
     'sr-live-polite', 'sr-live-assertive', 'assay-word-list', 'assay-tabs',
     'assay-next-dig', 'next-dig-text', 'btn-next-dig-label', 'assay-heading',
     'assay-total-score', 'assay-rank-crest', 'assay-mode-badge', 'assay-rank-fill',
@@ -1174,6 +1174,82 @@ test('W5-OD-03: main controller wires difficulty-linked Cube Orientation, tray r
     forcedRel.cubeOrientationUnderlines,
     [true, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false],
   );
+
+  ctrl.destroy();
+});
+
+test('W5-OD-01D: dual-renderer contract, desktop full-bleed stage sizing, pre-round tumble clock gating & file:// guard', async () => {
+  const dict = await getDict();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC });
+  const doc = makeWorkbenchMockDoc();
+  const deskWin = makeMockWindow(1280, 800);
+  deskWin.location = { search: '', protocol: 'http:' };
+  const ctrl = createGameController({
+    document: doc,
+    window: deskWin,
+    clock: clk,
+    dict,
+    cubesData: CUBES_JSON,
+    specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(),
+    canvas: makeMockCanvas(),
+    createCanvas: makeMockCanvas,
+  });
+
+  // Renderer telemetry reports canvas25d in mock-canvas/headless environment and stamps DOM attributes
+  const rStats = ctrl.hooks.getRenderStats();
+  assert.equal(rStats.renderer, 'canvas25d');
+  assert.equal(ctrl.hooks.getState().renderer, 'canvas25d');
+  assert.equal(doc.getElementById('app').getAttribute('data-renderer'), 'canvas25d');
+  assert.equal(doc.getElementById('tray-wrap').getAttribute('data-renderer'), 'canvas25d');
+
+  // Start Solo with pre-round tumble active (skipVeil: false): timer stays at full 180s during tumble
+  ctrl.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 909, skipVeil: false });
+  const midStart = ctrl.hooks.getState();
+  assert.equal(midStart.screen, 'S07_ACTIVE_PLAY');
+  assert.equal(midStart.tumbleActive, true, 'pre-round 2.5D tumble starts on round launch');
+  assert.equal(midStart.remainingMs, 180000);
+
+  // Desktop Class D full-bleed stage fills left pane (1280 - 320 = 960 x 800) with zero boxy cap
+  const deskActiveMetrics = ctrl.hooks.getLayoutMetrics();
+  assert.equal(deskActiveMetrics.trayLayout.width, 960, `Desktop active stage width === 960 (got ${deskActiveMetrics.trayLayout.width})`);
+  assert.equal(deskActiveMetrics.trayLayout.height, 800, `Desktop active stage height === 800 (got ${deskActiveMetrics.trayLayout.height})`);
+  assert.equal(deskActiveMetrics.cellRects.length, 16);
+
+  // Mid-tumble step keeps timer paused until settle; pause mid-tumble preserves exact 180000ms and 0-leak veil
+  ctrl.hooks.step(200);
+  assert.equal(ctrl.hooks.getState().tumbleActive, true);
+  assert.equal(ctrl.hooks.getState().remainingMs, 180000);
+  ctrl.hooks.act('pause');
+  const pausedMid = ctrl.hooks.getState();
+  assert.equal(pausedMid.screen, 'S08_PAUSED_VEILED');
+  assert.equal(pausedMid.veiled, true);
+  assert.equal(pausedMid.tumbleActive, false);
+  assert.equal(pausedMid.remainingMs, 180000);
+  ctrl.hooks.act('resume');
+
+  // Skipping tumble immediately settles cubes and starts countdown
+  ctrl.hooks.act('startSolo', { gridSize: 5, durationSec: 180, ruleset: 'quartz', seed: 910, skipVeil: false });
+  assert.equal(ctrl.hooks.getState().tumbleActive, true);
+  ctrl.hooks.act('skipTumble');
+  assert.equal(ctrl.hooks.getState().tumbleActive, false);
+  for (let i = 0; i < 5; i++) ctrl.hooks.step(200);
+  assert.equal(ctrl.hooks.getState().remainingMs, 179000);
+
+  // Desktop Assay stage widens right folio rail cleanly (1280 - 352 = 928 x 800)
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  const deskAssayMetrics = ctrl.hooks.getLayoutMetrics();
+  assert.equal(deskAssayMetrics.trayLayout.width, 928, `Desktop Assay stage width === 928 (got ${deskAssayMetrics.trayLayout.width})`);
+  assert.equal(deskAssayMetrics.trayLayout.height, 800);
+  assert.equal(deskAssayMetrics.cellRects.length, 25);
+
+  // Switching to mobile viewport returns square tray dimensions
+  deskWin.innerWidth = 390;
+  deskWin.innerHeight = 844;
+  deskWin.dispatchEvent({ type: 'resize' });
+  const mobMetrics = ctrl.hooks.getLayoutMetrics();
+  assert.equal(mobMetrics.trayLayout.width, mobMetrics.trayLayout.outerPx);
+  assert.equal(mobMetrics.trayLayout.height, mobMetrics.trayLayout.outerPx);
 
   ctrl.destroy();
 });

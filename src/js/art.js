@@ -109,6 +109,7 @@ export function createArtLoader(opts = {}) {
     : ASSET_BUDGETS.webPDecodeSettleTimeoutMs;
   const onFontSettled = typeof opts.onFontSettled === 'function' ? opts.onFontSettled : null;
   const onArtSettled = typeof opts.onArtSettled === 'function' ? opts.onArtSettled : null;
+  const onTableArtLoaded = typeof opts.onTableArtLoaded === 'function' ? opts.onTableArtLoaded : null;
 
   const artOff = isArtDisabled(win, manifest);
   let fontRequested = false;
@@ -454,7 +455,11 @@ export function createArtLoader(opts = {}) {
         if (destroyed) return res;
         if (res.loaded) {
           if (entry.id === 'bg-table-cedar') {
-            await applyDecodedToImg($('art-bg-table'), entry, null);
+            const tableEl = $('art-bg-table');
+            const ok = await applyDecodedToImg(tableEl, entry, null);
+            if (ok && tableEl && !destroyed && onTableArtLoaded) {
+              try { onTableArtLoaded(tableEl); } catch {}
+            }
           } else if (entry.id === 'bg-title-ouachita') {
             await applyDecodedToImg($('art-bg-title'), entry, $('title-hero-svg'));
           }
@@ -630,6 +635,10 @@ export function createArtLoader(opts = {}) {
       failedIds: getFailedIds(),
     }),
     getLinkElement: () => linkEl,
+    getTableArtElement: () => {
+      const el = $('art-bg-table');
+      return el && el.getAttribute?.('data-art-loaded') === 'true' ? el : null;
+    },
     destroy,
   };
 }

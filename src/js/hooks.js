@@ -106,7 +106,9 @@ export function createGameHooks(controller, options = {}) {
       return controller.getLayoutMetrics();
     },
     getRenderStats() {
-      return controller.getRenderStats();
+      const st = controller.getRenderStats();
+      if (!st || typeof st !== 'object') return { renderer: 'canvas25d' };
+      return st.renderer ? st : { renderer: 'canvas25d', ...st };
     },
     getAudioLog() {
       return audioLog.map((e) => ({ ...e, meta: { ...e.meta } }));
