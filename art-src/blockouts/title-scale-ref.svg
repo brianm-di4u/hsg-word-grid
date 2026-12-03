@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <!-- WF-3 §2A / §3A / CD-WF3-07 Unified Metric Human-Hand Scale Overlay for bg-title-ouachita.webp -->
+  <rect width="1280" height="720" fill="#1F3324"/>
+  <!-- Forest ridge horizon -->
+  <path d="M0 320 L260 220 L520 270 L840 190 L1100 250 L1280 210 V720 H0 Z" fill="#263B28"/>
+  <!-- 85cm waist-high weathered cedar field bench (140-160mm rough-sawn planks) -->
+  <rect x="0" y="430" width="1280" height="290" fill="#3A2C21"/>
+  <line x1="0" y1="430" x2="1280" y2="430" stroke="#8C7652" stroke-width="3"/>
+  <line x1="0" y1="530" x2="1280" y2="530" stroke="#231B15" stroke-width="2"/>
+  <line x1="0" y1="630" x2="1280" y2="630" stroke="#231B15" stroke-width="2"/>
+  <!-- Upper-center 45%W x 30%H Hero Quartz Outcrop Safe Zone (~35-45cm clear Mount Ida crystal cluster) -->
+  <rect x="352" y="48" width="576" height="260" fill="none" stroke="#4CE3D0" stroke-width="3" stroke-dasharray="12 8"/>
+  <polygon points="640,72 688,154 676,304 604,304 592,154" fill="#EDEAE2" opacity="0.35" stroke="#EDEAE2" stroke-width="2"/>
+  <polygon points="560,148 594,196 590,304 532,304 528,198" fill="#E3F3F0" opacity="0.3" stroke="#EDEAE2" stroke-width="2"/>
+  <polygon points="718,136 752,188 746,304 688,304 692,186" fill="#D8F2EC" opacity="0.3" stroke="#EDEAE2" stroke-width="2"/>
+  <text x="640" y="38" text-anchor="middle" fill="#4CE3D0" font-family="system-ui,sans-serif" font-size="22">45%W × 30%H Safe-Crop Clear Quartz Cathedral Outcrop (~40 cm)</text>
+  <!-- Lower CTA Dark Shadow Scrim Zone (L <= 22%) -->
+  <rect x="0" y="468" width="1280" height="252" fill="#142117" opacity="0.65" stroke="#F0B24A" stroke-width="2" stroke-dasharray="10 8"/>
+  <text x="640" y="692" text-anchor="middle" fill="#F0B24A" font-family="system-ui,sans-serif" font-size="22">Lower Bench CTA Shadow Zone (L &lt;= 22%) · 140-160mm Cedar Planks · 15.5cm Sluice Reference</text>
+  <!-- 315 deg NW Key Light -->
+  <line x1="60" y1="60" x2="180" y2="180" stroke="#F0B24A" stroke-width="4"/>
+  <polygon points="180,180 162,150 150,162" fill="#F0B24A"/>
+  <text x="72" y="48" fill="#F0B24A" font-family="system-ui,sans-serif" font-size="22">315° NW 4800K Sun-Dappled Daylight</text>
+</svg>

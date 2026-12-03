@@ -1,3 +1,129 @@
 {
-  "files": []
+  "format": "hsg-word-grid-art-manifest-v1",
+  "budgets": {
+    "bootBytes": 79796,
+    "maxBootBytes": 256000,
+    "totalBytes": 147584,
+    "maxTotalBytes": 460800
+  },
+  "files": [
+    {
+      "id": "bg-title-ouachita",
+      "file": "bg-title-ouachita.webp",
+      "role": "backdrop",
+      "loadPhase": "boot",
+      "w": 1280,
+      "h": 720,
+      "bytes": 70760,
+      "maxBytes": 122880,
+      "sha256": "c4c33ce55f548fdbb06b2ab2b3342f7c6a5515c0c16d70a1f19ce3d4990a4c6f"
+    },
+    {
+      "id": "bg-table-cedar",
+      "file": "bg-table-cedar.webp",
+      "role": "backdrop",
+      "loadPhase": "boot",
+      "w": 1280,
+      "h": 800,
+      "bytes": 9036,
+      "maxBytes": 81920,
+      "sha256": "faa1fa48325376e529b706080c2118ee4408a00d1d294c55dae7e5a300721fa0"
+    },
+    {
+      "id": "rival-boone",
+      "file": "rival-boone.webp",
+      "role": "rival",
+      "loadPhase": "lazy",
+      "w": 256,
+      "h": 256,
+      "bytes": 6728,
+      "maxBytes": 25600,
+      "sha256": "60dbda6ea3f3b736d6299ebda649c4d139240d5e542c6ba999c42e6c063503ba",
+      "rivalId": "boone"
+    },
+    {
+      "id": "rival-holloway",
+      "file": "rival-holloway.webp",
+      "role": "rival",
+      "loadPhase": "lazy",
+      "w": 256,
+      "h": 256,
+      "bytes": 5726,
+      "maxBytes": 25600,
+      "sha256": "9380d65288122b02ef2e7141b7b18c5839609ea7520b09397068880dd88e43a9",
+      "rivalId": "holloway"
+    },
+    {
+      "id": "rival-vance",
+      "file": "rival-vance.webp",
+      "role": "rival",
+      "loadPhase": "lazy",
+      "w": 256,
+      "h": 256,
+      "bytes": 6294,
+      "maxBytes": 25600,
+      "sha256": "745888da921703ebc33402aaca09579051c5d0fefedcc951c35e35acea98c921",
+      "rivalId": "vance"
+    },
+    {
+      "id": "rival-mercer",
+      "file": "rival-mercer.webp",
+      "role": "rival",
+      "loadPhase": "lazy",
+      "w": 256,
+      "h": 256,
+      "bytes": 6922,
+      "maxBytes": 25600,
+      "sha256": "5c26f6613805eb5051ad01163206bc2b291067ff81fe8ce13618b9b82e41ffc3",
+      "rivalId": "mercer"
+    },
+    {
+      "id": "tray-geology",
+      "file": "tray-geology.webp",
+      "role": "vignette",
+      "loadPhase": "lazy",
+      "w": 320,
+      "h": 180,
+      "bytes": 10538,
+      "maxBytes": 30720,
+      "sha256": "51f29b89630f6b960336519a28f018cdc8ad9c82035c48a10f6a480e85f6f71b",
+      "trayId": "geology"
+    },
+    {
+      "id": "tray-springs",
+      "file": "tray-springs.webp",
+      "role": "vignette",
+      "loadPhase": "lazy",
+      "w": 320,
+      "h": 180,
+      "bytes": 11462,
+      "maxBytes": 30720,
+      "sha256": "a3a205b2897dde763574e5f74871e03fae7ef9fe82cbb4ffb6d4bd065463706f",
+      "trayId": "springs"
+    },
+    {
+      "id": "tray-forest",
+      "file": "tray-forest.webp",
+      "role": "vignette",
+      "loadPhase": "lazy",
+      "w": 320,
+      "h": 180,
+      "bytes": 13068,
+      "maxBytes": 30720,
+      "sha256": "4e8725d481489ecd18ed0b235f8063babf06efe22d58f2c4a402bb6e12e5697a",
+      "trayId": "forest"
+    },
+    {
+      "id": "tray-history",
+      "file": "tray-history.webp",
+      "role": "vignette",
+      "loadPhase": "lazy",
+      "w": 320,
+      "h": 180,
+      "bytes": 7050,
+      "maxBytes": 30720,
+      "sha256": "5df7e6e5b2b7d15b1910a8cc3a79886361ccf67a9ddf4a76220ee521466f1532",
+      "trayId": "history"
+    }
+  ]
 }
