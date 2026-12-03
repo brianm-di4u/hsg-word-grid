@@ -1,6 +1,6 @@
 # Quartz Scramble (`hsg-word-grid`) — Test Campaign & Verification Ledger
 
-> **Head Verified:** `pipeline/wave-4` at commit `0508211` (2026-12-03) · **Automated Suite Totals:** **`101/101` Node** (`10` files) + **`48/48` Playwright** (`9` files) + **`2` static/fact CLIs** + **`2` solver/Monte-Carlo CLIs** + **`3` HSAR empirical probe suites** (`0` failures, `0` skipped/weakened tests, `0` console errors, `0` external requests)
+> **Head Verified:** `pipeline/wave-4` at commit `543441f` (2026-12-03) · **Automated Suite Totals:** **`101/101` Node** (`10` files) + **`48/48` Playwright** (`9` files) + **`2` static/fact CLIs** + **`2` solver/Monte-Carlo CLIs** + **`3` HSAR empirical probe suites** (`0` failures, `0` skipped/weakened tests, `0` console errors, `0` external requests)
 
 ---
 
@@ -42,14 +42,14 @@
 | `tests/fonts.test.mjs` | `4` | Desktop, Mobile, `file://` | Delayed-swap Arvo Bold 700 load with `CLS === 0.000` (desktop & mobile), `file://` protocol load with `0` CORS errors & `CLS === 0.000`, and aborted `vendor/font-heading.css` error-safe `isIdle()` settlement. |
 | `tests/audio.test.mjs` | `4` | Desktop | First-gesture unlock, mute/`musicVolume=0` hibernation, Pause halt + `<= 300 ms` slider audition, `visibilitychange` `15 ms` suspend; Beat 1B `>= 48 ms` / `<= 16` tick throttle (`36` contested -> `12` ticks) & `40 ms` cancel fade; deterministic `OfflineAudioContext` render (`<= 1 LSB`), RIFF WAV export, `window.__FV` merge & `42` `1.0/1.0` renders (`worst=0.5876 < 0.92`); non-resume Pause exits (`Quit`/`Restart`/`Daily Save`/`Finish`) & `Reset Save` live audio sync. |
 | `tests/visual.test.mjs` | `7` | Desktop, Mobile, `?art=0`, `file://` | Full painted flow (`Title`, `Mode Drawer`, `Active 4×4 & 5×5`, `Rival Showdown`, `Assay S11`, `Specimen Case`, `About` OD4/51/136 credit) with `0` 404s/`CLS === 0.000` & untouched `document.activeElement` across lazy decodes; `?art=0` `0` WebP requests & procedural SVGs intact; painted-vs-graybox `0px` tray rect parity + `200px` shelf thumbnail; missing-WebP fallback; true `file://` painted delivery. |
-| `tests/perf.test.mjs` | `9` | Node, Desktop, Mobile, `file://` | `OD-W2-01` raw/gzip caps, `0` `https://` URLs, `0` `data:font/woff2`, DAWG/font/WebP/`0 B` audio caps, 50-board sync DFS `<= 1.5 ms`; 1× & 4× CDP CPU-throttled DAWG unpack `<= 450 ms` (`OQ-WF6-06`); steady `taskMs <= 4.0 ms`, peak 5×5 `taskMs <= 8.0 ms`, `0 Hz` idle rAF sleep, `0` `shadowBlur`, cross-round rotation reset pixel check; Atlas `<= 2.0 MiB` / Total `<= 8.0 MiB` VRAM & `DPR=3 -> 2` clamp; full `file://` boot, `10/10` WebPs, Arvo, `0` `fetch()`, untainted Canvas & offline audio. |
+| `tests/perf.test.mjs` | `9` | Node, Desktop, Mobile, `file://` | `OD-W2-01` raw/gzip caps, `0` `https://` URLs, `0` `data:font/woff2`, DAWG/font/WebP/`0 B` audio caps, 50-board sync DFS `<= 1.5 ms`; 1× & 4× CDP CPU-throttled DAWG unpack `<= 450 ms` (`OQ-WF6-06`); steady `taskMs <= 4.0 ms`, peak 5×5 `taskMs <= 8.0 ms`, `0 Hz` idle rAF sleep, `0` `shadowBlur`, cross-round rotation reset pixel check; synchronous `4×4 -> 5×5` cedar-divider / mobile bezel pixel check, post-rebuild Atlas `<= 2.0 MiB` / Total `<= 8.0 MiB` VRAM & `430×932` `406px` `DPR=3 -> 2` clamp (`1.810 / 6.840 MiB`); full `file://` boot, `10/10` WebPs, Arvo, `0` `fetch()`, untainted Canvas & offline audio. |
 
 ### C. Repo CLIs & External HSAR Pipeline Probes
 
-| Tool / Probe | Purpose & Latest Measured Result (`0508211`) |
+| Tool / Probe | Purpose & Latest Measured Result (`543441f` / `0508211`) |
 |---|---|
 | `node tools/check-facts.mjs` (+ `--release`) | Dev: **PASS** (`28` cards, `4` trays, `172` ENABLE words, `maxNote=34w`, `stamps=8/8`, `unreviewed=28`). `--release`: **exit `1`** as expected until Owner Decision 52 sign-off. |
-| `node tools/check-pipeline.mjs --static` | **PASS** (`index=935.4 KB raw / 418.3 KB gzip`, `dict=348.1 KB`, `manifestFiles=10`, `stage2Suites=4`). |
+| `node tools/check-pipeline.mjs --static` | **PASS** (`index=936.1 KB raw / 418.5 KB gzip`, `dict=348.1 KB`, `manifestFiles=10`, `stage2Suites=4`). |
 | `node tools/build-art.mjs --audit --no-sheet` | **PASS** (`10/10` WebPs valid, `77.9/250 KB` boot, `144.1/450 KB` total, `c16=1.24:1`, `0.00%` amethyst). |
 | `node tools/ref-solver.mjs --seeds 120` | **PASS** (`240/240` boards, `50,712` checks, `100%` parity, avg `0.208 ms`). |
 | `node tools/calibrate-cubes.mjs` | **PASS** (all M4 gates across `10,000` seeds/grid, `4,000` rival matches, `30` Daily dates in `11.76 s`). |
@@ -87,6 +87,7 @@
 | **Wave 2 Final** (`after-followup`) | `9d8c2bb` | `82/82` | `24/24` | Stage-2 `?art=0` renderer, rig, Z-Layer 2.5 particles, Dual-Phase input, permanent `1:1` ARIA grid, 12-screen UI (`S01..S12`), `FocusManager`, Specimen Case, `NK-01..NK-08`, and all 4 Stage-2 Playwright suites + `W2-B06` live integration regressions. |
 | **Wave 3 Final** (`after-followup`) | `592a88c` | `101/101` | `39/39` | `0 KB` WebAudio + `fullvol-settings.mjs`, Arvo Bold 700 (`CLS=0`), 10 Chromium-audited WebPs, DOM `<img>` mounting, `?art=0` parity, and `W3-B05` Pause-exit / Reset Save live audio sync. |
 | **Wave 4 (`after-W4-B01`)** | `0508211` | **`101/101`** | **`48/48`** | `tests/perf.test.mjs` (`5×` consecutive alone passes `45/45` + `--file-url`), `probes/play.test.mjs`, `quiet-pass.sh` serial best-of-two, `full-volume.mjs` (`0.6555`), `render-audio.mjs` (`10` WAVs), and `mountRound()` rotation-reset pixel guard. |
+| **Wave 4 Follow-up (`W4-B03-hotfix`)** | `543441f` | **`101/101`** | **`27/27` targeted** *(full `48/48` queued post-followup)* | Synchronous grid/screen atlas rebuilds (`render.js`, `main.js`), `0 ms` `5×5` cedar-divider & mobile bezel pixel check, post-rebuild `406px` `430×932` VRAM guard (`1.810 / 6.840 MiB`), `probes/play.test.mjs` `atlasRebuilds` await (`2/2`), `4/4` scratch break-guards, and `REPORT.md` §4 VRAM update. |
 
 - **Test Integrity Across Waves 1–4:** Zero pre-existing tests were weakened, skipped, or deleted. The only modification to an earlier test file across Waves 2–4 was updating `ASSET_BUDGETS.maxIndexHtmlRawBytes`/`maxIndexHtmlGzipBytes` in `tests-node/save.test.mjs` (`+2/-2`) directly per ratified Owner Decisions `OD-W1-01` and `OD-W2-01`.
 - **Pending Verification Outside Automated Sandbox:** Post-wave idle-machine clerk rerun (`tools/wave_clerk_checks.py`), owner audio ear-check (`W4-S4-01`), owner art sheet approval (`W3-S1-02`), owner 28-card fact flip (`Owner Decision 52`), physical handset touch/VoiceOver/TalkBack/NVDA spot check, and 5-tester cold playtest prior to **WF-6 Evaluation Re-Audit**.

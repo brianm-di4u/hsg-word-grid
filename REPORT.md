@@ -1,6 +1,6 @@
 # Quartz Scramble (`hsg-word-grid`) — Empirical Release & Quality Report
 
-> **Build Verified:** `pipeline/wave-4` at commit `0508211` (2026-12-03) · **Profile:** `hsar-web` · **Master Charter:** `WF-6 CONTRACT.md` (`CD-WF1-01..CD-WF6-08`, `ERR-01..ERR-10`) · **Ratified Owner Decisions:** `OQ-WF6-01..07`, `OD-W1-01`, `OD-W2-01`
+> **Build Verified:** `pipeline/wave-4` at commit `543441f` (2026-12-03) · **Profile:** `hsar-web` · **Master Charter:** `WF-6 CONTRACT.md` (`CD-WF1-01..CD-WF6-08`, `ERR-01..ERR-10`) · **Ratified Owner Decisions:** `OQ-WF6-01..07`, `OD-W1-01`, `OD-W2-01`
 
 ---
 
@@ -8,7 +8,7 @@
 
 **Quartz Scramble** (`hsg-word-grid`, portal slug `word-grid`) is an original, zero-network timed letter-cube word-search game set in the Ouachita quartz country of Hot Springs, Arkansas, built for the MIT-licensed **Hot Springs Games** collection.
 
-- **Self-Contained Delivery:** Ships as one single-file `index.html` (`935.39 KB` raw / `418.33 KB` level-9 gzip), ten local AI-painted WebP assets in `assets/` (`144.13 KB` total, `77.93 KB` boot, manifest inlined at build time via `@inline`), and one owner-approved SIL OFL 1.1 heading font stylesheet in `vendor/font-heading.css` (`22.88 KB`, zero raw `.woff2` files in `vendor/`). Zero external network calls, zero `fetch()` requests, zero binary audio files (`0 B`), and full `file://` execution.
+- **Self-Contained Delivery:** Ships as one single-file `index.html` (`936.14 KB` raw / `418.47 KB` level-9 gzip), ten local AI-painted WebP assets in `assets/` (`144.13 KB` total, `77.93 KB` boot, manifest inlined at build time via `@inline`), and one owner-approved SIL OFL 1.1 heading font stylesheet in `vendor/font-heading.css` (`22.88 KB`, zero raw `.woff2` files in `vendor/`). Zero external network calls, zero `fetch()` requests, zero binary audio files (`0 B`), and full `file://` execution.
 - **Playfield & Renderer (`src/js/{render,materials,rig,particles}.js`):** Plan-Orthographic 2.5D Canvas renderer (`DPR <= 2`, `0px` visual cube inset, `0` `ctx.shadowBlur` calls, `0 Hz` sleeping rAF when idle) drawing recessed weathered Arkansas cedar riffle compartments and procedural chamfered octagonal clear Mount Ida quartz cubes via one shared pure `drawOctagonBevel()` function (`315° NW` fixed screen-space light, `s(t) = 1/(|cos θ| + |sin θ|)` scale-compensated `160 ms` `90°` turns with `0px` clip/overlap and upright counter-rotated glyphs), Z-Layer 2 under-face `#4CE3D0` / `#FFFFFF`-cored double-rail trace seams, Z-Layer 2.5 pocket-confined 32-struct SoA particle pool (`0%` neighbor-glyph occlusion), and 7-signal dark mineral on-quartz polarity (`ERR-02`).
 - **Dictionary & Original Derived Cubes (`src/js/{dict,board,scoring,rivals}.js`, `tools/{build-dict,derive-cubes}.mjs`):**
   - `172,443` `3..25`-letter ENABLE words (`281` blocklisted words removed, `4,268` `16..25L` words preserved) tagged with 3-bit SCOWL common-word tiers (`38,862` cumulative `SCOWL-35`, `60,525` cumulative `SCOWL-50`) in front-coded raw-deflated `data/dict.b64.txt` (`348.06 KB` / `356,416 B`).
@@ -78,32 +78,32 @@ Measured directly on `pipeline/wave-4` (`0508211`) via `node tools/ref-solver.mj
 
 ## 4. Bundle Sizes, Performance, VRAM & `file://` Measurements
 
-Measured at commit `0508211` via `tools/check-pipeline.mjs --static`, `tests/perf.test.mjs` (5 consecutive alone runs via `test_queue.py` + post-commit `after-W4-B01` full suite), and serial `quiet-pass.sh` (`other headless browsers running: 0`, best-of-two merged by `best-of.mjs` into `_game_pipeline/runs/hsg-word-grid/wf-7/wave-4-suites/w4-b01-quiet-pass/`):
+Measured via `tools/check-pipeline.mjs --static`, `tests/perf.test.mjs`, and `probes/play.test.mjs` at commit `543441f` (bundle, synchronous grid/screen atlas rebuilds, post-rebuild active `4×4`/`5×5` & `430×932` VRAM, and `file://` checks; serial `quiet-pass.sh` baseline at `0508211`, `other headless browsers running: 0`, merged by `best-of.mjs` into `_game_pipeline/runs/hsg-word-grid/wf-7/wave-4-suites/w4-b01-quiet-pass/`, with post-fix `play.test.mjs` re-verified into `wf-7/wave-4-suites/w4-b03-hotfix-play/`):
 
-| Budget / Metric | Measured (`0508211`) | Ceiling / Target | Headroom / Status |
+| Budget / Metric | Measured (`543441f` / `0508211` baseline) | Ceiling / Target | Headroom / Status |
 |---|---:|---:|---|
-| `index.html` Raw (`OD-W2-01`) | **`935.39 KB`** (`957,837 B`) | `1,000.00 KB` (`1,024,000 B`) | **`+64.61 KB`** PASS |
-| `index.html` Gzip level-9 (`OD-W2-01`) | **`418.33 KB`** (`428,370 B`) | `450.00 KB` (`460,800 B`) | **`+31.67 KB`** PASS |
+| `index.html` Raw (`OD-W2-01`) | **`936.14 KB`** (`958,607 B`) | `1,000.00 KB` (`1,024,000 B`) | **`+63.86 KB`** PASS |
+| `index.html` Gzip level-9 (`OD-W2-01`) | **`418.47 KB`** (`428,512 B`) | `450.00 KB` (`460,800 B`) | **`+31.53 KB`** PASS |
 | `data/dict.b64.txt` (`3..25L` 3-bit SCOWL DAWG) | **`348.06 KB`** (`356,416 B`) | `385.00 KB` (`394,240 B`) | **`+36.94 KB`** PASS |
 | `vendor/font-heading.css` (Arvo Bold 700, `0` `.woff2` in `vendor/`) | **`22.88 KB`** (`23,429 B`) | `38.00 KB` (`38,912 B`) | **`+15.12 KB`** PASS |
 | Painted WebPs — Boot (`2` backdrops) | **`77.93 KB`** (`79,796 B`) | `250.00 KB` (`256,000 B`) | **`+172.07 KB`** PASS |
 | Painted WebPs — Total (`10` assets) | **`144.13 KB`** (`147,584 B`) | `450.00 KB` (`460,800 B`) | **`+305.87 KB`** PASS |
 | Binary Audio Assets / `https://` URLs / `fetch()` Calls | **`0 B` / `0` / `0`** | `0` / `0` / `0` | Exact PASS |
-| 1× Unthrottled DAWG Unpack (Desktop / Mobile) | **`24.1–29.6 ms`** | `<= 180.0 ms` | `> 6×` PASS |
+| 1× Unthrottled DAWG Unpack (Desktop / Mobile) | **`24.1–36.1 ms`** | `<= 180.0 ms` | `> 4.9×` PASS |
 | 4× CPU-Throttled DAWG Unpack (`OQ-WF6-06`) | **`135.4–160.3 ms`** | `<= 450.0 ms` | `> 2.8×` PASS *(binary table rewrite not needed)* |
 | 50-Board Sync DFS Solve Avg (`4×4` / `5×5`) | **`0.177–0.237 ms` / `0.334–0.515 ms`** | `<= 1.50 ms` | `> 2.9×` PASS |
-| Steady `t.frameCost().taskMs` (`tests/perf.test.mjs`) | **`0.20–0.27 ms`** (`60.2–61.6 fps`) | `<= 4.00 ms` | `> 14×` PASS |
-| Peak 5×5 Rotation + 3× Burst `taskMs` (`tests/perf.test.mjs`) | **`1.11–1.31 ms`** (`60.3–60.8 fps`, `rafDelta=67`) | `<= 8.00 ms` | `> 6×` PASS |
-| `quiet-pass.sh` Generic Title Idle (Desktop / Mobile) | **`0.16 ms` / `0.16 ms`** (`p95 16.7 ms`, `over20ms=0`) | `<= 4.00 ms` | PASS (`0` console msgs, `11/11` contrast) |
-| `quiet-pass.sh` Play: `active 4x4 idle` (Desktop / Mobile) | **`0.23 ms` / `0.23 ms`** (`p95 16.7 ms`, `over20ms=0`) | `<= 4.00 ms` | PASS (`heap 13.6 / 14.5 MB`) |
-| `quiet-pass.sh` Play: `active 5x5 rotation and burst` (D / M) | **`0.65 ms` / `0.68 ms`** (`p95 16.7 ms`, `over20ms=0`) | `<= 8.00 ms` | PASS |
-| `quiet-pass.sh` Play: `assay forensics idle` (Desktop / Mobile) | **`0.21 ms` / `0.23 ms`** (`p95 16.7 / 16.8 ms`, `over20ms=0`) | `<= 4.00 ms` | PASS |
-| `quiet-pass.sh` Reduced-Motion Title Idle | **`0.17 ms`** (`runningCssAnimations=0`, `over20ms=0`) | `<= 4.00 ms` | PASS |
+| Steady `t.frameCost().taskMs` (`tests/perf.test.mjs`) | **`0.20–0.30 ms`** (`60.2–61.6 fps`) | `<= 4.00 ms` | `> 13×` PASS |
+| Peak 5×5 Rotation + 3× Burst `taskMs` (`tests/perf.test.mjs`) | **`1.11–1.90 ms`** (`60.3–60.8 fps`, `rafDelta=67`) | `<= 8.00 ms` | `> 4.2×` PASS |
+| `quiet-pass.sh` Generic Title Idle (Desktop / Mobile, `0508211`) | **`0.16 ms` / `0.16 ms`** (`p95 16.7 ms`, `over20ms=0`) | `<= 4.00 ms` | PASS (`0` console msgs, `11/11` contrast) |
+| `quiet-pass.sh` Play: `active 4x4 idle` (Desktop / Mobile) | **`0.23 ms` / `0.23 ms`** (`p95 16.7 ms`, `over20ms=0`) | `<= 4.00 ms` | PASS (`heap 13.6 / 14.5 MB`; `543441f` probe `0.29 / 0.25 ms`) |
+| `quiet-pass.sh` Play: `active 5x5 rotation and burst` (D / M) | **`0.65 ms` / `0.68 ms`** (`p95 16.7 ms`, `over20ms=0`) | `<= 8.00 ms` | PASS (`543441f` probe `0.78 / 0.80 ms`) |
+| `quiet-pass.sh` Play: `assay forensics idle` (Desktop / Mobile) | **`0.21 ms` / `0.23 ms`** (`p95 16.7 / 16.8 ms`, `over20ms=0`) | `<= 4.00 ms` | PASS (`543441f` probe `0.20 / 0.21 ms`) |
+| `quiet-pass.sh` Reduced-Motion Title Idle (`0508211`) | **`0.17 ms`** (`runningCssAnimations=0`, `over20ms=0`) | `<= 4.00 ms` | PASS |
 | Idle rAF Sleep (`S02`/`S07`/One-Shot/`S08`/`S11`) | **`0/0/0/0` ticks**, `rafArmed === false` | `0 Hz` | Exact PASS |
 | `ctx.shadowBlur` Calls (`CD-WF3-02`) | **`0`** | `0` | Exact PASS |
-| Atlas VRAM (Desktop `DPR=1` / Mobile `DPR=2`) | **`1.514 MiB` / `1.943 MiB`** | `<= 2.000 MiB` | PASS |
-| Total Canvas VRAM (Desktop `DPR=1` / Mobile `DPR=2`) | **`3.577 MiB` / `6.031 MiB`** | `<= 8.000 MiB` | PASS |
-| Simulated `430×932` `DPR=3` Clamp (`CD-WF3-10`) | **`dpr === 2`** (`1.420 MiB` atlas / `4.545 MiB` total) | `dpr <= 2` | PASS |
+| Atlas VRAM — Active `4×4` / `5×5` (Desktop `DPR=1` · Mobile `DPR=2`) | **`1.514 / 0.967 MiB`** (D) · **`1.943 / 1.752 MiB`** (M) | `<= 2.000 MiB` | PASS *(Assay `5×5`: `0.726` D / `1.420 MiB` M)* |
+| Total Canvas VRAM — Active `4×4` / `5×5` (Desktop `DPR=1` · Mobile `DPR=2`) | **`3.577 / 3.030 MiB`** (D) · **`6.031 / 5.840 MiB`** (M) | `<= 8.000 MiB` | PASS *(Assay `5×5`: `2.340` D / `4.545 MiB` M)* |
+| Simulated `430×932` `DPR=3` Clamp — Active `5×5` `406px` (`CD-WF3-10`) | **`dpr === 2`** (`1.810 MiB` atlas / `6.840 MiB` total) | `dpr <= 2` (`<= 2.0 / 8.0 MiB`) | PASS |
 | `file://` Delivery (`tests/perf.test.mjs` & `generic-fileurl`) | **`10/10` WebPs, Arvo 700, `CLS=0.000`, `0` CORS/taint/fetch** | `0` errors | PASS (`loadMsToHooks=103 ms`) |
 
 > **Idle-Machine Timing Caveat (`WAVE-STANDARDS.md` §6):** While `after-W4-B01` (`under_load: false`) and `w4-b01-quiet-pass` (`other headless browsers running: 0`) ran with zero competing Chromium instances, final release-grade frame-rate and timing verdicts wait for the post-wave idle-machine clerk rerun (`python _game_pipeline/tools/wave_clerk_checks.py hsg-word-grid 4`) after all wave agents stop.
@@ -147,8 +147,8 @@ Per `WAVE-STANDARDS.md` §7, **`window.__game.audioRender()` routes every cue, a
 
 Full suite details, coverage matrix, and mutation break-guard logs live in [`TEST-CAMPAIGN.md`](TEST-CAMPAIGN.md):
 - **Node Unit Suites (`npm run test:node`):** **`101/101` PASS** across `10` files (`save`, `dict`, `rules`, `render`, `input`, `ui`, `specimen-main`, `audio`, `fonts`, `art`).
-- **Static & Fact Gates:** `tools/check-facts.mjs` PASS (dev: `28` cards, `172` ENABLE words, `maxNote=34w`, `stamps=8/8`, `unreviewed=28`; `--release` exits `1` as designed until Owner Decision 52 sign-off); `tools/check-pipeline.mjs --static` PASS (`935.4 KB raw / 418.3 KB gzip`, `dict=348.1 KB`, `manifestFiles=10`, `stage2Suites=4`).
-- **Playwright Browser Suites (`npm test`, `after-W4-B01`):** **`48/48` PASS** across `9` files (`smoke`, `graybox`, `gameplay`, `accessibility`, `lifecycle`, `fonts`, `audio`, `visual`, `perf`), `0` failures, `0` console errors, `0` external requests, real GPU (`--enable-gpu`), desktop + mobile + `file://` + `?art=0` verified.
+- **Static & Fact Gates:** `tools/check-facts.mjs` PASS (dev: `28` cards, `172` ENABLE words, `maxNote=34w`, `stamps=8/8`, `unreviewed=28`; `--release` exits `1` as designed until Owner Decision 52 sign-off); `tools/check-pipeline.mjs --static` PASS (`936.1 KB raw / 418.5 KB gzip`, `dict=348.1 KB`, `manifestFiles=10`, `stage2Suites=4`).
+- **Playwright Browser Suites (`npm test`):** **`48/48` PASS** across `9` files (`smoke`, `graybox`, `gameplay`, `accessibility`, `lifecycle`, `fonts`, `audio`, `visual`, `perf`) at `after-W4-B01`/`after-W4-B02`, plus **`27/27` targeted PASS** (`perf 9/9`, `visual 7/7`, `graybox 5/5`, `lifecycle 6/6`) and **`2/2` `probes/play.test.mjs` PASS** at `543441f` (`0` failures, `0` console errors, `0` external requests, real GPU `--enable-gpu`, desktop + mobile + `file://` + `?art=0` verified).
 
 ---
 
