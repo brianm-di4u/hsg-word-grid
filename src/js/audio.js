@@ -1,0 +1,2110 @@
+// 0 KB Procedural "Porch-and-Sluice Folk-Glass" WebAudio Engine for Quartz Scramble.
+// Authoritative spec: WF-4 §4, WF-6 ERR-01/ERR-07/§3C, CD-WF4-08..12, CD-WF6-06, OQ-WF6-07.
+// Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let, zero Math.random).
+
+import { AUDIO, KINEMATICS, RIVALS } from './config.js';
+import { createRng, deriveSeed } from './rng.js';
+import { gameClock } from './clock.js';
+
+// ── Strict 2-Sharp Diatonic Collection (D-Major / B-Aeolian / A-Mixolydian, ZERO G#) ──
+export const TWO_SHARP_PITCH_CLASSES = Object.freeze([1, 2, 4, 6, 7, 9, 11]);
+const TWO_SHARP_SET = new Set(TWO_SHARP_PITCH_CLASSES);
+
+export function isTwoSharpMidi(midi) {
+  const pc = ((Math.round(Number(midi)) % 12) + 12) % 12;
+  return TWO_SHARP_SET.has(pc);
+}
+
+export function quantizeToTwoSharp(midi) {
+  const m = Math.round(Number(midi) || 62);
+  if (isTwoSharpMidi(m)) return m;
+  if (isTwoSharpMidi(m - 1)) return m - 1;
+  return m + 1;
+}
+
+export function midiToHz(midi) {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+// D5 (587.33 Hz) -> D7 (2349.32 Hz) D-Major Pentatonic (CD-WF4-09)
+export const TRACE_PENTATONIC_MIDI = Object.freeze([74, 76, 78, 81, 83, 86, 88, 90, 93, 95, 98, 98]);
+export const NK07_ARPEGGIO_MIDI = Object.freeze([74, 78, 81, 85, 86]); // D5-F#5-A5-C#6-D6
+
+const SCALES = Object.freeze({
+  D_MAJOR: Object.freeze({ tonic: 62, intervals: [0, 2, 4, 5, 7, 9, 11] }),
+  D_MAJOR_A_PEDAL: Object.freeze({ tonic: 62, intervals: [0, 2, 4, 5, 7, 9, 11] }),
+  B_AEOLIAN: Object.freeze({ tonic: 59, intervals: [0, 2, 3, 5, 7, 8, 10] }),
+  A_MIXOLYDIAN: Object.freeze({ tonic: 57, intervals: [0, 2, 4, 5, 7, 9, 10] }),
+});
+
+// ── Canonical Audio Manifest (6 Music, 4 Ambience, 24 Cues) ──────────────────
+export const AUDIO_MANIFEST = Object.freeze({
+  music: Object.freeze([
+    'STATE_TITLE_PORCH',
+    'STATE_SURFACE_PANNING',
+    'STATE_VEIN_DRIVE',
+    'STATE_LAST_LIGHT',
+    'STATE_ASSAY_RESOLUTION',
+    'STATE_RELAXED_CREEK',
+  ]),
+  ambience: Object.freeze([
+    'title_bench',
+    'active_sluice',
+    'relaxed_creek_bed',
+    'assay_porch',
+  ]),
+  cues: Object.freeze([
+    'trace_step',
+    'trace_step_vein',
+    'trace_bridge_lock',
+    'trace_peel',
+    'trace_clear',
+    'claim_short_3_4',
+    'claim_medium_5_6',
+    'claim_long_7_plus',
+    'claim_vein_2x',
+    'claim_bridge_3x',
+    'claim_specimen_bonus',
+    'reject_too_short',
+    'reject_already_claimed',
+    'reject_not_in_dict',
+    'sluice_veil_open',
+    'sluice_veil_pause_shut',
+    'tray_tumble',
+    'tray_rotate',
+    'assay_rank_up',
+    'last_light_entry',
+    'last_light_escapement',
+    'round_end_resolve',
+    'rival_claim_pip',
+    'nk07_crystal_chime',
+  ]),
+});
+
+export const NAMED_MIXES = Object.freeze([
+  'mix:act3-bridge-specimen',
+  'mix:act3-rival-strikethrough',
+]);
+
+const MUSIC_SET = new Set(AUDIO_MANIFEST.music);
+const AMBIENCE_SET = new Set(AUDIO_MANIFEST.ambience);
+
+const ALIAS_MAP = Object.freeze({
+  title_porch: 'STATE_TITLE_PORCH',
+  surface_panning: 'STATE_SURFACE_PANNING',
+  STATE_SOLO_FLOW: 'STATE_SURFACE_PANNING',
+  vein_drive: 'STATE_VEIN_DRIVE',
+  last_light: 'STATE_LAST_LIGHT',
+  assay_resolution: 'STATE_ASSAY_RESOLUTION',
+  relaxed_creek: 'STATE_RELAXED_CREEK',
+  STATE_RELAXED_STUDY: 'STATE_RELAXED_CREEK',
+  STATE_RIVAL_BOONE_HOLLOWAY: 'STATE_SURFACE_PANNING',
+  STATE_RIVAL_VANCE_MERCER: 'STATE_VEIN_DRIVE',
+  porch_creek_soft: 'title_bench',
+  sluice_water_bed: 'active_sluice',
+  thermal_steam_hush: 'relaxed_creek_bed',
+  ouachita_dusk_wind: 'assay_porch',
+  sluice_latch_open: 'sluice_veil_open',
+  cube_tumble_clatter: 'tray_tumble',
+  veil_pause_shut: 'sluice_veil_pause_shut',
+  tray_rotate_detent: 'tray_rotate',
+  trace_step_1: 'trace_step',
+  trace_step_2: 'trace_step',
+  claim_tier1: 'claim_short_3_4',
+  claim_tier2_vein: 'claim_vein_2x',
+  claim_tier3_bridge: 'claim_bridge_3x',
+  claim_specimen_chime: 'claim_specimen_bonus',
+  reject_not_in_list: 'reject_not_in_dict',
+  rival_pip_soft: 'rival_claim_pip',
+  expiry_gong: 'round_end_resolve',
+});
+
+export function resolveAudioTarget(rawName) {
+  const key = String(rawName || '').trim();
+  const mapped = ALIAS_MAP[key] || key;
+  if (mapped.startsWith('mix:')) return { kind: 'mix', id: mapped, raw: key };
+  if (MUSIC_SET.has(mapped)) return { kind: 'music', id: mapped, raw: key };
+  if (AMBIENCE_SET.has(mapped)) return { kind: 'ambience', id: mapped, raw: key };
+  return { kind: 'cue', id: mapped, raw: key };
+}
+
+// ── Shared Pure Soft-Limiter Curve (±0.86 ceiling, 1:1 linear <= 0.78, ERR-07) ──
+export function buildSoftLimiterCurve(length = 1025) {
+  const n = Math.max(3, length | 1);
+  const curve = new Float32Array(n);
+  const knee = AUDIO.waveShaperLinearKnee; // 0.78
+  const ceil = AUDIO.waveShaperCeiling; // 0.86
+  const span = Math.max(0.01, ceil - knee); // 0.08
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / (n - 1) - 1;
+    const ax = Math.abs(x);
+    if (ax <= knee) {
+      curve[i] = x;
+    } else {
+      const s = x < 0 ? -1 : 1;
+      curve[i] = s * (knee + span * Math.tanh((ax - knee) / span));
+    }
+  }
+  return curve;
+}
+
+// ── Shared Pure 0.30s Open-Air Cedar-Porch Convolver IR (CD-WF4-11) ──────────
+export function createPorchImpulseResponse(ctx, seed = 42) {
+  const sr = Math.max(8000, Number(ctx.sampleRate) || AUDIO.sampleRate);
+  const durSec = Math.min(AUDIO.reverbLengthSec, AUDIO.reverbMaxCapSec); // 0.30s <= 0.35s
+  const len = Math.max(64, Math.round(sr * durSec));
+  const buf = ctx.createBuffer(2, len, sr);
+  const rng = createRng(deriveSeed(seed, 'ouachita-porch-ir'));
+
+  const early = [
+    [0.006, 0.631, 0.562], // 6ms (-4 dB)
+    [0.011, 0.40, 0.447],  // 11ms (-7 dB)
+    [0.019, 0.316, 0.282], // 19ms (-10 dB)
+  ];
+
+  // One-pole band-limiting coefficients for outdoor HPF 240 Hz & LPF 2.6 kHz
+  const hpAlpha = Math.exp((-2 * Math.PI * 240) / sr);
+  const lpAlpha = Math.exp((-2 * Math.PI * 2600) / sr);
+
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buf.getChannelData(ch);
+    let lp = 0;
+    let hpPrevIn = 0;
+    let hpPrevOut = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      let sample = 0;
+      if (t >= 0.012) {
+        const white = rng.next() * 2 - 1;
+        lp = lp * lpAlpha + white * (1 - lpAlpha);
+        const hp = hpAlpha * (hpPrevOut + lp - hpPrevIn);
+        hpPrevIn = lp;
+        hpPrevOut = hp;
+        sample = hp * Math.exp(-t / 0.038) * 0.16; // RT60 ~0.26s
+      }
+      data[i] = sample;
+    }
+    for (const [ms, gL, gR] of early) {
+      const idx = Math.min(len - 1, Math.round((ms + (ch ? 0.0004 : 0)) * sr));
+      data[idx] += (ch === 0 ? gL : gR) * 0.35;
+    }
+  }
+  return buf;
+}
+
+function createSharedNoiseBuffer(ctx, seed = 101) {
+  const sr = Math.max(8000, Number(ctx.sampleRate) || AUDIO.sampleRate);
+  const len = Math.max(1024, Math.round(sr * 2.0));
+  const buf = ctx.createBuffer(1, len, sr);
+  const data = buf.getChannelData(0);
+  const rng = createRng(deriveSeed(seed, 'cedar-noise'));
+  for (let i = 0; i < len; i++) data[i] = rng.next() * 2 - 1;
+  return buf;
+}
+
+function clamp01(v, fallback = 0.5) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return n < 0 ? 0 : n > 1 ? 1 : n;
+}
+
+function makeGain(ctx, val, dest) {
+  const g = ctx.createGain();
+  g.gain.value = val;
+  if (dest) g.connect(dest);
+  return g;
+}
+
+function makeFilter(ctx, type, freq, q, gainDb, dest) {
+  const f = ctx.createBiquadFilter();
+  f.type = type;
+  f.frequency.value = freq;
+  if (q !== undefined) f.Q.value = q;
+  if (gainDb !== undefined && f.gain) f.gain.value = gainDb;
+  if (dest) f.connect(dest);
+  return f;
+}
+
+// ── Shared Pure 4-Bus + Convolver + ±0.86 2x Master Graph Factory ────────────
+export function createAudioGraph(ctx, opts = {}) {
+  const seed = opts.seed ?? 1;
+  let sfxVol = clamp01(opts.sfxVolume, AUDIO.defaultSfxVolume);
+  let musicVol = clamp01(opts.musicVolume, AUDIO.defaultMusicVolume);
+  let ambVol = clamp01(opts.ambienceVolume ?? opts.musicVolume, AUDIO.defaultAmbienceVolume);
+  let masterVol = clamp01(opts.masterVolume, 1.0);
+  let muted = Boolean(opts.muted);
+
+  // Master safety chain:
+  // busSummer (0.72) -> 45Hz HPF -> -1.5dB@3.6kHz presence tamer ->
+  // DynamicsCompressor (-3dBFS, 20:1, 1ms/80ms) -> WaveShaper (2x, ±0.86) -> masterMuteGate -> destination
+  const masterMuteGate = makeGain(ctx, muted ? 0 : 1, ctx.destination);
+
+  let shaperOut = masterMuteGate;
+  let waveShaper = null;
+  if (typeof ctx.createWaveShaper === 'function') {
+    waveShaper = ctx.createWaveShaper();
+    waveShaper.curve = buildSoftLimiterCurve(1025);
+    waveShaper.oversample = AUDIO.waveShaperOversample; // '2x' (CD-WF6-06)
+    waveShaper.connect(masterMuteGate);
+    shaperOut = waveShaper;
+  }
+
+  let compOut = shaperOut;
+  let compressor = null;
+  if (typeof ctx.createDynamicsCompressor === 'function') {
+    compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -3.0;
+    compressor.knee.value = 2.0;
+    compressor.ratio.value = 20.0;
+    compressor.attack.value = 0.001;
+    compressor.release.value = 0.08;
+    compressor.connect(shaperOut);
+    compOut = compressor;
+  }
+
+  const masterPresence = makeFilter(ctx, 'peaking', 3600, 1.0, -1.5, compOut);
+  const masterHpf = makeFilter(ctx, 'highpass', 45, 0.707, 0, masterPresence);
+  const busSummer = makeGain(ctx, AUDIO.buses.masterSummer * masterVol, masterHpf);
+
+  // Shared 0.30s open-air cedar-porch Convolver
+  const reverbIn = makeGain(ctx, 1.0, null);
+  let convolver = null;
+  const reverbWet = makeGain(ctx, 0.65, busSummer);
+  if (typeof ctx.createConvolver === 'function') {
+    convolver = ctx.createConvolver();
+    convolver.normalize = false;
+    convolver.buffer = createPorchImpulseResponse(ctx, seed);
+    reverbIn.connect(convolver);
+    convolver.connect(reverbWet);
+  } else {
+    reverbIn.connect(reverbWet);
+  }
+
+  // 1. musicBus (0.28): -3.0 dB @ 2.6 kHz scoop, -4 dB > 6 kHz shelf, dynamic -3.5 dB swipe duck
+  const musicOutGain = makeGain(ctx, AUDIO.buses.music * musicVol, busSummer);
+  const musicWetSend = makeGain(ctx, 0.18, reverbIn);
+  musicOutGain.connect(musicWetSend);
+  const musicDuckGain = makeGain(ctx, 1.0, musicOutGain);
+  const musicDuckFilter = makeFilter(ctx, 'peaking', 1800, 0.85, 0, musicDuckGain);
+  const musicHighShelf = makeFilter(ctx, 'highshelf', 6000, 0.707, -4.0, musicDuckFilter);
+  const musicScoop = makeFilter(ctx, 'peaking', 2600, 0.9, -3.0, musicHighShelf);
+  const musicBus = makeGain(ctx, 1.0, musicScoop);
+
+  // 2. ambienceBus (0.14): HPF 180 Hz + LPF 750 Hz (zero overlap with 850-3200 Hz gameplay corridor)
+  const ambOutGain = makeGain(ctx, AUDIO.buses.ambience * ambVol, busSummer);
+  const ambLpf = makeFilter(ctx, 'lowpass', 750, 0.707, 0, ambOutGain);
+  const ambHpf = makeFilter(ctx, 'highpass', 180, 0.707, 0, ambLpf);
+  const ambienceBus = makeGain(ctx, 1.0, ambHpf);
+
+  // 3. sfxGameplayBus (0.62): LPF 10.5 kHz + shared wet master tracking sfxVolume
+  const sfxGameplayLpf = makeFilter(ctx, 'lowpass', 10500, 0.707, 0, busSummer);
+  const sfxGameplayBus = makeGain(ctx, AUDIO.buses.sfxGameplay * sfxVol, sfxGameplayLpf);
+  const sfxGameplayWetMaster = makeGain(ctx, AUDIO.buses.sfxGameplay * sfxVol, reverbIn);
+
+  // 4. sfxUiBus (0.48) + dedicated beat1bBus for 40ms skip/cancel fade
+  const sfxUiBus = makeGain(ctx, AUDIO.buses.sfxUi * sfxVol, busSummer);
+  const sfxUiWetMaster = makeGain(ctx, AUDIO.buses.sfxUi * sfxVol, reverbIn);
+  const beat1bBus = makeGain(ctx, 1.0, sfxUiBus);
+
+  const noiseBuffer = createSharedNoiseBuffer(ctx, seed);
+
+  function setVolumes(next = {}, atTime = ctx.currentTime) {
+    const t = Math.max(0, Number(atTime) || 0);
+    if (next.sfxVolume !== undefined) sfxVol = clamp01(next.sfxVolume, sfxVol);
+    if (next.musicVolume !== undefined) musicVol = clamp01(next.musicVolume, musicVol);
+    if (next.ambienceVolume !== undefined) ambVol = clamp01(next.ambienceVolume, ambVol);
+    else if (next.musicVolume !== undefined) ambVol = musicVol;
+    if (next.masterVolume !== undefined) masterVol = clamp01(next.masterVolume, masterVol);
+
+    const tc = next.immediate ? 0.002 : 0.006;
+    if (sfxGameplayBus.gain.setTargetAtTime && !next.immediate) {
+      sfxGameplayBus.gain.setTargetAtTime(AUDIO.buses.sfxGameplay * sfxVol, t, tc);
+      sfxGameplayWetMaster.gain.setTargetAtTime(AUDIO.buses.sfxGameplay * sfxVol, t, tc);
+      sfxUiBus.gain.setTargetAtTime(AUDIO.buses.sfxUi * sfxVol, t, tc);
+      sfxUiWetMaster.gain.setTargetAtTime(AUDIO.buses.sfxUi * sfxVol, t, tc);
+      musicOutGain.gain.setTargetAtTime(AUDIO.buses.music * musicVol, t, tc);
+      ambOutGain.gain.setTargetAtTime(AUDIO.buses.ambience * ambVol, t, tc);
+      busSummer.gain.setTargetAtTime(AUDIO.buses.masterSummer * masterVol, t, tc);
+    } else {
+      sfxGameplayBus.gain.value = AUDIO.buses.sfxGameplay * sfxVol;
+      sfxGameplayWetMaster.gain.value = AUDIO.buses.sfxGameplay * sfxVol;
+      sfxUiBus.gain.value = AUDIO.buses.sfxUi * sfxVol;
+      sfxUiWetMaster.gain.value = AUDIO.buses.sfxUi * sfxVol;
+      musicOutGain.gain.value = AUDIO.buses.music * musicVol;
+      ambOutGain.gain.value = AUDIO.buses.ambience * ambVol;
+      busSummer.gain.value = AUDIO.buses.masterSummer * masterVol;
+    }
+  }
+
+  function setMuted(nextMuted, atTime = ctx.currentTime, rampSec = AUDIO.suspendRampMs / 1000) {
+    muted = Boolean(nextMuted);
+    const t = Math.max(0, Number(atTime) || 0);
+    const target = muted ? 0 : 1;
+    const g = masterMuteGate.gain;
+    if (g.cancelScheduledValues && g.linearRampToValueAtTime) {
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(g.value, t);
+      g.linearRampToValueAtTime(target, t + Math.max(0.005, rampSec));
+    } else {
+      g.value = target;
+    }
+  }
+
+  // Dynamic -3.5 dB duck across 1.0-2.8 kHz during active trace/claim/rank-up (15ms attack / 220ms release)
+  function duckMusic(atTime = ctx.currentTime, holdSec = 0.16) {
+    const t = Math.max(0, Number(atTime) || 0);
+    const att = AUDIO.swipeDuckAttackMs / 1000;
+    const rel = AUDIO.swipeDuckReleaseMs / 1000;
+    const duckLin = Math.pow(10, AUDIO.swipeDuckDb / 20); // ~0.668
+    const dg = musicDuckGain.gain;
+    if (dg.cancelScheduledValues && dg.linearRampToValueAtTime) {
+      dg.cancelScheduledValues(t);
+      dg.setValueAtTime(dg.value, t);
+      dg.linearRampToValueAtTime(duckLin, t + att);
+      dg.setValueAtTime(duckLin, t + att + holdSec);
+      dg.linearRampToValueAtTime(1.0, t + att + holdSec + rel);
+    }
+    const fg = musicDuckFilter.gain;
+    if (fg && fg.cancelScheduledValues && fg.linearRampToValueAtTime) {
+      fg.cancelScheduledValues(t);
+      fg.setValueAtTime(fg.value, t);
+      fg.linearRampToValueAtTime(AUDIO.swipeDuckDb, t + att);
+      fg.setValueAtTime(AUDIO.swipeDuckDb, t + att + holdSec);
+      fg.linearRampToValueAtTime(0, t + att + holdSec + rel);
+    }
+  }
+
+  function fadeBeat1B(atTime = ctx.currentTime, fadeMs = AUDIO.beat1BCancelFadeMs) {
+    const t = Math.max(0, Number(atTime) || 0);
+    const fadeSec = Math.max(0.01, (Number(fadeMs) || 40) / 1000);
+    const g = beat1bBus.gain;
+    if (g.cancelScheduledValues && g.linearRampToValueAtTime) {
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(g.value, t);
+      g.linearRampToValueAtTime(0.0001, t + fadeSec);
+      g.setValueAtTime(1.0, t + fadeSec + 0.02);
+    } else {
+      g.value = 1.0;
+    }
+  }
+
+  function routeVoice(sourceNode, opt = {}) {
+    const destBus = opt.bus === 'ui' ? sfxUiBus
+      : opt.bus === 'beat1b' ? beat1bBus
+      : opt.bus === 'music' ? musicBus
+      : opt.bus === 'ambience' ? ambienceBus
+      : sfxGameplayBus;
+
+    let tail = sourceNode;
+    // Top-row subtle -1.5 dB @ 4 kHz distance shelf
+    if (opt.row === 0 && opt.gridSize >= 4) {
+      const shelf = makeFilter(ctx, 'highshelf', 4000, 0.707, -1.5, null);
+      tail.connect(shelf);
+      tail = shelf;
+    }
+    // Feature-guarded StereoPannerNode (CD-WF6-08)
+    const pan = Number(opt.pan) || 0;
+    if (Math.abs(pan) > 0.001 && typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      tail.connect(panner);
+      tail = panner;
+    }
+    tail.connect(destBus);
+
+    const wet = Number(opt.wetSend) || 0;
+    if (wet > 0 && opt.bus !== 'music' && opt.bus !== 'ambience') {
+      const wetTarget = opt.bus === 'ui' || opt.bus === 'beat1b' ? sfxUiWetMaster : sfxGameplayWetMaster;
+      const send = makeGain(ctx, wet, wetTarget);
+      tail.connect(send);
+    }
+    return tail;
+  }
+
+  return {
+    ctx,
+    buses: {
+      music: musicBus,
+      musicOut: musicOutGain,
+      ambience: ambienceBus,
+      ambienceOut: ambOutGain,
+      sfxGameplay: sfxGameplayBus,
+      sfxUi: sfxUiBus,
+      beat1b: beat1bBus,
+      reverbIn,
+      reverbWet,
+      masterSummer: busSummer,
+      masterMuteGate,
+    },
+    filters: {
+      musicScoop,
+      musicHighShelf,
+      musicDuckFilter,
+      ambHpf,
+      ambLpf,
+      sfxGameplayLpf,
+      masterHpf,
+      masterPresence,
+    },
+    compressor,
+    waveShaper,
+    convolver,
+    noiseBuffer,
+    setVolumes,
+    setMuted,
+    duckMusic,
+    fadeBeat1B,
+    routeVoice,
+    getLevels: () => ({ sfxVolume: sfxVol, musicVolume: musicVol, ambienceVolume: ambVol, masterVolume: masterVol, muted }),
+  };
+}
+
+// ── Shared Music Score & Rival Timbre Definitions (100% 2-Sharp, ERR-07) ─────
+const BASE_SCORES = Object.freeze({
+  STATE_TITLE_PORCH: Object.freeze({
+    bpm: 84,
+    mode: 'D_MAJOR',
+    leadInst: 'dulcimer',
+    compInst: null,
+    bassPattern: 'root',
+    airPad: true,
+    form: ['A', 'A', 'B', 'A'],
+    sections: {
+      A: [0, 3, 5, 4], // D - G - Bm - A
+      B: [5, 2, 3, 0], // Bm - F#m - G - D
+    },
+    leadGain: 0.16,
+    bassGain: 0.18,
+    leadRest: 0.18,
+    rhythms: [[0, 3, 6], [0, 4, 6], [0, 2, 5], [2, 4, 7]],
+  }),
+  STATE_SURFACE_PANNING: Object.freeze({
+    bpm: 100,
+    mode: 'D_MAJOR',
+    leadInst: 'guitar',
+    compInst: 'dulcimer',
+    bassPattern: 'two',
+    airPad: false,
+    form: ['A', 'A', 'B', 'A', 'C'],
+    sections: {
+      A: [0, 3, 4, 0, 5, 3, 1, 4], // 8-bar sections
+      B: [3, 0, 5, 4, 3, 1, 4, 4],
+      C: [5, 3, 0, 4, 1, 3, 4, 0],
+    },
+    leadGain: 0.18,
+    bassGain: 0.21,
+    leadRest: 0.10,
+    rhythms: [[0, 2, 4, 6], [0, 3, 4, 6], [0, 2, 5, 7], [1, 3, 4, 6], [0, 4, 6]],
+  }),
+  STATE_VEIN_DRIVE: Object.freeze({
+    bpm: 100,
+    mode: 'D_MAJOR',
+    leadInst: 'clawhammer',
+    compInst: 'dulcimer',
+    bassPattern: 'walk',
+    airPad: false,
+    form: ['A', 'B', 'A', 'C'],
+    sections: {
+      A: [0, 4, 5, 3, 0, 1, 3, 4],
+      B: [5, 3, 0, 4, 2, 5, 1, 4],
+      C: [3, 4, 5, 0, 1, 3, 4, 0],
+    },
+    leadGain: 0.20,
+    bassGain: 0.22,
+    leadRest: 0.05,
+    rhythms: [[0, 1, 3, 4, 6], [0, 2, 3, 5, 6], [0, 2, 4, 5, 7], [0, 3, 4, 6, 7]],
+  }),
+  STATE_LAST_LIGHT: Object.freeze({
+    bpm: 100,
+    mode: 'B_AEOLIAN', // 2-sharp minor climax (zero G#)
+    leadInst: 'crosspick',
+    compInst: 'clawhammer',
+    bassPattern: 'walk',
+    airPad: false, // drops air pad in Act 3
+    form: ['A', 'B', 'A', 'B'],
+    sections: {
+      A: [0, 5, 6, 3, 0, 2, 5, 6], // Bm - G - A - Em ...
+      B: [5, 6, 2, 0, 3, 5, 6, 0],
+    },
+    leadGain: 0.21,
+    bassGain: 0.23,
+    leadRest: 0.0,
+    rhythms: [[0, 1, 2, 4, 5, 6], [0, 2, 3, 4, 6, 7], [0, 1, 3, 4, 5, 7]],
+  }),
+  STATE_ASSAY_RESOLUTION: Object.freeze({
+    bpm: 78,
+    mode: 'D_MAJOR',
+    leadInst: 'dulcimer',
+    compInst: null,
+    bassPattern: 'root',
+    airPad: false,
+    form: ['A', 'B', 'A', 'B'],
+    sections: {
+      A: [0, 3, 4, 0],
+      B: [5, 3, 1, 0],
+    },
+    leadGain: 0.15,
+    bassGain: 0.16,
+    leadRest: 0.35, // sparse breathing gaps
+    rhythms: [[0, 4], [0, 3, 6], [2, 6], [0, 5]],
+  }),
+  STATE_RELAXED_CREEK: Object.freeze({
+    bpm: 82,
+    mode: 'D_MAJOR',
+    leadInst: 'dulcimer',
+    compInst: null,
+    bassPattern: 'root',
+    airPad: true,
+    form: ['A', 'A', 'B', 'C'],
+    sections: {
+      A: [0, 3, 0, 4],
+      B: [5, 3, 1, 0],
+      C: [3, 0, 5, 0],
+    },
+    leadGain: 0.14,
+    bassGain: 0.15,
+    leadRest: 0.32,
+    rhythms: [[0, 4], [0, 3, 6], [0, 2, 6], [4, 6]],
+  }),
+});
+
+export function getMusicScoreConfig(stateId, opts = {}) {
+  const canonical = resolveAudioTarget(stateId).id;
+  const base = BASE_SCORES[canonical] || BASE_SCORES.STATE_SURFACE_PANNING;
+  const rivalId = opts.rivalId && RIVALS[opts.rivalId] ? opts.rivalId : null;
+  const pureClassic = opts.ruleset === 'classic';
+  const reducedMotion = opts.motionProfile === 'reduced';
+  const isAct12 = canonical === 'STATE_SURFACE_PANNING' || canonical === 'STATE_VEIN_DRIVE';
+  const isLastLight = canonical === 'STATE_LAST_LIGHT';
+
+  let bpm = base.bpm;
+  let mode = base.mode;
+  let leadInst = base.leadInst;
+  let bassPattern = base.bassPattern;
+  let pedalBassMidi = null;
+  let rhythms = base.rhythms;
+
+  if (rivalId && (isAct12 || isLastLight)) {
+    const rv = RIVALS[rivalId];
+    bpm = rv.musicBpm;
+    if (isAct12) {
+      if (rivalId === 'boone') {
+        mode = 'D_MAJOR';
+        leadInst = 'guitar';
+      } else if (rivalId === 'holloway') {
+        mode = 'D_MAJOR';
+        leadInst = 'dulcimer';
+      } else if (rivalId === 'vance') {
+        // ERR-07 & CD-WF6-06: Vance Acts 1-2 strictly D-Major / A-pedal (reserves B-Aeolian for Last-Light)
+        mode = 'D_MAJOR_A_PEDAL';
+        leadInst = 'staccato_guitar';
+        pedalBassMidi = 45; // A2 pedal
+      } else if (rivalId === 'mercer') {
+        // ERR-07 & CD-WF6-06: Mercer Acts 1-2 deep wood bass + dry cedar clawhammer in A-Mixolydian, ZERO escapement
+        mode = 'A_MIXOLYDIAN';
+        leadInst = 'clawhammer';
+        bassPattern = 'walk';
+      }
+    } else if (isLastLight) {
+      mode = rivalId === 'mercer' ? 'A_MIXOLYDIAN' : 'B_AEOLIAN';
+    }
+  }
+
+  // WF-4 §4D: under reduced motion, Last-Light holds Act 2 subdivision (no frantic doubling)
+  if (isLastLight && reducedMotion) {
+    rhythms = BASE_SCORES.STATE_VEIN_DRIVE.rhythms;
+  }
+
+  return {
+    stateId: canonical,
+    bpm,
+    mode,
+    leadInst,
+    compInst: base.compInst,
+    bassPattern,
+    pedalBassMidi,
+    airPad: pureClassic ? false : base.airPad,
+    form: base.form,
+    sections: base.sections,
+    leadGain: base.leadGain,
+    bassGain: base.bassGain,
+    leadRest: base.leadRest,
+    rhythms,
+    acts12Escapement: false, // ERR-07 invariant: NEVER emit escapement inside music
+  };
+}
+
+function scaleDegreeMidi(mode, degree, octaveShift = 0) {
+  const sc = SCALES[mode] || SCALES.D_MAJOR;
+  const idx = ((degree % 7) + 7) % 7;
+  const oct = Math.floor(degree / 7) + octaveShift;
+  return quantizeToTwoSharp(sc.tonic + sc.intervals[idx] + oct * 12);
+}
+
+function playMusicVoice(ctx, graph, inst, t, midi, dur, level, pan = 0) {
+  const safeMidi = quantizeToTwoSharp(midi);
+  const f = midiToHz(safeMidi);
+  const env = makeGain(ctx, 0.0001, null);
+  const g = env.gain;
+
+  if (inst === 'wood_bass') {
+    const end = t + Math.max(0.16, Math.min(dur * 0.92, 0.95));
+    g.setValueAtTime(0.0001, t);
+    g.linearRampToValueAtTime(level, t + 0.008);
+    g.exponentialRampToValueAtTime(0.0001, end);
+    const lpf = makeFilter(ctx, 'lowpass', 480, 0.8, 0, null);
+    env.connect(lpf);
+    graph.routeVoice(lpf, { bus: 'music', pan });
+    const o1 = ctx.createOscillator();
+    o1.type = 'sine';
+    o1.frequency.setValueAtTime(f, t);
+    o1.connect(env);
+    o1.start(t);
+    o1.stop(end + 0.03);
+    const o2 = ctx.createOscillator();
+    o2.type = 'triangle';
+    o2.frequency.setValueAtTime(f * 2, t);
+    const h2 = makeGain(ctx, 0.22, env);
+    o2.connect(h2);
+    o2.start(t);
+    o2.stop(end + 0.03);
+    return;
+  }
+
+  if (inst === 'air_pad') {
+    const end = t + Math.max(0.6, dur);
+    g.setValueAtTime(0.0001, t);
+    g.linearRampToValueAtTime(level, t + 0.35);
+    g.setValueAtTime(level * 0.85, Math.max(t + 0.36, end - 0.35));
+    g.linearRampToValueAtTime(0.0001, end);
+    const lpf = makeFilter(ctx, 'lowpass', 680, 0.7, 0, null);
+    env.connect(lpf);
+    graph.routeVoice(lpf, { bus: 'music', pan });
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(f, t);
+    o.connect(env);
+    o.start(t);
+    o.stop(end + 0.04);
+    return;
+  }
+
+  // Stringed folk voices: dulcimer, guitar, staccato_guitar, clawhammer, crosspick
+  const isStaccato = inst === 'staccato_guitar';
+  const isClaw = inst === 'clawhammer' || inst === 'crosspick';
+  const decay = isStaccato ? 0.16 : isClaw ? 0.24 : inst === 'dulcimer' ? 0.44 : 0.34;
+  const end = t + Math.max(0.09, Math.min(dur * 0.95, decay));
+  const lpStart = inst === 'dulcimer' ? 2300 : isClaw ? 1950 : 2100;
+  const lpEnd = isStaccato ? 520 : 640;
+
+  g.setValueAtTime(0.0001, t);
+  g.linearRampToValueAtTime(level, t + 0.003);
+  g.exponentialRampToValueAtTime(0.0001, end);
+
+  const lpf = makeFilter(ctx, 'lowpass', lpStart, 0.8, 0, null);
+  lpf.frequency.setValueAtTime(lpStart, t);
+  lpf.frequency.exponentialRampToValueAtTime(lpEnd, end);
+  env.connect(lpf);
+  graph.routeVoice(lpf, { bus: 'music', pan });
+
+  const o1 = ctx.createOscillator();
+  o1.type = inst === 'dulcimer' ? 'triangle' : 'sawtooth';
+  o1.frequency.setValueAtTime(f, t);
+  const g1 = makeGain(ctx, inst === 'dulcimer' ? 0.85 : 0.45, env);
+  o1.connect(g1);
+  o1.start(t);
+  o1.stop(end + 0.03);
+
+  const o2 = ctx.createOscillator();
+  o2.type = 'triangle';
+  o2.frequency.setValueAtTime(inst === 'dulcimer' ? f * 2 : f, t);
+  if (o2.detune) o2.detune.setValueAtTime(inst === 'dulcimer' ? 3 : -4, t);
+  const g2 = makeGain(ctx, inst === 'dulcimer' ? 0.22 : 0.55, env);
+  o2.connect(g2);
+  o2.start(t);
+  o2.stop(end + 0.03);
+}
+
+function buildBarPlan(cfg) {
+  const bars = [];
+  for (const label of cfg.form) {
+    const sec = cfg.sections[label] || [0, 3, 4, 0];
+    for (let i = 0; i < sec.length; i++) {
+      bars.push({ label, i, d: sec[i], first: i === 0, end: i === sec.length - 1 });
+    }
+  }
+  return bars;
+}
+
+// ── Shared Pure Music Bar Scheduler (Live 25ms Pump + OfflineAudioContext) ───
+export function scheduleMusicRange(ctx, graph, startBar, endBar, stateId, opts = {}) {
+  const cfg = getMusicScoreConfig(stateId, opts);
+  const bars = buildBarPlan(cfg);
+  const beatSec = 60 / cfg.bpm;
+  const barSec = beatSec * 4;
+  const stepSec = beatSec / 2; // 8 eighth-note steps per bar
+  const originTime = Number.isFinite(opts.originTime) ? opts.originTime : 0;
+  const rng = opts.rng || createRng(deriveSeed(opts.seed ?? 1, cfg.stateId, opts.rivalId || 'solo'));
+  const motifCache = opts.motifCache || Object.create(null);
+
+  const pitches = new Set();
+  const barSigs = new Set();
+  let notes = 0;
+  let lastLeadDeg = 2;
+
+  for (let b = startBar; b < endBar; b++) {
+    const t0 = originTime + (b - startBar) * barSec;
+    if (opts.maxEndTime && t0 >= opts.maxEndTime) break;
+    const B = bars[((b % bars.length) + bars.length) % bars.length];
+    const nextB = bars[(((b + 1) % bars.length) + bars.length) % bars.length];
+
+    // Voice 1: Upright Wood Bass (strictly 2-sharp, fundamentals < 220 Hz)
+    const rootBass = cfg.pedalBassMidi != null ? cfg.pedalBassMidi : scaleDegreeMidi(cfg.mode, B.d, -2);
+    const fifthBass = scaleDegreeMidi(cfg.mode, B.d + 4, -2);
+    const bassStep = (st, m, gScale = 1) => {
+      const at = t0 + st * stepSec;
+      if (opts.maxEndTime && at >= opts.maxEndTime) return;
+      playMusicVoice(ctx, graph, 'wood_bass', at, m, beatSec * 1.4, cfg.bassGain * gScale, 0);
+      pitches.add(m);
+      notes++;
+    };
+    if (cfg.bassPattern === 'root') {
+      bassStep(0, rootBass, 1.0);
+      if (b % 2 === 1 && cfg.stateId !== 'STATE_ASSAY_RESOLUTION') bassStep(4, fifthBass, 0.72);
+    } else if (cfg.bassPattern === 'two') {
+      bassStep(0, rootBass, 1.0);
+      bassStep(4, fifthBass, 0.85);
+    } else {
+      // Strictly diatonic 4-beat walking wood bass (zero chromatic passing notes -> zero G#)
+      const walkLine = [
+        rootBass,
+        scaleDegreeMidi(cfg.mode, B.d + 2, -2),
+        fifthBass,
+        scaleDegreeMidi(cfg.mode, nextB.d + (rng.next() < 0.5 ? 1 : -1), -2),
+      ];
+      for (let k = 0; k < 4; k++) bassStep(k * 2, walkLine[k], k === 0 ? 1.0 : 0.82);
+    }
+
+    // Voice 2 (optional): Subtle Open-D Pine Air Pad (dropped in Act 3 & Pure Classic)
+    if (cfg.airPad && B.first && b % 2 === 0) {
+      const padNote = scaleDegreeMidi(cfg.mode, B.d, -1);
+      playMusicVoice(ctx, graph, 'air_pad', t0, padNote, barSec * 1.8, 0.045, rng.float(-0.2, 0.2));
+      pitches.add(padNote);
+      notes++;
+    }
+
+    // Voice 3: Companion rhythm pluck (strictly <= 4 total simultaneous voices!)
+    if (cfg.compInst) {
+      const compSteps = cfg.stateId === 'STATE_LAST_LIGHT' ? [2, 6] : [2, 6];
+      const compDeg = B.d + (b % 2 === 0 ? 2 : 4);
+      const compMidi = scaleDegreeMidi(cfg.mode, compDeg, 0);
+      for (const st of compSteps) {
+        const at = t0 + st * stepSec;
+        if (opts.maxEndTime && at >= opts.maxEndTime) continue;
+        playMusicVoice(ctx, graph, cfg.compInst, at, compMidi, stepSec * 1.6, cfg.leadGain * 0.42, -0.22);
+        pitches.add(compMidi);
+        notes++;
+      }
+    }
+
+    // Voice 4: Melodic Mountain Dulcimer / Fingerpicked Guitar / Clawhammer Lead
+    const cacheKey = `${cfg.stateId}:${B.label}:${B.i}`;
+    let motif = motifCache[cacheKey];
+    if (!motif) {
+      const restRoll = b > 1 && rng.next() < cfg.leadRest;
+      const rhy = restRoll ? [4] : rng.pick(cfg.rhythms);
+      const chordTones = [B.d, B.d + 2, B.d + 4, B.d + 7];
+      motif = [];
+      for (let j = 0; j < rhy.length; j++) {
+        const st = rhy[j];
+        let deg;
+        if (st % 2 === 0 || B.end) {
+          deg = rng.pick(chordTones);
+        } else {
+          const stepDir = lastLeadDeg > 7 ? -1 : lastLeadDeg < 0 ? 1 : (rng.next() < 0.5 ? 1 : -1);
+          deg = lastLeadDeg + stepDir;
+        }
+        lastLeadDeg = deg;
+        const nextSt = j + 1 < rhy.length ? rhy[j + 1] : 8;
+        motif.push({ st, deg, len: Math.max(1, nextSt - st) });
+      }
+      motifCache[cacheKey] = motif;
+    } else if (rng.next() < 0.42 && motif.length >= 2) {
+      // Musical variation on section return so form develops without looping identically
+      motif = motif.map((n) => ({ ...n }));
+      const idx = 1 + rng.randInt(motif.length - 1);
+      motif[idx].deg += rng.next() < 0.5 ? 1 : -1;
+    }
+
+    const sigParts = [];
+    for (const n of motif) {
+      const at = t0 + n.st * stepSec;
+      if (opts.maxEndTime && at >= opts.maxEndTime) continue;
+      // Keep fundamentals primarily < 900 Hz (MIDI <= 81 = A5)
+      let midi = scaleDegreeMidi(cfg.mode, n.deg, 0);
+      while (midi > 81) midi -= 12;
+      while (midi < 57) midi += 12;
+      midi = quantizeToTwoSharp(midi);
+      playMusicVoice(ctx, graph, cfg.leadInst, at, midi, n.len * stepSec * 0.95, cfg.leadGain * rng.float(0.88, 1.0), 0.18);
+      pitches.add(midi);
+      sigParts.push(`${n.st}.${midi}`);
+      notes++;
+    }
+    barSigs.add(`${B.label}${B.i}:${sigParts.join(',')}`);
+  }
+
+  return {
+    bpm: cfg.bpm,
+    mode: cfg.mode,
+    barSec,
+    formBars: bars.length,
+    distinctBars: barSigs.size,
+    pitches: pitches.size,
+    pitchList: Array.from(pitches).sort((a, b) => a - b),
+    notes,
+  };
+}
+
+// ── Shared Open-Air Ambience Bed Builder (Strictly <= 750 Hz, 0% Active Water) ──
+function createAmbienceNodes(ctx, graph, ambId, startTime, durationSec, rng) {
+  const canonical = resolveAudioTarget(ambId).id;
+  const nodes = [];
+  const end = durationSec ? startTime + durationSec : null;
+
+  const addNoiseBed = (freq, q, level, lfoRate, lfoDepth, pan) => {
+    const src = ctx.createBufferSource();
+    src.buffer = graph.noiseBuffer;
+    src.loop = true;
+    const flt = makeFilter(ctx, 'bandpass', Math.min(720, freq), q, 0, null);
+    const g = makeGain(ctx, level, null);
+    src.connect(flt);
+    flt.connect(g);
+    graph.routeVoice(g, { bus: 'ambience', pan });
+    src.start(startTime, rng.float(0, 1.8));
+    if (end) src.stop(end + 0.05);
+    nodes.push(src, flt, g);
+
+    if (lfoRate > 0) {
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(lfoRate, startTime);
+      const lg = makeGain(ctx, level * lfoDepth, g.gain);
+      lfo.connect(lg);
+      lfo.start(startTime);
+      if (end) lfo.stop(end + 0.05);
+      nodes.push(lfo, lg);
+    }
+  };
+
+  if (canonical === 'active_sluice') {
+    // CD-WF4-11: Dry pine canopy hush ONLY (0% creek water, <= 750 Hz)
+    addNoiseBed(380, 0.9, 1.75, 0.14, 0.28, -0.22);
+    addNoiseBed(260, 0.85, 1.45, 0.09, 0.22, 0.22);
+  } else if (canonical === 'relaxed_creek_bed') {
+    // Pine canopy + distant <= 750 Hz Ouachita creek murmur
+    addNoiseBed(360, 0.85, 1.95, 0.16, 0.30, -0.28);
+    addNoiseBed(540, 0.95, 1.65, 0.24, 0.34, 0.30);
+  } else if (canonical === 'assay_porch') {
+    // Open-porch cedar eaves pine breeze
+    addNoiseBed(410, 0.85, 1.85, 0.15, 0.28, 0.25);
+    addNoiseBed(250, 0.8, 1.45, 0.11, 0.22, -0.25);
+  } else {
+    // title_bench: pine breeze + very distant <= 750 Hz valley creek horizon
+    addNoiseBed(340, 0.85, 1.95, 0.17, 0.30, -0.25);
+    addNoiseBed(520, 1.0, 1.55, 0.21, 0.28, 0.26);
+  }
+
+  return nodes;
+}
+
+// ── Quartz Modal Presets (3 Non-Consecutive Anti-Repetition Presets) ─────────
+const MODAL_PRESETS = Object.freeze([
+  Object.freeze({ id: 'clear_prism', ratios: [1, 2.76, 5.4], gains: [1.0, 0.24, 0.07] }),
+  Object.freeze({ id: 'frosted_facet', ratios: [1, 2.52, 4.82], gains: [1.0, 0.20, 0.05] }),
+  Object.freeze({ id: 'cathedral_point', ratios: [1, 2.98, 5.95], gains: [1.0, 0.28, 0.08] }),
+]);
+
+function pickModalPreset(rng, lastIdxRef) {
+  let idx = rng.randInt(MODAL_PRESETS.length);
+  if (lastIdxRef && idx === lastIdxRef.idx) idx = (idx + 1) % MODAL_PRESETS.length;
+  if (lastIdxRef) lastIdxRef.idx = idx;
+  return MODAL_PRESETS[idx];
+}
+
+function jitter(rng, cents, filterPct = 0.08, decayPct = 0.10, gainDb = 0.9) {
+  return {
+    f: Math.pow(2, rng.float(-cents, cents) / 1200),
+    flt: 1 + rng.float(-filterPct, filterPct),
+    dec: 1 + rng.float(-decayPct, decayPct),
+    g: Math.pow(10, rng.float(-gainDb, 0) / 20),
+    off: rng.float(0, 1.5),
+  };
+}
+
+// ── Shared Pure 24+ Cue Synthesizer ──────────────────────────────────────────
+export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = null, modalRef = null) {
+  const target = resolveAudioTarget(rawName);
+  const id = target.id;
+  const rng = rngArg || createRng(deriveSeed(opts.seed ?? 1, id));
+  const t = Math.max(0, Number(atTime) || 0);
+  const reduced = opts.motionProfile === 'reduced';
+  const pan = Number.isFinite(opts.pan) ? Math.max(-1, Math.min(1, opts.pan)) : 0;
+  const row = opts.row;
+  const gridSize = opts.gridSize || 4;
+
+  const tone = (freq, start, aMs, dMs, rMs, level, type = 'sine', route = {}, pitchEnd = null, lpFreq = null) => {
+    const a = Math.max(0.001, aMs / 1000);
+    const d = Math.max(0.005, dMs / 1000);
+    const r = Math.max(0.005, rMs / 1000);
+    const end = start + a + d + r;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, start);
+    if (pitchEnd && pitchEnd > 0) {
+      osc.frequency.exponentialRampToValueAtTime(pitchEnd, start + a + d);
+    }
+    const env = makeGain(ctx, 0.0001, null);
+    if (opts.voiceEnvs) opts.voiceEnvs.push(env);
+    env.gain.setValueAtTime(0.0001, start);
+    env.gain.linearRampToValueAtTime(level, start + a);
+    env.gain.exponentialRampToValueAtTime(Math.max(0.0001, level * 0.12), start + a + d);
+    env.gain.exponentialRampToValueAtTime(0.0001, end);
+    osc.connect(env);
+    let tail = env;
+    if (lpFreq) {
+      const fl = makeFilter(ctx, 'lowpass', lpFreq, 0.8, 0, null);
+      tail.connect(fl);
+      tail = fl;
+    }
+    graph.routeVoice(tail, { pan, row, gridSize, ...route });
+    osc.start(start);
+    osc.stop(end + 0.02);
+  };
+
+  const noiseHit = (start, aMs, dMs, rMs, level, filterType, freq, q, route = {}, freqEnd = null, offset = 0) => {
+    const a = Math.max(0.001, aMs / 1000);
+    const d = Math.max(0.004, dMs / 1000);
+    const r = Math.max(0.004, rMs / 1000);
+    const end = start + a + d + r;
+    const src = ctx.createBufferSource();
+    src.buffer = graph.noiseBuffer;
+    src.loop = true;
+    const flt = makeFilter(ctx, filterType, freq, q, 0, null);
+    if (freqEnd && freqEnd > 0) {
+      flt.frequency.setValueAtTime(freq, start);
+      flt.frequency.exponentialRampToValueAtTime(freqEnd, start + a + d);
+    }
+    const env = makeGain(ctx, 0.0001, null);
+    if (opts.voiceEnvs) opts.voiceEnvs.push(env);
+    env.gain.setValueAtTime(0.0001, start);
+    env.gain.linearRampToValueAtTime(level, start + a);
+    env.gain.exponentialRampToValueAtTime(0.0001, end);
+    src.connect(flt);
+    flt.connect(env);
+    graph.routeVoice(env, { pan, row, gridSize, ...route });
+    src.start(start, offset);
+    src.stop(end + 0.02);
+  };
+
+  const quartzPing = (midi, start, aMs, dMs, rMs, level, route = {}) => {
+    const j = jitter(rng, 4, 0.06, 0.08, 0.8);
+    const preset = pickModalPreset(rng, modalRef);
+    const baseHz = midiToHz(quantizeToTwoSharp(midi)) * j.f;
+    for (let i = 0; i < preset.ratios.length; i++) {
+      const f = baseHz * preset.ratios[i];
+      if (f > 11000) continue;
+      tone(f, start, aMs, dMs * j.dec * (i === 0 ? 1 : 0.45), rMs * j.dec * (i === 0 ? 1 : 0.4), level * preset.gains[i] * j.g, 'sine', route);
+    }
+    return j.f;
+  };
+
+  // 1. trace_step (D-Major Pentatonic D5..D7 + 4.2 kHz contact click + Qu +28ms tap)
+  if (id === 'trace_step') {
+    const rawStep = target.raw === 'trace_step_2' ? 4 : Number(opts.step) || 1;
+    const idx = Math.max(0, Math.min(TRACE_PENTATONIC_MIDI.length - 1, rawStep - 1));
+    const midi = TRACE_PENTATONIC_MIDI[idx];
+    const jf = jitter(rng, 18);
+    noiseHit(t, 1, 3, 4, 0.14 * jf.g, 'bandpass', 4200 * jf.flt, 2.2, { bus: 'gameplay', wetSend: 0.12 }, null, jf.off);
+    const pr = quartzPing(midi, t, 1.5, 38, 25, 0.24, { bus: 'gameplay', wetSend: 0.12 });
+    if (opts.isQu) {
+      quartzPing(TRACE_PENTATONIC_MIDI[Math.min(idx + 1, TRACE_PENTATONIC_MIDI.length - 1)], t + 0.028, 1.5, 24, 18, 0.12, { bus: 'gameplay', wetSend: 0.12 });
+    }
+    return { bus: 'sfxGameplayBus', pitchRatio: pr, gain: 0.24, pan };
+  }
+
+  // 2. trace_step_vein (base trace + resonant +7 semitone fifth + 2.35 kHz glassy overtone)
+  if (id === 'trace_step_vein') {
+    const idx = Math.max(0, Math.min(TRACE_PENTATONIC_MIDI.length - 1, (Number(opts.step) || 2) - 1));
+    const baseMidi = TRACE_PENTATONIC_MIDI[idx];
+    const fifthMidi = quantizeToTwoSharp(baseMidi + 7);
+    const pr = quartzPing(baseMidi, t, 2, 55, 45, 0.24, { bus: 'gameplay', wetSend: 0.16 });
+    quartzPing(fifthMidi, t + 0.006, 4, 95, 80, 0.18, { bus: 'gameplay', wetSend: 0.18 });
+    tone(2349.32 * jitter(rng, 4).f, t + 0.004, 4, 90, 80, 0.09, 'sine', { bus: 'gameplay', wetSend: 0.18 });
+    return { bus: 'sfxGameplayBus', pitchRatio: pr, gain: 0.26, pan };
+  }
+
+  // 3. trace_bridge_lock (2nd Chebyshev>=2 Vein joined: A5+E6 crystalline dyad, stereo ±0.45)
+  if (id === 'trace_bridge_lock') {
+    const j = jitter(rng, 4);
+    quartzPing(81, t, 6, 140, 160, 0.22, { bus: 'gameplay', pan: -0.45, wetSend: 0.22 }); // A5
+    quartzPing(88, t + 0.012, 6, 140, 160, 0.20, { bus: 'gameplay', pan: 0.45, wetSend: 0.22 }); // E6
+    tone(1324.5 * j.f, t + 0.012, 8, 120, 140, 0.06, 'sine', { bus: 'gameplay', pan: 0.45, wetSend: 0.20 }); // 6 Hz beat
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.26, pan: 0 };
+  }
+
+  // 4. trace_peel (descending cedar-quartz release tap, LPF 1.8 kHz, -3 dB)
+  if (id === 'trace_peel') {
+    const idx = Math.max(0, Math.min(TRACE_PENTATONIC_MIDI.length - 1, (Number(opts.step) || 2) - 1));
+    const j = jitter(rng, 10);
+    tone(midiToHz(TRACE_PENTATONIC_MIDI[idx]) * j.f, t, 2, 28 * j.dec, 18, 0.17 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.10 }, null, 1800 * j.flt);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.17, pan };
+  }
+
+  // 5. trace_clear (Escape dry cedar brush 240-700 Hz BP, 75ms)
+  if (id === 'trace_clear') {
+    const j = jitter(rng, 18);
+    noiseHit(t, 4, 42 * j.dec, 28, 0.20 * j.g, 'bandpass', 460 * j.flt, 1.3, { bus: 'gameplay', wetSend: 0.08 }, 280, j.off);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.20, pan };
+  }
+
+  // Extra keyboard cues: trace_mismatch (35ms dry wood detent) & trace_path_cycle (40ms -6 dB quartz shift)
+  if (id === 'trace_mismatch') {
+    const j = jitter(rng, 18);
+    tone(320 * j.f, t, 1.5, 22 * j.dec, 12, 0.16 * j.g, 'triangle', { bus: 'ui', wetSend: 0.08 }, 190, 900);
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.16, pan: 0 };
+  }
+  if (id === 'trace_path_cycle') {
+    const j = jitter(rng, 6);
+    quartzPing(86, t, 1.5, 24, 16, 0.12, { bus: 'ui', wetSend: 0.10 });
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.12, pan: 0 };
+  }
+
+  // 6. claim_short_3_4 (2-note D5->A5 arpeggio, 45ms stagger + soft cedar settle)
+  if (id === 'claim_short_3_4') {
+    const j = jitter(rng, 6);
+    quartzPing(74, t, 2, 110, 120, 0.24, { bus: 'gameplay', pan: -0.15, wetSend: 0.22 }); // D5
+    quartzPing(81, t + 0.045, 2, 110, 120, 0.26, { bus: 'gameplay', pan: 0.15, wetSend: 0.22 }); // A5
+    tone(185 * j.f, t, 2, 48, 30, 0.14 * j.g, 'sine', { bus: 'gameplay', wetSend: 0.08 }, 140);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.28, pan: 0 };
+  }
+
+  // 7. claim_medium_5_6 (3-note D5->F#5->A5 + 165 Hz cedar body + sympathetic dulcimer pluck)
+  if (id === 'claim_medium_5_6') {
+    const j = jitter(rng, 6);
+    [74, 78, 81].forEach((m, i) => {
+      quartzPing(m, t + i * 0.042, 2, 150, 190, 0.23, { bus: 'gameplay', pan: (i - 1) * 0.22, wetSend: 0.24 });
+    });
+    tone(165 * j.f, t, 2, 68, 42, 0.20 * j.g, 'sine', { bus: 'gameplay', wetSend: 0.10 }, 122);
+    tone(midiToHz(62) * j.f, t + 0.02, 3, 160, 140, 0.13 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.18 }, null, 1800);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.30, pan: 0 };
+  }
+
+  // 8. claim_long_7_plus (4-note D5->F#5->A5->D6 cathedral shimmer + 135 Hz deep cedar thump, stereo ±0.40)
+  if (id === 'claim_long_7_plus') {
+    const j = jitter(rng, 5);
+    const pans = [-0.40, -0.14, 0.14, 0.40];
+    [74, 78, 81, 86].forEach((m, i) => {
+      quartzPing(m, t + i * 0.038, 3, 180, 280, 0.22, { bus: 'gameplay', pan: pans[i], wetSend: 0.25 });
+    });
+    tone(135 * j.f, t, 3, 85, 60, 0.24 * j.g, 'sine', { bus: 'gameplay', wetSend: 0.10 }, 88);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.32, pan: 0 };
+  }
+
+  // 9. claim_vein_2x (base claim + additive thermal-water upper harmonic ring 2.35 + 3.52 kHz)
+  if (id === 'claim_vein_2x') {
+    const j = jitter(rng, 5);
+    quartzPing(74, t, 2, 130, 160, 0.22, { bus: 'gameplay', pan: -0.2, wetSend: 0.24 });
+    quartzPing(81, t + 0.04, 2, 150, 180, 0.24, { bus: 'gameplay', pan: 0.2, wetSend: 0.24 });
+    tone(2349.32 * j.f, t + 0.01, 8, 180, 240, 0.12 * j.g, 'sine', { bus: 'gameplay', pan: -0.3, wetSend: 0.24 });
+    tone(3520.0 * j.f, t + 0.015, 8, 160, 220, 0.09 * j.g, 'sine', { bus: 'gameplay', pan: 0.3, wetSend: 0.24 });
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.30, pan: 0 };
+  }
+
+  // 10. claim_bridge_3x (t=0ms tension tick -> t=24ms cathedral D6+F#6+A6 triad + 135 Hz thump, stereo ±0.55)
+  if (id === 'claim_bridge_3x') {
+    const j = jitter(rng, 5);
+    noiseHit(t, 1, 10, 8, 0.16 * j.g, 'bandpass', 2600 * j.flt, 2.5, { bus: 'gameplay', wetSend: 0.12 }, null, j.off);
+    const hit = t + 0.024;
+    quartzPing(86, hit, 8, 220, 340, 0.22, { bus: 'gameplay', pan: -0.55, wetSend: 0.26 }); // D6
+    quartzPing(90, hit + 0.016, 8, 220, 340, 0.20, { bus: 'gameplay', pan: 0.0, wetSend: 0.26 }); // F#6
+    quartzPing(93, hit + 0.032, 8, 220, 360, 0.22, { bus: 'gameplay', pan: 0.55, wetSend: 0.26 }); // A6
+    tone(135 * j.f, hit, 3, 95, 75, 0.26 * j.g, 'sine', { bus: 'gameplay', wetSend: 0.12 }, 84);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.34, pan: 0 };
+  }
+
+  // 11. claim_specimen_bonus (warm novaculite-quartz fifth 1480 + 2220 Hz, D-Major consonant)
+  if (id === 'claim_specimen_bonus') {
+    const j = jitter(rng, 4);
+    const delay = Number(opts.staggerSec) || 0;
+    const s = t + delay;
+    tone(1479.98 * j.f, s, 5, 140 * j.dec, 320, 0.20 * j.g, 'sine', { bus: 'gameplay', pan: -0.25, wetSend: 0.26 }); // F#6
+    tone(2217.46 * j.f, s + 0.018, 5, 140 * j.dec, 320, 0.17 * j.g, 'sine', { bus: 'gameplay', pan: 0.25, wetSend: 0.26 }); // C#7
+    tone(midiToHz(74) * j.f, s, 6, 150, 260, 0.11 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.24 }, null, 2400); // D5 warmth
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.26, pan: 0 };
+  }
+
+  // 12. reject_too_short (soft muted cedar wood tap: dual modes 185 Hz Q=3.5 + 420 Hz Q=4.0, D=32ms, -6 dB)
+  if (id === 'reject_too_short') {
+    const j = jitter(rng, 18);
+    noiseHit(t, 1.5, 32 * j.dec, 22, 0.28 * j.g, 'bandpass', 185 * j.flt, 3.5, { bus: 'gameplay', wetSend: 0.08 }, null, j.off);
+    noiseHit(t, 1.5, 28 * j.dec, 18, 0.22 * j.g, 'bandpass', 420 * j.flt, 4.0, { bus: 'gameplay', wetSend: 0.08 }, null, j.off + 0.1);
+    tone(185 * j.f, t, 1.5, 30 * j.dec, 20, 0.14 * j.g, 'sine', { bus: 'gameplay', wetSend: 0.08 }, 155);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.22, pan: 0 };
+  }
+
+  // 13. reject_already_claimed (crisp 68ms descending double-quartz knock: 1120+2480 -> 980+2190 Hz)
+  if (id === 'reject_already_claimed') {
+    const j = jitter(rng, 12);
+    const gap = KINEMATICS.REJECTION_DOUBLE_KNOCK_MS / 1000; // 0.068s (CD-WF4-10)
+    tone(1120 * j.f, t, 1, 24 * j.dec, 18, 0.22 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.08 });
+    tone(2480 * j.f, t, 1, 20 * j.dec, 14, 0.12 * j.g, 'sine', { bus: 'gameplay', wetSend: 0.08 });
+    tone(980 * j.f, t + gap, 1, 24 * j.dec, 18, 0.20 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.08 });
+    tone(2190 * j.f, t + gap, 1, 20 * j.dec, 14, 0.10 * j.g, 'sine', { bus: 'gameplay', wetSend: 0.08 });
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.24, pan: 0 };
+  }
+
+  // 14. reject_not_in_dict (damped 190->88 Hz shale thud LPF 520 Hz + 14ms 420-720 Hz Q=1.4 <=0.18 grit transient)
+  if (id === 'reject_not_in_dict') {
+    const j = jitter(rng, 18);
+    tone(190 * j.f, t, 2, 52 * j.dec, 42, 0.28 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.08 }, 88 * j.f, 520 * j.flt);
+    // Phone-audible matte-shale stone-grit transient (14ms, 420-720 Hz band centered ~560 Hz, Q=1.4, gain <= 0.18)
+    noiseHit(t, 1.5, 12.5, 8, Math.min(0.18, 0.17 * j.g), 'bandpass', 560 * j.flt, 1.4, { bus: 'gameplay', wetSend: 0.08 }, null, j.off);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.28, pan: 0 };
+  }
+
+  // 15. sluice_veil_open (24ms matte-brass clasp 1850+4120 Hz -> 136ms slotted cedar slide 450->920 Hz BP)
+  if (id === 'sluice_veil_open') {
+    const j = jitter(rng, 14);
+    tone(1850 * j.f, t, 1, 20 * j.dec, 12, 0.16 * j.g, 'triangle', { bus: 'ui', wetSend: 0.10 });
+    tone(4120 * j.f, t, 1, 14 * j.dec, 10, 0.08 * j.g, 'sine', { bus: 'ui', wetSend: 0.10 });
+    if (!reduced) {
+      noiseHit(t + 0.024, 14, 85 * j.dec, 40, 0.22 * j.g, 'bandpass', 450 * j.flt, 1.5, { bus: 'ui', wetSend: 0.12 }, 920 * j.flt, j.off);
+      tone(220 * j.f, t + 0.152, 2, 24, 18, 0.14 * j.g, 'sine', { bus: 'ui', wetSend: 0.08 }, 165);
+    }
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.22, pan: 0 };
+  }
+
+  // 16. sluice_veil_pause_shut (55ms non-blocking cedar-latch shut click)
+  if (id === 'sluice_veil_pause_shut') {
+    const j = jitter(rng, 16);
+    tone(260 * j.f, t, 1, 35 * j.dec, 20, 0.22 * j.g, 'triangle', { bus: 'ui', wetSend: 0.08 }, 150, 1200);
+    tone(1420 * j.f, t, 1, 18 * j.dec, 12, 0.11 * j.g, 'sine', { bus: 'ui', wetSend: 0.08 });
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.22, pan: 0 };
+  }
+
+  if (id === 'veil_resume_open') {
+    const j = jitter(rng, 14);
+    noiseHit(t, 4, 24 * j.dec, 16, 0.16 * j.g, 'bandpass', 580 * j.flt, 1.5, { bus: 'ui', wetSend: 0.10 }, 960, j.off);
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.16, pan: 0 };
+  }
+
+  // 17. tray_tumble (<= 8 pooled micro-panned quartz-on-cedar clatters locked to rig.js landing timestamps)
+  if (id === 'tray_tumble') {
+    const j = jitter(rng, 12);
+    if (reduced) {
+      [74, 78, 81].forEach((m, i) => quartzPing(m, t + i * 0.025, 4, 90, 90, 0.14, { bus: 'gameplay', pan: (i - 1) * 0.2, wetSend: 0.16 }));
+      return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.18, pan: 0 };
+    }
+    const rawTs = Array.isArray(opts.landingTimestampsMs) && opts.landingTimestampsMs.length
+      ? opts.landingTimestampsMs.slice(0, AUDIO.maxTumbleClatterVoices)
+      : [42, 66, 92, 118, 145, 172, 198, 224];
+    for (let i = 0; i < rawTs.length; i++) {
+      const at = t + Math.max(0, Number(rawTs[i]) || 0) / 1000;
+      const cj = jitter(rng, 18);
+      const cp = ((i / Math.max(1, rawTs.length - 1)) * 2 - 1) * 0.30;
+      const m = TRACE_PENTATONIC_MIDI[i % 5];
+      tone(midiToHz(m) * cj.f, at, 1, 24 * cj.dec, 18, 0.11 * cj.g, 'sine', { bus: 'gameplay', pan: cp, wetSend: 0.12 });
+      noiseHit(at, 1, 16 * cj.dec, 12, 0.13 * cj.g, 'bandpass', 1100 * cj.flt, 2.0, { bus: 'gameplay', pan: cp, wetSend: 0.10 }, null, cj.off);
+    }
+    if (opts.ruleset !== 'classic') {
+      quartzPing(98, t + 0.24, 4, 95, 90, 0.09, { bus: 'gameplay', wetSend: 0.20 });
+    }
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.22, pan: 0 };
+  }
+
+  // 18. tray_rotate (110ms dry cedar pivot slide 260-580 Hz + 145ms matte-brass compass detent 2.1 kHz)
+  if (id === 'tray_rotate') {
+    const j = jitter(rng, 14);
+    if (!reduced) {
+      noiseHit(t, 10, 65 * j.dec, 30, 0.20 * j.g, 'bandpass', 260 * j.flt, 1.4, { bus: 'ui', wetSend: 0.10 }, 580 * j.flt, j.off);
+    }
+    const detAt = t + (reduced ? 0 : 0.145);
+    tone(2100 * j.f, detAt, 1, 18 * j.dec, 12, 0.18 * j.g, 'triangle', { bus: 'ui', wetSend: 0.10 });
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.20, pan: 0 };
+  }
+
+  // 19. assay_rank_up (+180ms 6-tier ascending brass-and-quartz 2-note D-Major lift)
+  if (id === 'assay_rank_up') {
+    const j = jitter(rng, 4);
+    const tier = Math.max(0, Math.min(5, Math.floor(Number(opts.tier) || 0)));
+    const pairs = [[74, 78], [76, 81], [78, 83], [81, 86], [83, 88], [86, 93]];
+    const [m1, m2] = pairs[tier];
+    const s = t + (Number(opts.staggerSec) || 0);
+    quartzPing(m1, s, 4, 120, 180, 0.20, { bus: 'gameplay', pan: -0.2, wetSend: 0.24 });
+    quartzPing(m2, s + 0.075, 4, 140, 220, 0.24, { bus: 'gameplay', pan: 0.2, wetSend: 0.26 });
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.24, pan: 0 };
+  }
+
+  // 20. last_light_entry (warm dusk brass fifth D4+A4)
+  if (id === 'last_light_entry') {
+    const j = jitter(rng, 6);
+    tone(midiToHz(62) * j.f, t, 10, 160 * j.dec, 240, 0.22 * j.g, 'triangle', { bus: 'gameplay', pan: -0.18, wetSend: 0.22 }, null, 1800);
+    tone(midiToHz(69) * j.f, t + 0.015, 10, 160 * j.dec, 240, 0.20 * j.g, 'triangle', { bus: 'gameplay', pan: 0.18, wetSend: 0.22 }, null, 1800);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.24, pan: 0 };
+  }
+
+  // 21. last_light_escapement (<= 15s cedar-damped matte-brass pocket-watch escapement tick, ERR-07 exclusive)
+  if (id === 'last_light_escapement') {
+    const j = jitter(rng, 10);
+    const scale = reduced ? 0.708 : 1.0; // -3 dB under reduced motion
+    const att = reduced ? 4 : 1.5;
+    tone(620 * j.f, t, att, 22 * j.dec, 15, 0.22 * scale * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.10 }, 480);
+    tone(1850 * j.f, t, att, 14 * j.dec, 10, 0.12 * scale * j.g, 'sine', { bus: 'gameplay', wetSend: 0.10 });
+    if (opts.finalFive) {
+      tone(680 * j.f, t + 0.095, att, 16 * j.dec, 12, 0.13 * scale * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.10 });
+    }
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.22 * scale, pan: 0 };
+  }
+
+  // 22. round_end_resolve (0:00.0 resonant cedar knock + warm resolving D-Major chord, +120ms if autoBanked)
+  if (id === 'round_end_resolve') {
+    const j = jitter(rng, 6);
+    const s = t + (opts.autoBanked ? 0.12 : 0);
+    tone(165 * j.f, s, 3, 120, 90, 0.25 * j.g, 'sine', { bus: 'gameplay', wetSend: 0.14 }, 110);
+    [74, 78, 81, 86].forEach((m, i) => {
+      quartzPing(m, s + 0.02 + i * 0.028, 4, 210, 380, 0.18, { bus: 'gameplay', pan: (i - 1.5) * 0.22, wetSend: 0.24 });
+    });
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.28, pan: 0 };
+  }
+
+  // 23. rival_claim_pip (quiet peripheral dry wooden tally notch, 1.2 kHz BP, LPF 2.2 kHz, dynamic pan)
+  if (id === 'rival_claim_pip') {
+    const j = jitter(rng, 16);
+    noiseHit(t, 1.5, 15 * j.dec, 10, 0.16 * j.g, 'bandpass', 1200 * j.flt, 2.4, { bus: 'ui', pan, wetSend: 0.08 }, null, j.off);
+    tone(540 * j.f, t, 1.5, 18 * j.dec, 12, 0.10 * j.g, 'triangle', { bus: 'ui', pan, wetSend: 0.08 }, 420, 2200);
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.16, pan };
+  }
+
+  // 24. nk07_crystal_chime (5-note D-Major quartz arpeggio D5-F#5-A5-C#6-D6)
+  if (id === 'nk07_crystal_chime') {
+    const j = jitter(rng, 4);
+    NK07_ARPEGGIO_MIDI.forEach((m, i) => {
+      quartzPing(m, t + i * 0.062, 5, 140, 260, 0.20, { bus: 'ui', pan: (i - 2) * 0.16, wetSend: 0.26 });
+    });
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.24, pan: 0 };
+  }
+
+  // ── Extra UI, Ceremony, Slider Audition & Milestone Cues ───────────────────
+  if (id === 'beat1b_strike_tick') {
+    const j = jitter(rng, 18);
+    noiseHit(t, 1, 16 * j.dec, 10, 0.18 * j.g, 'bandpass', 1650 * j.flt, 2.0, { bus: 'beat1b', wetSend: 0.08 }, null, j.off);
+    tone(420 * j.f, t, 1, 14 * j.dec, 10, 0.12 * j.g, 'triangle', { bus: 'beat1b', wetSend: 0.08 }, 310);
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.18, pan: 0 };
+  }
+
+  if (id === 'specimen_card_flip') {
+    const j = jitter(rng, 14);
+    noiseHit(t, 6, 48 * j.dec, 35, 0.18 * j.g, 'bandpass', 950 * j.flt, 1.2, { bus: 'ui', wetSend: 0.10 }, 1800, j.off);
+    tone(240 * j.f, t + 0.045, 2, 24, 18, 0.12 * j.g, 'sine', { bus: 'ui', wetSend: 0.08 }, 180);
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.18, pan: 0 };
+  }
+
+  if (id === 'assay_outcome_win') {
+    const j = jitter(rng, 4);
+    [74, 78, 81].forEach((m, i) => quartzPing(m, t + i * 0.055, 4, 160, 240, 0.20, { bus: 'ui', pan: (i - 1) * 0.22, wetSend: 0.22 }));
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.22, pan: 0 };
+  }
+
+  if (id === 'assay_outcome_loss') {
+    const j = jitter(rng, 4);
+    [71, 78, 74].forEach((m, i) => quartzPing(m, t + i * 0.07, 5, 160, 240, 0.16, { bus: 'ui', pan: (i - 1) * 0.18, wetSend: 0.20 }));
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.18, pan: 0 };
+  }
+
+  if (id === 'assay_path_ripple') {
+    const j = jitter(rng, 6);
+    quartzPing(74, t, 2, 65, 70, 0.10, { bus: 'ui', pan: -0.15, wetSend: 0.14 });
+    quartzPing(81, t + 0.045, 2, 75, 80, 0.10, { bus: 'ui', pan: 0.15, wetSend: 0.14 });
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.10, pan: 0 };
+  }
+
+  if (id === 'midway_milestone') {
+    const j = jitter(rng, 6);
+    tone(440 * j.f, t, 8, 120 * j.dec, 180, 0.16 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.18 }, null, 1600);
+    tone(880 * j.f, t, 8, 90 * j.dec, 140, 0.09 * j.g, 'sine', { bus: 'gameplay', wetSend: 0.18 }, null, 1600);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.18, pan: 0 };
+  }
+
+  if (id === 'relaxed_milestone') {
+    const j = jitter(rng, 4);
+    [62, 69, 74].forEach((m, i) => tone(midiToHz(m) * j.f, t + i * 0.035, 8, 150, 220, 0.15 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.22 }, null, 2000));
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.18, pan: 0 };
+  }
+
+  if (id === 'relaxed_glint') {
+    const j = jitter(rng, 4);
+    quartzPing(90, t, 4, 110, 140, 0.16, { bus: 'gameplay', wetSend: 0.22 });
+    quartzPing(93, t + 0.05, 4, 120, 160, 0.14, { bus: 'gameplay', wetSend: 0.22 });
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.16, pan: 0 };
+  }
+
+  if (id === 'nk03_rival_preview') {
+    const j = jitter(rng, 6);
+    const rv = opts.rivalId || 'boone';
+    if (rv === 'mercer') {
+      // ERR-07: Mercer's 2-note NK-03 preview keeps matte-brass flavor without Act 1-2 music escapement
+      tone(midiToHz(57) * j.f, t, 4, 110, 120, 0.18 * j.g, 'triangle', { bus: 'ui', wetSend: 0.14 }, null, 1400);
+      tone(midiToHz(64) * j.f, t + 0.085, 3, 120, 140, 0.16 * j.g, 'triangle', { bus: 'ui', wetSend: 0.14 }, null, 1900);
+      tone(1850 * j.f, t + 0.085, 2, 24, 18, 0.08 * j.g, 'sine', { bus: 'ui', wetSend: 0.12 });
+    } else if (rv === 'vance') {
+      tone(midiToHz(69) * j.f, t, 2, 70, 60, 0.16 * j.g, 'triangle', { bus: 'ui', wetSend: 0.12 }, null, 1800);
+      tone(midiToHz(74) * j.f, t + 0.075, 2, 80, 70, 0.16 * j.g, 'triangle', { bus: 'ui', wetSend: 0.12 }, null, 2000);
+    } else if (rv === 'holloway') {
+      quartzPing(78, t, 3, 90, 100, 0.16, { bus: 'ui', wetSend: 0.16 });
+      quartzPing(81, t + 0.07, 3, 100, 120, 0.16, { bus: 'ui', wetSend: 0.16 });
+    } else {
+      tone(midiToHz(62) * j.f, t, 4, 100, 120, 0.16 * j.g, 'triangle', { bus: 'ui', wetSend: 0.14 }, null, 1600);
+      tone(midiToHz(69) * j.f, t + 0.09, 4, 110, 130, 0.16 * j.g, 'triangle', { bus: 'ui', wetSend: 0.14 }, null, 1600);
+    }
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.18, pan: 0 };
+  }
+
+  if (id === 'nk06_classic_toggle' || id === 's06_classic_toggle') {
+    const j = jitter(rng, 14);
+    tone(310 * j.f, t, 1, 24 * j.dec, 14, 0.16 * j.g, 'triangle', { bus: 'ui', wetSend: 0.08 }, 240);
+    tone(1180 * j.f, t, 1, 16 * j.dec, 10, 0.10 * j.g, 'sine', { bus: 'ui', wetSend: 0.08 });
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.16, pan: 0 };
+  }
+
+  if (id === 'audition_sfx_slider') {
+    // ERR-07: <= 300ms clear quartz tap audition
+    const pr = quartzPing(86, t, 2, 110, 110, 0.22, { bus: 'gameplay', wetSend: 0.16 });
+    return { bus: 'sfxGameplayBus', pitchRatio: pr, gain: 0.22, pan: 0 };
+  }
+
+  if (id === 'audition_music_slider') {
+    // ERR-07: <= 300ms warm D-Major dulcimer triad audition (works even while paused in S08)
+    const j = jitter(rng, 4);
+    [62, 66, 69].forEach((m, i) => {
+      playMusicVoice(ctx, graph, 'dulcimer', t + i * 0.025, m, 0.22, 0.20 * j.g, (i - 1) * 0.18);
+    });
+    return { bus: 'musicBus', pitchRatio: j.f, gain: 0.20, pan: 0 };
+  }
+
+  if (id === 'ui_focus_brush') {
+    const j = jitter(rng, 18);
+    noiseHit(t, 1, 10 * j.dec, 6, 0.07 * j.g, 'bandpass', 650 * j.flt, 1.8, { bus: 'ui', wetSend: 0.04 }, null, j.off);
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.07, pan: 0 };
+  }
+
+  // Default fallback / ui_click: Cedar-Quartz-Brass peg detent
+  const j = jitter(rng, 16);
+  tone(480 * j.f, t, 1, 18 * j.dec, 10, 0.13 * j.g, 'triangle', { bus: 'ui', wetSend: 0.08 }, 340);
+  tone(1600 * j.f, t, 1, 12 * j.dec, 8, 0.07 * j.g, 'sine', { bus: 'ui', wetSend: 0.08 });
+  return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.13, pan: 0 };
+}
+
+// ── OfflineAudioContext Renderer & 16-bit Stereo WAV Encoder ─────────────────
+function encodeStereoWavBase64(L, R, sampleRate) {
+  const n = L.length;
+  const bytes = new Uint8Array(44 + n * 4);
+  const v = new DataView(bytes.buffer);
+  const str = (at, s) => { for (let i = 0; i < s.length; i++) bytes[at + i] = s.charCodeAt(i); };
+  str(0, 'RIFF');
+  v.setUint32(4, 36 + n * 4, true);
+  str(8, 'WAVEfmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 2, true);
+  v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * 4, true);
+  v.setUint16(32, 4, true);
+  v.setUint16(34, 16, true);
+  str(36, 'data');
+  v.setUint32(40, n * 4, true);
+  for (let i = 0; i < n; i++) {
+    const l = Math.max(-1, Math.min(1, L[i]));
+    const r = Math.max(-1, Math.min(1, R[i]));
+    v.setInt16(44 + i * 4, Math.round(l * 32767), true);
+    v.setInt16(46 + i * 4, Math.round(r * 32767), true);
+  }
+  if (typeof btoa === 'function') {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x4000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x4000));
+    }
+    return btoa(bin);
+  }
+  if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
+  return null;
+}
+
+export function measureStereoBuffer(L, R, sampleRate) {
+  const n = L.length;
+  let peak = 0;
+  let midSq = 0;
+  let sideSq = 0;
+  let runSilence = 0;
+  let longestSilence = 0;
+  const secs = [];
+  for (let s = 0; s * sampleRate < n; s++) {
+    const start = s * sampleRate;
+    const end = Math.min(n, start + sampleRate);
+    let e = 0;
+    for (let i = start; i < end; i++) {
+      const l = L[i];
+      const r = R[i];
+      const p = Math.max(Math.abs(l), Math.abs(r));
+      if (p > peak) peak = p;
+      const m = (l + r) * 0.5;
+      const d = (l - r) * 0.5;
+      e += m * m;
+      sideSq += d * d;
+    }
+    midSq += e;
+    const secRms = Math.sqrt(e / Math.max(1, end - start));
+    secs.push(Number(secRms.toFixed(5)));
+    if (secRms < 0.001) {
+      runSilence++;
+      if (runSilence > longestSilence) longestSilence = runSilence;
+    } else {
+      runSilence = 0;
+    }
+  }
+  const rms = Math.sqrt(midSq / Math.max(1, n));
+  const toDb = (x) => Number((20 * Math.log10(Math.max(x, 1e-9))).toFixed(1));
+  return {
+    peak: Number(peak.toFixed(4)),
+    rms: Number(rms.toFixed(4)),
+    peakDb: toDb(peak),
+    rmsDb: toDb(rms),
+    longestSilence,
+    stereo: Number((Math.sqrt(sideSq / Math.max(1, n)) / Math.max(rms, 1e-6)).toFixed(3)),
+    secs,
+  };
+}
+
+export async function renderAudioOffline(name, seconds = 2.0, wantWav = false, opts = {}) {
+  const durSec = Math.max(0.25, Math.min(120, Number(seconds) || 2.0));
+  const sr = Math.max(8000, Number(opts.sampleRate) || AUDIO.sampleRate);
+  const OC = opts.OfflineAudioContext
+    || (typeof globalThis !== 'undefined' && (globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext));
+
+  const target = resolveAudioTarget(name);
+  const seed = Number.isFinite(Number(opts.seed)) ? Number(opts.seed) : 1;
+  const mergedOpts = {
+    sfxVolume: clamp01(opts.sfxVolume, AUDIO.defaultSfxVolume),
+    musicVolume: clamp01(opts.musicVolume, AUDIO.defaultMusicVolume),
+    ambienceVolume: clamp01(opts.ambienceVolume ?? opts.musicVolume, AUDIO.defaultAmbienceVolume),
+    masterVolume: clamp01(opts.masterVolume, 1.0),
+    muted: Boolean(opts.muted),
+    seed,
+    rivalId: opts.rivalId || (name === 'STATE_RIVAL_BOONE_HOLLOWAY' ? 'holloway' : name === 'STATE_RIVAL_VANCE_MERCER' ? 'mercer' : null),
+    ruleset: opts.ruleset === 'classic' ? 'classic' : 'quartz',
+    motionProfile: opts.motionProfile === 'reduced' ? 'reduced' : 'full',
+  };
+
+  if (typeof OC !== 'function') {
+    return {
+      ok: false,
+      reason: 'offline_audio_context_unavailable',
+      name: String(name || ''),
+      resolvedName: target.id,
+      seconds: durSec,
+      peak: 0,
+      rms: 0,
+      peakDb: -180,
+      rmsDb: -180,
+      longestSilence: Math.ceil(durSec),
+      stereo: 0,
+      wav: null,
+      built: { formBars: 0, distinctBars: 0, pitches: 0, notes: 0 },
+      opts: mergedOpts,
+    };
+  }
+
+  const oc = new OC(2, Math.ceil(sr * durSec), sr);
+  const graph = createAudioGraph(oc, mergedOpts);
+  const rng = createRng(deriveSeed(seed, target.id));
+  const modalRef = { idx: -1 };
+  let built = { formBars: 0, distinctBars: 0, pitches: 0, notes: 0 };
+
+  if (target.kind === 'mix') {
+    if (target.id === 'mix:act3-bridge-specimen') {
+      const cfg = getMusicScoreConfig('STATE_LAST_LIGHT', mergedOpts);
+      const bars = Math.max(1, Math.ceil(durSec / ((60 / cfg.bpm) * 4)) + 1);
+      built = scheduleMusicRange(oc, graph, 0, bars, 'STATE_LAST_LIGHT', { ...mergedOpts, rng, maxEndTime: durSec });
+      createAmbienceNodes(oc, graph, 'active_sluice', 0, Math.min(0.4, durSec), rng);
+      playCueOnGraph(oc, graph, 'claim_bridge_3x', 0.05, mergedOpts, rng, modalRef);
+      playCueOnGraph(oc, graph, 'claim_specimen_bonus', 0.145, mergedOpts, rng, modalRef);
+      playCueOnGraph(oc, graph, 'assay_rank_up', 0.23, { ...mergedOpts, tier: 5 }, rng, modalRef);
+      playCueOnGraph(oc, graph, 'last_light_escapement', 0.08, { ...mergedOpts, finalFive: true }, rng, modalRef);
+      if (durSec > 1.15) playCueOnGraph(oc, graph, 'last_light_escapement', 1.08, { ...mergedOpts, finalFive: true }, rng, modalRef);
+      playCueOnGraph(oc, graph, 'trace_step_vein', 0.42, { ...mergedOpts, step: 6, pan: -0.32 }, rng, modalRef);
+      playCueOnGraph(oc, graph, 'trace_bridge_lock', 0.52, mergedOpts, rng, modalRef);
+    } else if (target.id === 'mix:act3-rival-strikethrough') {
+      const cfg = getMusicScoreConfig('STATE_LAST_LIGHT', { ...mergedOpts, rivalId: mergedOpts.rivalId || 'mercer' });
+      const bars = Math.max(1, Math.ceil(durSec / ((60 / cfg.bpm) * 4)) + 1);
+      built = scheduleMusicRange(oc, graph, 0, bars, 'STATE_LAST_LIGHT', { ...mergedOpts, rivalId: mergedOpts.rivalId || 'mercer', rng, maxEndTime: durSec });
+      createAmbienceNodes(oc, graph, 'assay_porch', 0, durSec, rng);
+      playCueOnGraph(oc, graph, 'round_end_resolve', 0.02, mergedOpts, rng, modalRef);
+      playCueOnGraph(oc, graph, 'rival_claim_pip', 0.06, { ...mergedOpts, pan: 0.55 }, rng, modalRef);
+      for (let i = 0; i < AUDIO.beat1BMaxAudioTicks; i++) {
+        const at = 0.12 + i * (AUDIO.beat1BAudioMinIntervalMs / 1000 + 0.004);
+        if (at >= durSec - 0.08) break;
+        playCueOnGraph(oc, graph, 'beat1b_strike_tick', at, mergedOpts, rng, modalRef);
+      }
+      if (durSec > 0.45) playCueOnGraph(oc, graph, 'specimen_card_flip', 0.35, mergedOpts, rng, modalRef);
+      if (durSec > 1.05) playCueOnGraph(oc, graph, 'assay_outcome_win', 0.98, mergedOpts, rng, modalRef);
+    } else {
+      // Generic '+'-delimited mix specification: 'mix:STATE_LAST_LIGHT+claim_bridge_3x@0.05'
+      const parts = target.id.slice(4).split('+').filter(Boolean);
+      for (const p of parts) {
+        const [partName, atStr] = p.split('@');
+        const at = Math.max(0.015, Number(atStr) || 0.015);
+        const sub = resolveAudioTarget(partName);
+        if (sub.kind === 'music') {
+          const cfg = getMusicScoreConfig(sub.id, mergedOpts);
+          const bars = Math.max(1, Math.ceil(durSec / ((60 / cfg.bpm) * 4)) + 1);
+          built = scheduleMusicRange(oc, graph, 0, bars, sub.id, { ...mergedOpts, rng, maxEndTime: durSec });
+        } else if (sub.kind === 'ambience') {
+          createAmbienceNodes(oc, graph, sub.id, 0, durSec, rng);
+        } else {
+          playCueOnGraph(oc, graph, sub.id, at, mergedOpts, rng, modalRef);
+        }
+      }
+    }
+  } else if (target.kind === 'music') {
+    const cfg = getMusicScoreConfig(target.id, mergedOpts);
+    const barSec = (60 / cfg.bpm) * 4;
+    const totalBars = Math.max(1, Math.ceil(durSec / barSec) + 1);
+    built = scheduleMusicRange(oc, graph, 0, totalBars, target.id, { ...mergedOpts, rng, originTime: 0.02, maxEndTime: durSec });
+  } else if (target.kind === 'ambience') {
+    createAmbienceNodes(oc, graph, target.id, 0, durSec, rng);
+  } else {
+    const step = Number.isFinite(Number(opts.step)) ? Number(opts.step) : (1 + (Math.abs(seed) % 8));
+    const tier = Number.isFinite(Number(opts.tier)) ? Number(opts.tier) : (Math.abs(seed) % 6);
+    playCueOnGraph(oc, graph, target.raw, 0.015, { ...mergedOpts, ...opts, step, tier }, rng, modalRef);
+  }
+
+  const buf = await oc.startRendering();
+  const L = buf.getChannelData(0);
+  const R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+  const stats = measureStereoBuffer(L, R, buf.sampleRate || sr);
+  const wav = wantWav ? encodeStereoWavBase64(L, R, buf.sampleRate || sr) : null;
+
+  return {
+    ok: true,
+    name: String(name || ''),
+    resolvedName: target.id,
+    seconds: durSec,
+    peak: stats.peak,
+    rms: stats.rms,
+    peakDb: stats.peakDb,
+    rmsDb: stats.rmsDb,
+    longestSilence: stats.longestSilence,
+    stereo: stats.stereo,
+    secs: stats.secs,
+    wav,
+    built: {
+      formBars: built.formBars || 0,
+      distinctBars: built.distinctBars || 0,
+      pitches: built.pitches || 0,
+      notes: built.notes || 0,
+    },
+    opts: mergedOpts,
+  };
+}
+
+// ── Live Runtime Audio Engine (Hibernation, iOS 'interrupted' Recovery, Voice Caps) ──
+export function createAudioEngine(options = {}) {
+  const clock = options.clock || gameClock;
+  const win = options.window !== undefined ? options.window : (typeof window !== 'undefined' ? window : null);
+  const doc = options.document !== undefined ? options.document : (typeof document !== 'undefined' ? document : null);
+  const onLog = typeof options.onLog === 'function' ? options.onLog : null;
+  const ctxFactory = typeof options.createAudioContext === 'function'
+    ? options.createAudioContext
+    : () => {
+        const AC = win && (win.AudioContext || win.webkitAudioContext);
+        return typeof AC === 'function' ? new AC() : null;
+      };
+  const setIntervalFn = typeof options.setInterval === 'function' ? options.setInterval : (fn, ms) => globalThis.setInterval(fn, ms);
+  const clearIntervalFn = typeof options.clearInterval === 'function' ? options.clearInterval : (id) => globalThis.clearInterval(id);
+
+  let ctx = null;
+  let graph = null;
+  let unlocked = false;
+  let destroyed = false;
+
+  let muted = Boolean(options.muted ?? AUDIO.defaultMuted);
+  let sfxVolume = clamp01(options.sfxVolume, AUDIO.defaultSfxVolume);
+  let musicVolume = clamp01(options.musicVolume, AUDIO.defaultMusicVolume);
+  let ambienceVolume = clamp01(options.ambienceVolume ?? musicVolume, AUDIO.defaultAmbienceVolume);
+  let motionProfile = options.motionProfile === 'reduced' ? 'reduced' : 'full';
+  let paused = false;
+  let hidden = Boolean(doc && doc.hidden);
+
+  let musicState = 'STATE_TITLE_PORCH';
+  let musicMeta = { rivalId: null, ruleset: 'quartz' };
+  let ambienceState = 'title_bench';
+
+  let schedulerTimer = null;
+  let suspendTimerId = null;
+  let nextBarIndex = 0;
+  let nextBarTime = 0;
+  let motifCache = Object.create(null);
+  let activeAmbNodes = [];
+  const cosmeticRng = createRng(deriveSeed(options.seed ?? 20261202, 'live-audio'));
+  const modalRef = { idx: -1 };
+
+  // Partitioned voice & throttle state (<= 4 music + <= 8 SFX = <= 12 total)
+  const sfxVoiceEnds = [];
+  const traceVoiceEnds = [];
+  let lastTraceStepMs = -Infinity;
+  let lastRivalPipMs = -Infinity;
+  let lastClaimBurstMs = -Infinity;
+  let lastBeat1BTickMs = -Infinity;
+  let beat1BTicksThisWave = 0;
+
+  const unbinds = [];
+
+  function emitLog(event, cue, meta = {}) {
+    if (!onLog) return;
+    onLog(event, {
+      bus: meta.bus || 'sfxUiBus',
+      cue: cue || event,
+      state: musicState,
+      pan: Number.isFinite(meta.pan) ? meta.pan : 0,
+      pitchRatio: Number.isFinite(meta.pitchRatio) ? Number(meta.pitchRatio.toFixed(4)) : 1,
+      gain: Number.isFinite(meta.gain) ? Number(meta.gain.toFixed(3)) : 0,
+      muted,
+      vfxDriftMs: Number.isFinite(meta.vfxDriftMs) ? meta.vfxDriftMs : 0,
+      ...meta,
+    });
+  }
+
+  function ensureContext() {
+    if (destroyed) return null;
+    if (!ctx) {
+      try {
+        ctx = ctxFactory();
+      } catch {
+        ctx = null;
+      }
+      if (!ctx) return null;
+      graph = createAudioGraph(ctx, { sfxVolume, musicVolume, ambienceVolume, muted, seed: options.seed ?? 20261202 });
+      if ('onstatechange' in ctx) {
+        ctx.onstatechange = () => {
+          if (!destroyed && ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted') && !muted && !hidden && !paused && unlocked) {
+            // Re-arm gesture recovery automatically on iOS interruptions (CD-WF4-10)
+            recoverContext();
+          }
+        };
+      }
+    }
+    return ctx;
+  }
+
+  function stopAmbienceSources() {
+    for (const n of activeAmbNodes) {
+      try { if (typeof n.stop === 'function') n.stop(); } catch {}
+      try { if (typeof n.disconnect === 'function') n.disconnect(); } catch {}
+    }
+    activeAmbNodes = [];
+  }
+
+  function haltContinuousLoop() {
+    if (schedulerTimer !== null) {
+      clearIntervalFn(schedulerTimer);
+      schedulerTimer = null;
+    }
+    stopAmbienceSources();
+  }
+
+  function shouldRunContinuous() {
+    return !destroyed && unlocked && !muted && !paused && !hidden && musicVolume > 0;
+  }
+
+  function startAmbienceIfEligible() {
+    stopAmbienceSources();
+    if (!shouldRunContinuous() || !ctx || !graph) return;
+    // Fade active_sluice to silence in Act 3 Last-Light (WF-4 §4B)
+    if (musicState === 'STATE_LAST_LIGHT' && ambienceState === 'active_sluice') return;
+    activeAmbNodes = createAmbienceNodes(ctx, graph, ambienceState, ctx.currentTime + 0.02, null, cosmeticRng);
+  }
+
+  function pumpMusic() {
+    if (!shouldRunContinuous() || !ctx || !graph || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    // Clamp nextBarTime on resume so throttled/suspended intervals NEVER bunch notes (CD-WF4-10)
+    if (nextBarTime < now + 0.02) nextBarTime = now + 0.02;
+    const lookahead = now + 0.10; // 100ms lookahead
+    let guard = 0;
+    while (nextBarTime < lookahead && guard++ < 4) {
+      const res = scheduleMusicRange(ctx, graph, nextBarIndex, nextBarIndex + 1, musicState, {
+        ...musicMeta,
+        motionProfile,
+        rng: cosmeticRng,
+        motifCache,
+        originTime: nextBarTime,
+      });
+      nextBarTime += res.barSec;
+      nextBarIndex++;
+    }
+  }
+
+  function syncContinuousLoop() {
+    if (!shouldRunContinuous()) {
+      haltContinuousLoop();
+      return;
+    }
+    if (!ensureContext()) return;
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+      try { ctx.resume?.().catch?.(() => {}); } catch {}
+    }
+    nextBarTime = Math.max(nextBarTime, ctx.currentTime + 0.02);
+    if (schedulerTimer === null) {
+      schedulerTimer = setIntervalFn(pumpMusic, 25);
+    }
+    if (activeAmbNodes.length === 0) startAmbienceIfEligible();
+    pumpMusic();
+  }
+
+  function recoverContext() {
+    if (destroyed || !ctx || muted || hidden) return false;
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+      try {
+        const p = ctx.resume?.();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            if (!destroyed && ctx) {
+              nextBarTime = Math.max(nextBarTime, ctx.currentTime + 0.02);
+              syncContinuousLoop();
+            }
+          }).catch(() => {});
+        }
+      } catch {}
+      return true;
+    }
+    return false;
+  }
+
+  function unlock() {
+    if (destroyed) return false;
+    unlocked = true;
+    if (!ensureContext()) return false;
+    recoverContext();
+    syncContinuousLoop();
+    return true;
+  }
+
+  function pruneVoices(arr, nowSec) {
+    let write = 0;
+    for (let i = 0; i < arr.length; i++) {
+      if (arr[i].end > nowSec) arr[write++] = arr[i];
+    }
+    arr.length = write;
+  }
+
+  function stealOldestVoice(arr, nowSec) {
+    const old = arr.shift();
+    if (!old || !old.envs) return;
+    for (const env of old.envs) {
+      const g = env && env.gain;
+      if (g && g.cancelScheduledValues && g.linearRampToValueAtTime) {
+        g.cancelScheduledValues(nowSec);
+        g.setValueAtTime(Math.max(0.0001, g.value || 0.0001), nowSec);
+        g.linearRampToValueAtTime(0.0001, nowSec + 0.012);
+      }
+    }
+  }
+
+  function playCue(rawName, cueOpts = {}) {
+    const target = resolveAudioTarget(rawName);
+    const id = target.id;
+    const nowMs = clock.now();
+    const isAudition = id === 'audition_sfx_slider' || id === 'audition_music_slider';
+
+    // Beat 1B >= 48ms & <= 16 ticks guard (ERR-01)
+    if (id === 'beat1b_strike_tick') {
+      if (beat1BTicksThisWave >= AUDIO.beat1BMaxAudioTicks || nowMs - lastBeat1BTickMs < AUDIO.beat1BAudioMinIntervalMs) {
+        return { played: false, reason: 'beat1b_throttled' };
+      }
+      lastBeat1BTickMs = nowMs;
+      beat1BTicksThisWave++;
+    }
+
+    // Rival Pip >= 2.5s cooldown & suppression during active player claim bursts (WF-4 §4B/C)
+    if (id === 'rival_claim_pip') {
+      if (nowMs - lastRivalPipMs < AUDIO.rivalPipCooldownMs || nowMs - lastClaimBurstMs < 280) {
+        return { played: false, reason: 'rival_pip_throttled' };
+      }
+      lastRivalPipMs = nowMs;
+    }
+
+    // trace_step >= 22ms retrigger guard (WF-4 §4B)
+    if (id === 'trace_step' || id === 'trace_step_vein') {
+      if (nowMs - lastTraceStepMs < AUDIO.traceRetriggerGuardMs) {
+        return { played: false, reason: 'trace_retrigger_guard' };
+      }
+      lastTraceStepMs = nowMs;
+    }
+
+    if (id.startsWith('claim_')) lastClaimBurstMs = nowMs;
+
+    const col = Number(cueOpts.col);
+    const gSize = Number(cueOpts.gridSize) || 4;
+    const computedPan = Number.isFinite(cueOpts.pan)
+      ? cueOpts.pan
+      : (Number.isFinite(col) && gSize > 1 ? ((col / (gSize - 1)) * 2 - 1) * 0.32 : 0);
+
+    if (muted || hidden || (!isAudition && paused && id !== 'sluice_veil_pause_shut' && id !== 'veil_resume_open' && id !== 'ui_click')) {
+      emitLog(target.raw, id, { pan: computedPan, gain: 0, skipped: true });
+      return { played: false, reason: muted ? 'muted' : hidden ? 'hidden' : 'paused' };
+    }
+
+    if (isAudition) unlocked = true;
+    const c = ensureContext();
+    if (!c || !graph) {
+      emitLog(target.raw, id, { pan: computedPan, gain: 0, noContext: true });
+      return { played: false, reason: 'no_context' };
+    }
+    if (c.state === 'suspended' || c.state === 'interrupted') {
+      try { c.resume?.().catch?.(() => {}); } catch {}
+    }
+
+    const nowSec = c.currentTime;
+    pruneVoices(sfxVoiceEnds, nowSec);
+    pruneVoices(traceVoiceEnds, nowSec);
+    const voiceEnvs = [];
+
+    if (id === 'trace_step' || id === 'trace_step_vein') {
+      if (traceVoiceEnds.length >= AUDIO.maxTraceStepVoices) stealOldestVoice(traceVoiceEnds, nowSec);
+      traceVoiceEnds.push({ end: nowSec + 0.14, envs: voiceEnvs });
+    }
+
+    if (sfxVoiceEnds.length >= AUDIO.maxSfxVoices && !id.startsWith('claim_') && id !== 'round_end_resolve') {
+      stealOldestVoice(sfxVoiceEnds, nowSec);
+    }
+    sfxVoiceEnds.push({ end: nowSec + 0.30, envs: voiceEnvs });
+
+    // Dynamic -3.5 dB music duck during active trace / claim / rank-up
+    if (id.startsWith('trace_step') || id === 'trace_bridge_lock' || id.startsWith('claim_') || id === 'assay_rank_up') {
+      graph.duckMusic(nowSec, id.startsWith('claim_') ? 0.24 : 0.14);
+    }
+
+    const res = playCueOnGraph(
+      c,
+      graph,
+      target.raw,
+      nowSec + 0.002,
+      { ...cueOpts, pan: computedPan, motionProfile, voiceEnvs },
+      cosmeticRng,
+      modalRef,
+    );
+    emitLog(target.raw, id, { ...res, vfxDriftMs: Number(cueOpts.vfxDriftMs) || 0 });
+    return { played: true, id, ...res };
+  }
+
+  function setMusicState(nextState, meta = {}) {
+    const resolved = resolveAudioTarget(nextState).id;
+    const nextRival = meta.rivalId !== undefined ? meta.rivalId : musicMeta.rivalId;
+    const nextRuleset = meta.ruleset !== undefined ? meta.ruleset : musicMeta.ruleset;
+    const changed = resolved !== musicState || nextRival !== musicMeta.rivalId || nextRuleset !== musicMeta.ruleset;
+    musicState = MUSIC_SET.has(resolved) ? resolved : 'STATE_SURFACE_PANNING';
+    musicMeta = { rivalId: nextRival || null, ruleset: nextRuleset === 'classic' ? 'classic' : 'quartz' };
+    if (changed) {
+      motifCache = Object.create(null);
+      if (musicState === 'STATE_LAST_LIGHT' && ambienceState === 'active_sluice') stopAmbienceSources();
+      if (shouldRunContinuous()) syncContinuousLoop();
+    }
+    return musicState;
+  }
+
+  function setAmbience(nextAmb) {
+    const resolved = resolveAudioTarget(nextAmb).id;
+    ambienceState = AMBIENCE_SET.has(resolved) ? resolved : 'title_bench';
+    if (shouldRunContinuous()) startAmbienceIfEligible();
+    else stopAmbienceSources();
+    return ambienceState;
+  }
+
+  function setVolumes(next = {}) {
+    if (next.sfxVolume !== undefined) sfxVolume = clamp01(next.sfxVolume, sfxVolume);
+    if (next.musicVolume !== undefined) {
+      musicVolume = clamp01(next.musicVolume, musicVolume);
+      ambienceVolume = next.ambienceVolume !== undefined ? clamp01(next.ambienceVolume, musicVolume) : musicVolume;
+    } else if (next.ambienceVolume !== undefined) {
+      ambienceVolume = clamp01(next.ambienceVolume, ambienceVolume);
+    }
+    if (graph && ctx) graph.setVolumes({ sfxVolume, musicVolume, ambienceVolume, immediate: Boolean(next.immediate) }, ctx.currentTime);
+    syncContinuousLoop();
+  }
+
+  function setMuted(nextMuted) {
+    muted = Boolean(nextMuted);
+    if (graph && ctx) graph.setMuted(muted, ctx.currentTime, AUDIO.suspendRampMs / 1000);
+    if (muted) haltContinuousLoop();
+    else syncContinuousLoop();
+    emitLog(muted ? 'audio_muted' : 'audio_unmuted', muted ? 'audio_muted' : 'audio_unmuted', { gain: muted ? 0 : 1 });
+    return muted;
+  }
+
+  function setMotionProfile(next) {
+    motionProfile = next === 'reduced' ? 'reduced' : 'full';
+  }
+
+  function resetBeat1BWave() {
+    beat1BTicksThisWave = 0;
+    lastBeat1BTickMs = -Infinity;
+  }
+
+  function cancelBeat1B(fadeMs = AUDIO.beat1BCancelFadeMs) {
+    beat1BTicksThisWave = 0;
+    if (graph && ctx) graph.fadeBeat1B(ctx.currentTime, fadeMs);
+    emitLog('beat1b_cancel_fade', 'beat1b_cancel_fade', { fadeMs });
+  }
+
+  function cancelAllCeremonies() {
+    cancelBeat1B(AUDIO.beat1BCancelFadeMs);
+  }
+
+  // Voluntary Pause: 0% idle CPU hibernation + non-blocking 55ms shut foley (ERR-07)
+  function suspendForPause(reason = 'manual') {
+    paused = true;
+    haltContinuousLoop();
+    playCue('sluice_veil_pause_shut', { reason });
+    return true;
+  }
+
+  function resumeFromPause(reason = 'manual') {
+    paused = false;
+    playCue('veil_resume_open', { reason });
+    syncContinuousLoop();
+    return true;
+  }
+
+  // document.hidden / pagehide: 15ms ramp + ctx.suspend() + clearInterval + ambience disconnect (ERR-07)
+  function suspendForHidden(reason = 'hidden') {
+    hidden = true;
+    haltContinuousLoop();
+    if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
+    if (graph && ctx) {
+      graph.setMuted(true, ctx.currentTime, AUDIO.suspendRampMs / 1000);
+      if (reason === 'pagehide') {
+        try { ctx.suspend?.().catch?.(() => {}); } catch {}
+      } else {
+        suspendTimerId = clock.setTimeout(() => {
+          suspendTimerId = null;
+          if (hidden && ctx) {
+            try { ctx.suspend?.().catch?.(() => {}); } catch {}
+          }
+        }, AUDIO.suspendRampMs + 1);
+      }
+    }
+    emitLog(reason === 'pagehide' ? 'audio_suspend_pagehide' : 'audio_suspend_hidden', 'audio_suspend', { reason, gain: 0 });
+    return true;
+  }
+
+  function resumeFromVisible() {
+    hidden = false;
+    if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
+    if (graph && ctx && !muted) {
+      graph.setMuted(false, ctx.currentTime, AUDIO.suspendRampMs / 1000);
+      recoverContext();
+    }
+    syncContinuousLoop();
+    return true;
+  }
+
+  function playSliderAudition(channel = 'sfx') {
+    return playCue(channel === 'music' ? 'audition_music_slider' : 'audition_sfx_slider', {});
+  }
+
+  // Attach persistent gesture & iOS 'interrupted' recovery listeners (CD-WF4-10)
+  function bindLifecycleListeners() {
+    const on = (t, ev, fn, opt) => {
+      if (!t?.addEventListener) return;
+      t.addEventListener(ev, fn, opt);
+      unbinds.push(() => t.removeEventListener(ev, fn, opt));
+    };
+    const onGesture = () => {
+      if (!unlocked) unlock();
+      else if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted') && !muted && !hidden) recoverContext();
+    };
+    if (doc) {
+      on(doc, 'pointerdown', onGesture, { passive: true });
+      on(doc, 'keydown', onGesture, { passive: true });
+    }
+    if (win) {
+      on(win, 'pageshow', () => { if (!doc?.hidden) resumeFromVisible(); });
+      on(win, 'focus', () => { if (!doc?.hidden && unlocked && !muted) recoverContext(); });
+    }
+  }
+  bindLifecycleListeners();
+
+  function audioList() {
+    return {
+      music: [...AUDIO_MANIFEST.music],
+      ambience: [...AUDIO_MANIFEST.ambience],
+      cues: [...AUDIO_MANIFEST.cues],
+    };
+  }
+
+  function getDebugState() {
+    return {
+      unlocked,
+      muted,
+      paused,
+      hidden,
+      sfxVolume,
+      musicVolume,
+      ambienceVolume,
+      motionProfile,
+      musicState,
+      ambienceState,
+      rivalId: musicMeta.rivalId,
+      ruleset: musicMeta.ruleset,
+      schedulerActive: schedulerTimer !== null,
+      activeAmbienceNodeCount: activeAmbNodes.length,
+      ctxState: ctx ? ctx.state : 'uninitialized',
+      beat1BTicksThisWave,
+    };
+  }
+
+  function destroy() {
+    destroyed = true;
+    if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
+    haltContinuousLoop();
+    while (unbinds.length) { try { unbinds.pop()(); } catch {} }
+    if (ctx) {
+      try { ctx.onstatechange = null; } catch {}
+      try { ctx.close?.().catch?.(() => {}); } catch {}
+    }
+    ctx = null;
+    graph = null;
+  }
+
+  return {
+    unlock,
+    playCue,
+    setMusicState,
+    setAmbience,
+    setVolumes,
+    setMuted,
+    setMotionProfile,
+    resetBeat1BWave,
+    cancelBeat1B,
+    cancelAllCeremonies,
+    suspendForPause,
+    resumeFromPause,
+    suspendForHidden,
+    resumeFromVisible,
+    playSliderAudition,
+    recoverContext,
+    audioList,
+    audioRender: (name, seconds, wantWav, opts) => renderAudioOffline(name, seconds, wantWav, opts),
+    getDebugState,
+    destroy,
+  };
+}

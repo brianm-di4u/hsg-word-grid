@@ -20,7 +20,8 @@
     "test:input": "node --test tests-node/input.test.mjs",
     "test:ui": "node --test tests-node/ui.test.mjs",
     "test:main": "node --test tests-node/specimen-main.test.mjs",
-    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs tests-node/ui.test.mjs tests-node/specimen-main.test.mjs",
+    "test:audio": "node --test tests-node/audio.test.mjs",
+    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs tests-node/ui.test.mjs tests-node/specimen-main.test.mjs tests-node/audio.test.mjs",
     "pretest": "npm run test:node && npm run check:facts && npm run check:pipeline"
   }
 }

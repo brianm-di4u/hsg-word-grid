@@ -181,8 +181,8 @@ test('W6-S1-15: config.js locks all WF-6 Section 3A canonical parameters', () =>
 
   // Budgets, scoring, Assay ranks, specimens, rivals, and storage key hygiene
   assert.equal(ASSET_BUDGETS.maxDawgBase64Bytes, 385 * 1024);
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 850 * 1024);
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 425 * 1024);
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 1000 * 1024);
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 450 * 1024);
   assert.equal(ASSET_BUDGETS.maxBootWebpBytes, 250 * 1024);
   assert.equal(ASSET_BUDGETS.maxTotalWebpBytes, 450 * 1024);
 

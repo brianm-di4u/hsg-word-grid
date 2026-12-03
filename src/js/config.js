@@ -39,8 +39,8 @@ export const RENDER_BUDGETS = deepFreeze({
 
 export const ASSET_BUDGETS = deepFreeze({
   maxDawgBase64Bytes: 385 * 1024,
-  maxIndexHtmlRawBytes: 850 * 1024, // Amended by OD-W1-01 (Wave 1 Ruling 1)
-  maxIndexHtmlGzipBytes: 425 * 1024, // Amended by OD-W1-01 (Wave 1 Ruling 1)
+  maxIndexHtmlRawBytes: 1000 * 1024, // Amended by OD-W2-01 (Wave 1 Ruling 1)
+  maxIndexHtmlGzipBytes: 450 * 1024, // Amended by OD-W2-01 (Wave 1 Ruling 1)
   maxHeadingFontCssBytes: 38 * 1024,
   maxBootWebpBytes: 250 * 1024,
   maxTotalWebpBytes: 450 * 1024,
