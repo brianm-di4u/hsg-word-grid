@@ -1,25 +1,386 @@
 <!doctype html>
 <html lang="en" data-motion="auto" data-contrast="standard" data-hand="right">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#1F3324">
-  <title>Quartz Scramble — Hot Springs Games</title>
-  <link rel="stylesheet" href="styles/main.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1F3324">
+<title>Quartz Scramble — Hot Springs Games</title>
+<link rel="stylesheet" href="styles/main.css">
 </head>
 <body>
-  <div id="app" class="bench-root" data-screen="S02_TITLE_BENCH">
-    <header class="bench-header">
-      <h1>Quartz Scramble</h1>
-      <p class="bench-subtitle">Ouachita Quartz &amp; Crystal Sluice · Hot Springs, Arkansas</p>
-    </header>
-    <main class="bench-stage" aria-label="Quartz Scramble Workbench">
-      <div class="sluice-placeholder" role="region" aria-label="Sluice Tray Scaffold">
-        <p>Scaffold ready for WF-7 Wave 1–4 implementation.</p>
-      </div>
-    </main>
+<svg id="kit04-sprite" class="sr-only" aria-hidden="true" focusable="false"><defs>
+<symbol id="ico-vein" viewBox="0 0 24 24"><polygon points="12,3 20,12 12,21 4,12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><polygon points="12,7 16,12 12,17 8,12" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+<symbol id="ico-bridge" viewBox="0 0 24 24"><polygon points="6,7 10,12 6,17 2,12" fill="none" stroke="currentColor" stroke-width="2"/><polygon points="18,7 22,12 18,17 14,12" fill="none" stroke="currentColor" stroke-width="2"/><line x1="10" y1="12" x2="14" y2="12" stroke="currentColor" stroke-width="2"/></symbol>
+<symbol id="ico-specimen" viewBox="0 0 24 24"><path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4Z" fill="currentColor"/></symbol>
+<symbol id="ico-glint" viewBox="0 0 24 24"><path d="M8 4H4V8M16 4H20V8M4 16V20H8M20 16V20H16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></symbol>
+<symbol id="ico-hourglass" viewBox="0 0 24 24"><path d="M6 3H18M6 21H18M7 3V7L12 12L17 7V3M7 21V17L12 12L17 17V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+<symbol id="ico-cancel" viewBox="0 0 24 24"><path d="M6 6L18 18M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+<symbol id="ico-check" viewBox="0 0 24 24"><path d="M4 13L9 18L20 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="ico-warn" viewBox="0 0 24 24"><path d="M12 3L21 20H3Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><line x1="12" y1="9" x2="12" y2="14" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="17.2" r="1.2" fill="currentColor"/></symbol>
+<symbol id="ico-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol>
+<symbol id="ico-sound-on" viewBox="0 0 24 24"><path d="M4 9H8L13 5V19L8 15H4Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M16.5 8.5A5 5 0 0 1 16.5 15.5M19 6A8.5 8.5 0 0 1 19 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+<symbol id="ico-sound-off" viewBox="0 0 24 24"><path d="M4 9H8L13 5V19L8 15H4Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M16 9L21 15M21 9L16 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+<symbol id="ico-rot-ccw" viewBox="0 0 24 24"><path d="M7 7H3V3M3.5 7A9 9 0 1 1 5.5 17.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="ico-rot-cw" viewBox="0 0 24 24"><path d="M17 7H21V3M20.5 7A9 9 0 1 0 18.5 17.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="ico-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2V5M12 19V22M2 12H5M19 12H22M4.9 4.9L7.1 7.1M16.9 16.9L19.1 19.1M19.1 4.9L16.9 7.1M7.1 16.9L4.9 19.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+<symbol id="ico-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V7A4 4 0 0 1 16 7V11" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+<symbol id="ico-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6L5 12L11 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="ico-chevron" viewBox="0 0 24 24"><path d="M6 9L12 15L18 9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="ico-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4H5.5A1.5 1.5 0 0 0 4 5.5V14.5A1.5 1.5 0 0 0 5.5 16H8" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+<symbol id="ico-crystal-seal" viewBox="0 0 24 24"><polygon points="12,2 16,7 16,18 12,22 8,18 8,7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><polygon points="5,10 8,7 8,18 4,16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><polygon points="19,10 16,7 16,18 20,16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><line x1="12" y1="2" x2="12" y2="22" stroke="currentColor" stroke-width="1.2"/></symbol>
+<symbol id="ico-tray-geology" viewBox="0 0 24 24"><polygon points="12,3 17,9 15,20 9,20 7,9" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><line x1="12" y1="3" x2="12" y2="20" stroke="currentColor" stroke-width="1.4"/></symbol>
+<symbol id="ico-tray-springs" viewBox="0 0 24 24"><path d="M4 18Q12 14 20 18M6 21H18M9 12C8 9 10 7 9 4M15 12C14 9 16 7 15 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+<symbol id="ico-tray-forest" viewBox="0 0 24 24"><path d="M12 3L6 13H10L5 19H19L14 13H18Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><line x1="12" y1="19" x2="12" y2="22" stroke="currentColor" stroke-width="2"/></symbol>
+<symbol id="ico-tray-history" viewBox="0 0 24 24"><path d="M3 19H21M5 19V11A7 7 0 0 1 19 11V19M9 19V13A3 3 0 0 1 15 13V19" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+<symbol id="ico-seal-assayed" viewBox="0 0 24 24"><polygon points="8,3 16,3 21,8 21,16 16,21 8,21 3,16 3,8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 12.5L11 15.5L16.5 9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+<symbol id="ico-seal-relaxed" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3" fill="currentColor"/></symbol>
+</defs></svg>
+<div id="sr-live-polite" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+<div id="sr-live-assertive" class="sr-only" aria-live="assertive" aria-atomic="true"></div>
+<div id="app" class="bench-root" data-screen="S02_TITLE_BENCH" data-vp-class="A" data-mode="solo" data-ruleset="quartz" data-visit="1">
+<div class="bench-art-layer" aria-hidden="true"><img id="art-bg-table" class="bench-art-img" alt="" hidden></div>
+
+<section id="screen-boot" class="view view--boot" data-view="S01_BOOT_LOADING" aria-label="Loading Quartz Scramble" hidden>
+  <div class="boot-card">
+    <svg class="ico ico--xl boot-crest" aria-hidden="true"><use href="#ico-crystal-seal"/></svg>
+    <p class="boot-title">Quartz Scramble</p>
+    <p id="boot-status" class="boot-status">Preparing Ouachita sluice tray…</p>
   </div>
-  <!-- @inline ../assets/manifest.json as ART_MANIFEST -->
-  <script type="module" src="js/main.js"></script>
+</section>
+
+<main id="screen-title" class="view view--title" data-view="S02_TITLE_BENCH" aria-label="Quartz Scramble Title Bench">
+  <div id="od1-title-banner" class="od1-banner" role="status" hidden>
+    <span class="od1-banner__body"><svg class="ico ico--sm od1-banner__ico" aria-hidden="true"><use href="#ico-warn"/></svg><span id="od1-title-text" class="od1-banner__text">Newer save detected — this visit will not overwrite it.</span></span>
+    <button id="btn-od1-dismiss" type="button" class="od1-banner__btn" aria-label="Dismiss save notice"><svg class="ico ico--sm" aria-hidden="true"><use href="#ico-cancel"/></svg></button>
+  </div>
+  <div class="title-layout">
+    <div id="title-hero" class="title-hero">
+      <img id="art-bg-title" class="title-hero__img" alt="" hidden>
+      <svg id="title-hero-svg" class="title-hero__svg" viewBox="0 0 640 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="640" height="240" fill="#1F3324"/><path d="M0 165L110 112L245 148L395 92L540 136L640 110V240H0Z" fill="#263B28"/><path d="M0 190L155 150L315 176L490 144L640 168V240H0Z" fill="#2F4A2C"/><rect y="196" width="640" height="44" fill="#3A2C21"/><line y1="196" x2="640" y2="196" stroke="#8C7652" stroke-width="2"/><g transform="translate(244,32)"><polygon points="76,12 104,54 100,158 52,158 48,54" fill="#EDEAE2"/><polygon points="76,12 104,54 76,66 48,54" fill="#FFFFFF"/><polygon points="76,66 104,54 100,158 76,158" fill="#DCD7CC"/><polygon points="34,58 54,84 52,158 18,158 16,86" fill="#E3F3F0"/><polygon points="34,58 54,84 34,92 16,86" fill="#FFFFFF"/><polygon points="118,52 138,82 134,158 100,158 102,82" fill="#D8F2EC"/><polygon points="118,52 138,82 118,90 102,82" fill="#F4F6F5"/><polygon points="76,12 104,54 100,158 52,158 48,54" fill="none" stroke="#174A54" stroke-width="1.5"/></g></svg>
+      <div class="title-hero__scrim" aria-hidden="true"></div>
+      <div class="title-hero__badges">
+        <span id="title-field-tag" class="field-tag">Mount Ida Quartz · Garland County, AR</span>
+        <button id="btn-od1-chip" type="button" class="od1-chip" hidden aria-label="Show save notice"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-warn"/></svg><span>Unsaved</span></button>
+      </div>
+      <button id="title-specimen-peek" type="button" class="specimen-peek" hidden aria-label="Open Specimen Case"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-specimen"/></svg><span id="title-specimen-peek-text">0/28 Specimens</span></button>
+    </div>
+    <div class="title-panel">
+      <header class="title-lockup">
+        <h1 class="title-lockup__h1">Quartz Scramble</h1>
+        <p class="title-lockup__sub">Ouachita Clear-Quartz Word Sluice</p>
+      </header>
+      <div class="title-ctas">
+        <button id="btn-quick-dig" type="button" class="btn btn--primary btn--hero"><span class="btn__surface"><span class="btn__main">Quick Dig</span><span class="btn__meta">4×4 · 3 Min</span></span></button>
+        <button id="btn-daily-dig" type="button" class="btn btn--secondary btn--daily"><span class="btn__surface"><span id="daily-cta-main" class="btn__main">Daily Dig</span><span id="daily-cta-cue" class="btn__pill">1 Shot Today</span></span></button>
+        <button id="btn-more-modes" type="button" class="btn btn--secondary btn--compact"><span class="btn__surface"><span class="btn__main">More Modes &amp; Rivals</span></span></button>
+      </div>
+      <nav class="title-footer" aria-label="Workbench utilities">
+        <button id="btn-nav-specimens" type="button" class="btn btn--ghost btn--footer"><span class="btn__surface">Specimens</span></button>
+        <button id="btn-nav-settings" type="button" class="btn btn--ghost btn--footer"><span class="btn__surface">Settings</span></button>
+        <button id="btn-nav-about" type="button" class="btn btn--ghost btn--footer"><span class="btn__surface">About</span></button>
+      </nav>
+    </div>
+  </div>
+</main>
+
+<section id="screen-workbench" class="view view--workbench" data-view="S07_ACTIVE_PLAY" aria-label="Quartz Sluice Workbench" hidden>
+  <header id="assay-s11-bar" class="assay-s11-bar" hidden>
+    <button id="btn-assay-toggle" type="button" class="assay-s11-bar__toggle" aria-expanded="false" aria-controls="assay-summary"><span id="assay-s11-label" class="assay-s11-bar__label">ASSAY REVIEW · Pebble · 0</span><svg class="ico ico--xs assay-s11-bar__chev" aria-hidden="true"><use href="#ico-chevron"/></svg></button>
+    <button id="btn-nk08-clear" type="button" class="assay-s11-bar__filter" hidden aria-label="Clear cube letter filter"><span id="nk08-filter-text">Via Q (0) · Clear</span><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-cancel"/></svg></button>
+    <span id="assay-od1-pill" class="od1-pill" hidden><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-warn"/></svg><span>Unsaved</span></span>
+    <button id="btn-assay-rotate" type="button" class="btn btn--icon btn--secondary" aria-label="Rotate Assay Tray 90 degrees clockwise"><span class="btn__surface"><svg class="ico" aria-hidden="true"><use href="#ico-rot-cw"/></svg></span></button>
+  </header>
+
+  <header id="hud-top" class="hud-top" aria-label="Round status">
+    <div id="slot-1" class="hud-slot hud-slot--left">
+      <div id="hud-timer-box" class="hud-capsule hud-timer" aria-label="Time remaining"><svg id="hud-lastlight-ico" class="ico ico--sm hud-timer__ico" aria-hidden="true" hidden><use href="#ico-hourglass"/></svg><span id="hud-timer-val" class="hud-num hud-num--timer">3:00</span></div>
+      <button id="btn-finish-assay" type="button" class="btn btn--secondary btn--assay-cta" hidden disabled><span class="btn__surface"><span id="btn-finish-assay-label">Finish &amp; Assay</span></span></button>
+    </div>
+    <div id="slot-2" class="hud-slot hud-slot--right">
+      <div class="hud-capsule hud-score-box">
+        <div class="hud-score-row">
+          <span id="hud-score-val" class="hud-num hud-num--score" aria-label="Score">0</span>
+          <span id="hud-words-badge" class="hud-words" aria-label="Claimed words">0 words</span>
+          <span id="hud-specimen-pip" class="hud-specimen-pip" aria-label="Specimens found"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-specimen"/></svg><span id="hud-specimen-count" class="hud-num--mini">0</span></span>
+        </div>
+        <div class="rank-meter" aria-label="Assay Rank progress"><div class="rank-meter__track"><div id="hud-rank-fill" class="rank-meter__fill"></div></div><span id="hud-rank-delta" class="rank-meter__label">+10 to Pebble</span></div>
+      </div>
+    </div>
+  </header>
+
+  <div id="hud-trace-row" class="hud-trace-row">
+    <button id="btn-trace-preview" type="button" class="trace-hit" aria-label="Current word trace">
+      <span id="trace-pill" class="trace-pill" data-phase="empty">
+        <span id="trace-text" class="trace-pill__text">Drag, tap, or type 3+ connected letters</span>
+        <span id="trace-badge-slot" class="trace-pill__badges">
+          <span id="trace-vein-badge" class="micro-badge micro-badge--vein" hidden></span>
+          <span id="trace-tab-badge" class="micro-badge micro-badge--tab" hidden>Tab ↻</span>
+          <span id="trace-result-badge" class="micro-badge micro-badge--result" hidden></span>
+        </span>
+      </span>
+    </button>
+  </div>
+
+  <div id="tray-stage" class="tray-stage">
+    <div id="tray-wrap" class="tray-wrap">
+      <canvas id="sluice-canvas" class="sluice-canvas" aria-hidden="true"></canvas>
+      <div id="aria-grid-mount" class="aria-grid-mount"></div>
+      <div id="veil-prestart" class="veil-panel veil-panel--prestart" data-view="S06_PRE_START_VEILED" hidden>
+        <div class="veil-panel__head"><span id="s06-mode-tag" class="field-tag">Daily Dig</span><span id="s06-date-stamp" class="mono-stamp"></span></div>
+        <p id="s06-resume-info" class="veil-panel__resume" hidden></p>
+        <p id="s06-icon-strip" class="veil-icon-strip">[Trace 3+ letters] · [◇ 2x Vein] · [◇—◇ 3x Bridge]</p>
+        <button id="btn-s06-latch" type="button" class="btn btn--primary btn--hero veil-panel__latch"><span class="btn__surface"><span id="btn-s06-latch-label">Shake &amp; Open Sluice</span></span></button>
+        <div id="s06-classic-row" class="veil-classic-row"><button id="btn-s06-classic" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">Clear Quartz Only (Pure Classic)</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button></div>
+        <button id="btn-s06-back" type="button" class="btn btn--ghost btn--compact veil-panel__back"><span class="btn__surface">Back to Title</span></button>
+      </div>
+      <div id="veil-paused" class="veil-panel veil-panel--paused" data-view="S08_PAUSED_VEILED" hidden>
+        <span class="veil-paused__tag">PAUSED · TRAY VEILED</span>
+        <button id="btn-pause-resume" type="button" class="btn btn--primary btn--hero veil-panel__latch"><span class="btn__surface">Resume Dig</span></button>
+      </div>
+      <div id="expiry-banner" class="expiry-banner" data-view="S09_EXPIRY_AUTO_COMMIT" role="status" hidden>
+        <span class="expiry-banner__title">Time’s Up — Assaying Sluice</span>
+        <span id="expiry-autobank" class="expiry-banner__badge" hidden></span>
+      </div>
+    </div>
+  </div>
+
+  <footer id="hud-deck" class="hud-deck" aria-label="Tray controls">
+    <div class="hud-deck__group hud-deck__group--util">
+      <button id="btn-pause" type="button" class="btn btn--icon btn--secondary" aria-label="Pause dig"><span class="btn__surface"><svg class="ico" aria-hidden="true"><use href="#ico-pause"/></svg><kbd class="keycap">Esc</kbd></span></button>
+      <button id="btn-mute" type="button" class="btn btn--icon btn--secondary" aria-pressed="false" aria-label="Mute audio"><span class="btn__surface"><svg id="ico-mute-use" class="ico" aria-hidden="true"><use href="#ico-sound-on"/></svg><kbd class="keycap">Alt+M</kbd></span></button>
+    </div>
+    <div id="slot-center" class="hud-deck__center">
+      <button id="btn-rival-pip" type="button" class="rival-pip" hidden aria-label="Rival claims filed: 0"><span class="rival-pip__avatar" aria-hidden="true"><img id="rival-pip-img" class="rival-pip__img" alt="" hidden><span id="rival-pip-monogram" class="rival-pip__mono">CB</span></span><span id="rival-pip-text" class="rival-pip__text"><span class="rival-pip__prefix">Claims: </span><span id="rival-pip-count" class="hud-num--mini">0</span></span></button>
+      <button id="btn-glint" type="button" class="btn btn--secondary btn--glint" hidden aria-label="Vein Glint, 3 remaining"><span class="btn__surface"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-glint"/></svg><span id="glint-label" class="glint-label"><span class="glint-label__word">Glint </span><span id="glint-count" class="hud-num--mini">3</span></span></span></button>
+      <span id="nk06-classic-plate" class="nk06-plate" hidden>CLEAR QUARTZ</span>
+    </div>
+    <div class="hud-deck__group hud-deck__group--rot">
+      <button id="btn-rotate-ccw" type="button" class="btn btn--icon btn--secondary" aria-label="Rotate tray counterclockwise"><span class="btn__surface"><svg class="ico" aria-hidden="true"><use href="#ico-rot-ccw"/></svg><kbd class="keycap">[</kbd></span></button>
+      <button id="btn-rotate-cw" type="button" class="btn btn--icon btn--secondary" aria-label="Rotate tray clockwise"><span class="btn__surface"><svg class="ico" aria-hidden="true"><use href="#ico-rot-cw"/></svg><kbd class="keycap">]</kbd></span></button>
+    </div>
+  </footer>
+
+  <aside id="workbench-rail" class="workbench-rail" aria-label="Assay Workbench Rail">
+    <div id="desktop-ledger" class="desktop-ledger" hidden>
+      <div class="desktop-ledger__head"><span class="desktop-ledger__title">Claimed Words</span><span id="desktop-ledger-count" class="hud-num--mini">0</span></div>
+      <ul id="desktop-ledger-list" class="desktop-ledger__list" aria-label="Claimed words this round"></ul>
+    </div>
+    <div id="confirm-relaxed" class="inline-confirm" role="region" aria-label="Confirm finish relaxed tray" hidden>
+      <p class="inline-confirm__text">Reveal all missed words and finish this tray?</p>
+      <div class="inline-confirm__actions">
+        <button id="btn-relaxed-confirm-yes" type="button" class="btn btn--primary btn--compact"><span class="btn__surface">Finish &amp; Assay</span></button>
+        <button id="btn-relaxed-confirm-no" type="button" class="btn btn--secondary btn--compact"><span class="btn__surface">Keep Panning</span></button>
+      </div>
+    </div>
+    <div id="pause-rail" class="pause-rail" hidden>
+      <div class="tablist" role="tablist" aria-label="Pause menu sections">
+        <button id="ptab-controls" type="button" role="tab" aria-selected="true" aria-controls="ppanel-controls" class="tab-btn">Controls</button>
+        <button id="ptab-options" type="button" role="tab" aria-selected="false" aria-controls="ppanel-options" class="tab-btn" tabindex="-1">Options</button>
+        <button id="ptab-rules" type="button" role="tab" aria-selected="false" aria-controls="ppanel-rules" class="tab-btn" tabindex="-1">Rules</button>
+      </div>
+      <div id="ppanel-controls" class="tab-panel pause-panel" role="tabpanel" aria-labelledby="ptab-controls">
+        <div class="pause-actions">
+          <button id="btn-pause-resume-rail" type="button" class="btn btn--primary btn--compact"><span class="btn__surface">Resume Dig</span></button>
+          <button id="btn-pause-daily-save" type="button" class="btn btn--secondary btn--compact" hidden><span class="btn__surface" id="btn-pause-daily-save-label">Save &amp; Exit to Title</span></button>
+          <button id="btn-pause-daily-finish" type="button" class="btn btn--caution btn--compact" hidden><span class="btn__surface">Finish Daily Early &amp; Assay</span></button>
+          <button id="btn-pause-restart" type="button" class="btn btn--secondary btn--compact"><span class="btn__surface">Restart Tray</span></button>
+          <button id="btn-pause-quit" type="button" class="btn btn--caution btn--compact"><span class="btn__surface">Exit to Title</span></button>
+        </div>
+        <div id="pause-inline-confirm" class="inline-confirm" role="region" aria-label="Confirm action" hidden>
+          <p id="pause-confirm-text" class="inline-confirm__text">Leave this tray?</p>
+          <div class="inline-confirm__actions">
+            <button id="btn-pause-confirm-yes" type="button" class="btn btn--caution btn--compact"><span class="btn__surface">Confirm</span></button>
+            <button id="btn-pause-confirm-no" type="button" class="btn btn--secondary btn--compact"><span class="btn__surface">Cancel</span></button>
+          </div>
+        </div>
+      </div>
+      <div id="ppanel-options" class="tab-panel pause-panel" role="tabpanel" aria-labelledby="ptab-options" hidden>
+        <div class="slider-field"><div class="slider-field__head"><label for="pause-sfx-range">Sound Effects</label><span id="pause-sfx-val" class="hud-num--mini">85%</span></div><input id="pause-sfx-range" class="cedar-range" type="range" min="0" max="100" step="5" value="85" aria-valuetext="85%"></div>
+        <div class="slider-field"><div class="slider-field__head"><label for="pause-music-range">Porch Music &amp; Ambience</label><span id="pause-music-val" class="hud-num--mini">55%</span></div><input id="pause-music-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" aria-valuetext="55%"></div>
+        <button id="btn-pause-taponly" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">Tap-Only Tray Input</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
+        <button id="btn-pause-contrast" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">High-Contrast Chrome</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
+      </div>
+      <div id="ppanel-rules" class="tab-panel pause-panel" role="tabpanel" aria-labelledby="ptab-rules" hidden>
+        <ul class="rules-list"><li>Trace connected letters in all 8 directions (Qu counts as 2 letters).</li><li>Glowing Quartz Veins double a word (◇ 2x); bridging both triples it (◇—◇ 3x).</li><li>Hot Springs Specimens add +5 flat points once per card and unlock permanently.</li><li>Rotate anytime with [ / ] or Alt+Arrows without breaking tap or typed chains.</li></ul>
+      </div>
+    </div>
+    <div id="assay-summary" class="assay-summary" data-view="S10_ASSAY_BEAT1_2_SUMMARY" hidden>
+      <div class="assay-summary__head"><h2 id="assay-heading" class="assay-heading" tabindex="-1">Assay Summary</h2><span id="assay-mode-badge" class="ledger-badge">4×4 · 3m · Quartz</span></div>
+      <div class="assay-score-card">
+        <div class="assay-score-card__row"><span id="assay-total-score" class="assay-big-score">0</span><span id="assay-rank-crest" class="rank-crest">Pebble</span></div>
+        <div class="rank-meter"><div class="rank-meter__track"><div id="assay-rank-fill" class="rank-meter__fill"></div></div><span id="assay-rank-meta" class="rank-meter__label">0% of common tray haul</span></div>
+        <p id="assay-autobank-note" class="assay-note" hidden></p>
+        <p id="assay-best-note" class="assay-note" hidden></p>
+      </div>
+      <div id="assay-rival-box" class="rival-showdown" hidden>
+        <div class="rival-showdown__head"><span id="rival-showdown-name" class="rival-showdown__name">Caleb "Creekside" Boone</span><span id="rival-outcome-seal" class="outcome-seal">Claim Won</span><button id="btn-beat1-skip" type="button" class="btn btn--ghost btn--mini" hidden><span class="btn__surface">Skip</span></button></div>
+        <div class="rival-showdown__tally">
+          <div class="tally-col"><span class="tally-col__lbl">You</span><span id="tally-player-gross" class="tally-col__sub">Gross 0</span><span id="tally-player-net" class="tally-col__net">Clear 0</span></div>
+          <div class="tally-col tally-col--mid"><span class="tally-col__lbl">Contested</span><span id="tally-contested-count" class="tally-col__cancel">✕ 0 (0 pts)</span></div>
+          <div class="tally-col"><span id="tally-rival-lbl" class="tally-col__lbl">Rival</span><span id="tally-rival-gross" class="tally-col__sub">Gross 0</span><span id="tally-rival-net" class="tally-col__net">Clear 0</span></div>
+        </div>
+        <ul id="beat1b-list" class="contested-list" aria-label="Contested words cancelled to zero points"></ul>
+        <button id="btn-heartbreaker" type="button" class="heartbreaker-chip" hidden><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-cancel"/></svg><span id="heartbreaker-text"></span></button>
+      </div>
+      <div id="assay-specimen-box" class="specimen-beat" hidden></div>
+      <div class="assay-summary__actions">
+        <button id="btn-s10-inspect" type="button" class="btn btn--primary btn--compact"><span class="btn__surface"><span id="btn-s10-inspect-label">Inspect Missed Words</span></span></button>
+        <button id="btn-copy-daily" type="button" class="btn btn--secondary btn--compact" hidden><span class="btn__surface"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-copy"/></svg><span id="btn-copy-daily-label">Copy Daily Result</span></span></button>
+        <button id="btn-assay-open-case" type="button" class="btn btn--secondary btn--compact" hidden><span class="btn__surface">View in Specimen Case</span></button>
+      </div>
+      <div id="assay-od1-footer" class="od1-footer-note" hidden><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-warn"/></svg><span>Read-only session — newer save left untouched.</span></div>
+    </div>
+    <div id="assay-forensics" class="assay-forensics" data-view="S11_ASSAY_BEAT3_FORENSICS" hidden>
+      <div id="assay-tabs" class="tablist tablist--4" role="tablist" aria-label="Assay forensics word lists">
+        <button id="ftab-finds" type="button" role="tab" aria-selected="true" aria-controls="assay-word-list" data-tab="finds" class="tab-btn">✦Finds</button>
+        <button id="ftab-near" type="button" role="tab" aria-selected="false" aria-controls="assay-word-list" data-tab="near" class="tab-btn" tabindex="-1">Near</button>
+        <button id="ftab-veins" type="button" role="tab" aria-selected="false" aria-controls="assay-word-list" data-tab="veins" class="tab-btn" tabindex="-1">Veins</button>
+        <button id="ftab-all" type="button" role="tab" aria-selected="false" aria-controls="assay-word-list" data-tab="all" class="tab-btn" tabindex="-1">All</button>
+      </div>
+      <p id="assay-hint-line" class="assay-hint-line">Tap any word to trace on the tray</p>
+      <div id="assay-word-list" class="assay-word-list" role="tabpanel" aria-label="Tray word list"></div>
+      <div id="assay-next-dig" class="next-dig-card" hidden><span id="next-dig-text" class="next-dig-card__text"></span><button id="btn-next-dig" type="button" class="btn btn--secondary btn--mini"><span class="btn__surface" id="btn-next-dig-label">Try Next</span></button></div>
+    </div>
+    <div id="assay-replay-bar" class="assay-replay-bar" hidden>
+      <button id="btn-assay-replay" type="button" class="btn btn--primary btn--replay"><span class="btn__surface"><span id="btn-assay-replay-label">Tumble Again</span></span></button>
+      <button id="btn-assay-title" type="button" class="btn btn--secondary btn--replay-sub"><span class="btn__surface">Title</span></button>
+    </div>
+  </aside>
+</section>
+
+<div id="sheet-backdrop" class="sheet-backdrop" hidden></div>
+
+<section id="sheet-modes" class="sheet sheet--drawer" data-view="S03_MODE_RIVAL_DRAWER" role="dialog" aria-modal="true" aria-labelledby="s03-title" hidden>
+  <header class="sheet__head">
+    <h2 id="s03-title" class="sheet__title">Modes &amp; Rivals</h2>
+    <div class="sheet__head-actions">
+      <button id="btn-mode-settings" type="button" class="btn btn--icon btn--secondary" aria-label="Open Rules and Settings"><span class="btn__surface"><svg class="ico" aria-hidden="true"><use href="#ico-gear"/></svg></span></button>
+      <button id="btn-s03-close" type="button" class="btn btn--icon btn--secondary" aria-label="Close Modes and Rivals"><span class="btn__surface"><svg class="ico" aria-hidden="true"><use href="#ico-cancel"/></svg></span></button>
+    </div>
+  </header>
+  <div id="s03-mode-tabs" class="tablist tablist--4" role="tablist" aria-label="Game modes">
+    <button id="mtab-solo" type="button" role="tab" aria-selected="false" data-mode-tab="solo" class="tab-btn" tabindex="-1">Solo</button>
+    <button id="mtab-rival" type="button" role="tab" aria-selected="true" data-mode-tab="rival" class="tab-btn">AI Rivals</button>
+    <button id="mtab-relaxed" type="button" role="tab" aria-selected="false" data-mode-tab="relaxed" class="tab-btn" tabindex="-1">Relaxed</button>
+    <button id="mtab-daily" type="button" role="tab" aria-selected="false" data-mode-tab="daily" class="tab-btn" tabindex="-1">Daily</button>
+  </div>
+  <div class="sheet__body">
+    <div id="s03-rival-section" class="setup-block">
+      <div id="s03-rival-list" class="rival-grid" role="radiogroup" aria-label="Choose Ouachita AI Rival"></div>
+      <div id="s03-rival-tag" class="rival-field-tag" role="status"></div>
+      <p id="s03-rival-boast" class="rival-boast"></p>
+      <p id="s03-contested-rule" class="contested-rule-note">Words you both find cancel to 0 pts — hunt unique 5+ letter veins!</p>
+    </div>
+    <div id="s03-daily-section" class="setup-block" hidden><p id="s03-daily-status" class="setup-note">Today’s shared 4×4 · 3 Min tray. One official ranked shot per day across Quartz or Pure Classic.</p></div>
+    <div id="s03-relaxed-section" class="setup-block" hidden><p class="setup-note">Untimed study tray with 3 Vein Glints. Finish &amp; Assay whenever you’ve claimed at least 1 word.</p></div>
+    <div id="s03-grid-section" class="setup-block">
+      <span class="setup-label">Tray Size</span>
+      <div class="seg-group" role="radiogroup" aria-label="Tray grid size">
+        <button id="opt-grid-4" type="button" role="radio" aria-checked="true" data-grid="4" class="seg-btn">4×4 Standard (3+ letters)</button>
+        <button id="opt-grid-5" type="button" role="radio" aria-checked="false" data-grid="5" class="seg-btn" tabindex="-1">5×5 Big Vein (4+ letters)</button>
+      </div>
+    </div>
+    <div id="s03-dur-section" class="setup-block">
+      <span class="setup-label">Round Timer</span>
+      <div class="seg-group seg-group--3" role="radiogroup" aria-label="Round duration">
+        <button id="opt-dur-120" type="button" role="radio" aria-checked="false" data-dur="120" class="seg-btn" tabindex="-1">2 Min</button>
+        <button id="opt-dur-180" type="button" role="radio" aria-checked="true" data-dur="180" class="seg-btn">3 Min</button>
+        <button id="opt-dur-300" type="button" role="radio" aria-checked="false" data-dur="300" class="seg-btn" tabindex="-1">5 Min</button>
+      </div>
+    </div>
+    <div id="s03-classic-section" class="setup-block">
+      <button id="btn-s03-classic" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">Pure Classic (Clear Quartz Only · 1×)</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
+    </div>
+  </div>
+  <footer class="sheet__foot"><button id="btn-s03-launch" type="button" class="btn btn--primary btn--hero"><span class="btn__surface"><span id="btn-s03-launch-label">Shake &amp; Open Sluice</span></span></button></footer>
+</section>
+
+<section id="sheet-specimens" class="sheet sheet--cabinet" data-view="S04_SPECIMEN_CASE" role="dialog" aria-modal="true" aria-labelledby="s04-title" hidden>
+  <header class="sheet__head sheet__head--cabinet">
+    <button id="btn-s04-back" type="button" class="btn btn--secondary btn--compact" aria-label="Close Specimen Case"><span class="btn__surface"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-back"/></svg><span id="btn-s04-back-label">Back</span></span></button>
+    <div class="cabinet-head-info"><h2 id="s04-title" class="sheet__title">Specimen Case</h2><p id="s04-telemetry" class="cabinet-telemetry">0/28 Collected · 0 Field-Assayed</p></div>
+  </header>
+  <div class="cabinet-record">
+    <button id="btn-field-record-toggle" type="button" class="accordion-btn" aria-expanded="false" aria-controls="field-record-panel"><span>Field Record (Career &amp; Rivals)</span><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-chevron"/></svg></button>
+    <div id="field-record-panel" class="field-record-panel" hidden></div>
+  </div>
+  <div class="cabinet-layout">
+    <div id="s04-tray-tabs" class="tablist tablist--cabinet" role="tablist" aria-label="Specimen cabinet trays">
+      <button id="stab-geology" type="button" role="tab" aria-selected="true" data-tray="geology" class="tab-btn tab-btn--tray"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-tray-geology"/></svg><span>Geology</span></button>
+      <button id="stab-springs" type="button" role="tab" aria-selected="false" data-tray="springs" class="tab-btn tab-btn--tray" tabindex="-1"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-tray-springs"/></svg><span>Springs</span></button>
+      <button id="stab-forest" type="button" role="tab" aria-selected="false" data-tray="forest" class="tab-btn tab-btn--tray" tabindex="-1"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-tray-forest"/></svg><span>Forest</span></button>
+      <button id="stab-history" type="button" role="tab" aria-selected="false" data-tray="history" class="tab-btn tab-btn--tray" tabindex="-1"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-tray-history"/></svg><span>History</span></button>
+    </div>
+    <div id="specimen-case-body" class="sheet__body cabinet-body" role="tabpanel" aria-label="Specimen tray cards">
+      <div class="frontispiece-card"><span class="mono-stamp">AR-STATE-1967</span><h3 class="frontispiece-card__title">Arkansas Clear Quartz — State Mineral</h3><p class="frontispiece-card__note">Act 128 of Feb. 22, 1967 named clear Mount Ida quartz Arkansas’s official state mineral. Claim regional words live in timed digs to earn octagonal Field-Assayed seals.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="sheet-settings" class="sheet sheet--folio" data-view="S05_RULES_AND_SETTINGS" role="dialog" aria-modal="true" aria-labelledby="s05-title" hidden>
+  <header class="sheet__head">
+    <h2 id="s05-title" class="sheet__title">Rules &amp; Settings</h2>
+    <button id="btn-s05-close" type="button" class="btn btn--icon btn--secondary" aria-label="Close Rules and Settings"><span class="btn__surface"><svg class="ico" aria-hidden="true"><use href="#ico-cancel"/></svg></span></button>
+  </header>
+  <div id="s05-tabs" class="tablist" role="tablist" aria-label="Rules and Settings tabs">
+    <button id="rtab-howto" type="button" role="tab" aria-selected="false" aria-controls="rpanel-howto" data-stab="howto" class="tab-btn" tabindex="-1">How to Play</button>
+    <button id="rtab-settings" type="button" role="tab" aria-selected="true" aria-controls="rpanel-settings" data-stab="settings" class="tab-btn">Settings &amp; Comfort</button>
+  </div>
+  <div class="sheet__body">
+    <div id="rpanel-howto" class="tab-panel" role="tabpanel" aria-labelledby="rtab-howto" hidden>
+      <div class="howto-grid">
+        <div class="howto-card"><h3>Pan &amp; Trace</h3><p>Swipe, tap cube-by-cube, or type connected letters in any of 8 directions. Step back to peel, tap the head or Trace Preview to claim, and rotate anytime without losing tap or typed chains.</p></div>
+        <div class="howto-card"><h3>Veins &amp; Scoring</h3><p>Longer words score sharply more (Qu counts as 2 letters). One Glowing Vein doubles a word (◇ 2x); bridging both triples it (◇—◇ 3x). Hot Springs Specimens add +5 flat points once per card.</p></div>
+        <div class="howto-card"><h3>AI Rivals &amp; Daily Dig</h3><p>Against Ouachita rivals, words you both claim cancel to 0 pts — unique long veins win clear claims. Specimens you claim still unlock permanently. Daily Dig offers one official ranked shot per day.</p></div>
+        <div class="howto-card"><h3>Keyboard Shortcuts</h3><p>Type A–Z directly (Q matches Qu), Tab cycles alternate paths, Enter claims, Backspace peels, Esc clears or pauses, [ / ] or Alt+Arrows rotate, and Alt+M mutes.</p></div>
+      </div>
+    </div>
+    <div id="rpanel-settings" class="tab-panel" role="tabpanel" aria-labelledby="rtab-settings">
+      <div id="s05-od1-badge" class="od1-footer-note" hidden><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-warn"/></svg><span>Read-only session — newer save left untouched.</span></div>
+      <div class="slider-field"><div class="slider-field__head"><label for="set-sfx-range">Sound Effects</label><span id="set-sfx-val" class="hud-num--mini">85%</span></div><input id="set-sfx-range" class="cedar-range" type="range" min="0" max="100" step="5" value="85" aria-valuetext="85%"></div>
+      <div class="slider-field"><div class="slider-field__head"><label for="set-music-range">Porch Music &amp; Ambience</label><span id="set-music-val" class="hud-num--mini">55%</span></div><input id="set-music-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" aria-valuetext="55%"></div>
+      <div class="setup-block"><span class="setup-label">Motion</span><div id="set-motion-group" class="seg-group seg-group--3" role="radiogroup" aria-label="Motion preference"><button type="button" role="radio" aria-checked="true" data-motion-val="auto" class="seg-btn">System</button><button type="button" role="radio" aria-checked="false" data-motion-val="reduced" class="seg-btn" tabindex="-1">Reduced</button><button type="button" role="radio" aria-checked="false" data-motion-val="full" class="seg-btn" tabindex="-1">Full</button></div></div>
+      <button id="btn-set-contrast" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">High-Contrast Chrome</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
+      <div class="setup-block"><span class="setup-label">UI Text Scale</span><div id="set-scale-group" class="seg-group seg-group--3" role="radiogroup" aria-label="UI text scale"><button type="button" role="radio" aria-checked="true" data-scale-val="1" class="seg-btn">100%</button><button type="button" role="radio" aria-checked="false" data-scale-val="1.15" class="seg-btn" tabindex="-1">115%</button><button type="button" role="radio" aria-checked="false" data-scale-val="1.3" class="seg-btn" tabindex="-1">130%</button></div></div>
+      <button id="btn-set-taponly" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">Tap-Only Tray Input (No Drag)</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
+      <div class="setup-block"><span class="setup-label">Landscape Handedness</span><div id="set-hand-group" class="seg-group" role="radiogroup" aria-label="Landscape tray side"><button type="button" role="radio" aria-checked="true" data-hand-val="right" class="seg-btn">Right-Handed</button><button type="button" role="radio" aria-checked="false" data-hand-val="left" class="seg-btn" tabindex="-1">Left-Handed Mirror</button></div></div>
+      <div class="reset-zone">
+        <button id="btn-reset-save" type="button" class="btn btn--caution btn--compact"><span class="btn__surface">Reset Local Save</span></button>
+        <div id="reset-inline-confirm" class="inline-confirm" role="region" aria-label="Confirm reset local save" hidden>
+          <p class="inline-confirm__text">Clear all scores, streaks, and collected Specimens on this device?</p>
+          <div class="inline-confirm__actions">
+            <button id="btn-reset-confirm-yes" type="button" class="btn btn--caution btn--compact"><span class="btn__surface">Erase Save</span></button>
+            <button id="btn-reset-confirm-no" type="button" class="btn btn--secondary btn--compact"><span class="btn__surface">Keep Save</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="sheet-about" class="sheet sheet--folio" data-view="S12_ABOUT_PROVENANCE" role="dialog" aria-modal="true" aria-labelledby="s12-title" hidden>
+  <header class="sheet__head">
+    <h2 id="s12-title" class="sheet__title">About Quartz Scramble</h2>
+    <button id="btn-s12-close" type="button" class="btn btn--icon btn--secondary" aria-label="Close About"><span class="btn__surface"><svg class="ico" aria-hidden="true"><use href="#ico-cancel"/></svg></span></button>
+  </header>
+  <div class="sheet__body about-body">
+    <div class="about-seal-row">
+      <button id="btn-nk07-seal" type="button" class="crystal-seal-btn" aria-label="Ring Arkansas clear quartz crystal seal"><svg class="ico ico--xl" aria-hidden="true"><use href="#ico-crystal-seal"/></svg></button>
+      <div>
+        <p class="about-lead"><strong>Hot Springs Games</strong> · Original MIT-licensed browser word sluice set in the Ouachita quartz country of Garland County, Arkansas.</p>
+        <p class="about-note">Arkansas Act 128 of Feb. 22, 1967 named clear Mount Ida quartz the official state mineral. All AI rivals are fictional adult characters.</p>
+      </div>
+    </div>
+    <dl class="provenance-list">
+      <dt>Word List &amp; Commonality</dt><dd>ENABLE (Public Domain) paired with SCOWL 2020.12.07 by Kevin Atkinson (MIT-like license) for board-normalized Assay Ranks and AI Rivals.</dd>
+      <dt>Heading Typeface</dt><dd>Arvo Bold 700 by Anton Koovit (SIL Open Font License 1.1), bundled offline for headings only.</dd>
+      <dt>Painted Art</dt><dd>Painted art generated for the Hot Springs Games collection with AI image tools from prompts kept in the repository.</dd>
+      <dt>Audio &amp; Privacy</dt><dd>100% synthesized in-browser via WebAudio with zero network requests, zero tracking, and offline device-only progress.</dd>
+    </dl>
+  </div>
+</section>
+</div>
+<!-- @inline ../assets/manifest.json as ART_MANIFEST -->
+<script type="module" src="js/main.js"></script>
 </body>
 </html>

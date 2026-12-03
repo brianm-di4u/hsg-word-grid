@@ -18,7 +18,8 @@
     "test:rules": "node --test tests-node/rules.test.mjs",
     "test:render": "node --test tests-node/render.test.mjs",
     "test:input": "node --test tests-node/input.test.mjs",
-    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs",
+    "test:ui": "node --test tests-node/ui.test.mjs",
+    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs tests-node/ui.test.mjs",
     "pretest": "npm run test:node && npm run check:facts && npm run check:pipeline"
   }
 }
