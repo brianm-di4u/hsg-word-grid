@@ -223,14 +223,21 @@ export const tests = [
       await t.game('act', 'mockStorageVersion', 99);
       await t.waitFrames(2);
       await auditScreenGeometry(t, 'VP-01-S02-OD1', { allowScrollY: false });
-      const od1Hero = await t.page.evaluate(() => ({
-        bannerH: document.getElementById('od1-title-banner').getBoundingClientRect().height,
-        bannerVisible: !document.getElementById('od1-title-banner').hasAttribute('hidden'),
-        heroH: document.getElementById('title-hero').getBoundingClientRect().height,
-      }));
+      const od1Hero = await t.page.evaluate(() => {
+        const txt = document.getElementById('od1-title-text');
+        return {
+          bannerH: document.getElementById('od1-title-banner').getBoundingClientRect().height,
+          bannerVisible: !document.getElementById('od1-title-banner').hasAttribute('hidden'),
+          heroH: document.getElementById('title-hero').getBoundingClientRect().height,
+          text: txt.textContent.trim(),
+          textClipped: txt.scrollWidth > txt.clientWidth + 1,
+        };
+      });
       t.expect(od1Hero.bannerVisible, 'OD1 banner visible on Title Bench');
       t.expect(od1Hero.bannerH <= 37, `OD1 banner height ${od1Hero.bannerH.toFixed(1)} <= 36px`);
       t.expect(od1Hero.heroH <= 152.5, `VP-01 OD1 flexed hero height ${od1Hero.heroH.toFixed(1)} <= 152px`);
+      t.equal(od1Hero.textClipped, false, `VP-01 360px OD1 banner text does not clip ("${od1Hero.text}")`);
+      t.expect(od1Hero.text.includes('overwrite it.'), `VP-01 OD1 banner text keeps full message ("${od1Hero.text}")`);
       await t.shot('gb-vp01-360x560-s02-title-od1');
       await t.game('act', 'mockStorageVersion', null);
 
@@ -588,10 +595,11 @@ export const tests = [
         'D', 'I', 'S', 'Qu', 'A',
         'C', 'I', 'F', 'I',  'L',
         'A', 'T', 'I', 'O',  'N',
-        'R', 'Qu','E', 'P',  'S',
+        'R', 'Qu','E', 'S',  'S',
         'M', 'O', 'U', 'N',  'T',
       ];
       // Veins at 3 (Qu) and 14 (step 15 'N' of DISQUALIFICATIONS): Chebyshev dist = max(|0-2|, |3-4|) = 2 >= 2!
+      // Two 'S' neighbors at 18 & 19 yield 2 valid paths for DISQUALIFICATIONS -> shows BOTH ◇—◇ 3x AND Tab ↻!
       await t.game('act', 'setForcedBoard', {
         faces: disqFaces,
         veinIndices: [3, 14],
@@ -600,6 +608,38 @@ export const tests = [
         durationSec: 180,
       });
       await t.waitFrames(2);
+
+      // W6-P-N01 hotfix: verify 0px overlap between long bridged word (DISQUALIFICATIONS) and ◇—◇ 3x + Tab ↻ at 360px
+      await t.game('act', 'typeWord', { word: 'DISQUALIFICATIONS', submit: false });
+      await t.waitFrames(2);
+      const traceOverlap = await t.page.evaluate(() => {
+        const textEl = document.getElementById('trace-text');
+        const veinEl = document.getElementById('trace-vein-badge');
+        const tabEl = document.getElementById('trace-tab-badge');
+        const tRect = textEl.getBoundingClientRect();
+        const vRect = veinEl.getBoundingClientRect();
+        const tbRect = tabEl.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(textEl);
+        const glyphRect = range.getBoundingClientRect();
+        const firstBadgeLeft = Math.min(vRect.left, tbRect.left);
+        return {
+          text: textEl.textContent.trim(),
+          veinVisible: !veinEl.hasAttribute('hidden'),
+          tabVisible: !tabEl.hasAttribute('hidden'),
+          boxOverlapPx: +(tRect.right - firstBadgeLeft).toFixed(2),
+          glyphOverlapPx: +(glyphRect.right - firstBadgeLeft).toFixed(2),
+          textClipped: textEl.scrollWidth > textEl.clientWidth + 1,
+        };
+      });
+      t.equal(traceOverlap.text, 'DISQUALIFICATIONS', '360px Trace Preview displays full 17L word');
+      t.equal(traceOverlap.veinVisible && traceOverlap.tabVisible, true, 'Both ◇—◇ 3x and Tab ↻ badges visible simultaneously');
+      t.expect(traceOverlap.boxOverlapPx <= 0.5, `360px Trace Preview text box has 0px overlap with badges (got ${traceOverlap.boxOverlapPx}px)`);
+      t.expect(traceOverlap.glyphOverlapPx <= 0.5, `360px Trace Preview glyphs have 0px overlap with badges (got ${traceOverlap.glyphOverlapPx}px)`);
+      t.equal(traceOverlap.textClipped, false, 'DISQUALIFICATIONS fits without clipping at 360px');
+      await t.shot('gb-vp01-360x560-trace-long-bridge');
+      await t.page.keyboard.press('Escape');
+      await t.waitFrames(1);
 
       // Verify Active 5x5 stats: shadowBlur === 0, VRAM <= 2 MiB / 8 MiB, DPR <= 2, 0 Hz idle
       const activeStats = await t.game('getRenderStats');
@@ -631,6 +671,25 @@ export const tests = [
       await stepMs(t, 400); // settle cascade (clamped at 200ms per step)
       await t.waitFrames(2);
       await t.shot('gb-vp01-360x560-s11-assay-44p8-5x5-qu-step15');
+
+      // W6-P-N01 & W2-S5-03 hotfix: 360x560 S11 preserves ~3 visible forensics rows & 5x5 never self-recommends Try 5x5
+      const s11Density = await t.page.evaluate(() => {
+        const list = document.getElementById('assay-word-list');
+        const nextDig = document.getElementById('assay-next-dig');
+        const nextLbl = document.getElementById('btn-next-dig-label')?.textContent?.trim() || '';
+        const listRect = list.getBoundingClientRect();
+        const rows = Array.from(list.querySelectorAll('.assay-word-row'));
+        const rowH = rows[0] ? rows[0].getBoundingClientRect().height : 44;
+        return {
+          listH: +listRect.height.toFixed(1),
+          visibleRowsEst: +((listRect.height - 8) / (rowH + 4)).toFixed(2),
+          nextDigInsideList: list.contains(nextDig),
+          nextLbl,
+        };
+      });
+      t.equal(s11Density.nextDigInsideList, true, '#assay-next-dig scrolls inside bottom of #assay-word-list');
+      t.expect(s11Density.listH >= 130 && s11Density.visibleRowsEst >= 2.5, `360x560 S11 preserves ~3 visible forensics rows (height=${s11Density.listH}px, est=${s11Density.visibleRowsEst})`);
+      t.expect(s11Density.nextLbl !== 'Try 5×5', `5x5 round does not self-recommend Try 5×5 (got "${s11Density.nextLbl}")`);
 
       // Verify Assay stats & zero light-on-light rims (ERR-02)
       const assayStats = await t.game('getRenderStats');

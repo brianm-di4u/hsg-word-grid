@@ -309,6 +309,19 @@ export const tests = [
       t.equal(s05Od1.resetDisabled, true, 'S05 disables Reset Local Save when newerVersionBlocked');
       await t.page.click('#btn-s05-close');
 
+      // W6-S2-01 hotfix: opening Settings via S03 Mode Drawer gear icon (#btn-mode-settings) MUST preserve OD1 read-only state
+      await t.page.click('#btn-more-modes');
+      await t.waitFrames(1);
+      await t.page.click('#btn-mode-settings');
+      await t.waitFrames(1);
+      const s05ViaGear = await t.page.evaluate(() => ({
+        badgeVisible: !document.getElementById('s05-od1-badge').hasAttribute('hidden'),
+        resetDisabled: document.getElementById('btn-reset-save').disabled,
+      }));
+      t.equal(s05ViaGear.badgeVisible, true, 'S03 gear icon preserves #s05-od1-badge under schemaVersion 99');
+      t.equal(s05ViaGear.resetDisabled, true, 'S03 gear icon keeps #btn-reset-save disabled under schemaVersion 99');
+      await t.page.click('#btn-s05-close');
+
       // Play and finish a full Solo round -> verify zero false "New Personal Best" badge & localStorage untouched byte-for-byte!
       await t.game('act', 'setForcedBoard', { faces: FORCED_4X4, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
       await t.game('act', 'tracePath', { path: [0, 1, 2, 3, 6], submit: true });
@@ -375,6 +388,99 @@ export const tests = [
       await t.game('act', 'finishRound', { immediateAssay: true });
       await stepMs(t, 400);
       t.equal((await t.state()).specimensCollected, 1, 'In-memory Specimen unlock works without localStorage');
+    },
+  },
+  {
+    name: 'lifecycle: Daily Dig pause + real page.reload() + S06 round-trip preserves remainingMs, paused state & career/specimen counts (CD-WF1-13) (?art=0)',
+    viewports: ['desktop'],
+    url: 'index.html?art=0',
+    async run(t) {
+      await waitDictReady(t);
+      await t.game('act', 'freezeFx', true);
+
+      // 1. Start today's Official Daily Dig, open sluice, claim >= 2 words including a guaranteed Specimen
+      await t.page.click('#btn-daily-dig');
+      await t.waitFrames(1);
+      await t.page.click('#btn-s06-latch');
+      await stepMs(t, 300);
+      await t.waitFrames(1);
+
+      const initSt = await t.state();
+      const specWord = initSt.traySpecimens[0];
+      t.expect(Boolean(specWord), `Daily tray has guaranteed Specimen word (${specWord})`);
+      await t.game('act', 'typeWord', { word: specWord, submit: true });
+
+      // Find one more distinct valid 3+L word by testing common sub-prefixes or scanning adjacent triples on tray
+      const secondWord = await t.page.evaluate(() => {
+        const faces = window.__game.getState().faces;
+        const found = new Set(window.__game.getState().foundWords);
+        const dirs = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+        for (let r = 0; r < 4; r++) {
+          for (let c = 0; c < 4; c++) {
+            const p0 = r * 4 + c;
+            for (const [dr1, dc1] of dirs) {
+              const r1 = r + dr1, c1 = c + dc1;
+              if (r1 < 0 || r1 >= 4 || c1 < 0 || c1 >= 4) continue;
+              const p1 = r1 * 4 + c1;
+              for (const [dr2, dc2] of dirs) {
+                const r2 = r1 + dr2, c2 = c1 + dc2;
+                if (r2 < 0 || r2 >= 4 || c2 < 0 || c2 >= 4) continue;
+                const p2 = r2 * 4 + c2;
+                if (p2 === p0) continue;
+                const w = (faces[p0] + faces[p1] + faces[p2]).toUpperCase();
+                if (found.has(w)) continue;
+                window.__game.act('tracePath', { path: [p0, p1, p2], submit: true });
+                if (window.__game.getState().wordCount >= 2) return w;
+              }
+            }
+          }
+        }
+        return null;
+      });
+      t.expect(Boolean(secondWord), `Claimed 2nd Daily word (${secondWord}) before pause`);
+
+      // Set exact remaining time 90000ms, pause, and Save & Exit to Title
+      await t.game('act', 'setTimeRemaining', 90000);
+      await t.page.click('#btn-pause');
+      await t.waitFrames(1);
+      await t.page.click('#btn-pause-daily-save');
+      await t.waitFrames(1);
+
+      const saveBefore = await t.page.evaluate(() => JSON.parse(localStorage.getItem('hsg_word_grid_save_v1') || '{}'));
+      const specId = Object.keys(saveBefore.specimens || {})[0];
+      t.equal(saveBefore.dailyInProgress?.remainingMs, 90000, 'Pre-reload checkpoint remainingMs === 90000');
+      t.equal(saveBefore.dailyInProgress?.paused, true, 'Pre-reload checkpoint paused === true');
+      t.equal(saveBefore.career?.totalWords, 2, 'Pre-reload career.totalWords === 2');
+      t.equal(saveBefore.specimens?.[specId]?.count, 1, `Pre-reload specimen ${specId} count === 1`);
+
+      // 2. Real page.reload() -> open S06 -> verify ZERO checkpoint wipe and ZERO stat double-count!
+      await t.page.reload({ waitUntil: 'domcontentloaded' });
+      await waitDictReady(t);
+      await t.page.click('#btn-daily-dig');
+      await t.waitFrames(2);
+      t.equal((await t.state()).screen, 'S06_PRE_START_VEILED', 'Reload + Daily Dig opens S06_PRE_START_VEILED');
+
+      const saveAfterS06 = await t.page.evaluate(() => JSON.parse(localStorage.getItem('hsg_word_grid_save_v1') || '{}'));
+      t.equal(saveAfterS06.dailyInProgress?.remainingMs, 90000, 'CD-WF1-13: S06 reload preserves remainingMs === 90000 (not 0)');
+      t.equal(saveAfterS06.dailyInProgress?.paused, true, 'CD-WF1-13: S06 reload keeps paused === true');
+      t.equal(saveAfterS06.career?.totalWords, 2, 'S06 reload does NOT double-count career.totalWords');
+      t.equal(saveAfterS06.specimens?.[specId]?.count, 1, 'S06 reload does NOT double-count specimen count');
+
+      // 3. Back to Title -> CTA must STILL say "Resume Daily — 1:30" (NOT "0:00") -> re-open S06 -> Resume Dig cleanly!
+      await t.page.click('#btn-s06-back');
+      await t.waitFrames(1);
+      const ctaAfterBack = await t.page.evaluate(() => document.getElementById('daily-cta-main').textContent.trim());
+      t.equal(ctaAfterBack, 'Resume Daily — 1:30', `Title CTA preserves Resume Daily — 1:30 ("${ctaAfterBack}")`);
+
+      await t.page.click('#btn-daily-dig');
+      await t.waitFrames(1);
+      t.equal((await t.state()).screen, 'S06_PRE_START_VEILED', 'Re-opening Daily Dig does NOT forfeit today’s Official shot');
+      await t.page.click('#btn-s06-latch');
+      await t.waitFrames(2);
+      const resumed = await t.state();
+      t.equal(resumed.screen, 'S07_ACTIVE_PLAY', 'Resumed Official Daily Dig enters S07_ACTIVE_PLAY');
+      t.equal(resumed.wordCount, 2, 'Both previously claimed words restored cleanly');
+      t.expect(resumed.remainingMs >= 85000 && resumed.remainingMs <= 90000, `Resumed Daily clock stays at ~90s (got ${resumed.remainingMs}ms)`);
     },
   },
 ];

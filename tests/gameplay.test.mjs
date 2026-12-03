@@ -121,10 +121,14 @@ export const tests = [
       t.equal((await t.state()).score, 6, '3x Twin-Vein Bridge NEAR scores 2 * 3 = 6 pts');
 
       // 2. Claim QUARTZ ([0,1,2,3,6]) -> Qu=2 -> 6L base=7 * 2x Vein + 5 flat Specimen = 19 pts (total 25)
+      // Also verify W2-S5-03 hotfix: Z-Layer 2.5 claim burst spawns > 0 active motes with finite GridPivot coords!
       await t.game('act', 'tracePath', { path: [0, 1, 2, 3, 6], submit: true });
       const afterQuartz = await t.state();
+      const claimRenderStats = await t.game('getRenderStats');
       t.equal(afterQuartz.score, 25, 'QUARTZ (Qu=2 -> 6L=7 * 2x + 5 flat) adds 19 pts -> 25 total');
       t.equal(afterQuartz.specimenCount, 1, 'AR-GQ-01 Specimen recorded');
+      t.expect(claimRenderStats.activeMotes > 0, `Word claim spawns > 0 active Z-Layer 2.5 motes (got ${claimRenderStats.activeMotes})`);
+      await stepMs(t, 400);
 
       // 3. Once-per-card +5 anti-farming cap (ERR-05): PINE ([8,9,10,11] -> 2*2+5 = 9 -> 34)
       //    then PINES ([8,9,10,11,15] -> same AR-OF-01 card -> 4*2 + 0 = 8 -> 42, NOT 47!)
@@ -148,10 +152,12 @@ export const tests = [
       const rejDup = await t.page.evaluate(() => document.getElementById('trace-text').textContent.trim());
       t.equal(rejDup, 'Already claimed', 'Duplicate claim rejection copy');
 
-      // Not in word list (QAZ = [0,1,6] -> QUAZ)
+      // Not in word list (QAZ = [0,1,6] -> QUAZ) -> must spawn > 0 matte shale motes (W2-S5-03 hotfix)
       await t.game('act', 'tracePath', { path: [0, 1, 6], submit: true });
       const rejDict = await t.page.evaluate(() => document.getElementById('trace-text').textContent.trim());
+      const rejMotes = (await t.game('getRenderStats')).activeMotes;
       t.equal(rejDict, 'Not in word list', 'Off-dict rejection copy');
+      t.expect(rejMotes > 0, `Off-dict rejection spawns > 0 matte shale motes (got ${rejMotes})`);
 
       // 0ms post-rejection lockout: immediately drag real pointer across diagonal S(4) -> I(9) -> N(10) = SIN!
       const pS = await getCellPagePoint(t, 4);
@@ -324,6 +330,14 @@ export const tests = [
       t.equal(s03Ui.rivalTabActive && s03Ui.booneSelected, true, 'S03 opens on AI Rivals tab with Boone selected');
       t.expect(s03Ui.ruleText.includes('cancel to 0 pts'), 'S03 shows mandatory Contested-Claim rule line');
 
+      // W6-S2-01 hotfix: Dr. Evelyn Vance CTA displays "Challenge Dr. Vance · Open Sluice" (never "Challenge Dr.")
+      await t.page.click('#rival-opt-vance');
+      await t.waitFrames(1);
+      const vanceCta = await t.page.evaluate(() => document.getElementById('btn-s03-launch-label').textContent.trim());
+      t.equal(vanceCta, 'Challenge Dr. Vance · Open Sluice', `S03 Dr. Evelyn Vance CTA uses Dr. Vance ("${vanceCta}")`);
+      await t.page.click('#rival-opt-boone');
+      await t.waitFrames(1);
+
       await t.page.click('#btn-s03-launch');
       await stepMs(t, 300);
       await t.waitFrames(2);
@@ -394,6 +408,8 @@ export const tests = [
       // Specimen unlock immunity: AR-GQ-01 & AR-OF-01 remain permanently unlocked in save & Specimen Case
       const save = await t.page.evaluate(() => JSON.parse(localStorage.getItem('hsg_word_grid_save_v1') || '{}'));
       t.expect(Boolean(save.specimens?.['AR-GQ-01'] && save.specimens?.['AR-OF-01']), 'Specimen unlock immunity preserved regardless of Rival match');
+      const vanceBadge = await t.page.evaluate(() => document.getElementById('assay-mode-badge').textContent.trim());
+      t.equal(vanceBadge, '4×4 · 3m · vs Dr. Vance', `S10 Rival Assay badge uses Dr. Vance ("${vanceBadge}")`);
       await t.shot('gp-rival-s10-showdown');
     },
   },
@@ -516,11 +532,35 @@ export const tests = [
       await t.game('act', 'submitChain');
       t.expect((await t.state()).foundWords.includes('PINE'), 'Preserved chain submits cleanly after rotation');
 
-      // Enter Assay S11 -> verify auto-curiosity word selected, NK-04 row click, HA-5 Assay Rotate, NK-08 cube tap filter
+      // Enter Assay on 360x560 portrait with Specimen PINE so it opens in S10, then test real CDP touch tap on #btn-s10-inspect (W6-S2-01 / W2-S5-03 hotfix)
+      await t.page.setViewportSize({ width: 360, height: 560 });
+      await t.page.evaluate(() => window.dispatchEvent(new Event('resize')));
+      await t.waitFrames(1);
       await t.game('act', 'finishRound', { immediateAssay: true });
       await stepMs(t, 400);
-      await t.game('act', 'toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
       await t.waitFrames(2);
+      t.equal((await t.state()).screen, 'S10_ASSAY_BEAT1_2_SUMMARY', 'Portrait round with Specimen PINE opens in S10 Summary');
+
+      // Real CDP touch tap on #btn-s10-inspect must transition S10 -> S11 AND synchronously unveil Assay tray for NK-08 touch tap
+      const inspectPt = await t.page.evaluate(() => {
+        const r = document.getElementById('btn-s10-inspect').getBoundingClientRect();
+        return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
+      });
+      const cdpAssay = await t.page.context().newCDPSession(t.page);
+      const tpt = (x, y) => [{ x, y, id: 1, radiusX: 4, radiusY: 4, force: 1 }];
+      await cdpAssay.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: tpt(inspectPt.x, inspectPt.y) });
+      await cdpAssay.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await t.waitFrames(2);
+      t.equal((await t.state()).screen, 'S11_ASSAY_BEAT3_FORENSICS', 'CDP touch tap on #btn-s10-inspect enters S11_ASSAY_BEAT3_FORENSICS');
+
+      const cell0Pt = await getCellPagePoint(t, 0);
+      await cdpAssay.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: tpt(cell0Pt.x, cell0Pt.y) });
+      await cdpAssay.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await cdpAssay.detach();
+      await t.waitFrames(2);
+      t.expect(Boolean((await t.state()).assayFilterLetter), `CD-WF2-08/CD-WF3-12: CDP touch tap on dimmed Assay cube after touch S10->S11 triggers NK-08 filter (got ${(await t.state()).assayFilterLetter})`);
+      await t.shot('gp-mobile-touch-s10-to-s11-nk08');
+      await t.game('act', 'clearAssayFilter');
 
       const stAssay = await t.state();
       t.expect(Boolean(stAssay.assaySelectedWord), 'Auto-curiosity missed word illuminated on Assay entry');

@@ -258,10 +258,35 @@ export const tests = [
       }));
       t.equal(focusAfterTab.inGrid, false, `Tab exits grid cleanly when chain is empty (focus moved to ${focusAfterTab.tag}#${focusAfterTab.id})`);
 
-      // 5. WCAG Roving Grid Cursor: Arrows + Space selects cubes & claims when expandedLength >= minLen (4 on 5x5)
+      // 5. WCAG Roving Grid Cursor: Arrows + Space selects cubes & paints visible Canvas #FFFFFF/#2B2A27 focus ring (W2-S5-03 / CD-WF5-06)
       await t.page.evaluate(() => document.querySelector('[role="gridcell"][data-vidx="0"]')?.focus());
+      await t.waitFrames(1);
+      const sampleFocusRing = async (vIdx) => t.page.evaluate((idx) => {
+        const canvas = document.getElementById('sluice-canvas');
+        const ctx = canvas.getContext('2d');
+        const m = window.__game.getLayoutMetrics();
+        const dpr = m.trayLayout.dpr;
+        const r = m.cellRects[idx];
+        const px = (x, y) => Array.from(ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data);
+        return { outer: px(r.x - 1, r.cy), inner: px(r.x + 1, r.cy) };
+      }, vIdx);
+
+      const beforeMoveRing = await sampleFocusRing(1);
+      t.expect(beforeMoveRing.outer[0] < 100, `Cell 1 outer border dark cedar before cursor arrives (got rgb(${beforeMoveRing.outer.slice(0, 3)}))`);
+
       await t.page.keyboard.press('Space'); // selects Qu (0) -> 2 letters
       await t.page.keyboard.press('ArrowRight');
+      await t.waitFrames(1);
+      const afterMoveRing = await sampleFocusRing(1);
+      t.expect(
+        afterMoveRing.outer[0] >= 240 && afterMoveRing.outer[1] >= 240 && afterMoveRing.outer[2] >= 240,
+        `CD-WF5-06/RC-02: ArrowRight paints #FFFFFF outer focus ring on #sluice-canvas cell 1 (got rgb(${afterMoveRing.outer.slice(0, 3)}))`,
+      );
+      t.expect(
+        afterMoveRing.inner[0] <= 65 && afterMoveRing.inner[1] <= 65 && afterMoveRing.inner[2] <= 65,
+        `RC-02: ArrowRight paints #2B2A27 inner focus ring on cell 1 (got rgb(${afterMoveRing.inner.slice(0, 3)}))`,
+      );
+      await t.shot('a11y-keyboard-grid-focus-ring');
       await t.page.keyboard.press('Space'); // selects A (1) -> 3 letters
       await t.page.keyboard.press('ArrowRight');
       await t.page.keyboard.press('Space'); // selects R (2) -> 4 letters (QUAR -> valid or not, let's add T or use PINE)
@@ -282,6 +307,12 @@ export const tests = [
       await t.page.keyboard.press('Space');
       await t.page.keyboard.press('Space'); // Space on head with 4 >= minLen claims PINE!
       t.expect((await t.state()).foundWords.includes('PINE'), 'WCAG roving grid cursor Arrows + Space claimed PINE');
+
+      // Tab out of grid (empty chain) clears visible canvas focus ring
+      await t.page.keyboard.press('Tab');
+      await t.waitFrames(1);
+      const ringAfterExit = await sampleFocusRing(13);
+      t.expect(ringAfterExit.outer[0] < 100, `Canvas focus ring clears on Tab grid exit (got rgb(${ringAfterExit.outer.slice(0, 3)}))`);
     },
   },
   {
