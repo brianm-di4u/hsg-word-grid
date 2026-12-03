@@ -3,7 +3,7 @@
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let, zero Math.random).
 
 import {
-  AUDIO, DAILY_DIG_CONFIG, GRID_CONFIGS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
+  ASSAY_RANKS, AUDIO, DAILY_DIG_CONFIG, GRID_CONFIGS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
   RIVAL_IDS, RIVALS, SCORING, SPECIMEN_CONFIG, getLastLightSec,
 } from './config.js';
 import { RoundClockScheduler, gameClock } from './clock.js';
@@ -533,7 +533,7 @@ export function createGameController(opts = {}) {
       return { accepted: false, reason: 'not_in_list', word };
     }
 
-    const prevRankIdx = R.rankInfo?.currentRank ? SCORING.assayRanks.findIndex((rk) => rk.id === R.rankInfo.currentRank.id) : -1;
+    const prevRankIdx = R.rankInfo?.currentRank ? ASSAY_RANKS.findIndex((rk) => rk.id === R.rankInfo.currentRank.id) : -1;
     const sc = scoreWord({
       faces: R.board.faces, path, gridSize: R.gridSize, veinIndices: R.board.veinIndices,
       ruleset: R.ruleset, specimenMap: specMap, awardedSpecimenCards: R.awardedSpec,
@@ -564,7 +564,7 @@ export function createGameController(opts = {}) {
       R.glintCube = -1; R.glintLen = 0; renderer.setState({ glintCellIndex: -1 });
     }
     R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, R.durationSec || SCORING.defaultDurationSec);
-    const nextRankIdx = R.rankInfo?.currentRank ? SCORING.assayRanks.findIndex((rk) => rk.id === R.rankInfo.currentRank.id) : -1;
+    const nextRankIdx = R.rankInfo?.currentRank ? ASSAY_RANKS.findIndex((rk) => rk.id === R.rankInfo.currentRank.id) : -1;
     if (R.mode === 'relaxed') R.harvestInfo = computeRelaxedHarvest(R.claims, R.board.solved);
     if (!isRes && R.mode === 'daily' && !R.isPracticeDaily) {
       storage.flushDailyCheckpoint({ foundWords: [sc.word], remainingMs: scheduler.getRemainingMs(), paused: false });
@@ -1235,6 +1235,7 @@ export function createGameController(opts = {}) {
       contrast: sv.settings.contrast, uiScale: sv.settings.uiScale, handedness: sv.settings.handedness,
       tapOnly: Boolean(sv.settings.tapOnly), muted: Boolean(sv.settings.audio.muted),
       sfxVolume: sv.settings.audio.sfxVolume, musicVolume: sv.settings.audio.musicVolume,
+      audioState: audio.getDebugState(),
       newerVersionBlocked: st.newerVersionBlocked, storageAvailable: st.storageAvailable,
       roundsCompleted: sv.onboarding.roundsCompleted, specimensCollected: sp.collected, specimensFieldAssayed: sp.fieldAssayed,
       idle: isIdle(), pendingStartAction: Boolean(queuedStart), dictError: dictErr ? String(dictErr.message || dictErr) : null,
