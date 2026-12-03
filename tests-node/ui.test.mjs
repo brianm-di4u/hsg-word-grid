@@ -28,6 +28,7 @@ import {
   formatNk08FilterLabel,
   formatRankDeltaLabel,
   formatRivalDrawerCard,
+  formatRivalShortName,
   formatS06PreStartModel,
   formatSlot1RelaxedLabel,
   formatSlot4Telemetry,
@@ -425,6 +426,31 @@ test('W6-S2-01: Visit-1 Title Weighting (OQ-WF6-05), Owner Decision 1 banner & S
   const opened = ui.openModeDrawer();
   assert.equal(opened.mode, 'rival', 'openModeDrawer() must default directly to AI Rivals tab');
   assert.equal(opened.rivalId, 'boone', 'openModeDrawer() must pre-select Tier 1 Caleb Boone');
+
+  // W6-S2-01 hotfix: Dr. Evelyn Vance short name ("Dr. Vance", never "Dr.") + tightened OD1 copy + S03 gear OD1 preservation
+  assert.equal(formatRivalShortName('vance'), 'Dr. Vance');
+  assert.equal(formatRivalShortName('boone'), 'Caleb');
+  assert.equal(od1.od1Message, 'Newer save detected — won’t overwrite it.');
+  assert.ok(od1.od1Message.length <= 42, 'OD1 Title banner copy fits 360px without ellipsis clipping');
+
+  const d2 = makeFakeDom();
+  for (const id of ['app', 'screen-title', 'screen-workbench', 'sheet-backdrop', 'sheet-modes', 'sheet-settings', 's03-rival-list', 'btn-s03-launch-label', 'btn-mode-settings', 'mtab-rival', 'btn-more-modes', 'rtab-settings', 'rtab-howto', 'rpanel-settings', 'rpanel-howto', 's05-tabs', 's05-od1-badge', 'btn-reset-save', 'reset-inline-confirm', 'od1-title-banner', 'od1-title-text', 'btn-od1-chip', 'btn-daily-dig', 'daily-cta-main', 'daily-cta-cue', 'title-specimen-peek', 'title-specimen-peek-text']) {
+    d2.makeNode(id.startsWith('btn-') ? 'button' : 'div', id);
+  }
+  let gearCbArgs = null;
+  const ui2 = createUiController({
+    document: d2,
+    callbacks: { onOpenSettingsFromDrawer: (p) => { gearCbArgs = p; ui2.openSettings({ ...p, newerVersionBlocked: true }); } },
+  });
+  ui2.bindDomControls();
+  ui2.applyTitleState({ roundsCompleted: 0, newerVersionBlocked: true });
+  ui2.openModeDrawer({ rivalId: 'vance' });
+  assert.equal(d2.getElementById('btn-s03-launch-label').textContent, 'Challenge Dr. Vance · Open Sluice');
+  d2.getElementById('btn-mode-settings').click();
+  assert.ok(gearCbArgs && gearCbArgs.returnFocusId === 'btn-more-modes', 'S03 gear icon routes through onOpenSettingsFromDrawer');
+  assert.equal(d2.getElementById('s05-od1-badge').hasAttribute('hidden'), false, 'S03 gear preserves #s05-od1-badge under OD1');
+  assert.equal(d2.getElementById('btn-reset-save').disabled, true, 'S03 gear keeps #btn-reset-save disabled under OD1');
+  ui2.destroy();
 });
 
 test('W6-S2-01: Stateless S06 Pure Classic BELOW primary latch (CD-WF6-07), parameterized strip & S08 Pause guards', () => {
@@ -492,7 +518,11 @@ test('W6-S2-01: Portrait S10<->S11 routing (ERR-10), Beat 1B <=800ms stride / >=
     doc.makeNode('div', id);
   }
   const clock = createVirtualClock({ mode: 'frozen_deterministic', initialNowMs: 1000 });
-  const ui = createUiController({ document: doc, clock });
+  const toggleEvents = [];
+  const ui = createUiController({
+    document: doc, clock,
+    callbacks: { onAssayViewToggle: (nxt, s) => toggleEvents.push({ nxt, tab: s.forensicsTab }) },
+  });
   ui.applyViewportLayout({ vw: 360, dvh: 560 });
   ui.openAssay({ mode: 'solo', score: 44, unlockedSpecimenCount: 0, forensicsTab: 'veins', selectedWord: 'QUARTZ' });
   assert.equal(ui.getScreen(), SCREENS.S11_ASSAY_BEAT3_FORENSICS);
@@ -505,6 +535,10 @@ test('W6-S2-01: Portrait S10<->S11 routing (ERR-10), Beat 1B <=800ms stride / >=
   assert.equal(backS11.snapshot.forensicsTab, 'veins');
   assert.equal(backS11.snapshot.selectedWord, 'QUARTZ');
   assert.equal(doc.getElementById('assay-word-list').scrollTop, 128);
+  assert.deepEqual(toggleEvents, [
+    { nxt: SCREENS.S10_ASSAY_BEAT1_2_SUMMARY, tab: 'veins' },
+    { nxt: SCREENS.S11_ASSAY_BEAT3_FORENSICS, tab: 'veins' },
+  ], 'toggleAssayView() synchronously notifies onAssayViewToggle callback');
 
   // Beat 1B dynamic <=800ms stride + >=48ms audio throttle (<=16 ticks) on 40 contested words (ERR-01)
   const audioTickTimes = [];
@@ -622,18 +656,21 @@ test('W6-S2-01: FocusManager inert traps, single-layer replacement, lazy-safe re
   assert.equal(fm.handleTabTrap(eBack), true);
   assert.equal(doc.activeElement, b2);
 
-  // Single-layer replacement (no nested modal stack, CD-WF5-01)
-  fm.openLayer({ id: 'S05', containerEl: sheet2, backgroundEls: [bgTitle, bgWb], returnFocusEl: triggerBtn, returnFocusId: 'btn-more-modes' });
+  // Single-layer replacement (no nested modal stack, CD-WF5-01) inherits previous layer's retId (NOT layer.id!)
+  const anonTrig = doc.makeNode('button', '');
+  fm.openLayer({ id: 'S03', containerEl: sheet, backgroundEls: [bgTitle, bgWb], returnFocusEl: anonTrig, returnFocusId: 'btn-more-modes', onClose: (r) => { s1CloseReason = r; } });
+  doc.setActive(null);
+  fm.openLayer({ id: 'S05', containerEl: sheet2, backgroundEls: [bgTitle, bgWb] });
   assert.equal(s1CloseReason, 'replaced');
   assert.equal(fm.getActiveLayer().id, 'S05');
 
   // Lazy-safe focus return when original trigger node is detached (CD-WF3-12)
-  triggerBtn.isConnected = false;
+  anonTrig.isConnected = false;
   const freshBtn = doc.makeNode('button', 'btn-more-modes'); // replaces in doc.getElementById
   fm.closeLayer('button');
   assert.equal(bgTitle.inert, false);
   assert.equal(bgTitle.hasAttribute('aria-hidden'), false);
-  assert.equal(doc.activeElement, freshBtn, 'FocusManager must restore via stable returnFocusId when original node detached');
+  assert.equal(doc.activeElement, freshBtn, 'FocusManager must restore via inherited returnFocusId when original node detached');
 
   // Roving tabindex group
   const group = doc.makeNode('div', 'tabs');

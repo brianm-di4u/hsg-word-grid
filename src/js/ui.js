@@ -23,6 +23,8 @@ const S = SCREENS;
 export const SHEET_SCREENS = Object.freeze([S.S03_MODE_RIVAL_DRAWER, S.S04_SPECIMEN_CASE, S.S05_RULES_AND_SETTINGS, S.S12_ABOUT_PROVENANCE]);
 export const WORKBENCH_SCREENS = Object.freeze([S.S06_PRE_START_VEILED, S.S07_ACTIVE_PLAY, S.S08_PAUSED_VEILED, S.S09_EXPIRY_AUTO_COMMIT, S.S10_ASSAY_BEAT1_2_SUMMARY, S.S11_ASSAY_BEAT3_FORENSICS]);
 const MONO = Object.freeze({ boone: 'CB', holloway: 'NH', vance: 'EV', mercer: 'AM' });
+const RIVAL_SHORT = Object.freeze({ boone: 'Caleb', holloway: 'Nora', vance: 'Dr. Vance', mercer: 'Arthur' });
+export function formatRivalShortName(id) { return RIVAL_SHORT[id] || (RIVALS[id] ? RIVALS[id].name.split(' ')[0] : 'Rival'); }
 
 export function classifyViewport(vw, dvh) {
   const w = Math.max(1, Number(vw) || 360), h = Math.max(1, Number(dvh) || 560);
@@ -148,7 +150,7 @@ export function computeTitleModel(o = {}) {
   const nw = Boolean(o.newerVersionBlocked), av = o.storageAvailable !== false, ro = nw || !av, dis = Boolean(o.od1Dismissed);
   const dailyMainLabel = ds === 'in_progress' ? `Resume Daily — ${formatClockMMSS(o.dailyRemainingMs ?? 0)}` : ds === 'completed' ? 'Daily Complete · Practice' : 'Daily Dig';
   const dailyCueText = ds === 'unplayed' ? '1 Shot Today' : '';
-  const od1Message = nw ? 'Newer save detected — this visit will not overwrite it.' : !av ? 'Browser storage blocked — playing unsaved this visit.' : '';
+  const od1Message = nw ? 'Newer save detected — won’t overwrite it.' : !av ? 'Browser storage blocked — playing unsaved.' : '';
   return Object.freeze({
     isVisit1: v1, visitAttr: v1 ? '1' : '2', dailyStatus: ds, dailyCoHero: !v1 && ds !== 'completed',
     dailyMainLabel, dailyCueText, showDailyCue: dailyCueText.length > 0, showSpecimenPeek: !v1,
@@ -474,7 +476,7 @@ export function createUiController(o = {}) {
   const layoutHud = createLayoutHudController({ document: doc, window: win, clock: clk });
   const focus = createFocusManager({ document: doc, clock: clk });
 
-  let moPref = 'auto', gId = null, od1Dis = false, pendP = null, spRet = null;
+  let moPref = 'auto', gId = null, od1Dis = false, od1Blk = false, statRo = false, pendP = null, spRet = null;
   const isRed = () => moPref === 'reduced' || (moPref === 'auto' && Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches));
   const ceremony = createAssayCeremonyController({
     clock: clk, document: doc, isReducedMotion: isRed,
@@ -506,6 +508,8 @@ export function createUiController(o = {}) {
   }
 
   function applyTitleState(st = {}) {
+    if (st.newerVersionBlocked !== undefined) od1Blk = Boolean(st.newerVersionBlocked);
+    if (st.storageAvailable !== undefined) statRo = st.storageAvailable === false;
     const m = computeTitleModel({ ...st, od1Dismissed: od1Dis });
     atr('app', 'data-visit', m.visitAttr); cls('screen-title', 'has-od1-banner', m.showOd1Banner);
     hide('od1-title-banner', !m.showOd1Banner); if (m.od1Message) txt('od1-title-text', m.od1Message);
@@ -528,7 +532,7 @@ export function createUiController(o = {}) {
     hide('s03-grid-section', t === 'daily'); hide('s03-dur-section', t === 'relaxed' || t === 'daily');
     setGrp('s03-grid-section', 'data-grid', setup.gridSize); setGrp('s03-dur-section', 'data-dur', setup.durationSec);
     atr('btn-s03-classic', 'aria-checked', setup.ruleset === 'classic' ? 'true' : 'false');
-    txt('btn-s03-launch-label', t === 'rival' ? `Challenge ${RIVALS[setup.rivalId].name.split(' ')[0]} · Open Sluice` : 'Shake & Open Sluice');
+    txt('btn-s03-launch-label', t === 'rival' ? `Challenge ${formatRivalShortName(setup.rivalId)} · Open Sluice` : 'Shake & Open Sluice');
     if (t === 'rival') renderRivalTag(setup.rivalId, recs);
   }
 
@@ -646,7 +650,9 @@ export function createUiController(o = {}) {
     const nxt = target || (cur === S.S10_ASSAY_BEAT1_2_SUMMARY ? S.S11_ASSAY_BEAT3_FORENSICS : S.S10_ASSAY_BEAT1_2_SUMMARY);
     layoutHud.setScreen(nxt); syncS11(nxt === S.S10_ASSAY_BEAT1_2_SUMMARY);
     if (nxt === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = snap.scrollTop || 0;
-    return { screen: nxt, snapshot: { ...snap } };
+    const out = { screen: nxt, snapshot: { ...snap } };
+    cb.onAssayViewToggle?.(nxt, out.snapshot);
+    return out;
   }
 
   function openSpecimenCase(p = {}) {
@@ -664,8 +670,9 @@ export function createUiController(o = {}) {
   const setSTab = (t) => { const k = t === 'howto' ? 'howto' : 'settings'; setGrp('s05-tabs', 'data-stab', k); hide('rpanel-howto', k !== 'howto'); hide('rpanel-settings', k !== 'settings'); };
   function openSettings(p = {}) {
     const tab = p.tab === 'howto' ? 'howto' : 'settings'; setSTab(tab);
-    const ro = Boolean(p.newerVersionBlocked); hide('s05-od1-badge', !ro);
-    const rb = $('btn-reset-save'); if (rb) rb.disabled = ro; hide('reset-inline-confirm', true);
+    const ro = p.newerVersionBlocked !== undefined ? Boolean(p.newerVersionBlocked) : od1Blk;
+    hide('s05-od1-badge', !ro);
+    const rb = $('btn-reset-save'); if (rb) rb.disabled = ro || (p.statelessReadOnly !== undefined ? Boolean(p.statelessReadOnly) : statRo); hide('reset-inline-confirm', true);
     openSheet(S.S05_RULES_AND_SETTINGS, 'sheet-settings', p.returnFocusEl, p.returnFocusId || 'btn-nav-settings', $(tab === 'howto' ? 'rtab-howto' : 'rtab-settings'));
   }
 
@@ -713,7 +720,7 @@ export function createUiController(o = {}) {
 
     onId('btn-od1-dismiss', () => { od1Dis = true; hide('od1-title-banner', true); hide('btn-od1-chip', false); cls('screen-title', 'has-od1-banner', false); });
     onId('btn-od1-chip', () => { od1Dis = false; hide('od1-title-banner', false); hide('btn-od1-chip', true); cls('screen-title', 'has-od1-banner', true); });
-    onId('btn-mode-settings', () => openSettings({ tab: 'settings', returnFocusId: 'btn-more-modes' }));
+    onId('btn-mode-settings', () => (cb.onOpenSettingsFromDrawer ? cb.onOpenSettingsFromDrawer({ tab: 'settings', returnFocusId: 'btn-more-modes' }) : openSettings({ tab: 'settings', returnFocusId: 'btn-more-modes', newerVersionBlocked: od1Blk, statelessReadOnly: statRo })));
     onId('btn-s03-launch', () => { const cfg = { ...setup }; focus.closeLayer('replaced'); cb.onLaunchMode?.(cfg); });
     for (const id of ['btn-s03-close', 'btn-s04-back', 'btn-s05-close', 'btn-s12-close']) onId(id, () => focus.closeLayer('button'));
     onId('btn-s06-classic', toggleS06Classic); onId('btn-nk07-seal', triggerNk07SealGleam);

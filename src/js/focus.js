@@ -79,7 +79,7 @@ export function createFocusManager(o = {}) {
   };
 
   function openLayer(s = {}) {
-    const inh = layer ? { el: layer.el, id: layer.id } : null;
+    const inh = layer ? { el: layer.el, id: layer.retId } : null;
     if (layer) {
       const p = layer; layer = null; clrInert();
       if (s.notifyPrevious !== false) p.onClose?.('replaced');
