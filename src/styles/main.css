@@ -80,7 +80,7 @@ html[data-contrast="high"] :is(button,a,input,[tabindex]):focus-visible{outline:
 .hud-slot{display:flex;align-items:center;gap:6px}.hud-slot--right{flex:1;justify-content:flex-end;min-width:0}
 .hud-capsule{display:flex;align-items:center;background:var(--folio);border:1px solid var(--ced2);border-radius:6px;padding:5px 10px}
 html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
-.hud-timer{gap:6px;min-height:44px}.hud-timer.is-last-light{border-color:var(--och);color:var(--och)}.hud-timer__ico{color:var(--och)}
+.hud-timer{gap:4px;min-height:44px;padding:5px 8px}.hud-timer.is-last-light{border-color:var(--och);color:var(--och)}.hud-timer__ico{color:var(--och)}.hud-timer__ico[hidden]{display:inline-block!important;visibility:hidden}
 .hud-num{font-variant-numeric:tabular-nums;font-weight:700;font-size:clamp(1.125rem,4.2vw,1.5rem);line-height:1.1}
 .hud-num--timer{min-width:4.5ch;text-align:center}.hud-num--score{min-width:3.5ch;text-align:right;color:var(--ink0)}
 .hud-num--mini{font-variant-numeric:tabular-nums;font-weight:700;font-size:12px}
@@ -97,7 +97,7 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 .rank-meter__label.is-promoted{color:var(--och)}
 .btn--assay-cta{min-width:108px;min-height:44px}.btn--assay-cta.is-milestone-pulse::before{background:var(--och)}
 .trace-hit{width:100%;min-width:160px;min-height:44px;padding:4px 0;margin:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation}
-.trace-pill{width:100%;height:36px;padding:0 10px;border-radius:6px;background:var(--folio);border:1.5px solid var(--bd);color:var(--ink);display:flex;align-items:center;justify-content:space-between;gap:6px}
+.trace-pill{position:relative;width:100%;height:36px;padding:0 10px;border-radius:6px;background:var(--folio);border:1.5px solid var(--bd);color:var(--ink);display:flex;align-items:center;justify-content:center;gap:6px}
 .trace-pill[data-phase="tracing"]{background:var(--scrim);border-color:var(--bd1);color:var(--ink0)}
 .trace-pill[data-phase="claim"]{background:var(--cta);border-color:var(--bd1);color:var(--ink0)}
 .trace-pill[data-phase="specimen"]{background:var(--spec);border-color:var(--bd);color:var(--ink0)}
@@ -105,7 +105,7 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 .trace-pill__text{flex:1;min-width:0;text-align:center;font-size:16px;font-weight:800;letter-spacing:.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .trace-pill[data-phase="empty"] .trace-pill__text,.trace-pill[data-phase="reject"] .trace-pill__text{font-size:13px;font-weight:600;letter-spacing:0}
 .trace-pill.is-long-word .trace-pill__text{font-size:14px;letter-spacing:.03em}
-.trace-pill__badges{display:inline-flex;align-items:center;gap:4px;flex:none}
+.trace-pill__badges{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:132px;display:inline-flex;align-items:center;justify-content:flex-end;gap:4px;pointer-events:none}
 .micro-badge{display:inline-flex;align-items:center;padding:2px 6px;border-radius:4px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .micro-badge--vein{background:var(--cta);color:var(--ink0);border:1px solid var(--bd1)}
 .micro-badge--tab{background:var(--ch);color:var(--ink);border:1px solid var(--bd)}

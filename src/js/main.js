@@ -819,6 +819,7 @@ export function createGameController(opts = {}) {
     const autoW = pickCuriosityWord(R.assayEntries, R.rankInfo);
     R.assayWord = autoW?.word || null; R.assayTab = 'finds'; R.filterCube = -1; R.filterLetter = null; R.filterCount = 0;
 
+    ui.cancelAllCeremonies();
     rig.cancelAllCeremonies();
     rig.openFromPause();
     rig.startAssayReview({ isRival: R.mode === 'rival', contestedCount: R.rivalSettlement?.contestedCount || 0 });

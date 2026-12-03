@@ -54,6 +54,63 @@ const DETERMINISTIC_MODULES = new Set([
   'materials.js',
 ]);
 
+export const STAGE2_REQUIRED_SUITES = Object.freeze([
+  'graybox.test.mjs',
+  'gameplay.test.mjs',
+  'accessibility.test.mjs',
+  'lifecycle.test.mjs',
+]);
+
+export const STAGE2_VIEWPORTS = Object.freeze(['VP-01', 'VP-02', 'VP-03', 'VP-04', 'VP-05', 'VP-06', 'VP-07']);
+export const STAGE2_SCREENS = Object.freeze(['S01', 'S02', 'S03', 'S04', 'S05', 'S06', 'S07', 'S08', 'S09', 'S10', 'S11', 'S12']);
+
+export function checkStage2Gate(rootDir) {
+  const errors = [];
+  const testsDir = path.join(rootDir, 'tests');
+  const presentSuites = [];
+
+  if (!fs.existsSync(testsDir)) {
+    errors.push('Stage-2 gate: tests/ directory is missing');
+    return { ok: false, errors, presentSuites };
+  }
+
+  let grayboxSrc = '';
+  for (const file of STAGE2_REQUIRED_SUITES) {
+    const full = path.join(testsDir, file);
+    if (!fs.existsSync(full)) {
+      errors.push(`Stage-2 gate: missing required Playwright suite tests/${file} (CD-WF2-12)`);
+      continue;
+    }
+    presentSuites.push(file);
+    const src = fs.readFileSync(full, 'utf8');
+    if (!src.includes('index.html?art=0')) {
+      errors.push(`Stage-2 gate: tests/${file} must target ?art=0 graybox URL (CD-WF2-12)`);
+    }
+    if (/\bwaitForTimeout\s*\(/.test(stripCommentsForScan(src))) {
+      errors.push(`Stage-2 gate: tests/${file} uses forbidden fixed waitForTimeout sleep (WAVE-STANDARDS §5.1)`);
+    }
+    if (file === 'graybox.test.mjs') grayboxSrc = src;
+  }
+
+  if (grayboxSrc) {
+    for (const vp of STAGE2_VIEWPORTS) {
+      if (!grayboxSrc.includes(vp)) {
+        errors.push(`Stage-2 gate: tests/graybox.test.mjs missing viewport coverage for ${vp}`);
+      }
+    }
+    for (const scr of STAGE2_SCREENS) {
+      if (!grayboxSrc.includes(scr)) {
+        errors.push(`Stage-2 gate: tests/graybox.test.mjs missing screen coverage for ${scr}`);
+      }
+    }
+    if (!grayboxSrc.includes('CLS') || !grayboxSrc.includes('44.8')) {
+      errors.push('Stage-2 gate: tests/graybox.test.mjs must verify CLS === 0.000 and 44.8px 5x5 Assay micro-anatomy');
+    }
+  }
+
+  return { ok: errors.length === 0, errors, presentSuites };
+}
+
 function stripCommentsForScan(code) {
   return String(code || '')
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -383,6 +440,14 @@ export function checkPipeline(opts = {}) {
     }
   }
 
+  // 8. Stage-2 ?art=0 Graybox Playwright suite gate (CD-WF2-12, WF-5 §3B)
+  const testsDir = path.join(rootDir, 'tests');
+  if (opts.requireStage2 || fs.existsSync(testsDir)) {
+    const s2 = checkStage2Gate(rootDir);
+    errors.push(...s2.errors);
+    metrics.stage2Suites = s2.presentSuites.length;
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -394,13 +459,14 @@ export function checkPipeline(opts = {}) {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const staticOnly = process.argv.includes('--static');
-  const res = checkPipeline({ staticOnly });
+  const requireStage2 = process.argv.includes('--stage2');
+  const res = checkPipeline({ staticOnly, requireStage2 });
   if (!res.ok) {
     for (const e of res.errors) console.error('FAIL check-pipeline:', e);
     process.exit(1);
   }
   const m = res.metrics;
   console.log(
-    `ok check-pipeline${staticOnly ? ' --static' : ''} (index=${((m.indexHtmlRawBytes || 0) / 1024).toFixed(1)} KB raw / ${((m.indexHtmlGzipBytes || 0) / 1024).toFixed(1)} KB gzip, dict=${((m.dictB64Bytes || 0) / 1024).toFixed(1)} KB, manifestFiles=${m.manifestFiles ?? 0})`,
+    `ok check-pipeline${staticOnly ? ' --static' : ''}${requireStage2 ? ' --stage2' : ''} (index=${((m.indexHtmlRawBytes || 0) / 1024).toFixed(1)} KB raw / ${((m.indexHtmlGzipBytes || 0) / 1024).toFixed(1)} KB gzip, dict=${((m.dictB64Bytes || 0) / 1024).toFixed(1)} KB, manifestFiles=${m.manifestFiles ?? 0}, stage2Suites=${m.stage2Suites ?? 0})`,
   );
 }

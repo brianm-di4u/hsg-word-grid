@@ -556,6 +556,8 @@ export function createStorageManager(options = {}) {
 
   function load() {
     repairedFromCorruption = false;
+    newerVersionBlocked = false;
+    detectedSchemaVersion = null;
     const readRes = readRawSafe();
     if (!readRes.ok) {
       state = createDefaultSave();
