@@ -301,6 +301,533 @@ export function verifyRotationNoOverlap(layout, thetaRad = Math.PI / 4) {
   };
 }
 
+// ── ERR-06 Micro-Anatomy & 44.8px Docked 5x5 Assay Geometry (CD-WF6-04) ──────
+function boxSignedGap2D(a, b) {
+  const dx = Math.max(0, Math.max(a.x - b.right, b.x - a.right));
+  const dy = Math.max(0, Math.max(a.y - b.bottom, b.y - a.bottom));
+  if (dx === 0 && dy === 0) {
+    const penX = Math.min(a.right - b.x, b.right - a.x);
+    const penY = Math.min(a.bottom - b.y, b.bottom - a.y);
+    return -Math.min(penX, penY);
+  }
+  return Math.hypot(dx, dy);
+}
+
+export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
+  const S = Math.max(24, Number(cubeSize) || 58);
+  const isAssay = Boolean(opts.isAssay);
+  const isQu = Boolean(opts.isQu);
+  const hasVein = Boolean(opts.hasVein);
+  const isBridge = Boolean(opts.isBridge);
+  const stepNum = opts.stepNum != null ? Number(opts.stepNum) : null;
+  const dividerPx = Number.isFinite(opts.dividerPx) ? opts.dividerPx : S < 70 ? 4 : 6;
+  const compactAssay = isAssay && S < MICRO_ANATOMY.compactAssayMaxCubePx;
+
+  // Glyph visual ink box inside local [0, S] x [0, S]
+  let glyphW;
+  let glyphH;
+  let glyphCx = S * 0.5;
+  let glyphCy = S * 0.5;
+  if (isQu) {
+    const qSpec = isAssay ? MICRO_ANATOMY.quAssayCompact : MICRO_ANATOMY.quActive;
+    glyphH = S * qSpec.qScale;
+    glyphW = S * (qSpec.qScale * 0.62 + qSpec.uScale * 0.56);
+    glyphCx = S * 0.5 + S * qSpec.offsetX;
+    glyphCy = S * 0.5 + S * qSpec.offsetY;
+  } else {
+    const scale = isAssay
+      ? (compactAssay ? MICRO_ANATOMY.assayCompactSingleGlyphScale : MICRO_ANATOMY.assayLargeSingleGlyphScale)
+      : MICRO_ANATOMY.activeSingleGlyphScale;
+    glyphH = S * scale;
+    glyphW = S * scale * 0.72;
+  }
+  const glyphBox = {
+    x: glyphCx - glyphW * 0.5,
+    y: glyphCy - glyphH * 0.5,
+    width: glyphW,
+    height: glyphH,
+    right: glyphCx + glyphW * 0.5,
+    bottom: glyphCy + glyphH * 0.5,
+  };
+
+  // Top-Right Vein pill (1px pocket straddle strictly on <56px Assay per ERR-06)
+  const pillStraddlePx = compactAssay ? MICRO_ANATOMY.assayCompactPillStraddlePx : 0; // 1px
+  let veinPill = null;
+  if (hasVein) {
+    if (compactAssay) {
+      const vp = MICRO_ANATOMY.assayCompactVeinPill;
+      const x = S + pillStraddlePx - vp.width; // S - 21
+      const y = -pillStraddlePx; // -1
+      veinPill = {
+        x,
+        y,
+        width: vp.width,
+        height: vp.height,
+        right: x + vp.width, // S + 1
+        bottom: y + vp.height, // 11
+        straddlePx: pillStraddlePx,
+        label: SEMANTIC_CHANNELS.thermalTeal.symbol2xCompact, // ◇2
+      };
+    } else {
+      const label = isBridge
+        ? SEMANTIC_CHANNELS.thermalTeal.symbol3x
+        : S >= MICRO_ANATOMY.veinFullLabelMinCubePx
+          ? SEMANTIC_CHANNELS.thermalTeal.symbol2x
+          : SEMANTIC_CHANNELS.thermalTeal.symbol2xCompact;
+      const w = isBridge
+        ? Math.max(46, Math.round(S * 0.54))
+        : S >= MICRO_ANATOMY.veinFullLabelMinCubePx
+          ? Math.max(32, Math.round(S * 0.36))
+          : MICRO_ANATOMY.activeVeinPillMinWidth;
+      const h = S >= MICRO_ANATOMY.veinFullLabelMinCubePx ? 15 : MICRO_ANATOMY.activeVeinPillMinHeight;
+      veinPill = {
+        x: S - w,
+        y: 0,
+        width: w,
+        height: h,
+        right: S,
+        bottom: h,
+        straddlePx: 0,
+        label,
+      };
+    }
+  }
+
+  // Bottom-Left Assay Step pill (1px pocket straddle strictly on <56px Assay per ERR-06)
+  let stepPill = null;
+  if (isAssay && stepNum != null) {
+    if (compactAssay) {
+      const sp = MICRO_ANATOMY.assayCompactStepPill;
+      const x = -pillStraddlePx; // -1
+      const y = S + pillStraddlePx - sp.height; // S - 12
+      stepPill = {
+        x,
+        y,
+        width: sp.width,
+        height: sp.height,
+        right: x + sp.width, // 12
+        bottom: y + sp.height, // S + 1
+        straddlePx: pillStraddlePx,
+        label: String(stepNum),
+      };
+    } else {
+      const sp = MICRO_ANATOMY.assayLargeStepPill;
+      stepPill = {
+        x: 0,
+        y: S - sp.height,
+        width: sp.width,
+        height: sp.height,
+        right: sp.width,
+        bottom: S,
+        straddlePx: 0,
+        label: String(stepNum),
+      };
+    }
+  }
+
+  // Diagonal neighbor pill clearance across dividerPx:
+  // Neighbor (r+1, c-1) TR pill top-right corner vs current (r, c) BL pill bottom-left corner
+  const axisGapPx = dividerPx - 2 * pillStraddlePx; // 4 - 2*1 = +2.0px at 44.8px
+  const diagonalNeighborPillGapPx = axisGapPx >= 0 ? +(axisGapPx * Math.SQRT2).toFixed(3) : +axisGapPx.toFixed(3);
+  const focusRingGapPx = +(dividerPx - 2 - pillStraddlePx).toFixed(3); // 4 - 2 - 1 = +1.0px
+
+  const glyphVeinClearancePx = veinPill ? +boxSignedGap2D(glyphBox, veinPill).toFixed(3) : null;
+  const glyphStepClearancePx = stepPill ? +boxSignedGap2D(glyphBox, stepPill).toFixed(3) : null;
+  const glyphOverlap = Boolean(
+    (glyphVeinClearancePx !== null && glyphVeinClearancePx < 0) ||
+    (glyphStepClearancePx !== null && glyphStepClearancePx < 0),
+  );
+
+  return {
+    cubeSize: S,
+    compactAssay,
+    pillStraddlePx,
+    glyphBox,
+    veinPill,
+    stepPill,
+    axisNeighborPillGapPx: +axisGapPx.toFixed(3),
+    diagonalNeighborPillGapPx,
+    focusRingGapPx,
+    glyphVeinClearancePx,
+    glyphStepClearancePx,
+    glyphOverlap,
+    cascadeScale: compactAssay ? KINEMATICS.ASSAY_CASCADE_SCALE_COMPACT : KINEMATICS.ASSAY_CASCADE_SCALE_LARGE,
+    microDebossEnabled: S >= KINEMATICS.microDebossMinCubePx,
+  };
+}
+
+// Pure 2D segment intersection for Assay Review halo-gapped X-crossings (WF-2 §1C, WF-4 §1D)
+export function segmentsCross(a, b, c, d) {
+  const rX = b.x - a.x;
+  const rY = b.y - a.y;
+  const sX = d.x - c.x;
+  const sY = d.y - c.y;
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) < 1e-6) return null;
+  const qpx = c.x - a.x;
+  const qpy = c.y - a.y;
+  const t = (qpx * sY - qpy * sX) / denom;
+  const u = (qpx * rY - qpy * rX) / denom;
+  if (t > 0.05 && t < 0.95 && u > 0.05 && u < 0.95) {
+    return { x: a.x + t * rX, y: a.y + t * rY, t, u };
+  }
+  return null;
+}
+
+// ── Z-Layer 2: Under-Face Conduits Strictly in Dark #231B15 Pockets (CD-WF2-04) ──
+function strokePolyline(ctx, pts, maxDistFrac = 1) {
+  if (pts.length < 2) return;
+  const totalSegs = pts.length - 1;
+  const limit = Math.max(0, Math.min(totalSegs, maxDistFrac * totalSegs));
+  const whole = Math.floor(limit);
+  const rem = limit - whole;
+
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i <= whole; i++) {
+    ctx.lineTo(pts[i].x, pts[i].y);
+  }
+  if (rem > 1e-4 && whole < totalSegs) {
+    const p0 = pts[whole];
+    const p1 = pts[whole + 1];
+    ctx.lineTo(p0.x + (p1.x - p0.x) * rem, p0.y + (p1.y - p0.y) * rem);
+  }
+  ctx.stroke();
+}
+
+function drawTwoPassTealSeam(ctx, pts, opts = {}) {
+  if (pts.length < 2) return;
+  const scale = opts.gridScale || 1;
+  const alpha = opts.alpha != null ? opts.alpha : 1;
+  const isBridge = Boolean(opts.isBridge);
+  const color = opts.color || SEMANTIC_CHANNELS.thermalTeal.seam; // #4CE3D0 (10.66:1 on #231B15)
+  const frac = opts.progress != null ? opts.progress : 1;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Pass 1: 10px 28% translucent halo (ZERO ctx.shadowBlur — CD-WF3-02)
+  ctx.globalAlpha = SEMANTIC_CHANNELS.thermalTeal.seamHaloAlpha * alpha;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = SEMANTIC_CHANNELS.thermalTeal.seamHaloWidthPx * scale;
+  strokePolyline(ctx, pts, frac);
+
+  // Pass 2: 5px luminous core
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = SEMANTIC_CHANNELS.thermalTeal.seamCoreWidthPx * scale;
+  strokePolyline(ctx, pts, frac);
+
+  // Pass 3: 3x Twin-Vein Bridge adds crisp 2px #FFFFFF double-rail inner core (CD-WF2-04)
+  if (isBridge) {
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.bridgeCore; // #FFFFFF
+    ctx.lineWidth = SEMANTIC_CHANNELS.thermalTeal.bridgeCoreWidthPx * scale;
+    strokePolyline(ctx, pts, frac);
+  }
+  ctx.restore();
+}
+
+function drawAssayDirectionalPath(ctx, pts, opts = {}) {
+  if (pts.length < 2) return;
+  const scale = opts.gridScale || 1;
+  const isSpecimen = Boolean(opts.isSpecimen);
+  const isBridge = Boolean(opts.isBridge);
+  const progress = opts.progress != null ? opts.progress : 1;
+  const beamColor = isSpecimen
+    ? SEMANTIC_CHANNELS.novaculiteRose.darkSurfaceAccent // #C99A92 strictly for Specimens
+    : SEMANTIC_CHANNELS.thermalTeal.seam; // #4CE3D0
+  const totalSegs = pts.length - 1;
+  const limit = Math.max(0, Math.min(totalSegs, progress * totalSegs));
+  const segCount = Math.ceil(limit);
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (let k = 0; k < segCount; k++) {
+    const p0 = pts[k];
+    const frac = k < Math.floor(limit) ? 1 : limit - Math.floor(limit);
+    const p1 = {
+      x: p0.x + (pts[k + 1].x - p0.x) * frac,
+      y: p0.y + (pts[k + 1].y - p0.y) * frac,
+    };
+
+    // Halo-gapped X-crossing check against all earlier non-adjacent segments
+    for (let j = 0; j < k - 1; j++) {
+      const hit = segmentsCross(pts[j], pts[j + 1], p0, p1);
+      if (hit) {
+        const dx = p1.x - p0.x;
+        const dy = p1.y - p0.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const ux = (dx / len) * 7 * scale;
+        const uy = (dy / len) * 7 * scale;
+        ctx.strokeStyle = CEDAR.well; // #231B15 dark pocket halo gap
+        ctx.lineWidth = 11 * scale;
+        ctx.beginPath();
+        ctx.moveTo(hit.x - ux, hit.y - uy);
+        ctx.lineTo(hit.x + ux, hit.y + uy);
+        ctx.stroke();
+      }
+    }
+
+    const segPts = [p0, p1];
+    drawTwoPassTealSeam(ctx, segPts, {
+      gridScale: scale,
+      color: beamColor,
+      isBridge: isBridge && !isSpecimen,
+      alpha: 1,
+    });
+  }
+  ctx.restore();
+}
+
+// ERR-02 Signal #6: Relaxed [ ] Dashed Glint Bracket in dark #231B15 pocket groove (#3AD4C2 = 9.18:1)
+function drawRelaxedPocketGlintBracket(ctx, cx, cy, scaledS, gridScale) {
+  const half = scaledS * 0.5 + 1.5 * gridScale;
+  const arm = Math.max(5, scaledS * 0.2);
+  ctx.save();
+  ctx.strokeStyle = ON_QUARTZ_SIGNALS.relaxedGlintPocketBracket; // #3AD4C2 in dark #231B15 pocket
+  ctx.lineWidth = Math.max(1.5, 2 * gridScale);
+  ctx.setLineDash([4 * gridScale, 3 * gridScale]);
+  ctx.beginPath();
+  // Top-Left corner bracket
+  ctx.moveTo(cx - half, cy - half + arm);
+  ctx.lineTo(cx - half, cy - half);
+  ctx.lineTo(cx - half + arm, cy - half);
+  // Top-Right corner bracket
+  ctx.moveTo(cx + half - arm, cy - half);
+  ctx.lineTo(cx + half, cy - half);
+  ctx.lineTo(cx + half, cy - half + arm);
+  // Bottom-Right corner bracket
+  ctx.moveTo(cx + half, cy + half - arm);
+  ctx.lineTo(cx + half, cy + half);
+  ctx.lineTo(cx + half - arm, cy + half);
+  // Bottom-Left corner bracket
+  ctx.moveTo(cx - half + arm, cy + half);
+  ctx.lineTo(cx - half, cy + half);
+  ctx.lineTo(cx - half, cy + half - arm);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ── Z-Layer 3.5: Exhaustive 7-Signal Dark Mineral On-Quartz Overlays (ERR-02) ──
+function traceOctagon(ctx, cx, cy, size, thetaRad) {
+  const verts = octagonVertices(cx, cy, size, thetaRad, MICRO_ANATOMY.chamferRatio);
+  ctx.beginPath();
+  ctx.moveTo(verts[0].x, verts[0].y);
+  for (let i = 1; i < verts.length; i++) ctx.lineTo(verts[i].x, verts[i].y);
+  ctx.closePath();
+  return verts;
+}
+
+function drawOnQuartzSignals(ctx, cx, cy, scaledS, thetaRad, opts, recordColor) {
+  const { pose, isPairedVeinFocus, isGlintCell } = opts;
+
+  ctx.save();
+  // Signal #2 companion: sharpen paired distant Vein cube corner diamond in dark #1F5F6B (WF-2 §6)
+  if (isPairedVeinFocus) {
+    const col = ON_QUARTZ_SIGNALS.veinInnerPrismRingAlt; // #1F5F6B (6.13:1-6.65:1)
+    ctx.strokeStyle = col;
+    ctx.lineWidth = Math.max(1.5, scaledS * 0.032);
+    traceOctagon(ctx, cx, cy, scaledS * 0.9, thetaRad);
+    ctx.stroke();
+    recordColor(col);
+  }
+
+  // Signal #6 on-quartz bevel complement in dark #174A54 (8.15:1)
+  if (isGlintCell) {
+    const col = ON_QUARTZ_SIGNALS.relaxedGlintBevelBracket; // #174A54
+    ctx.strokeStyle = col;
+    ctx.lineWidth = Math.max(1.25, scaledS * 0.025);
+    ctx.setLineDash([4, 3]);
+    traceOctagon(ctx, cx, cy, scaledS * 0.94, thetaRad);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    recordColor(col);
+  }
+
+  // Pose-driven ERR-02 dark mineral rim signals (Signals #1, #3, #4, #5, plus Off-Dict)
+  if (pose && pose.rimSignal) {
+    const sig = pose.rimSignal;
+    ctx.globalAlpha = sig.alpha != null ? sig.alpha : 1.0;
+    if (sig.kind === 'already_claimed_double') {
+      // ERR-02 Signal #5: dark #2B2A27 inner double-outline on quartz (11.94:1-12.19:1)
+      const col = ON_QUARTZ_SIGNALS.alreadyClaimedInnerOutline; // #2B2A27
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(1.5, scaledS * 0.03);
+      traceOctagon(ctx, cx, cy, scaledS * 0.88, thetaRad);
+      ctx.stroke();
+      ctx.lineWidth = Math.max(1.0, scaledS * 0.02);
+      traceOctagon(ctx, cx, cy, scaledS * 0.78, thetaRad);
+      ctx.stroke();
+      recordColor(col);
+    } else if (sig.kind === 'specimen_rim') {
+      // ERR-02 Signal #3: dark Novaculite Rose #7A3B34 outer-bevel rim pulse (6.98:1-7.73:1)
+      const col = ON_QUARTZ_SIGNALS.specimenOuterBevelPulse; // #7A3B34
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(2.0, scaledS * 0.042);
+      traceOctagon(ctx, cx, cy, scaledS * 0.93, thetaRad);
+      ctx.stroke();
+      recordColor(col);
+    } else if (sig.kind === 'too_short_rim') {
+      // ERR-02 Signal #4: dark cedar #574332 reduced-motion rim (7.75:1)
+      const col = ON_QUARTZ_SIGNALS.tooShortReducedMotionRim; // #574332
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(2.0, scaledS * 0.04);
+      traceOctagon(ctx, cx, cy, scaledS * 0.92, thetaRad);
+      ctx.stroke();
+      recordColor(col);
+    } else if (sig.kind === 'reduced_claim_inner') {
+      // ERR-02 Signal #1: dark thermal-teal #174A54 reduced-motion inner-bevel flash (8.15:1-9.02:1)
+      const col = ON_QUARTZ_SIGNALS.reducedMotionClaimInnerBevel; // #174A54
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(2.0, scaledS * 0.042);
+      traceOctagon(ctx, cx, cy, scaledS * 0.84, thetaRad);
+      ctx.stroke();
+      recordColor(col);
+    } else if (sig.kind === 'off_dict_rim') {
+      const col = SEMANTIC_CHANNELS.offDictShale.seamColor; // #6E726B
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(1.75, scaledS * 0.036);
+      traceOctagon(ctx, cx, cy, scaledS * 0.92, thetaRad);
+      ctx.stroke();
+      recordColor(col);
+    }
+  }
+
+  // Z-Layer 5 Rim-Locked Specular Vein Gleam Tick (<= 0.12*S strictly on outer 12% NW chamfer)
+  if (pose && pose.veinGleamProgress >= 0 && pose.veinGleamProgress < 1) {
+    const u = pose.veinGleamProgress;
+    const gleamAlpha = Math.sin(Math.PI * u) * 0.85;
+    const verts = octagonVertices(cx, cy, scaledS * 0.96, thetaRad, MICRO_ANATOMY.chamferRatio);
+    // NW chamfer edge is vertices 7 -> 0
+    ctx.globalAlpha = gleamAlpha;
+    ctx.strokeStyle = ON_QUARTZ_SIGNALS.veinInnerPrismRing; // #174A54 crisp mineral gleam edge
+    ctx.lineWidth = Math.max(1.5, scaledS * 0.035);
+    ctx.beginPath();
+    ctx.moveTo(verts[7].x, verts[7].y);
+    ctx.lineTo(verts[0].x, verts[0].y);
+    ctx.stroke();
+    recordColor(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
+  }
+  ctx.restore();
+}
+
+// ── Z-Layer 5: Screen-Pinned CornerRig Pills (RC-04 s(t)-scaled, ERR-06 1px Straddle) ──
+function drawCornerRigPills(ctx, cx, cy, cubeSize, gridScale, cornerAlpha, opts) {
+  const { isAssay, isQu, hasVein, isBridge, stepNum, stepTotal, isSpecimenPath, dividerPx } = opts;
+  if (!hasVein && stepNum == null) return;
+
+  const micro = computeCubeMicroAnatomy(cubeSize, {
+    isAssay,
+    isQu,
+    hasVein,
+    isBridge,
+    stepNum,
+    dividerPx,
+  });
+
+  const s = gridScale || 1;
+  const originX = cx - (cubeSize * s) * 0.5;
+  const originY = cy - (cubeSize * s) * 0.5;
+
+  ctx.save();
+  ctx.globalAlpha = cornerAlpha != null ? cornerAlpha : 1;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Top-Right Vein Pill (#174A54 / #F4F6F5 = 9.02:1 AAA)
+  if (micro.veinPill) {
+    const vp = micro.veinPill;
+    const px = originX + vp.x * s;
+    const py = originY + vp.y * s;
+    const pw = vp.width * s;
+    const ph = vp.height * s;
+    ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillBg; // #174A54
+    ctx.fillRect(px, py, pw, ph);
+    ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
+    const fontPx = isBridge
+      ? Math.max(7, Math.min(9.5, ph * 0.62))
+      : Math.max(7, Math.min(11, ph * 0.72));
+    ctx.font = `700 ${fontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
+    ctx.fillText(vp.label, px + pw * 0.5, py + ph * 0.5 + 0.5);
+  }
+
+  // Bottom-Left Assay Step Pill (#174A54 or #7A3B34 Specimen / #F4F6F5 >= 7.73:1 AAA)
+  if (micro.stepPill) {
+    const sp = micro.stepPill;
+    const px = originX + sp.x * s;
+    const py = originY + sp.y * s;
+    const pw = sp.width * s;
+    const ph = sp.height * s;
+    const pcx = px + pw * 0.5;
+    const pcy = py + ph * 0.5;
+    const bg = isSpecimenPath
+      ? SEMANTIC_CHANNELS.novaculiteRose.pillBg // #7A3B34
+      : SEMANTIC_CHANNELS.thermalTeal.pillBg; // #174A54
+
+    ctx.fillStyle = bg;
+    if (stepNum === 1) {
+      // Start Circle marker strictly inscribed inside [px, py, pw, ph] (WF-2 §1C, WF-4 §1D)
+      ctx.beginPath();
+      ctx.arc(pcx, pcy, Math.min(pw, ph) * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (stepTotal > 1 && stepNum === stepTotal) {
+      // Chamfered Diamond End badge strictly inscribed inside [px, py, pw, ph] (zero extra straddle)
+      const hw = pw * 0.5;
+      const hh = ph * 0.5;
+      const cut = Math.min(hw, hh) * 0.55;
+      ctx.beginPath();
+      ctx.moveTo(pcx - hw + cut, py);
+      ctx.lineTo(pcx + hw - cut, py);
+      ctx.lineTo(px + pw, pcy - hh + cut);
+      ctx.lineTo(px + pw, pcy + hh - cut);
+      ctx.lineTo(pcx + hw - cut, py + ph);
+      ctx.lineTo(pcx - hw + cut, py + ph);
+      ctx.lineTo(px, pcy + hh - cut);
+      ctx.lineTo(px, pcy - hh + cut);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillRect(px, py, pw, ph);
+    }
+
+    ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
+    const twoDigits = sp.label.length >= 2;
+    const fontPx = Math.max(6.5, Math.min(10, ph * (twoDigits ? 0.56 : 0.68)));
+    ctx.font = `800 ${fontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
+    ctx.fillText(sp.label, pcx, pcy + 0.5);
+  }
+
+  ctx.restore();
+}
+
+// ── Z-Layer 5: Stationary CellSocket Concentric Dual-Ring Focus (RC-02, WF-2 §3) ──
+function drawStationaryFocusRing(ctx, layout, focusedVisualIndex) {
+  if (!Number.isInteger(focusedVisualIndex)) return;
+  const n = layout.gridSize;
+  if (focusedVisualIndex < 0 || focusedVisualIndex >= n * n) return;
+  const vr = Math.floor(focusedVisualIndex / n);
+  const vc = focusedVisualIndex % n;
+  const x = layout.bezelPx + vc * layout.cellStride;
+  const y = layout.bezelPx + vr * layout.cellStride;
+  const s = layout.cubeSize;
+  const w = SEMANTIC_CHANNELS.neutralFocus.ringWidthPx; // 2px
+
+  ctx.save();
+  // Outer 2px #FFFFFF straddling outer 2px of 4px cedar divider ([-2, 0] and [S, S+2])
+  ctx.strokeStyle = SEMANTIC_CHANNELS.neutralFocus.outer; // #FFFFFF
+  ctx.lineWidth = w;
+  ctx.strokeRect(x - 1, y - 1, s + 2, s + 2);
+  // Inner 2px #2B2A27 hugging outer 2px of cube chamfer rim ([0, 2] and [S-2, S])
+  ctx.strokeStyle = SEMANTIC_CHANNELS.neutralFocus.inner; // #2B2A27
+  ctx.lineWidth = w;
+  ctx.strokeRect(x + 1, y + 1, s - 2, s - 2);
+  ctx.restore();
+}
+
 // ── Tier-1 Offscreen Cedar Sluice Tray Baker (KIT-02, CD-WF2-02, CD-WF3-07) ──
 export function drawCedarTrayBase(ctx, layout, opts = {}) {
   const { outerPx, bezelPx, gridSize, cubeSize, cellStride, dividerPx } = layout;
@@ -795,6 +1322,7 @@ export function createTrayRenderer(options = {}) {
     lastFrameCubeDraws: 0,
     lastFrameGlyphDraws: 0,
     lastFrameVeiled: false,
+    lastFrameOnQuartzColors: [],
   };
 
   function syncMainCanvasSize() {
@@ -973,6 +1501,10 @@ export function createTrayRenderer(options = {}) {
     stats.lastFrameCubeDraws = 0;
     stats.lastFrameGlyphDraws = 0;
     stats.lastFrameVeiled = Boolean(frame.veiled);
+    const onQuartzColorSet = new Set();
+    const recordOnQuartzColor = (hex) => {
+      if (hex) onQuartzColorSet.add(String(hex).toUpperCase());
+    };
 
     const ctx = mainCtx;
     ctx.save();
@@ -987,6 +1519,7 @@ export function createTrayRenderer(options = {}) {
         latchOffsetY: frame.latchOffsetY,
         dailyDateStr: board.dailyDateStr,
       });
+      stats.lastFrameOnQuartzColors = [];
       ctx.restore();
       return;
     }
@@ -1016,12 +1549,133 @@ export function createTrayRenderer(options = {}) {
     const cos = Math.cos(thetaRad);
     const sin = Math.sin(thetaRad);
     const n = layout.gridSize;
+    const cellCount = n * n;
     const activePath = frame.tracePath && frame.tracePath.length ? frame.tracePath : viewState.tracePath;
     const assayPath = frame.assayCascadePath && frame.assayCascadePath.length ? frame.assayCascadePath : viewState.assayPath;
+    const assayIsSpecimen = Boolean(
+      (frame.assayCascadePath && frame.assayCascadePath.length ? frame.assayCascadeIsSpecimen : viewState.assayPathIsSpecimen),
+    );
     const veinSet = new Set(board.ruleset === 'classic' ? [] : board.veinIndices);
     const traceSet = new Set(activePath);
     const assaySet = new Set(assayPath);
+    const assayStepMap = new Map();
+    for (let k = 0; k < assayPath.length; k++) assayStepMap.set(assayPath[k], k + 1);
     const isAssay = frame.renderMode === RENDER_MODES.ASSAY_REVIEW;
+    const scaledS = layout.cubeSize * gridScale;
+
+    // Precompute screen-space centers & poses for all N*N cubes
+    const centers = new Array(cellCount);
+    const poses = new Array(cellCount);
+    for (let i = 0; i < cellCount; i++) {
+      const r = Math.floor(i / n);
+      const c = i % n;
+      const vis = logicalToVisualCoords(r, c, n, frame.rotation || 0);
+      const bx = layout.bezelPx + vis.c * layout.cellStride + layout.cubeSize * 0.5 - layout.pivotX;
+      const by = layout.bezelPx + vis.r * layout.cellStride + layout.cubeSize * 0.5 - layout.pivotY;
+      centers[i] = {
+        x: layout.pivotX + gridScale * (bx * cos - by * sin),
+        y: layout.pivotY + gridScale * (bx * sin + by * cos),
+      };
+      poses[i] = rig
+        ? rig.getCubePose(i)
+        : { offsetX: 0, offsetY: 0, zLift: 0, bevelScaleX: 1, bevelScaleY: 1, shadowOffsetX: 0, shadowOffsetY: 0, shadowAlpha: 1 };
+    }
+
+    const activeVeinHits =
+      board.ruleset === 'classic'
+        ? 0
+        : activePath.reduce((acc, idx) => acc + (veinSet.has(idx) ? 1 : 0), 0);
+    const assayVeinHits =
+      board.ruleset === 'classic'
+        ? 0
+        : assayPath.reduce((acc, idx) => acc + (veinSet.has(idx) ? 1 : 0), 0);
+
+    // Z-Layer 2: Under-Face Conduits & Dark-Pocket Cues (strictly BELOW cube faces — CD-WF2-04)
+    if (!isAssay) {
+      // Relaxed [ ] dashed glint bracket in dark #231B15 pocket groove (#3AD4C2 = 9.18:1, ERR-02 #6)
+      if (viewState.glintCellIndex >= 0 && viewState.glintCellIndex < cellCount) {
+        const gc = centers[viewState.glintCellIndex];
+        drawRelaxedPocketGlintBracket(ctx, gc.x, gc.y, scaledS, gridScale);
+      }
+
+      // Visit-1 idle ghost-trace (Solo/Relaxed only; excluded from isIdle)
+      if (frame.ghostTraceActive && frame.ghostTracePath && frame.ghostTracePath.length >= 2) {
+        const gPts = frame.ghostTracePath.map((idx) => centers[idx]).filter(Boolean);
+        ctx.save();
+        ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.seam;
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 4 * gridScale;
+        ctx.setLineDash([6 * gridScale, 4 * gridScale]);
+        strokePolyline(ctx, gPts, 1);
+        ctx.restore();
+      }
+
+      // Claim confirm seam brilliance hold (keeps Vein seam strictly Teal/White even w/ Specimen)
+      if (frame.seamClaimFx && frame.seamClaimFx.path.length >= 2) {
+        const cPts = frame.seamClaimFx.path.map((idx) => centers[idx]).filter(Boolean);
+        const cfAlpha = Math.max(0, 1 - frame.seamClaimFx.elapsedMs / Math.max(1, frame.seamClaimFx.durationMs));
+        drawTwoPassTealSeam(ctx, cPts, {
+          gridScale,
+          isBridge: frame.seamClaimFx.isBridge,
+          alpha: cfAlpha,
+        });
+      }
+
+      // Rejection under-face seams: Off-Dict broken shale dash OR Already-Claimed #EDEAE2 pocket echo (ERR-02 #5)
+      if (frame.seamRejectionFx && frame.seamRejectionFx.path.length > 0) {
+        const rPath = frame.seamRejectionFx.path;
+        if (frame.seamRejectionFx.kind === 'not_in_dict' && rPath.length >= 2) {
+          const rPts = rPath.map((idx) => centers[idx]).filter(Boolean);
+          ctx.save();
+          ctx.strokeStyle = SEMANTIC_CHANNELS.offDictShale.seamColor;
+          ctx.lineWidth = 4 * gridScale;
+          ctx.setLineDash([5 * gridScale, 4 * gridScale]);
+          strokePolyline(ctx, rPts, 1);
+          ctx.restore();
+        } else if (frame.seamRejectionFx.kind === 'already_claimed') {
+          ctx.save();
+          ctx.strokeStyle = ON_QUARTZ_SIGNALS.alreadyClaimedPocketEcho; // #EDEAE2 strictly in #231B15 pocket (14.10:1)
+          ctx.lineWidth = Math.max(1.5, 2 * gridScale);
+          for (let k = 0; k < rPath.length; k++) {
+            const cPt = centers[rPath[k]];
+            if (!cPt) continue;
+            traceOctagon(ctx, cPt.x, cPt.y, scaledS + 3 * gridScale, thetaRad);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
+      // Active trace seam (#4CE3D0 2-pass + #FFFFFF 3x Twin-Vein double rail) + elastic lead-stub
+      if (activePath.length >= 2) {
+        const tPts = activePath.map((idx) => centers[idx]).filter(Boolean);
+        drawTwoPassTealSeam(ctx, tPts, {
+          gridScale,
+          isBridge: activeVeinHits >= 2,
+          alpha: 1,
+        });
+      }
+      if (frame.leadStub && activePath.length >= 1) {
+        const headPt = centers[activePath[activePath.length - 1]];
+        if (headPt) {
+          drawTwoPassTealSeam(
+            ctx,
+            [headPt, { x: headPt.x + frame.leadStub.dx * gridScale, y: headPt.y + frame.leadStub.dy * gridScale }],
+            { gridScale, alpha: 0.72 },
+          );
+        }
+      }
+    } else if (assayPath.length >= 2) {
+      // Assay Review Z-Layer 2 directional path beam with halo-gapped X-crossings
+      const aPts = assayPath.map((idx) => centers[idx]).filter(Boolean);
+      const prog = frame.assayCascadePath && frame.assayCascadePath.length ? (frame.assayCascadeProgress || 1) : 1;
+      drawAssayDirectionalPath(ctx, aPts, {
+        gridScale,
+        isSpecimen: assayIsSpecimen,
+        isBridge: assayVeinHits >= 2,
+        progress: prog,
+      });
+    }
 
     // Z-Layer 2.5: Pocket-confined burst shards in GridPivot space (0% neighbor-glyph occlusion)
     if (particles && particles.getActiveCount() > 0) {
@@ -1035,22 +1689,68 @@ export function createTrayRenderer(options = {}) {
       ctx.restore();
     }
 
-    // Z-Layer 3 & 4: Chamfered Octagonal Quartz Cubes + Upright Un-Distorted Glyphs
-    const scaledS = layout.cubeSize * gridScale;
-    const cellCount = n * n;
+    // Z-Layer 3, 3.5 & 4: Chamfered Octagonal Quartz Cubes + ERR-02 Dark Signals + Upright Glyphs
+    const cubeStatesFrame = new Array(cellCount);
     for (let i = 0; i < cellCount; i++) {
-      const r = Math.floor(i / n);
-      const c = i % n;
-      const vis = logicalToVisualCoords(r, c, n, frame.rotation || 0);
-      const bx = layout.bezelPx + vis.c * layout.cellStride + layout.cubeSize * 0.5 - layout.pivotX;
-      const by = layout.bezelPx + vis.r * layout.cellStride + layout.cubeSize * 0.5 - layout.pivotY;
-      const rx = layout.pivotX + gridScale * (bx * cos - by * sin);
-      const ry = layout.pivotY + gridScale * (bx * sin + by * cos);
-      const pose = rig
-        ? rig.getCubePose(i)
-        : { offsetX: 0, offsetY: 0, zLift: 0, bevelScaleX: 1, bevelScaleY: 1, shadowOffsetX: 0, shadowOffsetY: 0, shadowAlpha: 1 };
       const st = resolveCubeState(i, frame, veinSet, traceSet, assaySet);
-      drawCubeAndGlyph(ctx, i, rx, ry, scaledS, thetaRad, st, pose, isAssay);
+      cubeStatesFrame[i] = st;
+      if (st === 'vein_2x' || st === 'bridge_3x') {
+        recordOnQuartzColor(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
+      }
+      if (st === 'active_head') {
+        recordOnQuartzColor(ON_QUARTZ_SIGNALS.activeHeadCollar);
+      }
+      const pt = centers[i];
+      const pose = poses[i];
+      drawCubeAndGlyph(ctx, i, pt.x, pt.y, scaledS, thetaRad, st, pose, isAssay);
+
+      const cubeDrawX = snapPx(pt.x + pose.offsetX, layout.dpr);
+      const cubeDrawY = snapPx(pt.y + pose.offsetY - pose.zLift, layout.dpr);
+      const isPairedVeinFocus =
+        !isAssay &&
+        board.ruleset !== 'classic' &&
+        activeVeinHits === 1 &&
+        veinSet.has(i) &&
+        !traceSet.has(i);
+      const isGlintCell = !isAssay && viewState.glintCellIndex === i;
+      drawOnQuartzSignals(
+        ctx,
+        cubeDrawX,
+        cubeDrawY,
+        scaledS,
+        thetaRad,
+        { pose, isPairedVeinFocus, isGlintCell },
+        recordOnQuartzColor,
+      );
+    }
+
+    // Z-Layer 5: Screen-pinned CornerRig pills (s(t)-scaled, 0.65 mid-spin alpha per RC-04)
+    const cornerAlpha = frame.cornerRigAlpha != null ? frame.cornerRigAlpha : 1;
+    for (let i = 0; i < cellCount; i++) {
+      const hasVein = board.ruleset !== 'classic' && veinSet.has(i);
+      const stepNum = isAssay && assayStepMap.has(i) ? assayStepMap.get(i) : null;
+      if (!hasVein && stepNum == null) continue;
+      const pt = centers[i];
+      const pose = poses[i];
+      const cubeDrawX = snapPx(pt.x + pose.offsetX, layout.dpr);
+      const cubeDrawY = snapPx(pt.y + pose.offsetY - pose.zLift, layout.dpr);
+      const isBridgeCube =
+        (cubeStatesFrame[i] === 'bridge_3x' || (isAssay && assayVeinHits >= 2 && assaySet.has(i))) && hasVein;
+      drawCornerRigPills(ctx, cubeDrawX, cubeDrawY, layout.cubeSize, gridScale, cornerAlpha, {
+        isAssay,
+        isQu: normalizeFace(board.faces[i] || 'A') === 'Qu',
+        hasVein,
+        isBridge: isBridgeCube,
+        stepNum,
+        stepTotal: assayPath.length,
+        isSpecimenPath: assayIsSpecimen,
+        dividerPx: layout.dividerPx,
+      });
+    }
+
+    // Z-Layer 5: Stationary CellSocket Concentric Dual-Ring Keyboard Focus (RC-02)
+    if (viewState.focusedVisualIndex >= 0 && Math.abs(thetaRad) < 1e-5) {
+      drawStationaryFocusRing(ctx, layout, viewState.focusedVisualIndex);
     }
 
     // Sliding Veil overlay during 24..160ms of VEIL_OPEN_AND_TUMBLE
@@ -1062,6 +1762,7 @@ export function createTrayRenderer(options = {}) {
       });
     }
 
+    stats.lastFrameOnQuartzColors = Array.from(onQuartzColorSet);
     ctx.restore();
   }
 
@@ -1209,6 +1910,7 @@ export function createTrayRenderer(options = {}) {
       lastFrameCubeDraws: stats.lastFrameCubeDraws,
       lastFrameGlyphDraws: stats.lastFrameGlyphDraws,
       lastFrameVeiled: stats.lastFrameVeiled,
+      lastFrameOnQuartzColors: [...stats.lastFrameOnQuartzColors],
       microDebossEnabled: layout.microDebossEnabled,
     };
   }

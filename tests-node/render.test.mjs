@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { KINEMATICS, MICRO_ANATOMY, PARTICLES, RENDER_BUDGETS, RIVAL_IDS } from '../src/js/config.js';
-import { BRASS_DECORATIVE, LIGHTING, ON_QUARTZ_SIGNALS, QUARTZ_STATES, SEMANTIC_CHANNELS, rotationScale } from '../src/js/materials.js';
+import { BANNED_TOKENS, BRASS_DECORATIVE, CEDAR, LIGHTING, ON_QUARTZ_SIGNALS, QUARTZ_STATES, SEMANTIC_CHANNELS, contrastRatio, rotationScale } from '../src/js/materials.js';
 import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
 import {
   POOL_SIZE,
@@ -29,6 +29,8 @@ import {
   computeAtlasPlan,
   assignCubeInclusions,
   verifyRotationNoOverlap,
+  computeCubeMicroAnatomy,
+  segmentsCross,
   createTrayRenderer,
 } from '../src/js/render.js';
 
@@ -671,4 +673,184 @@ test('W3-S2-01: renderer enforces 0 shadowBlur, 0 high smoothing, 0-leak Veil, d
 
   renderer.destroy();
   r2.destroy();
+});
+
+// ── W6-S4-01: ERR-02 7-Signal Polarity, Under-Face Seams & 44.8px Assay Anatomy
+test('W6-S4-01: forced 44.8px docked 5x5 Assay cube with Qu + ◇2 + Step 15 meets all ERR-06 clearance invariants', () => {
+  const layout = computeTrayLayout({ outerPx: 256, gridSize: 5, dpr: 2 });
+  assert.ok(Math.abs(layout.cubeSize - 44.8) < 1e-6);
+
+  const micro = computeCubeMicroAnatomy(layout.cubeSize, {
+    isAssay: true,
+    isQu: true,
+    hasVein: true,
+    stepNum: 15,
+    dividerPx: layout.dividerPx,
+  });
+
+  assert.equal(micro.compactAssay, true);
+  assert.equal(micro.pillStraddlePx, 1, '1px pocket straddle on <56px Assay (CD-WF6-04)');
+  assert.equal(micro.veinPill.label, '◇2');
+  assert.ok(Math.abs(micro.veinPill.x - (44.8 - 21)) < 1e-6 && micro.veinPill.y === -1);
+  assert.ok(Math.abs(micro.veinPill.right - 45.8) < 1e-6 && micro.veinPill.bottom === 11);
+  assert.equal(micro.stepPill.label, '15');
+  assert.equal(micro.stepPill.x, -1);
+  assert.ok(Math.abs(micro.stepPill.y - (44.8 - 12)) < 1e-6 && Math.abs(micro.stepPill.bottom - 45.8) < 1e-6);
+
+  assert.ok(micro.axisNeighborPillGapPx >= 2.0, `axis neighbor pill gap >= 2.0px (got ${micro.axisNeighborPillGapPx})`);
+  assert.ok(micro.diagonalNeighborPillGapPx >= 2.0, `diagonal neighbor pill gap >= 2.0px (got ${micro.diagonalNeighborPillGapPx})`);
+  assert.ok(micro.focusRingGapPx >= 1.0, `focus-ring gap >= 1.0px (got ${micro.focusRingGapPx})`);
+  assert.equal(micro.glyphOverlap, false, '0% glyph overlap with ◇2 and Step 15');
+  assert.ok(micro.glyphVeinClearancePx > 0 && micro.glyphStepClearancePx > 0);
+  assert.equal(micro.cascadeScale, 1.0, '1.00x cascade scale on <56px Assay cubes (ERR-06)');
+  assert.equal(micro.microDebossEnabled, false);
+
+  // Verify >= 56px large Assay vs Active Qu anatomy
+  const largeAssay = computeCubeMicroAnatomy(88, { isAssay: true, isQu: true, hasVein: true, stepNum: 4, dividerPx: 6 });
+  assert.equal(largeAssay.compactAssay, false);
+  assert.equal(largeAssay.pillStraddlePx, 0);
+  assert.equal(largeAssay.veinPill.label, '◇ 2x');
+  assert.equal(largeAssay.cascadeScale, 1.025);
+  assert.equal(largeAssay.glyphOverlap, false);
+
+  // Verify 0px rotation overlap at 45 deg on the 44.8px 5x5 Assay tray
+  const rot45 = verifyRotationNoOverlap(layout, Math.PI / 4);
+  assert.equal(rot45.ok, true);
+  assert.equal(rot45.overlapPx, 0);
+});
+
+test('W6-S4-01: enforces exhaustive 7-signal ERR-02 dark on-quartz polarity, strict Z-order & halo-gapped X-crossings', () => {
+  const bannedOnQuartz = new Set(BANNED_TOKENS.lightOnQuartzRims.map((c) => c.toUpperCase()));
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+  const pool = createParticlePool({ clock, seed: 31 });
+  const rig = createTrayRig({ clock, particles: pool, gridSize: 5, cubeSize: 58, veinIndices: [0, 12] });
+
+  const sharedLog = { shadowBlurWrites: 0, highSmoothingWrites: 0, drawImages: 0, compositeOps: new Set(), texts: [] };
+  const { createCanvas } = makeMockCanvasFactory(sharedLog);
+  const mainCanvas = createCanvas(1, 1);
+  const faces = Array.from({ length: 25 }, (_, i) => (i === 0 ? 'Qu' : String.fromCharCode(65 + (i % 26))));
+
+  const renderer = createTrayRenderer({
+    canvas: mainCanvas,
+    createCanvas,
+    rig,
+    particles: pool,
+    clock,
+    outerPx: 330,
+    gridSize: 5,
+    dpr: 2,
+    veinIndices: [0, 12],
+    faces,
+  });
+
+  function assertNoBannedOnQuartz(label) {
+    const colors = renderer.getRenderStats().lastFrameOnQuartzColors;
+    for (const hex of colors) {
+      assert.equal(bannedOnQuartz.has(hex), false, `${label}: banned light-on-quartz rim ${hex} drawn!`);
+      assert.ok(
+        contrastRatio(hex, QUARTZ_STATES.idle.face) >= 4.5,
+        `${label}: on-quartz signal ${hex} must be >= 4.5:1 vs #EDEAE2`,
+      );
+    }
+    return colors;
+  }
+
+  // 1. Active 3x Twin-Vein Bridge trace + Z-Layer 2.5 particles + stationary focus + Relaxed glint
+  rig.setTraceChain([0, 6, 12]);
+  pool.spawnBurst({
+    kind: 'word_claim',
+    cubes: [{ x: -50, y: -50, cellIndex: 0 }, { x: 0, y: 0, cellIndex: 12 }],
+    cubeSize: 58,
+    wordLength: 5,
+    isBridge: true,
+    nowMs: 0,
+  });
+  pool.step(40);
+  renderer.setState({ tracePath: [0, 6, 12], focusedVisualIndex: 2, glintCellIndex: 4 });
+  mainCanvas._ctx.ops.length = 0;
+  renderer.renderFrame();
+
+  const ops = mainCanvas._ctx.ops;
+  const seamTealIdx = ops.findIndex((o) => o.op === 'stroke' && o.strokeStyle === SEMANTIC_CHANNELS.thermalTeal.seam);
+  const seamBridgeWhiteIdx = ops.findIndex((o) => o.op === 'stroke' && o.strokeStyle === SEMANTIC_CHANNELS.thermalTeal.bridgeCore);
+  const pocketGlintIdx = ops.findIndex((o) => o.op === 'stroke' && o.strokeStyle === ON_QUARTZ_SIGNALS.relaxedGlintPocketBracket);
+  const particleFillIdx = ops.findIndex((o) => o.op === 'fill' && o.fillStyle === SEMANTIC_CHANNELS.thermalTeal.seam);
+  const trayBaseDrawIdx = ops.findIndex((o) => o.op === 'drawImage');
+  const firstCubeDrawIdx = ops.findIndex((o, k) => k > trayBaseDrawIdx && o.op === 'drawImage');
+  const focusWhiteIdx = ops.findIndex((o) => o.op === 'strokeRect' && o.strokeStyle === SEMANTIC_CHANNELS.neutralFocus.outer);
+  const pillFillIdx = ops.findIndex((o) => o.op === 'fillRect' && o.fillStyle === SEMANTIC_CHANNELS.thermalTeal.pillBg);
+
+  assert.ok(seamTealIdx > 0, 'Z-Layer 2 #4CE3D0 trace seam rendered');
+  assert.ok(seamBridgeWhiteIdx > seamTealIdx, 'Z-Layer 2 #FFFFFF 3x double-rail core rendered');
+  assert.ok(pocketGlintIdx > 0, 'ERR-02 #6 #3AD4C2 Relaxed [ ] glint bracket rendered in dark pocket');
+  assert.ok(particleFillIdx > seamBridgeWhiteIdx, 'Z-Layer 2.5 particles render strictly AFTER Z-Layer 2 seams');
+  assert.ok(firstCubeDrawIdx > particleFillIdx, 'Z-Layer 3 cubes render strictly AFTER Z-Layer 2.5 particles (0% glyph occlusion)');
+  assert.ok(pillFillIdx > firstCubeDrawIdx && focusWhiteIdx > firstCubeDrawIdx, 'Z-Layer 5 CornerRig & stationary focus render on top');
+
+  const cBridge = assertNoBannedOnQuartz('Bridge+Glint');
+  assert.ok(cBridge.includes(ON_QUARTZ_SIGNALS.veinInnerPrismRing));
+  assert.ok(cBridge.includes(ON_QUARTZ_SIGNALS.activeHeadCollar));
+
+  // 2. Single-Vein trace sharpens paired distant Vein cube in #1F5F6B (ERR-02 #2)
+  rig.setTraceChain([0, 1]);
+  renderer.setState({ tracePath: [0, 1], glintCellIndex: -1 });
+  renderer.renderFrame();
+  const cPaired = assertNoBannedOnQuartz('PairedVein');
+  assert.ok(cPaired.includes(ON_QUARTZ_SIGNALS.veinInnerPrismRingAlt), 'paired distant Vein uses dark #1F5F6B');
+
+  // 3. Specimen outer-bevel rim pulse (#7A3B34, ERR-02 #3)
+  rig.triggerWordClaim({ path: [0, 1, 2], wordLength: 4, isSpecimen: true, nowMs: 100 });
+  rig.step(20);
+  renderer.renderFrame();
+  const cSpec = assertNoBannedOnQuartz('Specimen');
+  assert.ok(cSpec.includes(ON_QUARTZ_SIGNALS.specimenOuterBevelPulse), 'Specimen pulse uses dark #7A3B34');
+
+  // 4. Already Claimed twin rim echo: #2B2A27 on quartz + #EDEAE2 strictly in dark pocket (ERR-02 #5)
+  mainCanvas._ctx.ops.length = 0;
+  rig.triggerRejection('already_claimed', [1, 2]);
+  renderer.renderFrame();
+  const cDup = assertNoBannedOnQuartz('AlreadyClaimed');
+  assert.ok(cDup.includes(ON_QUARTZ_SIGNALS.alreadyClaimedInnerOutline), 'Already Claimed draws #2B2A27 on quartz');
+  assert.ok(
+    mainCanvas._ctx.ops.some((o) => o.op === 'stroke' && o.strokeStyle === ON_QUARTZ_SIGNALS.alreadyClaimedPocketEcho),
+    'Already Claimed draws #EDEAE2 echo strictly in Z-Layer 2 dark pocket',
+  );
+
+  // 5. Reduced-motion Too-Short (#574332, ERR-02 #4) & Reduced-Motion Claim (#174A54, ERR-02 #1)
+  rig.setMotionProfile('reduced');
+  rig.triggerRejection('too_short', [3, 4]);
+  renderer.renderFrame();
+  const cShort = assertNoBannedOnQuartz('ReducedTooShort');
+  assert.ok(cShort.includes(ON_QUARTZ_SIGNALS.tooShortReducedMotionRim), 'Too-Short uses #574332');
+
+  rig.triggerWordClaim({ path: [3, 4, 5], wordLength: 4, nowMs: 500 });
+  renderer.renderFrame();
+  const cRedClaim = assertNoBannedOnQuartz('ReducedClaim');
+  assert.ok(cRedClaim.includes(ON_QUARTZ_SIGNALS.reducedMotionClaimInnerBevel), 'Reduced claim uses #174A54');
+
+  // 6. Assay Review: Halo-gapped X-crossing path [0, 6, 1, 5] (0->6 crosses 1->5 diagonally!) + Start Circle + Diamond End
+  const cross = segmentsCross({ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 10, y: 0 }, { x: 0, y: 10 });
+  assert.ok(cross && Math.abs(cross.x - 5) < 1e-6 && Math.abs(cross.y - 5) < 1e-6);
+
+  rig.startAssayReview({ dimImmediate: true });
+  rig.startAssayPathCascade([0, 6, 1, 5], { isSpecimen: true });
+  renderer.setState({ assayPath: [0, 6, 1, 5], assayPathIsSpecimen: true });
+  mainCanvas._ctx.ops.length = 0;
+  renderer.renderFrame();
+
+  assert.ok(
+    mainCanvas._ctx.ops.some((o) => o.op === 'stroke' && o.strokeStyle === CEDAR.well),
+    'Assay X-crossing punches #231B15 dark pocket halo gap',
+  );
+  assert.ok(
+    mainCanvas._ctx.ops.some((o) => o.op === 'stroke' && o.strokeStyle === SEMANTIC_CHANNELS.novaculiteRose.darkSurfaceAccent),
+    'Specimen Assay path uses Novaculite Rose #C99A92 beam in dark pocket',
+  );
+  assert.ok(
+    mainCanvas._ctx.ops.some((o) => o.op === 'fillRect' || o.op === 'arc') &&
+      mainCanvas._ctx.ops.some((o) => o.op === 'fill' && o.fillStyle === SEMANTIC_CHANNELS.novaculiteRose.pillBg),
+    'Specimen Assay Step pills use #7A3B34 Start Circle & Diamond End',
+  );
+  assert.equal(sharedLog.shadowBlurWrites, 0);
+  renderer.destroy();
 });
