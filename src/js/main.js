@@ -673,7 +673,7 @@ export function createGameController(opts = {}) {
     renderer.setBoard({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed });
     gFoc = false;
     renderer.setState({ tracePath: [], assayPath: [], glintCellIndex: -1, focusedVisualIndex: -1 });
-    rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices });
+    rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: 0 });
     rig.setRenderMode(RENDER_MODES.VEILED); rig.snapVeilClosed();
     input.setLayout(renderer.getLayout());
     input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: 0 });
@@ -1236,7 +1236,7 @@ export function createGameController(opts = {}) {
     const sp = computeSpecimenCounts(sv.specimens, SPECIMEN_CONFIG.totalCards);
     const ins = input.getState(), rf = rig.getFrameState();
     return {
-      ready: true, dictReady, bootDecodeSettled: dictReady && art.isBootSettled(),
+      ready: true, dictReady, dictDecodeMs: dict && Number.isFinite(dict.decodeMs) ? dict.decodeMs : null, bootDecodeSettled: dictReady && art.isBootSettled(),
       bootArtSettled: art.isBootArtSettled(),
       artState: art.getState(),
       headingFontLoaded: art.isHeadingFontLoaded(), headingFontSettled: art.isFontSettled(),

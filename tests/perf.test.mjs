@@ -1,0 +1,677 @@
+// Empirical Performance, VRAM, 4x-CPU DAWG Unpack, Bundle Budget & file:// Suite (W6-S6-04).
+// Authoritative spec: WF-3 §4B, WF-4 §1/§3, WF-6 §3A/§3C, OQ-WF6-01/06, OD-W1-01, OD-W2-01,
+// CD-WF3-02/09/10/11, CD-WF4-07/08, CD-WF6-08.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+
+import { ASSET_BUDGETS, RENDER_BUDGETS } from '../src/js/config.js';
+import { loadDict } from '../src/js/dict.js';
+import { generateBoard, solveBoard } from '../src/js/board.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WAIT_TIMEOUT = 15000;
+
+const FORCED_4X4 = [
+  'Qu', 'A', 'R', 'T',
+  'S',  'E', 'Z', 'O',
+  'P',  'I', 'N', 'E',
+  'C',  'L', 'A', 'S',
+];
+
+const FORCED_5X5 = [
+  'Qu', 'A', 'R', 'T', 'S',
+  'S',  'E', 'Z', 'O', 'P',
+  'P',  'I', 'N', 'E', 'R',
+  'C',  'L', 'A', 'S', 'I',
+  'M',  'O', 'U', 'N', 'T',
+];
+
+async function waitBootReady(t) {
+  await t.page.waitForFunction(
+    () => Boolean(window.__game && window.__game.getState().bootDecodeSettled && window.__game.isIdle()),
+    null,
+    { timeout: WAIT_TIMEOUT },
+  );
+  await t.waitForStable(WAIT_TIMEOUT);
+}
+
+async function stepMs(t, totalMs, chunkMs = 200) {
+  let rem = totalMs;
+  while (rem > 0) {
+    const dt = Math.min(rem, chunkMs);
+    await t.game('step', dt);
+    rem -= dt;
+  }
+}
+
+function fileUrlAuditInitScript() {
+  window.__CLS_TOTAL__ = 0;
+  window.__CLS_ENTRIES__ = [];
+  window.__FETCH_CALLS__ = [];
+  if (typeof window.fetch === 'function') {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = function (...args) {
+      try {
+        const u = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || String(args[0]);
+        window.__FETCH_CALLS__.push(u);
+      } catch {}
+      return origFetch(...args);
+    };
+  }
+  if (typeof PerformanceObserver === 'function') {
+    try {
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (!entry.hadRecentInput) {
+            window.__CLS_TOTAL__ += entry.value;
+            window.__CLS_ENTRIES__.push({
+              value: +entry.value.toFixed(5),
+              sources: (entry.sources || []).map((s) =>
+                s.node ? `${s.node.tagName}#${s.node.id || s.node.className}` : 'unknown',
+              ),
+            });
+          }
+        }
+      }).observe({ type: 'layout-shift', buffered: true });
+    } catch {}
+  }
+}
+
+export const tests = [
+  {
+    name: 'perf: bundle, DAWG, heading font, WebP & zero-binary-audio budgets + sync DFS <= 1.5ms (OD-W2-01, CD-WF3-09/11)',
+    node: true,
+    async run(t) {
+      // 1. Shipped index.html raw <= 1,000 KB & level-9 gzip <= 450 KB (OD-W2-01)
+      const htmlBuf = fs.readFileSync(path.join(REPO_ROOT, 'index.html'));
+      const htmlText = htmlBuf.toString('utf8');
+      const gzipBytes = zlib.gzipSync(htmlBuf, { level: 9 }).length;
+
+      t.expect(
+        htmlBuf.length <= ASSET_BUDGETS.maxIndexHtmlRawBytes,
+        `index.html raw ${(htmlBuf.length / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlRawBytes / 1024).toFixed(0)} KB (OD-W2-01)`,
+      );
+      t.expect(
+        gzipBytes <= ASSET_BUDGETS.maxIndexHtmlGzipBytes,
+        `index.html gzip ${(gzipBytes / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlGzipBytes / 1024).toFixed(0)} KB (OD-W2-01)`,
+      );
+
+      // Zero external URLs and zero inlined WOFF2 data URIs in shipped index.html (CD-WF3-11, Wave 1 Ruling 2)
+      const noComments = htmlText.replace(/<!--[\s\S]*?-->/g, '');
+      const nonSvgUrls = (noComments.match(/https?:\/\/[^\s"'<>)]+/gi) || []).filter(
+        (u) => u !== 'http://www.w3.org/2000/svg',
+      );
+      t.equal(/https:\/\//i.test(noComments), false, 'index.html contains zero https:// URLs (Wave 1 Ruling 2)');
+      t.equal(nonSvgUrls.length, 0, `index.html contains zero non-SVG-namespace http(s):// URLs (found: ${nonSvgUrls.join(', ')})`);
+      t.equal(/data:font\/woff2/i.test(noComments), false, 'index.html does not double-ship base64 WOFF2 (CD-WF3-11)');
+
+      // 2. 3..25L 3-bit SCOWL DAWG <= 385 KB (CD-WF3-09)
+      const dictB64Path = path.join(REPO_ROOT, 'data/dict.b64.txt');
+      const dictB64Buf = fs.readFileSync(dictB64Path);
+      t.expect(
+        dictB64Buf.length <= ASSET_BUDGETS.maxDawgBase64Bytes,
+        `data/dict.b64.txt ${(dictB64Buf.length / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxDawgBase64Bytes / 1024).toFixed(0)} KB`,
+      );
+
+      // 3. Arvo Bold 700 heading font CSS <= 38 KB & zero raw .woff2 in vendor/ (OQ-WF6-01, CD-WF3-11)
+      const fontCssBytes = fs.statSync(path.join(REPO_ROOT, 'vendor/font-heading.css')).size;
+      t.expect(
+        fontCssBytes <= ASSET_BUDGETS.maxHeadingFontCssBytes,
+        `vendor/font-heading.css ${(fontCssBytes / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxHeadingFontCssBytes / 1024).toFixed(0)} KB`,
+      );
+      const vendorFiles = fs.readdirSync(path.join(REPO_ROOT, 'vendor'));
+      t.equal(
+        vendorFiles.some((f) => /\.woff2$/i.test(f)),
+        false,
+        'vendor/ contains zero raw .woff2 files (CD-WF3-11)',
+      );
+
+      // 4. WebP budgets (<= 250 KB boot, <= 450 KB total) & 0 KB binary audio (CD-WF4-08)
+      const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'assets/manifest.json'), 'utf8'));
+      const files = Array.isArray(manifest.files) ? manifest.files : [];
+      t.equal(files.length, 10, 'assets/manifest.json indexes all 10 painted WebP assets');
+      let bootWebpBytes = 0;
+      let totalWebpBytes = 0;
+      for (const entry of files) {
+        const diskBytes = fs.statSync(path.join(REPO_ROOT, 'assets', entry.file)).size;
+        t.equal(diskBytes, entry.bytes, `assets/${entry.file} size matches manifest`);
+        totalWebpBytes += diskBytes;
+        if (entry.loadPhase === 'boot') bootWebpBytes += diskBytes;
+      }
+      t.expect(
+        bootWebpBytes <= ASSET_BUDGETS.maxBootWebpBytes,
+        `Boot WebPs ${(bootWebpBytes / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxBootWebpBytes / 1024).toFixed(0)} KB`,
+      );
+      t.expect(
+        totalWebpBytes <= ASSET_BUDGETS.maxTotalWebpBytes,
+        `Total WebPs ${(totalWebpBytes / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxTotalWebpBytes / 1024).toFixed(0)} KB`,
+      );
+
+      const binaryAudioRe = /\.(mp3|ogg|wav|m4a|flac|aac|opus)$/i;
+      const assetDirFiles = fs.readdirSync(path.join(REPO_ROOT, 'assets'));
+      t.equal(
+        assetDirFiles.some((f) => binaryAudioRe.test(f)) || vendorFiles.some((f) => binaryAudioRe.test(f)),
+        false,
+        'Zero binary audio files in assets/ or vendor/ (0 KB procedural WebAudio, CD-WF4-08)',
+      );
+
+      // 5. Synchronous DAWG DFS solve budget <= 1.5 ms average across 50 deterministic 4x4 & 5x5 boards (WF-3 §4B)
+      const dict = await loadDict(dictB64Buf.toString('utf8').trim(), { forceNodeZlib: true });
+      const cubes = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'data/cubes.json'), 'utf8'));
+      const specimens = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'data/specimens.json'), 'utf8'));
+
+      const boards4 = [];
+      const boards5 = [];
+      for (let s = 1; s <= 50; s++) {
+        boards4.push(generateBoard(dict, cubes, { gridSize: 4, ruleset: 'quartz', seed: 1000 + s, specimens }));
+        boards5.push(generateBoard(dict, cubes, { gridSize: 5, ruleset: 'quartz', seed: 2000 + s, specimens }));
+      }
+      const t4Start = performance.now();
+      for (const b of boards4) solveBoard(b.faces, dict, { gridSize: 4, veinIndices: b.veinIndices, ruleset: 'quartz' });
+      const avg4Ms = (performance.now() - t4Start) / boards4.length;
+
+      const t5Start = performance.now();
+      for (const b of boards5) solveBoard(b.faces, dict, { gridSize: 5, veinIndices: b.veinIndices, ruleset: 'quartz' });
+      const avg5Ms = (performance.now() - t5Start) / boards5.length;
+
+      t.expect(
+        avg4Ms <= ASSET_BUDGETS.maxSyncDfsMs,
+        `4x4 sync DFS avg ${avg4Ms.toFixed(3)} ms <= ${ASSET_BUDGETS.maxSyncDfsMs} ms`,
+      );
+      t.expect(
+        avg5Ms <= ASSET_BUDGETS.maxSyncDfsMs,
+        `5x5 sync DFS avg ${avg5Ms.toFixed(3)} ms <= ${ASSET_BUDGETS.maxSyncDfsMs} ms`,
+      );
+
+      t.log(
+        `index=${(htmlBuf.length / 1024).toFixed(2)}KB raw (${((ASSET_BUDGETS.maxIndexHtmlRawBytes - htmlBuf.length) / 1024).toFixed(2)}KB headroom) / ` +
+        `${(gzipBytes / 1024).toFixed(2)}KB gzip (${((ASSET_BUDGETS.maxIndexHtmlGzipBytes - gzipBytes) / 1024).toFixed(2)}KB headroom), ` +
+        `dict=${(dictB64Buf.length / 1024).toFixed(2)}KB, font=${(fontCssBytes / 1024).toFixed(2)}KB, ` +
+        `webp=${(bootWebpBytes / 1024).toFixed(2)}/${(totalWebpBytes / 1024).toFixed(2)}KB, ` +
+        `dfs4=${avg4Ms.toFixed(3)}ms, dfs5=${avg5Ms.toFixed(3)}ms`,
+      );
+    },
+  },
+  {
+    name: 'perf: 4x CPU-throttled DAWG unpack <= 450ms (OQ-WF6-06) & non-blocking S02 first paint',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      await waitBootReady(t);
+      const st1x = await t.state();
+      t.equal(st1x.screen, 'S02_TITLE_BENCH', 'Boots directly into S02_TITLE_BENCH');
+      t.equal(st1x.dictReady, true, '1x boot completes async DAWG unpack');
+      t.expect(
+        typeof st1x.dictDecodeMs === 'number' && st1x.dictDecodeMs > 0,
+        `1x dictDecodeMs exposed and positive (${st1x.dictDecodeMs} ms)`,
+      );
+      t.expect(
+        st1x.dictDecodeMs <= ASSET_BUDGETS.maxDawgUnpackPhoneMs,
+        `1x dictDecodeMs ${st1x.dictDecodeMs} ms <= ${ASSET_BUDGETS.maxDawgUnpackPhoneMs} ms`,
+      );
+
+      // Measure real shipped index.html reload under 4x CPU throttling (mid-range phone proxy, OQ-WF6-06)
+      await t.cpuThrottle(4);
+      let st4x = null;
+      let reloadWallMs = 0;
+      try {
+        const t0 = performance.now();
+        await t.page.reload({ waitUntil: 'domcontentloaded' });
+        await t.page.waitForFunction(
+          () => Boolean(window.__game && window.__game.getState().dictReady),
+          null,
+          { timeout: WAIT_TIMEOUT },
+        );
+        reloadWallMs = +(performance.now() - t0).toFixed(1);
+        st4x = await t.state();
+
+        // Confirm the throttled-booted dictionary solves & validates real gameplay cleanly
+        await t.game('act', 'freezeFx', true);
+        await t.game('act', 'setForcedBoard', {
+          faces: FORCED_4X4,
+          veinIndices: [1, 10],
+          mode: 'solo',
+          ruleset: 'quartz',
+          durationSec: 180,
+          seed: 404,
+        });
+        await t.game('act', 'tracePath', { path: [0, 1, 2, 3, 6], submit: true }); // QUARTZ: 7*2 + 5 = 19
+        const afterClaim = await t.state();
+        t.equal(afterClaim.score, 19, 'Dictionary unpacked under 4x CPU throttle scores QUARTZ (19 pts) cleanly');
+      } finally {
+        await t.cpuThrottle(1);
+      }
+
+      t.expect(
+        typeof st4x.dictDecodeMs === 'number' && st4x.dictDecodeMs > 0,
+        `4x CPU-throttled dictDecodeMs recorded (${st4x.dictDecodeMs} ms)`,
+      );
+      t.expect(
+        st4x.dictDecodeMs <= ASSET_BUDGETS.maxDawgUnpackPhoneMs,
+        `OQ-WF6-06: 4x CPU-throttled DAWG unpack ${st4x.dictDecodeMs} ms <= ${ASSET_BUDGETS.maxDawgUnpackPhoneMs} ms`,
+      );
+      t.log(
+        `DAWG unpack: 1x=${st1x.dictDecodeMs}ms, 4x=${st4x.dictDecodeMs}ms (cap ${ASSET_BUDGETS.maxDawgUnpackPhoneMs}ms, reloadWall=${reloadWallMs}ms)`,
+      );
+    },
+  },
+  {
+    name: 'perf: steady taskMs <= 4.0ms, peak taskMs <= 8.0ms via t.frameCost(), 0 Hz idle rAF sleep & zero shadowBlur (CD-WF3-02, CD-WF4-07)',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      await waitBootReady(t);
+
+      // 1. S02 Title Bench: 0 Hz idle rAF sleep
+      const titleBefore = await t.game('getRenderStats');
+      await t.waitFrames(20);
+      const titleAfter = await t.game('getRenderStats');
+      t.equal(titleAfter.rafTicks, titleBefore.rafTicks, 'S02 Title Bench sleeps at 0 Hz rAF when idle (CD-WF3-02)');
+      t.equal(titleAfter.rafArmed, false, 'S02 Title Bench has rafArmed === false');
+
+      // 2. Steady Active Play (4x4 Quartz): t.frameCost().taskMs <= 4.0ms & 0 Hz idle rAF sleep
+      await t.game('act', 'setForcedBoard', {
+        faces: FORCED_4X4,
+        veinIndices: [1, 10],
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+        seed: 505,
+      });
+      await t.waitForStable(WAIT_TIMEOUT);
+
+      const steadyBefore = await t.game('getRenderStats');
+      const steadyCost = await t.frameCost(1000);
+      const steadyAfter = await t.game('getRenderStats');
+
+      t.expect(
+        steadyCost.taskMs <= RENDER_BUDGETS.steadyTaskMs,
+        `Steady active play taskMs ${steadyCost.taskMs} ms <= ${RENDER_BUDGETS.steadyTaskMs} ms (WF-6 §3A)`,
+      );
+      t.expect(
+        steadyCost.taskMs < RENDER_BUDGETS.frameBudgetMs,
+        `Steady taskMs ${steadyCost.taskMs} ms < ${RENDER_BUDGETS.frameBudgetMs} ms frame budget`,
+      );
+      t.equal(steadyAfter.rafTicks, steadyBefore.rafTicks, 'Active play sleeps at 0 Hz rAF while scanning (CD-WF3-02)');
+      t.equal(steadyAfter.rafArmed, false, 'Active play has rafArmed === false when idle');
+
+      // 3. One-Shot Last-Light returns cleanly to 0 Hz rAF sleep (zero 1.0 Hz canvas strobe, CD-WF4-07)
+      await t.game('act', 'setTimeRemaining', 25000);
+      await t.waitForStable(WAIT_TIMEOUT);
+      const llBefore = await t.game('getRenderStats');
+      await t.waitFrames(20);
+      const llAfter = await t.game('getRenderStats');
+      t.equal((await t.state()).isLastLight, true, 'Act 3 Last-Light active');
+      t.equal(llAfter.rafTicks, llBefore.rafTicks, 'CD-WF4-07: One-shot Last-Light sleeps at 0 Hz rAF after glint (no 1.0 Hz strobe)');
+      t.equal(llAfter.rafArmed, false, 'Last-Light settles with rafArmed === false');
+
+      // 4. Paused Veiled (S08) sleeps at 0 Hz rAF (also rotate 4x4 to rotation=1 first to verify mountRound resets rig rotation)
+      await t.game('act', 'rotate', 1);
+      await t.waitForStable(WAIT_TIMEOUT);
+      t.equal((await t.state()).rotation, 1, '4x4 rotated to rotation === 1 before Pause');
+      await t.page.click('#btn-pause');
+      await t.waitForStable(WAIT_TIMEOUT);
+      const pauseBefore = await t.game('getRenderStats');
+      await t.waitFrames(15);
+      const pauseAfter = await t.game('getRenderStats');
+      t.equal(pauseAfter.rafTicks, pauseBefore.rafTicks, 'S08 Paused Veiled sleeps at 0 Hz rAF');
+      t.equal(pauseAfter.rafArmed, false, 'S08 Paused Veiled has rafArmed === false');
+      await t.page.click('#btn-pause-resume');
+      await t.waitForStable(WAIT_TIMEOUT);
+
+      // 5. Peak Active Play (5x5 Big Vein, 25 cubes + live 160ms analytic rotation + 3x Bridge & Specimen shard bursts):
+      //    t.frameCost().taskMs <= 8.0ms (WF-6 §3A)
+      await t.game('act', 'setForcedBoard', {
+        faces: FORCED_5X5,
+        veinIndices: [1, 12],
+        gridSize: 5,
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+        seed: 606,
+      });
+      await t.waitForStable(WAIT_TIMEOUT);
+
+      // Live pixel parity check: mountRound resets rig rotation to 0 so Vein index 1 renders its #174A54 pill at visual (0,1), not rotated (1,4)
+      const veinPillCheck = await t.page.evaluate(() => {
+        const canvas = document.getElementById('sluice-canvas');
+        const ctx = canvas.getContext('2d');
+        const m = window.__game.getLayoutMetrics();
+        const dpr = m.trayLayout.dpr;
+        const countTealPillPx = (cell) => {
+          const sx = Math.round((cell.x + cell.width - 20) * dpr);
+          const sy = Math.round(cell.y * dpr);
+          const sw = Math.max(1, Math.round(20 * dpr));
+          const sh = Math.max(1, Math.round(12 * dpr));
+          const data = ctx.getImageData(sx, sy, sw, sh).data;
+          let count = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            if (data[i] < 45 && data[i + 1] > 55 && data[i + 1] < 95 && data[i + 2] > 65 && data[i + 2] < 105) count++;
+          }
+          return count;
+        };
+        return {
+          atVisual01: countTealPillPx(m.cellRects[1]), // visual (0,1): Vein 1 at rotation === 0
+          atRotated14: countTealPillPx(m.cellRects[9]), // visual (1,4): where Vein 1 would render if rig stayed stuck at rotation === 1
+        };
+      });
+      t.expect(
+        veinPillCheck.atVisual01 >= 60 && veinPillCheck.atRotated14 === 0,
+        `mountRound resets rig rotation to 0 (teal pill px at (0,1)=${veinPillCheck.atVisual01} >= 60, at stale (1,4)=${veinPillCheck.atRotated14} === 0)`,
+      );
+
+      const peakBefore = await t.game('getRenderStats');
+      const peakPromise = t.frameCost(1200);
+      await t.game('act', 'rotate', 1); // 160ms analytic drawOctagonBevel() 25-cube rotation
+      await t.waitFrames(14);
+      await t.game('act', 'tracePath', { path: [12, 6, 1, 2], submit: true }); // NEAR (3x Twin-Vein Bridge, Tier 3 shards)
+      await t.waitFrames(12);
+      await t.game('act', 'rotate', -1); // 160ms return rotation
+      await t.waitFrames(14);
+      await t.game('act', 'tracePath', { path: [0, 1, 2, 3, 7], submit: true }); // QUARTZ (2x Vein + Specimen)
+      await t.waitFrames(12);
+      const peakCost = await peakPromise;
+      await t.waitForStable(WAIT_TIMEOUT);
+      const peakAfter = await t.game('getRenderStats');
+
+      t.expect(
+        peakAfter.rafTicks > peakBefore.rafTicks && peakAfter.renderFrames > peakBefore.renderFrames,
+        `Peak frameCost genuinely rendered animated frames (rafDelta=${peakAfter.rafTicks - peakBefore.rafTicks}, frameDelta=${peakAfter.renderFrames - peakBefore.renderFrames})`,
+      );
+      t.expect(
+        peakCost.taskMs <= RENDER_BUDGETS.peakTaskMs,
+        `Peak 5x5 rotation+burst taskMs ${peakCost.taskMs} ms <= ${RENDER_BUDGETS.peakTaskMs} ms (WF-6 §3A)`,
+      );
+      t.expect(
+        peakCost.taskMs < RENDER_BUDGETS.frameBudgetMs,
+        `Peak taskMs ${peakCost.taskMs} ms < ${RENDER_BUDGETS.frameBudgetMs} ms frame budget`,
+      );
+      t.equal(peakAfter.rafArmed, false, 'Peak 5x5 rotation+burst returns cleanly to 0 Hz rAF sleep');
+      t.equal(peakAfter.shadowBlurCalls, 0, 'CD-WF3-02: zero ctx.shadowBlur calls across all steady & peak frames');
+
+      // 6. Assay Review (S11) settles to 0 Hz rAF sleep after path cascade
+      await t.game('act', 'finishRound', { immediateAssay: true });
+      await t.waitForStable(WAIT_TIMEOUT);
+      const assayBefore = await t.game('getRenderStats');
+      await t.waitFrames(15);
+      const assayAfter = await t.game('getRenderStats');
+      t.equal(assayAfter.rafTicks, assayBefore.rafTicks, 'S11 Assay Review sleeps at 0 Hz rAF after cascade settles');
+      t.equal(assayAfter.rafArmed, false, 'S11 Assay Review has rafArmed === false');
+      t.equal(assayAfter.shadowBlurCalls, 0, 'Zero shadowBlur calls in Assay Review');
+
+      t.log(
+        `steady taskMs=${steadyCost.taskMs}ms (fps=${steadyCost.fps}, script=${steadyCost.scriptMs}ms), ` +
+        `peak5x5 taskMs=${peakCost.taskMs}ms (fps=${peakCost.fps}, script=${peakCost.scriptMs}ms, rafDelta=${peakAfter.rafTicks - peakBefore.rafTicks}), ` +
+        `idleRafDeltas=0/0/0/0, shadowBlurCalls=0`,
+      );
+    },
+  },
+  {
+    name: 'perf: Canvas VRAM <= 2.0 MiB atlas / <= 8.0 MiB total & DPR <= 2 cap under simulated DPR=3 (CD-WF3-10)',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      await waitBootReady(t);
+      const readings = [];
+
+      const checkVram = async (label) => {
+        const st = await t.game('getRenderStats');
+        readings.push({
+          label,
+          dpr: st.dpr,
+          atlasMiB: +(st.atlasVramBytes / (1024 * 1024)).toFixed(3),
+          totalMiB: +(st.totalCanvasVramBytes / (1024 * 1024)).toFixed(3),
+          atlasB: st.atlasVramBytes,
+          totalB: st.totalCanvasVramBytes,
+        });
+        t.expect(st.dpr >= 1 && st.dpr <= RENDER_BUDGETS.maxDpr, `${label}: dpr ${st.dpr} <= ${RENDER_BUDGETS.maxDpr} (CD-WF3-10)`);
+        t.expect(
+          st.atlasVramBytes > 0 && st.atlasVramBytes <= RENDER_BUDGETS.maxAtlasVramBytes,
+          `${label}: atlasVramBytes ${st.atlasVramBytes} <= ${RENDER_BUDGETS.maxAtlasVramBytes} (2.0 MiB)`,
+        );
+        t.expect(
+          st.totalCanvasVramBytes > 0 && st.totalCanvasVramBytes <= RENDER_BUDGETS.maxTotalCanvasVramBytes,
+          `${label}: totalCanvasVramBytes ${st.totalCanvasVramBytes} <= ${RENDER_BUDGETS.maxTotalCanvasVramBytes} (8.0 MiB)`,
+        );
+        t.equal(st.shadowBlurCalls, 0, `${label}: shadowBlurCalls === 0`);
+        return st;
+      };
+
+      // Active 4x4, Active 5x5 & Assay 5x5 on native viewport
+      await t.game('act', 'setForcedBoard', { faces: FORCED_4X4, veinIndices: [1, 10], gridSize: 4, mode: 'solo', ruleset: 'quartz' });
+      await t.waitForStable(WAIT_TIMEOUT);
+      await checkVram(`${t.viewport}-4x4`);
+
+      await t.game('act', 'setForcedBoard', { faces: FORCED_5X5, veinIndices: [1, 12], gridSize: 5, mode: 'solo', ruleset: 'quartz' });
+      await t.waitForStable(WAIT_TIMEOUT);
+      await checkVram(`${t.viewport}-5x5`);
+
+      await t.game('act', 'finishRound', { immediateAssay: true });
+      await t.waitForStable(WAIT_TIMEOUT);
+      await checkVram(`${t.viewport}-assay-5x5`);
+
+      // Simulate high-DPR (DPR=3) large phone (430x932) on mobile to enforce CD-WF3-10 DPR <= 2 cap
+      if (t.viewport === 'mobile') {
+        const beforeRebuilds = (await t.game('getRenderStats')).atlasRebuilds;
+        await t.page.setViewportSize({ width: 430, height: 932 });
+        await t.page.evaluate(() => {
+          Object.defineProperty(window, 'devicePixelRatio', { value: 3, configurable: true });
+          window.dispatchEvent(new Event('resize'));
+        });
+        await t.page.waitForFunction(
+          (prev) => window.__game.getRenderStats().atlasRebuilds > prev,
+          beforeRebuilds,
+          { timeout: WAIT_TIMEOUT },
+        );
+        await t.waitForStable(WAIT_TIMEOUT);
+
+        await t.game('act', 'setForcedBoard', { faces: FORCED_5X5, veinIndices: [1, 12], gridSize: 5, mode: 'solo', ruleset: 'quartz' });
+        await t.waitForStable(WAIT_TIMEOUT);
+        const dpr3Stats = await checkVram('mobile-430x932-dpr3-5x5');
+        t.equal(dpr3Stats.dpr, 2, 'CD-WF3-10: devicePixelRatio=3 clamps backing buffer strictly to dpr === 2');
+
+        await t.page.setViewportSize({ width: t.vp.width, height: t.vp.height });
+        await t.page.evaluate(() => {
+          Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+          window.dispatchEvent(new Event('resize'));
+        });
+        await t.waitFrames(2);
+      }
+
+      t.log(readings.map((r) => `${r.label}[dpr=${r.dpr} atlas=${r.atlasMiB}MiB total=${r.totalMiB}MiB]`).join(' | '));
+    },
+  },
+  {
+    name: 'perf: file:// full boot + gameplay + lazy WebP + dynamic Arvo font + offline audio with zero CORS/taint/fetch errors (CD-WF3-11, CD-WF6-08)',
+    viewports: ['desktop', 'mobile'],
+    fileUrl: true,
+    initScript: fileUrlAuditInitScript,
+    async run(t) {
+      await waitBootReady(t);
+
+      // 1. Verify true file:// protocol, zero fetch(), boot backdrops, Arvo Bold 700, and CLS === 0.000
+      const boot = await t.page.evaluate(() => {
+        const bgTitle = document.getElementById('art-bg-title');
+        const bgTable = document.getElementById('art-bg-table');
+        const arvoLoaded = [...document.fonts].some(
+          (f) => f.family.replace(/^["']|["']$/g, '') === 'Arvo' && String(f.weight) === '700' && f.status === 'loaded',
+        );
+        return {
+          protocol: location.protocol,
+          state: window.__game.getState(),
+          dataArt: document.documentElement.getAttribute('data-art'),
+          titleOk: !bgTitle.hasAttribute('hidden') && bgTitle.complete && bgTitle.naturalWidth === 1280 && bgTitle.naturalHeight === 720,
+          tableOk: !bgTable.hasAttribute('hidden') && bgTable.complete && bgTable.naturalWidth === 1280 && bgTable.naturalHeight === 800,
+          arvoLoaded,
+          clsTotal: window.__CLS_TOTAL__,
+          fetchCalls: [...window.__FETCH_CALLS__],
+        };
+      });
+
+      t.equal(boot.protocol, 'file:', 'Running under true file:// protocol');
+      t.equal(boot.state.screen, 'S02_TITLE_BENCH', 'file:// boots cleanly to S02_TITLE_BENCH');
+      t.equal(boot.state.dictReady, true, 'file:// unpacks 3..25L DAWG cleanly');
+      t.expect(boot.state.dictDecodeMs > 0 && boot.state.dictDecodeMs <= ASSET_BUDGETS.maxDawgUnpackPhoneMs, `file:// dictDecodeMs=${boot.state.dictDecodeMs} ms`);
+      t.equal(boot.dataArt, 'painted', 'file:// boots into painted art mode');
+      t.equal(boot.titleOk, true, 'file:// decodes bg-title-ouachita.webp (1280x720) with zero CORS errors');
+      t.equal(boot.tableOk, true, 'file:// decodes bg-table-cedar.webp (1280x800) with zero CORS errors');
+      t.equal(boot.arvoLoaded, true, 'file:// dynamically loads Arvo Bold 700 via vendor/font-heading.css');
+      t.equal(boot.state.headingFontLoaded, true, 'file:// headingFontLoaded === true');
+      t.equal(Number(boot.clsTotal.toFixed(4)), 0, `file:// boot CLS === 0.000 (got ${boot.clsTotal})`);
+      t.equal(boot.fetchCalls.length, 0, `CD-WF3-11: zero fetch() calls at boot (got ${boot.fetchCalls.join(', ')})`);
+
+      // 2. Lazy rival portraits in S03 Mode Drawer under file://
+      await t.page.click('#btn-more-modes');
+      await t.waitForStable(WAIT_TIMEOUT);
+      const rivalDecodedCount = await t.page.evaluate(() =>
+        Array.from(document.querySelectorAll('#s03-rival-list .rival-pip__img'))
+          .filter((img) => !img.hasAttribute('hidden') && img.complete && img.naturalWidth === 256 && img.naturalHeight === 256).length,
+      );
+      t.equal(rivalDecodedCount, 4, 'file:// lazy-loads all 4 rival WebP portraits (256x256)');
+      await t.page.click('#btn-s03-close');
+      await t.waitFrames(2);
+
+      // 3. Full gameplay loop under file:// (Rival match, untainted canvas getImageData, 90° rotation, 0ms Pause Veil, claims, S10->S11)
+      await t.game('act', 'freezeFx', true);
+      await t.game('act', 'setForcedBoard', {
+        faces: FORCED_4X4,
+        veinIndices: [1, 10],
+        mode: 'rival',
+        rivalId: 'holloway',
+        ruleset: 'quartz',
+        durationSec: 180,
+        seed: 707,
+      });
+      await t.waitForStable(WAIT_TIMEOUT);
+
+      // Verify canvas is completely untainted under file:// (getImageData succeeds without SecurityError)
+      const activeSample = await t.page.evaluate(() => {
+        const canvas = document.getElementById('sluice-canvas');
+        const ctx = canvas.getContext('2d');
+        const m = window.__game.getLayoutMetrics();
+        const dpr = m.trayLayout.dpr;
+        let maxGray = 0;
+        for (const r of m.cellRects) {
+          const d = ctx.getImageData(Math.round((r.x + r.width * 0.24) * dpr), Math.round((r.y + r.height * 0.24) * dpr), 1, 1).data;
+          const g = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
+          if (g > maxGray) maxGray = g;
+        }
+        const pip = document.getElementById('rival-pip-img');
+        return {
+          maxGray: +maxGray.toFixed(1),
+          pipOk: !pip.hasAttribute('hidden') && pip.complete && pip.naturalWidth === 256,
+        };
+      });
+      t.expect(activeSample.maxGray >= 210, `file:// canvas untainted & renders clear quartz (maxGray=${activeSample.maxGray})`);
+      t.equal(activeSample.pipOk, true, 'file:// active HUD rival pip WebP decoded');
+
+      // Claim QUARTZ (2x Vein + Specimen AR-GQ-01 = 19 pts), rotate 90° CW, Pause (0-leak), Resume, claim NEAR (3x Bridge = 6 pts)
+      await t.game('act', 'tracePath', { path: [0, 1, 2, 3, 6], submit: true });
+      await stepMs(t, 400);
+      await t.game('act', 'rotate', 1);
+      await stepMs(t, 200);
+      t.equal((await t.state()).rotation, 1, 'file:// 90° rotation advances cleanly');
+
+      await t.page.click('#btn-pause');
+      const pauseCheck = await t.page.evaluate(() => {
+        const canvas = document.getElementById('sluice-canvas');
+        const ctx = canvas.getContext('2d');
+        const m = window.__game.getLayoutMetrics();
+        const dpr = m.trayLayout.dpr;
+        let maxGray = 0;
+        for (const r of m.cellRects) {
+          const d = ctx.getImageData(Math.round((r.x + r.width * 0.24) * dpr), Math.round((r.y + r.height * 0.24) * dpr), 1, 1).data;
+          const g = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
+          if (g > maxGray) maxGray = g;
+        }
+        return { maxGray: +maxGray.toFixed(1), veiled: window.__game.getState().veiled };
+      });
+      t.equal(pauseCheck.veiled, true, 'file:// Pause engages 0ms Veil');
+      t.expect(pauseCheck.maxGray < 120, `file:// Pause Veil leaks 0 bright pixels (maxGray=${pauseCheck.maxGray})`);
+      await t.page.click('#btn-pause-resume');
+      await t.waitFrames(2);
+
+      await t.game('act', 'tracePath', { path: [10, 5, 1, 2], submit: true }); // NEAR (3x Bridge)
+      await stepMs(t, 600);
+      t.equal((await t.state()).score, 25, 'file:// scoring accumulates QUARTZ (19) + NEAR (6) = 25');
+
+      // Finish -> S10 Rival Showdown -> S11 Assay Forensics -> S04 Specimen Case (all 4 lazy vignettes)
+      await t.game('act', 'finishRound', { immediateAssay: true });
+      await stepMs(t, 2400);
+      await t.waitForStable(WAIT_TIMEOUT);
+
+      const s10Ok = await t.page.evaluate(() => {
+        const img = document.getElementById('rival-showdown-img');
+        return {
+          screen: window.__game.getState().screen,
+          imgOk: !img.hasAttribute('hidden') && img.complete && img.naturalWidth === 256,
+        };
+      });
+      t.equal(s10Ok.screen, 'S10_ASSAY_BEAT1_2_SUMMARY', 'file:// Rival match enters S10 Showdown');
+      t.equal(s10Ok.imgOk, true, 'file:// S10 Rival Showdown WebP decoded');
+
+      await t.game('act', 'toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
+      await t.game('act', 'selectAssayWord', 'QUARTZ');
+      await stepMs(t, 400);
+      await t.waitForStable(WAIT_TIMEOUT);
+
+      await t.game('act', 'openSpecimenCase', { trayId: 'geology' });
+      await t.waitForStable(WAIT_TIMEOUT);
+      for (const trayId of ['geology', 'springs', 'forest', 'history']) {
+        await t.game('act', 'selectSpecimenTray', trayId);
+        await t.waitForStable(WAIT_TIMEOUT);
+        const vigOk = await t.page.evaluate(() => {
+          const img = document.querySelector('.tray-banner__img');
+          return Boolean(img && !img.hasAttribute('hidden') && img.complete && img.naturalWidth === 320 && img.naturalHeight === 180);
+        });
+        t.equal(vigOk, true, `file:// lazy-loads Specimen tray "${trayId}" WebP vignette (320x180)`);
+      }
+      await t.game('act', 'closeSheet');
+      await t.waitFrames(2);
+
+      // 4. Verify OfflineAudioContext audioList / audioRender, localStorage save, zero fetch(), CLS === 0.000
+      const finalAudit = await t.page.evaluate(async () => {
+        const list = window.__game.audioList();
+        const rendered = await window.__game.audioRender('claim_bridge_3x', 1.2, false, {
+          sfxVolume: 1.0,
+          musicVolume: 1.0,
+          ambienceVolume: 1.0,
+          masterVolume: 1.0,
+          seed: 42,
+        });
+        let savePersisted = false;
+        try {
+          const raw = localStorage.getItem('hsg_word_grid_save_v1');
+          savePersisted = Boolean(raw && JSON.parse(raw).schemaVersion === 1);
+        } catch {}
+        return {
+          musicCount: list.music.length,
+          ambienceCount: list.ambience.length,
+          cueCount: list.cues.length,
+          renderPeak: rendered.peak,
+          savePersisted,
+          fetchCalls: [...window.__FETCH_CALLS__],
+          clsTotal: window.__CLS_TOTAL__,
+          shadowBlurCalls: window.__game.getRenderStats().shadowBlurCalls,
+          idle: window.__game.isIdle(),
+        };
+      });
+
+      t.equal(finalAudit.musicCount, 6, 'file:// audioList exposes 6 music states');
+      t.equal(finalAudit.ambienceCount, 4, 'file:// audioList exposes 4 ambience beds');
+      t.equal(finalAudit.cueCount, 24, 'file:// audioList exposes 24 cues');
+      t.expect(finalAudit.renderPeak > 0.05 && finalAudit.renderPeak < 0.92, `file:// full-volume audioRender peak=${finalAudit.renderPeak} (< 0.92)`);
+      t.equal(finalAudit.savePersisted, true, 'file:// persists hsg_word_grid_save_v1 cleanly');
+      t.equal(finalAudit.fetchCalls.length, 0, `CD-WF3-11: zero fetch() calls across full file:// session (got ${finalAudit.fetchCalls.join(', ')})`);
+      t.equal(Number(finalAudit.clsTotal.toFixed(4)), 0, `file:// full session CLS === 0.000 (got ${finalAudit.clsTotal})`);
+      t.equal(finalAudit.shadowBlurCalls, 0, 'file:// zero shadowBlur calls');
+      t.equal(finalAudit.idle, true, 'file:// settles isIdle() === true');
+      await t.shot('perf-fileurl-assay-s11');
+
+      t.log(
+        `file:// OK (${t.viewport}): dictDecode=${boot.state.dictDecodeMs}ms, 10/10 WebPs decoded, Arvo loaded, ` +
+        `CLS=${finalAudit.clsTotal}, fetchCalls=0, audioPeak=${finalAudit.renderPeak}`,
+      );
+    },
+  },
+];
