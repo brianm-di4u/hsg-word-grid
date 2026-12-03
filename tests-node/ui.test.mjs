@@ -25,6 +25,7 @@ import {
   createUiController,
   formatAdaptiveOnboardingCue,
   formatAssayHeaderLabel,
+  formatCubeOrientationHint,
   formatNk08FilterLabel,
   formatRankDeltaLabel,
   formatRivalDrawerCard,
@@ -343,6 +344,7 @@ function makeFakeDom() {
           for (const c of n.children) {
             if (sel.includes('role="tab"') && (c.getAttribute('role') === 'tab' || c.getAttribute('role') === 'radio')) out.push(c);
             else if (sel.includes('button:') && c.tagName === 'BUTTON' && !c.disabled && !c.hasAttribute('hidden')) out.push(c);
+            else if (sel.includes('[data-orient-val]') && c.hasAttribute('data-orient-val')) out.push(c);
             walk(c);
           }
         };
@@ -740,4 +742,52 @@ test('W5-OD-02: Title Bench exposes 1-click Quick Dig 4x4 & 5x5 row and S03 desk
   assert.equal(/\.rival-card \.rival-pip__avatar\{width:52px/.test(CSS), false, 'Desktop S03 rival avatar must not be 52px');
   assert.match(CSS, /@media \(min-width: 960px\)[\s\S]*\.rival-card \.rival-pip__avatar\{width:44px;height:44px\}/);
   assert.equal(/\.rival-card__name\{[^}]*text-overflow:\s*ellipsis/.test(CSS), false, 'Rival card name does not ellipsis-truncate');
+});
+
+test('W5-OD-03: S05 Settings & S03 Mode Drawer mount Auto/Aligned/Random Cube Orientation controls with dynamic hints', () => {
+  // Both S03 and S05 contain accessible 3-option radiogroups with zero banned jargon
+  const s03Html = HTML.slice(HTML.indexOf('id="sheet-modes"'), HTML.indexOf('id="sheet-specimens"'));
+  const s05Html = HTML.slice(HTML.indexOf('id="sheet-settings"'), HTML.indexOf('id="sheet-about"'));
+  assert.ok(s03Html.includes('id="s03-orient-group"') && s03Html.includes('id="s03-orient-hint"'));
+  assert.ok(s05Html.includes('id="set-orient-group"') && s05Html.includes('id="set-orient-hint"'));
+  for (const val of ['auto', 'aligned', 'random']) {
+    assert.ok(s03Html.includes(`data-orient-val="${val}"`), `S03 has ${val} cube orientation radio`);
+    assert.ok(s05Html.includes(`data-orient-val="${val}"`), `S05 has ${val} cube orientation radio`);
+  }
+
+  // Dynamic hint copy matches OD-W4-03 difficulty-linked auto rules
+  assert.ok(formatCubeOrientationHint('auto', { mode: 'rival', rivalId: 'boone' }).includes('Aligned'));
+  assert.ok(formatCubeOrientationHint('auto', { mode: 'rival', rivalId: 'holloway' }).includes('rotated'));
+  assert.ok(formatCubeOrientationHint('auto', { mode: 'relaxed' }).includes('Aligned'));
+  assert.ok(formatCubeOrientationHint('auto', { mode: 'solo' }).includes('rotated'));
+  assert.ok(formatCubeOrientationHint('auto', { mode: 'daily' }).includes('rotated'));
+  assert.ok(formatCubeOrientationHint('aligned').includes('upright'));
+  assert.ok(formatCubeOrientationHint('random').includes('0°/90°/180°/270°'));
+
+  // Clicking S03 orientation control updates setup and fires onCubeOrientationChange
+  const doc = makeFakeDom();
+  for (const id of ['app', 'screen-title', 'screen-workbench', 'sheet-backdrop', 'sheet-modes', 's03-rival-list', 's03-orient-group', 's03-orient-hint', 'mtab-rival', 'btn-more-modes', 'btn-s03-launch-label']) {
+    doc.makeNode(id.startsWith('btn-') || id.startsWith('mtab-') ? 'button' : 'div', id);
+  }
+  const grp = doc.getElementById('s03-orient-group');
+  for (const val of ['auto', 'aligned', 'random']) {
+    const b = doc.makeNode('button', `opt-orient-${val}`);
+    b.setAttribute('role', 'radio');
+    b.setAttribute('data-orient-val', val);
+    b.setAttribute('aria-checked', val === 'auto' ? 'true' : 'false');
+    grp.appendChild(b);
+  }
+  const changed = [];
+  const ui = createUiController({
+    document: doc,
+    callbacks: { onCubeOrientationChange: (v) => changed.push(v) },
+  });
+  ui.bindDomControls();
+  ui.openModeDrawer({ defaultTab: 'rival', rivalId: 'boone', cubeOrientation: 'auto' });
+  assert.ok(doc.getElementById('s03-orient-hint').textContent.includes('Aligned'));
+  doc.getElementById('opt-orient-random').click();
+  assert.deepEqual(changed, ['random']);
+  assert.equal(ui.getModeSetup().cubeOrientation, 'random');
+  assert.ok(doc.getElementById('s03-orient-hint').textContent.includes('0°/90°/180°/270°'));
+  ui.destroy();
 });

@@ -3,7 +3,7 @@
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
 
 import {
-  AUDIO, ASSAY_RANKS, DAILY_DIG_CONFIG, INPUT_GUARDS,
+  AUDIO, ASSAY_RANKS, CUBE_ORIENTATION, DAILY_DIG_CONFIG, INPUT_GUARDS,
   LAYOUT, RIVAL_IDS, SPECIMEN_CONFIG, STORAGE_CONFIG,
 } from './config.js';
 
@@ -16,6 +16,7 @@ const OD1_NOTICE = 'A newer version of Quartz Scramble saved data here. This vis
 const VALID_MOTION = new Set(['auto', 'reduced', 'full']);
 const VALID_CONTRAST = new Set(['standard', 'high']);
 const VALID_HANDEDNESS = new Set(['right', 'left']);
+const VALID_CUBE_ORIENTATION = new Set(CUBE_ORIENTATION.modes);
 const VALID_RULESETS = new Set(['quartz', 'classic']);
 const VALID_SEALS = new Set([SPECIMEN_CONFIG.seals.fieldAssayed, SPECIMEN_CONFIG.seals.relaxedStudy]);
 const VALID_UI_SCALES = new Set(LAYOUT.uiScaleOptions);
@@ -102,6 +103,7 @@ export function createDefaultSave() {
       uiScale: 1.0,
       tapOnly: false,
       handedness: 'right',
+      cubeOrientation: CUBE_ORIENTATION.defaultMode,
       controls: {
         rotateCcw: INPUT_GUARDS.defaultControls.rotateCcw,
         rotateCw: INPUT_GUARDS.defaultControls.rotateCw,
@@ -180,6 +182,7 @@ function sanitizeSettings(raw, def) {
     uiScale: VALID_UI_SCALES.has(scale) ? scale : def.uiScale,
     tapOnly: Boolean(raw.tapOnly),
     handedness: VALID_HANDEDNESS.has(raw.handedness) ? raw.handedness : def.handedness,
+    cubeOrientation: VALID_CUBE_ORIENTATION.has(raw.cubeOrientation) ? raw.cubeOrientation : def.cubeOrientation,
     controls: {
       rotateCcw: key(c.rotateCcw, def.controls.rotateCcw),
       rotateCw: key(c.rotateCw, def.controls.rotateCw),

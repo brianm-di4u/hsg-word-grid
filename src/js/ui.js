@@ -1,11 +1,12 @@
 // Ouachita Field-Assay Ledger UI Controller, 4-Class Layout Solver, Non-Oracle Trace Preview,
 // Beat 1/2/3 Ceremonies & Reversible S10<->S11 Assay (WF-2/5/6 ERR-01/03/09/10, CD-WF5-01..12).
 import {
-  ASSAY_RANKS, AUDIO, GRID_CONFIGS, INPUT_GUARDS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
+  ASSAY_RANKS, AUDIO, CUBE_ORIENTATION, GRID_CONFIGS, INPUT_GUARDS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
   RIVAL_IDS, RIVALS, SPECIMEN_CONFIG,
   computeBeat1BStrideMs, computePortraitTrayOuterPx, getEffectiveDpr, getRivalPanForLayout,
 } from './config.js';
 import { gameClock } from './clock.js';
+import { resolveCubeOrientationMode } from './board.js';
 import { computeTrayLayout } from './render.js';
 import { RIVAL_META, SHARED_CLAIM_TIE_LABEL } from './rivals.js';
 import { bindTouchDedupButton } from './input.js';
@@ -27,6 +28,20 @@ export const AI_ART_CREDIT_LINE = 'Painted art generated for the Hot Springs Gam
 const MONO = Object.freeze({ boone: 'CB', holloway: 'NH', vance: 'EV', mercer: 'AM' });
 const RIVAL_SHORT = Object.freeze({ boone: 'Caleb', holloway: 'Nora', vance: 'Dr. Vance', mercer: 'Arthur' });
 export function formatRivalShortName(id) { return RIVAL_SHORT[id] || (RIVALS[id] ? RIVALS[id].name.split(' ')[0] : 'Rival'); }
+
+export function formatCubeOrientationHint(setting = CUBE_ORIENTATION.defaultMode, ctx = {}) {
+  if (setting === 'aligned') return 'All cube letters stay upright when rotating.';
+  if (setting === 'random') return 'Real-life 0°/90°/180°/270° letters turn with the tray.';
+  const eff = resolveCubeOrientationMode('auto', ctx);
+  const mode = typeof ctx?.mode === 'string' ? ctx.mode.toLowerCase() : 'solo';
+  if (mode === 'rival' || mode === 'rivals') {
+    const name = formatRivalShortName(ctx?.rivalId || 'boone');
+    return eff === 'aligned' ? `Auto: Aligned (upright letters) vs ${name}` : `Auto: Real-life rotated cubes vs ${name}`;
+  }
+  if (mode === 'relaxed') return 'Auto: Aligned (upright letters) in Relaxed';
+  if (mode === 'daily') return 'Auto: Real-life rotated cubes in Daily Dig';
+  return 'Auto: Real-life rotated cubes in Solo Timed';
+}
 
 export function classifyViewport(vw, dvh) {
   const w = Math.max(1, Number(vw) || 360), h = Math.max(1, Number(dvh) || 560);
@@ -499,7 +514,7 @@ export function createUiController(o = {}) {
     onSpecimenFlip: cb.onSpecimenFlip, onRivalShowdownMounted: cb.onRivalShowdownMounted,
   });
 
-  const setup = { mode: 'rival', rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: 'quartz' };
+  const setup = { mode: 'rival', rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: 'quartz', cubeOrientation: CUBE_ORIENTATION.defaultMode };
   let s06 = { mode: 'daily', gridSize: 4, ruleset: 'quartz', dateStr: '', dailyInProgress: null, roundsCompleted: 0, rivalName: '', isPracticeDaily: false };
   let snap = { mode: 'solo', rank: null, score: 0, forensicsTab: 'finds', selectedWord: null, scrollTop: 0, rotation: 0, filterLetter: null, filterCount: 0, newerVersionBlocked: false, statelessReadOnly: false };
   const unbinds = [], bg = () => [$('screen-title'), $('screen-workbench')].filter(Boolean);
@@ -547,8 +562,17 @@ export function createUiController(o = {}) {
     hide('s03-grid-section', t === 'daily'); hide('s03-dur-section', t === 'relaxed' || t === 'daily');
     setGrp('s03-grid-section', 'data-grid', setup.gridSize); setGrp('s03-dur-section', 'data-dur', setup.durationSec);
     atr('btn-s03-classic', 'aria-checked', setup.ruleset === 'classic' ? 'true' : 'false');
+    setGrp('s03-orient-group', 'data-orient-val', setup.cubeOrientation);
+    txt('s03-orient-hint', formatCubeOrientationHint(setup.cubeOrientation, { mode: t, rivalId: setup.rivalId }));
     txt('btn-s03-launch-label', t === 'rival' ? `Challenge ${formatRivalShortName(setup.rivalId)} · Open Sluice` : 'Shake & Open Sluice');
     if (t === 'rival') renderRivalTag(setup.rivalId, recs);
+  }
+
+  function setCubeOrientationSetting(val) {
+    setup.cubeOrientation = CUBE_ORIENTATION.modes.includes(val) ? val : CUBE_ORIENTATION.defaultMode;
+    setGrp('s03-orient-group', 'data-orient-val', setup.cubeOrientation);
+    txt('s03-orient-hint', formatCubeOrientationHint(setup.cubeOrientation, { mode: setup.mode, rivalId: setup.rivalId }));
+    return setup.cubeOrientation;
   }
 
   function openModeDrawer(p = {}) {
@@ -556,6 +580,7 @@ export function createUiController(o = {}) {
     if (p.gridSize === 4 || p.gridSize === 5) setup.gridSize = p.gridSize;
     if (p.durationSec) setup.durationSec = p.durationSec;
     if (p.ruleset === 'classic' || p.ruleset === 'quartz') setup.ruleset = p.ruleset;
+    if (CUBE_ORIENTATION.modes.includes(p.cubeOrientation)) setup.cubeOrientation = p.cubeOrientation;
     const recs = p.rivalRecords || {}, ls = $('s03-rival-list');
     if (ls && doc?.createElement) {
       if (ls.replaceChildren) ls.replaceChildren(); else ls.textContent = '';
@@ -722,7 +747,7 @@ export function createUiController(o = {}) {
     const on = (e, t, fn) => { if (!e?.addEventListener) return; e.addEventListener(t, fn); unbinds.push(() => e.removeEventListener(t, fn)); };
     const onId = (id, fn) => on($(id), 'click', fn);
 
-    for (const id of ['s03-mode-tabs', 's03-rival-list', 'assay-tabs', 's04-tray-tabs', 's05-tabs', 'set-motion-group', 'set-scale-group', 'set-hand-group']) {
+    for (const id of ['s03-mode-tabs', 's03-rival-list', 's03-orient-group', 'assay-tabs', 's04-tray-tabs', 's05-tabs', 'set-motion-group', 'set-scale-group', 'set-hand-group', 'set-orient-group']) {
       const e = $(id); if (e) unbinds.push(bindRovingGroup(e, { onSelect: (t) => t?.click?.() }));
     }
     const pT = $('pause-rail')?.querySelector?.('[role="tablist"]');
@@ -762,6 +787,14 @@ export function createUiController(o = {}) {
     onId('opt-grid-4', () => { cb.onUiClick?.('opt-grid-4'); setup.gridSize = 4; syncDrawer(); }); onId('opt-grid-5', () => { cb.onUiClick?.('opt-grid-5'); setup.gridSize = 5; syncDrawer(); });
     for (const d of [120, 180, 300]) onId(`opt-dur-${d}`, () => { cb.onUiClick?.(`opt-dur-${d}`); setup.durationSec = d; syncDrawer(); });
     onId('btn-s03-classic', () => { cb.onUiClick?.('btn-s03-classic'); setup.ruleset = setup.ruleset === 'classic' ? 'quartz' : 'classic'; syncDrawer(); });
+    for (const b of $('s03-orient-group')?.querySelectorAll?.('[data-orient-val]') || []) {
+      on(b, 'click', () => {
+        const val = b.getAttribute('data-orient-val');
+        cb.onUiClick?.(b.id || 's03-orient');
+        setCubeOrientationSetting(val);
+        cb.onCubeOrientationChange?.(setup.cubeOrientation);
+      });
+    }
 
     on(doc, 'keydown', (ev) => {
       const cur = layoutHud.getScreen();
@@ -788,7 +821,7 @@ export function createUiController(o = {}) {
     applyPreferences, applyViewportLayout: layoutHud.applyViewportLayout, setScreen: layoutHud.setScreen,
     updateTracePreview: layoutHud.updateTracePreview, updateHudSlots: layoutHud.updateHudSlots,
     pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
-    applyTitleState, openModeDrawer, openPreStartVeil, toggleS06Classic, openPauseVeil, requestPauseAction,
+    applyTitleState, openModeDrawer, setCubeOrientationSetting, openPreStartVeil, toggleS06Classic, openPauseVeil, requestPauseAction,
     openExpiryTransition, openAssay, toggleAssayView, openSpecimenCase, openSettings, openAbout,
     triggerNk07SealGleam, cancelAllCeremonies,
     isIdle: () => layoutHud.getActiveDomAnims() === 0 && ceremony.isIdle() && gId === null,

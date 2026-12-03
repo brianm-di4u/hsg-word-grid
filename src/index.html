@@ -283,6 +283,15 @@
 <div id="s03-classic-section" class="setup-block">
 <button id="btn-s03-classic" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">Pure Classic (Clear Quartz Only · 1×)</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
 </div>
+<div id="s03-orient-section" class="setup-block">
+<span class="setup-label">Cube Letter Orientation</span>
+<div id="s03-orient-group" class="seg-group seg-group--3" role="radiogroup" aria-label="Cube letter orientation">
+<button id="opt-orient-auto" type="button" role="radio" aria-checked="true" data-orient-val="auto" class="seg-btn">Auto</button>
+<button id="opt-orient-aligned" type="button" role="radio" aria-checked="false" data-orient-val="aligned" class="seg-btn" tabindex="-1">Aligned</button>
+<button id="opt-orient-random" type="button" role="radio" aria-checked="false" data-orient-val="random" class="seg-btn" tabindex="-1">Random</button>
+</div>
+<p id="s03-orient-hint" class="setup-hint">Auto: Aligned (upright letters) vs Caleb</p>
+</div>
 </div>
 <footer class="sheet__foot"><button id="btn-s03-launch" type="button" class="btn btn--primary btn--hero"><span class="btn__surface"><span id="btn-s03-launch-label">Shake &amp; Open Sluice</span></span></button></footer>
 </section>
@@ -334,6 +343,7 @@
 <div class="setup-block"><span class="setup-label">UI Text Scale</span><div id="set-scale-group" class="seg-group seg-group--3" role="radiogroup" aria-label="UI text scale"><button type="button" role="radio" aria-checked="true" data-scale-val="1" class="seg-btn">100%</button><button type="button" role="radio" aria-checked="false" data-scale-val="1.15" class="seg-btn" tabindex="-1">115%</button><button type="button" role="radio" aria-checked="false" data-scale-val="1.3" class="seg-btn" tabindex="-1">130%</button></div></div>
 <button id="btn-set-taponly" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">Tap-Only Tray Input (No Drag)</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
 <div class="setup-block"><span class="setup-label">Landscape Handedness</span><div id="set-hand-group" class="seg-group" role="radiogroup" aria-label="Landscape tray side"><button type="button" role="radio" aria-checked="true" data-hand-val="right" class="seg-btn">Right-Handed</button><button type="button" role="radio" aria-checked="false" data-hand-val="left" class="seg-btn" tabindex="-1">Left-Handed Mirror</button></div></div>
+<div class="setup-block"><span class="setup-label">Cube Letter Orientation</span><div id="set-orient-group" class="seg-group seg-group--3" role="radiogroup" aria-label="Cube letter orientation"><button type="button" role="radio" aria-checked="true" data-orient-val="auto" class="seg-btn">Auto</button><button type="button" role="radio" aria-checked="false" data-orient-val="aligned" class="seg-btn" tabindex="-1">Aligned</button><button type="button" role="radio" aria-checked="false" data-orient-val="random" class="seg-btn" tabindex="-1">Random</button></div><p id="set-orient-hint" class="setup-hint">Auto: Aligned in Relaxed &amp; Boone · Rotated in Timed, Daily &amp; Rivals 2–4.</p></div>
 <div class="reset-zone">
 <button id="btn-reset-save" type="button" class="btn btn--caution btn--compact"><span class="btn__surface">Reset Local Save</span></button>
 <div id="reset-inline-confirm" class="inline-confirm" role="region" aria-label="Confirm reset local save" hidden>

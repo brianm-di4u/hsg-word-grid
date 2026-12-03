@@ -3,7 +3,7 @@
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let, zero Math.random).
 
 import {
-  ASSAY_RANKS, AUDIO, DAILY_DIG_CONFIG, GRID_CONFIGS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
+  ASSAY_RANKS, AUDIO, CUBE_ORIENTATION, DAILY_DIG_CONFIG, GRID_CONFIGS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
   RIVAL_IDS, RIVALS, SCORING, SPECIMEN_CONFIG, getLastLightSec,
 } from './config.js';
 import { RoundClockScheduler, gameClock } from './clock.js';
@@ -12,7 +12,8 @@ import { has as dictHas, loadDict, normalizeWord } from './dict.js';
 import { normalizeSeed } from './rng.js';
 import {
   buildSpecimenWordMap, countVeinHits, createBoardFromFaces, expandedPathLength,
-  findBestPathForWord, generateBoard, generateDailyBoard, pathToWord, shouldRequireSpecimen,
+  findBestPathForWord, generateBoard, generateDailyBoard, getEffectiveCubeAngles,
+  needsOrientationUnderline, pathToWord, resolveCubeOrientationMode, shouldRequireSpecimen,
 } from './board.js';
 import {
   computeCCommon, computeRelaxedHarvest, evaluateAssayRank, lookupSpecimenCardId,
@@ -158,7 +159,7 @@ export function createGameController(opts = {}) {
     unlockedSpecs: [], buriedSpec: null, assayEntries: [], assayTab: 'finds',
     assayWord: null, filterCube: -1, filterLetter: null, filterCount: 0,
     nextDig: null, lastDailySummary: null, primaryInput: 'hybrid',
-    prevChainVeinHits: 0, lastEscapementSec: -1,
+    prevChainVeinHits: 0, lastEscapementSec: -1, orientationMode: 'random',
   };
 
   const getMotion = () => {
@@ -236,6 +237,7 @@ export function createGameController(opts = {}) {
       onSpecimenFlip: (ev) => audio.playCue('specimen_card_flip', ev),
       onModeDrawerRivalsReady: (listEl) => art.mountRivalDrawerPortraits(listEl),
       onRivalShowdownMounted: (rid, imgEl) => art.mountRivalImg(imgEl, rid),
+      onCubeOrientationChange: (val) => applySettings({ cubeOrientation: val }),
       onUiClick: (id) => audio.playCue('ui_click', { id }),
     },
   });
@@ -326,7 +328,10 @@ export function createGameController(opts = {}) {
     const mb = $('btn-mute');
     if (mb) { mb.setAttribute('aria-pressed', st.audio.muted ? 'true' : 'false'); mb.setAttribute('aria-label', st.audio.muted ? 'Unmute audio' : 'Mute audio'); }
     $('ico-mute-use')?.querySelector?.('use')?.setAttribute('href', st.audio.muted ? '#ico-sound-off' : '#ico-sound-on');
-    for (const [gid, attr, val] of [['set-motion-group', 'data-motion-val', st.motion], ['set-scale-group', 'data-scale-val', st.uiScale], ['set-hand-group', 'data-hand-val', st.handedness]]) {
+    const orientPref = st.cubeOrientation || CUBE_ORIENTATION.defaultMode;
+    R.orientationMode = resolveCubeOrientationMode(orientPref, { mode: R.mode, rivalId: R.rivalId });
+    ui.setCubeOrientationSetting(orientPref);
+    for (const [gid, attr, val] of [['set-motion-group', 'data-motion-val', st.motion], ['set-scale-group', 'data-scale-val', st.uiScale], ['set-hand-group', 'data-hand-val', st.handedness], ['set-orient-group', 'data-orient-val', orientPref]]) {
       for (const b of $(gid)?.querySelectorAll?.('[role="radio"]') || []) {
         const on = b.getAttribute(attr) === String(val);
         b.setAttribute('aria-checked', on ? 'true' : 'false');
@@ -355,7 +360,8 @@ export function createGameController(opts = {}) {
       if (cur.muted !== muted) audio.setMuted(muted);
     }
     input.setTapOnly(Boolean(st.tapOnly));
-    renderer.setState({ highContrast: st.contrast === 'high' });
+    R.orientationMode = resolveCubeOrientationMode(st.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: R.mode, rivalId: R.rivalId });
+    renderer.setState({ highContrast: st.contrast === 'high', orientationMode: R.orientationMode });
     syncLayoutAll({ immediate: true });
     syncSettingsUi();
   }
@@ -653,6 +659,7 @@ export function createGameController(opts = {}) {
       isLastLight: false, midwayFired: false, autoBanked: 0, unlockedSpecs: [], buriedSpec: null,
       assayEntries: [], assayTab: 'finds', assayWord: null, filterCube: -1, filterLetter: null, filterCount: 0, nextDig: null,
       prevChainVeinHits: 0, lastEscapementSec: -1,
+      orientationMode: resolveCubeOrientationMode(storage.getState().settings.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: prep.mode, rivalId: opt.rivalId || R.rivalId || 'boone' }),
     });
     R.rankInfo = evaluateAssayRank(0, R.cCommon, R.gridSize, R.durationSec || SCORING.defaultDurationSec);
     if (R.mode === 'rival') {
@@ -670,7 +677,11 @@ export function createGameController(opts = {}) {
     }
     const lay = ui.applyViewportLayout({ gridSize: R.gridSize, uiScale: storage.getState().settings.uiScale, handedness: storage.getState().settings.handedness });
     renderer.resize({ outerPx: lay.activeTrayPx, gridSize: R.gridSize, dpr: lay.dpr, immediate: true });
-    renderer.setBoard({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed });
+    renderer.setBoard({
+      faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset,
+      dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed,
+      cubeOrientations: R.board.cubeOrientations, cubeFaces: R.board.cubeFaces, orientationMode: R.orientationMode,
+    });
     gFoc = false;
     renderer.setState({ tracePath: [], assayPath: [], glintCellIndex: -1, focusedVisualIndex: -1 });
     rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: 0 });
@@ -1121,6 +1132,7 @@ export function createGameController(opts = {}) {
     const board = createBoardFromFaces(faces, dict, {
       gridSize, ruleset, veinIndices: p.veinIndices, allowAdjacentVeins: Boolean(p.allowAdjacentVeins),
       seed: p.seed ?? nextSeed(), specimens: specData,
+      cubeOrientations: p.cubeOrientations, cubeFaces: p.cubeFaces,
     });
     mountRound({ mode, gridSize, ruleset, durationSec, board, dailyDate: p.dailyDate || null }, { rivalId: p.rivalId || 'boone', isPracticeDaily: Boolean(p.isPracticeDaily) });
     if (p.startActive !== false) beginActivePlay({ skipVeil: true });
@@ -1135,7 +1147,7 @@ export function createGameController(opts = {}) {
     click('btn-quick-dig', () => startMode({ mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz' }));
     click('btn-quick-dig-5', () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: 'quartz' }));
     click('btn-daily-dig', () => openDailyFlow({}));
-    click('btn-more-modes', () => ui.openModeDrawer({ defaultTab: 'rival', rivalRecords: storage.getState().rivals }));
+    click('btn-more-modes', () => ui.openModeDrawer({ defaultTab: 'rival', rivalRecords: storage.getState().rivals, cubeOrientation: storage.getState().settings.cubeOrientation }));
     for (const id of ['btn-nav-specimens', 'title-specimen-peek', 'btn-assay-open-case']) {
       click(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id }); art.prefetchSpecimenVignettes(); });
     }
@@ -1191,6 +1203,7 @@ export function createGameController(opts = {}) {
     for (const b of $('set-motion-group')?.querySelectorAll?.('[data-motion-val]') || []) on(b, 'click', () => applySettings({ motion: b.getAttribute('data-motion-val') }));
     for (const b of $('set-scale-group')?.querySelectorAll?.('[data-scale-val]') || []) on(b, 'click', () => applySettings({ uiScale: Number(b.getAttribute('data-scale-val')) }));
     for (const b of $('set-hand-group')?.querySelectorAll?.('[data-hand-val]') || []) on(b, 'click', () => applySettings({ handedness: b.getAttribute('data-hand-val') }));
+    for (const b of $('set-orient-group')?.querySelectorAll?.('[data-orient-val]') || []) on(b, 'click', () => applySettings({ cubeOrientation: b.getAttribute('data-orient-val') }));
     for (const id of ['btn-set-contrast', 'btn-pause-contrast']) click(id, () => applySettings({ contrast: storage.getState().settings.contrast === 'high' ? 'standard' : 'high' }));
     for (const id of ['btn-set-taponly', 'btn-pause-taponly']) click(id, () => applySettings({ tapOnly: !storage.getState().settings.tapOnly }));
 
@@ -1247,6 +1260,12 @@ export function createGameController(opts = {}) {
       specimenCount: R.awardedSpec.size, unlockedSpecimens: R.unlockedSpecs.map((s) => s.cardId),
       traySpecimens: R.board ? [...R.board.specimenWordsFound] : [],
       faces: R.board ? [...R.board.faces] : [], veinIndices: R.board ? [...R.board.veinIndices] : [],
+      cubeOrientationSetting: sv.settings.cubeOrientation || CUBE_ORIENTATION.defaultMode,
+      cubeOrientationMode: R.orientationMode,
+      cubeOrientations: R.board?.cubeOrientations ? [...R.board.cubeOrientations] : [],
+      cubeAngles: R.board ? getEffectiveCubeAngles(R.board, R.rotation, R.orientationMode) : [],
+      cubeFaces: R.board?.cubeFaces ? R.board.cubeFaces.map((f) => [...f]) : [],
+      cubeOrientationUnderlines: R.board ? R.board.faces.map((f) => needsOrientationUnderline(f, R.orientationMode)) : [],
       cCommon: R.cCommon, rank: R.rankInfo?.currentRank?.id || null, rankLabel: R.rankInfo?.currentRank?.label || null,
       harvestPct: R.harvestInfo ? R.harvestInfo.pct : 0, glintsRemaining: R.glintsLeft, glintCellIndex: R.glintCube,
       rivalId: R.mode === 'rival' ? R.rivalId : null, rivalName: R.mode === 'rival' ? (RIVALS[R.rivalId]?.name || null) : null,
@@ -1365,9 +1384,10 @@ export function createGameController(opts = {}) {
       case 'setUiScale': applySettings({ uiScale: typeof payload === 'number' ? payload : Number(p.uiScale) }); return getState();
       case 'setHandedness': applySettings({ handedness: typeof payload === 'string' ? payload : p.handedness }); return getState();
       case 'setTapOnly': applySettings({ tapOnly: typeof payload === 'boolean' ? payload : Boolean(p.tapOnly) }); return getState();
+      case 'setCubeOrientation': applySettings({ cubeOrientation: typeof payload === 'string' ? payload : p.cubeOrientation }); return getState();
       case 'setMute': return toggleMute(typeof payload === 'boolean' ? payload : p.muted);
       case 'cancelAllCeremonies': cancelAll(); return true;
-      case 'openModeDrawer': return ui.openModeDrawer({ defaultTab: p.tab || 'rival', rivalRecords: storage.getState().rivals });
+      case 'openModeDrawer': return ui.openModeDrawer({ defaultTab: p.tab || 'rival', rivalRecords: storage.getState().rivals, cubeOrientation: storage.getState().settings.cubeOrientation });
       case 'openSpecimenCase': specimenUi.render({ trayId: p.trayId }); art.prefetchSpecimenVignettes(); return ui.openSpecimenCase({});
       case 'selectSpecimenTray': return specimenUi.selectTray(typeof payload === 'string' ? payload : p.trayId);
       case 'toggleFieldRecord': return specimenUi.toggleFieldRecord(typeof payload === 'boolean' ? payload : p.expanded);

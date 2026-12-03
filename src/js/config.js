@@ -568,6 +568,17 @@ export const STORAGE_CONFIG = deepFreeze({
   deprecatedAliasesBanned: ['daily_quartz'],
 });
 
+// ── Difficulty-Linked Cube Letter Orientation (OD-W4-03, Reopened CD-WF1-11) ─
+export const CUBE_ORIENTATION = deepFreeze({
+  modes: ['auto', 'aligned', 'random'],
+  defaultMode: 'auto',
+  anglesDeg: [0, 90, 180, 270],
+  // Letters that are visually ambiguous under 90/180/270 deg orientation and get engraved base-lines in Random mode
+  ambiguousLetters: ['M', 'W', 'N', 'Z', 'U', 'C', 'H', 'I', 'O', 'S', 'X'],
+  autoAlignedModes: ['relaxed'],
+  autoAlignedRivals: ['boone'],
+});
+
 // ── Dictionary Bit Layout (WF-3 §5B.7, CD-WF3-09) ────────────────────────────
 export const DICT_CONFIG = deepFreeze({
   minWordLength: 3,
@@ -638,5 +649,6 @@ export const CONFIG = deepFreeze({
   RIVAL_IDS,
   RIVALS,
   STORAGE_CONFIG,
+  CUBE_ORIENTATION,
   DICT_CONFIG,
 });

@@ -21,6 +21,7 @@ import {
   RIVALS,
   RIVAL_IDS,
   STORAGE_CONFIG,
+  CUBE_ORIENTATION,
   getEffectiveDpr,
   computeBeat1BStrideMs,
   computePortraitTrayOuterPx,
@@ -961,4 +962,87 @@ test('W6-S6-01: SecurityError and QuotaExceededError fall back cleanly to statel
   assert.equal(mgrQuota.isStorageAvailable(), false);
   assert.equal(mgrQuota.getState().settings.tapOnly, true, 'in-memory setting still applies');
   assert.ok(notices.some((n) => n.type === 'storage_unavailable' && n.reason === 'QuotaExceededError'));
+});
+
+test('W5-OD-03: settings.cubeOrientation defaults to auto, migrates Wave-4 v1 saves losslessly, sanitizes & syncs', () => {
+  assert.deepEqual(CUBE_ORIENTATION.modes, ['auto', 'aligned', 'random']);
+  assert.equal(CUBE_ORIENTATION.defaultMode, 'auto');
+  assert.deepEqual(CUBE_ORIENTATION.anglesDeg, [0, 90, 180, 270]);
+  assert.deepEqual(CUBE_ORIENTATION.ambiguousLetters, ['M', 'W', 'N', 'Z', 'U', 'C', 'H', 'I', 'O', 'S', 'X']);
+  assert.deepEqual(CUBE_ORIENTATION.autoAlignedModes, ['relaxed']);
+  assert.deepEqual(CUBE_ORIENTATION.autoAlignedRivals, ['boone']);
+
+  const def = createDefaultSave();
+  assert.equal(def.schemaVersion, 1);
+  assert.equal(def.settings.cubeOrientation, 'auto');
+
+  // Pre-Wave-5 v1 save (missing settings.cubeOrientation) migrates 100% losslessly
+  const wave4Save = {
+    schemaVersion: 1,
+    solo_quartz: { '4x4_180s': { bestScore: 124, bestRank: 'motherlode', bestWordCount: 29, roundsPlayed: 4 } },
+    solo_classic: { '5x5_180s': { bestScore: 76, bestRank: 'cathedral_point', bestWordCount: 22, roundsPlayed: 2 } },
+    daily_official: {
+      '2026-12-02': { score: 98, rank: 'cathedral_point', words: 24, gridSize: 4, durationSec: 180, ruleset: 'quartz', completedAtEpochMs: 1764680000000, specimensFound: 2 },
+    },
+    daily_classic: {},
+    dailyStreak: { current: 3, best: 5, lastOfficialDate: '2026-12-02' },
+    dailyInProgress: null,
+    rivals: {
+      boone: { wins: 2, losses: 0, ties: 0, bestMargin: 28 },
+      holloway: { wins: 1, losses: 1, ties: 1, bestMargin: 12 },
+      vance: { wins: 0, losses: 1, ties: 0, bestMargin: -9 },
+      mercer: { wins: 0, losses: 0, ties: 0, bestMargin: null },
+    },
+    relaxed: { completedTrays: 2, bestHarvestPct: 68 },
+    specimens: { 'AR-GQ-01': { count: 2, roots: ['CRYSTAL', 'QUARTZ'], seal: 'field_assayed' } },
+    career: { longestWord: 'NOVACULITE', bestBridgeScore: 48, totalWords: 112 },
+    onboarding: { roundsCompleted: 8, round1CueDismissed: true, hasUsedRotate: true, rivalRuleSeen: true, hasUnlockedSpecimen: true },
+    settings: {
+      audio: { muted: false, sfxVolume: 0.75, musicVolume: 0.4 },
+      motion: 'full',
+      contrast: 'high',
+      uiScale: 1.15,
+      tapOnly: true,
+      handedness: 'left',
+      controls: { rotateCcw: '[', rotateCw: ']', mute: 'Alt+M' },
+    },
+  };
+
+  const backend = makeMockStorage({ [SAVE_STORAGE_KEY]: JSON.stringify(wave4Save) });
+  const mgr = createStorageManager({ backend, eventTarget: null });
+  const loaded = mgr.load();
+  assert.equal(loaded.repairedFromCorruption, false);
+  assert.equal(loaded.newerVersionBlocked, false);
+  assert.equal(loaded.state.schemaVersion, 1);
+  assert.equal(loaded.state.settings.cubeOrientation, 'auto', 'missing cubeOrientation migrates to auto');
+  assert.deepEqual(loaded.state.solo_quartz, wave4Save.solo_quartz);
+  assert.deepEqual(loaded.state.solo_classic, wave4Save.solo_classic);
+  assert.deepEqual(loaded.state.daily_official, wave4Save.daily_official);
+  assert.deepEqual(loaded.state.dailyStreak, wave4Save.dailyStreak);
+  assert.deepEqual(loaded.state.rivals, wave4Save.rivals);
+  assert.deepEqual(loaded.state.relaxed, wave4Save.relaxed);
+  assert.deepEqual(loaded.state.specimens, wave4Save.specimens);
+  assert.deepEqual(loaded.state.career, wave4Save.career);
+  assert.deepEqual(loaded.state.onboarding, wave4Save.onboarding);
+  assert.equal(loaded.state.settings.handedness, 'left');
+  assert.equal(loaded.state.settings.uiScale, 1.15);
+
+  // Update, persist, reload, sanitize invalid values, two-tab merge & reset
+  mgr.updateSettings({ cubeOrientation: 'aligned' });
+  assert.equal(mgr.getState().settings.cubeOrientation, 'aligned');
+  const mgr2 = createStorageManager({ backend, eventTarget: null });
+  mgr2.load();
+  assert.equal(mgr2.getState().settings.cubeOrientation, 'aligned');
+
+  mgr2.updateSettings({ cubeOrientation: 'random' });
+  assert.equal(mgr2.getState().settings.cubeOrientation, 'random');
+
+  const dirty = sanitizeSave({ schemaVersion: 1, settings: { cubeOrientation: 'diagonal-chaos' } });
+  assert.equal(dirty.settings.cubeOrientation, 'auto');
+
+  const merged = mergeSaves(mgr.getState(), mgr2.getState());
+  assert.equal(merged.settings.cubeOrientation, 'random');
+
+  mgr2.resetSave();
+  assert.equal(mgr2.getState().settings.cubeOrientation, 'auto');
 });

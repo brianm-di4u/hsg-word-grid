@@ -20,9 +20,17 @@ import {
 import {
   VOWEL_SET,
   RARE_SET,
+  AMBIGUOUS_ORIENTATION_LETTERS,
   chebyshevDistance,
   areAdjacent,
   normalizeRotation,
+  normalizeOrientationAngle,
+  isAmbiguousOrientationLetter,
+  needsOrientationUnderline,
+  resolveCubeOrientationMode,
+  generateCubeOrientations,
+  effectiveCubeAngle,
+  getEffectiveCubeAngles,
   logicalToVisualCoords,
   visualToLogicalCoords,
   logicalToVisualIndex,
@@ -40,6 +48,8 @@ import {
   extractSpecimenWords,
   shouldRequireSpecimen,
   findTraySpecimens,
+  rollRawCubes,
+  rollRawFaces,
   generateBoard,
   generateDailyBoard,
   createBoardFromFaces,
@@ -1169,4 +1179,115 @@ test('W6-S1-07: tools/calibrate-cubes.mjs passes deterministic mini-sweep & eval
     const errs = evaluateM4Gates(clone, { checkPerCardFloor: true, checkNaturalEnvelope: true });
     assert.ok(errs.some((e) => pat.test(e)), `evaluateM4Gates must catch ${label} (got: ${errs.join(' | ')})`);
   }
+});
+
+// ── W5-OD-03: Difficulty-Linked Cube Letter Orientation & 6-Face Metadata ────
+test('W5-OD-03: difficulty-linked Cube Orientation resolution, tray rotation math, ambiguous underlines & authentic 6-face metadata', async () => {
+  const dict = await getDict();
+  const cubes = getCubes();
+
+  // 1. Difficulty-linked 'auto' resolution matrix (OD-W4-03)
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'relaxed' }), 'aligned', 'Relaxed defaults to Aligned');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'boone' }), 'aligned', 'Tier 1 Boone defaults to Aligned');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'solo' }), 'random', 'Solo Timed defaults to Random');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'daily' }), 'random', 'Daily Dig defaults to Random');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'holloway' }), 'random', 'Tier 2 Holloway defaults to Random');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'vance' }), 'random', 'Tier 3 Vance defaults to Random');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'mercer' }), 'random', 'Tier 4 Mercer defaults to Random');
+
+  // Explicit overrides win across every mode
+  for (const ctx of [
+    { mode: 'relaxed' },
+    { mode: 'solo' },
+    { mode: 'daily' },
+    { mode: 'rival', rivalId: 'boone' },
+    { mode: 'rival', rivalId: 'mercer' },
+  ]) {
+    assert.equal(resolveCubeOrientationMode('aligned', ctx), 'aligned');
+    assert.equal(resolveCubeOrientationMode('random', ctx), 'random');
+  }
+
+  // 2. Ambiguous orientation letters (M, W, N, Z, U, C, H, I, O, S, X) underline strictly in Random mode
+  const expectedAmbiguous = ['M', 'W', 'N', 'Z', 'U', 'C', 'H', 'I', 'O', 'S', 'X'];
+  assert.equal(AMBIGUOUS_ORIENTATION_LETTERS.size, expectedAmbiguous.length);
+  for (const ch of expectedAmbiguous) {
+    assert.equal(isAmbiguousOrientationLetter(ch), true, `${ch} is ambiguous`);
+    assert.equal(needsOrientationUnderline(ch, 'random'), true, `${ch} underlined in Random mode`);
+    assert.equal(needsOrientationUnderline(ch, 'aligned'), false, `${ch} NOT underlined in Aligned mode`);
+  }
+  for (const clear of ['A', 'B', 'D', 'E', 'F', 'G', 'J', 'K', 'L', 'P', 'R', 'T', 'V', 'Y', 'Qu']) {
+    assert.equal(isAmbiguousOrientationLetter(clear), false, `${clear} is unambiguous`);
+    assert.equal(needsOrientationUnderline(clear, 'random'), false);
+    assert.equal(needsOrientationUnderline(clear, 'aligned'), false);
+  }
+
+  // 3. effectiveCubeAngle(logicalIdx, trayRotSteps, mode, cubeOrientations)
+  const sampleOrient = [0, 90, 180, 270];
+  for (let i = 0; i < sampleOrient.length; i++) {
+    for (const rot of [-1, 0, 1, 2, 3, 4]) {
+      assert.equal(effectiveCubeAngle(i, rot, 'aligned', sampleOrient), 0, 'Aligned mode always stays upright (0 deg)');
+    }
+  }
+  assert.equal(effectiveCubeAngle(0, 1, 'random', sampleOrient), 90, '0 deg + 1 CW turn = 90 deg');
+  assert.equal(effectiveCubeAngle(1, -1, 'random', sampleOrient), 0, '90 deg + 1 CCW turn rotates upright to 0 deg');
+  assert.equal(effectiveCubeAngle(2, 2, 'random', sampleOrient), 0, '180 deg + 2 turns rotates upright to 0 deg');
+  assert.equal(effectiveCubeAngle(3, 1, 'random', sampleOrient), 0, '270 deg + 1 CW turn rotates upright to 0 deg');
+  assert.deepEqual(getEffectiveCubeAngles(sampleOrient, 1, 'random'), [90, 180, 270, 0]);
+  assert.deepEqual(getEffectiveCubeAngles(sampleOrient, 4, 'random'), sampleOrient, '4 quarter-turns restore original angles');
+  assert.deepEqual(getEffectiveCubeAngles(sampleOrient, 1, 'aligned'), [0, 0, 0, 0]);
+  assert.equal(normalizeOrientationAngle(-90), 270);
+  assert.equal(normalizeOrientationAngle(450), 90);
+
+  // 4. Deterministic cubeOrientations[] & authentic 6-face cubeFaces[] on 4x4, 5x5, Daily Dig & forced boards
+  const seenAngles = new Set();
+  for (const gridSize of [4, 5]) {
+    const b1 = generateBoard(dict, cubes, { gridSize, seed: `w5-orient-${gridSize}` });
+    const b2 = generateBoard(dict, cubes, { gridSize, seed: `w5-orient-${gridSize}` });
+    assert.deepEqual(b1.cubeOrientations, b2.cubeOrientations, 'cubeOrientations are deterministic per boardSeed');
+    assert.deepEqual(b1.cubeFaces, b2.cubeFaces, 'cubeFaces are deterministic per boardSeed');
+    assert.equal(b1.cubeOrientations.length, gridSize * gridSize);
+    assert.equal(b1.cubeFaces.length, gridSize * gridSize);
+    assert.equal(b1.orientationUnderlines.length, gridSize * gridSize);
+
+    // Every cubeFaces[i] matches an authentic 6-face cube from data/cubes.json with cubeFaces[i][0] === faces[i]
+    const canonicalMultisets = cubes.sets[gridSize].cubes.map((c) => [...c.faces].map((f) => (f === 'QU' ? 'Qu' : f)).sort().join(','));
+    const usedMultisets = [];
+    for (let i = 0; i < gridSize * gridSize; i++) {
+      assert.ok([0, 90, 180, 270].includes(b1.cubeOrientations[i]), `valid 90-deg angle at ${i}`);
+      seenAngles.add(b1.cubeOrientations[i]);
+      assert.equal(b1.cubeFaces[i].length, 6, `cube ${i} has 6 faces`);
+      assert.equal(b1.cubeFaces[i][0], b1.faces[i], `cubeFaces[${i}][0] equals rolled top face ${b1.faces[i]}`);
+      assert.equal(b1.orientationUnderlines[i], isAmbiguousOrientationLetter(b1.faces[i]));
+      usedMultisets.push([...b1.cubeFaces[i]].sort().join(','));
+    }
+    assert.deepEqual(usedMultisets.sort(), canonicalMultisets.sort(), `${gridSize}x${gridSize} rolled cubeFaces match physical cubes.json 1:1`);
+
+    // Verify rollRawFaces === rollRawCubes.faces (zero RNG drift!)
+    const rA = createRng(12345);
+    const rB = createRng(12345);
+    assert.deepEqual(rollRawFaces(gridSize, cubes, rA), rollRawCubes(gridSize, cubes, rB).faces);
+    assert.equal(rA.nextUint32(), rB.nextUint32(), 'rollRawCubes consumes identical RNG state as rollRawFaces');
+  }
+  assert.equal(seenAngles.size, 4, 'All 4 orientations (0/90/180/270) occur across seeded boards');
+
+  // Daily Dig Official vs Pure Classic share identical cubeOrientations & cubeFaces
+  const dQ = generateDailyBoard(dict, cubes, '2026-12-03', { ruleset: 'quartz' });
+  const dC = generateDailyBoard(dict, cubes, '2026-12-03', { ruleset: 'classic' });
+  assert.deepEqual(dQ.cubeOrientations, dC.cubeOrientations);
+  assert.deepEqual(dQ.cubeFaces, dC.cubeFaces);
+
+  // createBoardFromFaces also populates valid cubeOrientations & 6-face cubeFaces
+  const forced = createBoardFromFaces(
+    ['M', 'W', 'N', 'Z', 'U', 'C', 'H', 'I', 'O', 'S', 'X', 'A', 'E', 'R', 'T', 'Qu'],
+    dict,
+    { gridSize: 4, veinIndices: [0, 10], seed: 99 },
+  );
+  assert.equal(forced.cubeOrientations.length, 16);
+  assert.equal(forced.cubeFaces.length, 16);
+  assert.ok(forced.cubeFaces.every((arr, i) => arr.length === 6 && arr[0] === forced.faces[i]));
+  assert.deepEqual(
+    forced.orientationUnderlines,
+    [true, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false],
+  );
+  assert.deepEqual(generateCubeOrientations(99, 4, 0), forced.cubeOrientations);
 });

@@ -1095,3 +1095,85 @@ test('W5-OD-02: clicking #btn-quick-dig and #btn-quick-dig-5 launch 1-click 4x4 
 
   ctrl.destroy();
 });
+
+test('W5-OD-03: main controller wires difficulty-linked Cube Orientation, tray rotation angle math & settings persistence', async () => {
+  const dict = await getDict();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC });
+  const doc = makeWorkbenchMockDoc();
+  const store = makeMemoryStorage();
+  const ctrl = createGameController({
+    document: doc,
+    window: makeMockWindow(1280, 800),
+    clock: clk,
+    dict,
+    cubesData: CUBES_JSON,
+    specimensData: SPECIMENS_JSON,
+    storageBackend: store,
+    canvas: makeMockCanvas(),
+    createCanvas: makeMockCanvas,
+  });
+
+  // Default setting is 'auto'
+  assert.equal(ctrl.hooks.getState().cubeOrientationSetting, 'auto');
+
+  // Relaxed -> 'aligned' under 'auto': all cubeAngles stay 0 even after rotating tray
+  ctrl.hooks.act('startRelaxed', { gridSize: 4, seed: 404, skipVeil: true });
+  const rel0 = ctrl.hooks.getState();
+  assert.equal(rel0.cubeOrientationMode, 'aligned');
+  assert.ok(rel0.cubeAngles.every((a) => a === 0), 'Relaxed under auto keeps all cubes at 0 deg');
+  assert.ok(rel0.cubeOrientationUnderlines.every((u) => u === false), 'Aligned mode has zero underlines');
+  assert.equal(rel0.cubeFaces.length, 16);
+  assert.ok(rel0.cubeFaces.every((arr, i) => arr.length === 6 && arr[0] === rel0.faces[i]));
+  ctrl.hooks.act('rotate', 1);
+  ctrl.hooks.step(200);
+  assert.ok(ctrl.hooks.getState().cubeAngles.every((a) => a === 0), 'Aligned cubes stay 0 deg after 90-deg rotation');
+
+  // Tier 1 Boone -> 'aligned' under 'auto'
+  ctrl.hooks.act('startRival', { rivalId: 'boone', gridSize: 4, seed: 405, skipVeil: true });
+  assert.equal(ctrl.hooks.getState().cubeOrientationMode, 'aligned');
+  assert.ok(ctrl.hooks.getState().cubeAngles.every((a) => a === 0));
+
+  // Tier 2 Holloway -> 'random' under 'auto', rotating tray adds +90 deg per CW step
+  ctrl.hooks.act('startRival', { rivalId: 'holloway', gridSize: 4, seed: 406, skipVeil: true });
+  const hol0 = ctrl.hooks.getState();
+  assert.equal(hol0.cubeOrientationMode, 'random');
+  assert.deepEqual(hol0.cubeAngles, hol0.cubeOrientations);
+  ctrl.hooks.act('rotate', 1);
+  ctrl.hooks.step(200);
+  const hol1 = ctrl.hooks.getState();
+  assert.deepEqual(hol1.cubeAngles, hol0.cubeOrientations.map((a) => (a + 90) % 360), 'Random cubes rotate +90 deg with CW tray rotation');
+  ctrl.hooks.act('rotate', -1);
+  ctrl.hooks.step(200);
+  assert.deepEqual(ctrl.hooks.getState().cubeAngles, hol0.cubeOrientations, 'CCW rotation restores base orientations');
+
+  // Solo 4x4, Solo 5x5 & Daily Dig -> 'random' under 'auto'
+  ctrl.hooks.act('startSolo', { gridSize: 5, seed: 505, skipVeil: true });
+  assert.equal(ctrl.hooks.getState().cubeOrientationMode, 'random');
+  assert.equal(ctrl.hooks.getState().cubeFaces.length, 25);
+
+  ctrl.hooks.act('startDaily', { dateStr: '2026-12-03', openSluice: true, skipVeil: true });
+  assert.equal(ctrl.hooks.getState().cubeOrientationMode, 'random');
+
+  // Explicit 'aligned' override applies immediately to active Solo/Daily board and persists in storage
+  ctrl.hooks.act('setCubeOrientation', 'aligned');
+  assert.equal(ctrl.hooks.getState().cubeOrientationSetting, 'aligned');
+  assert.equal(ctrl.hooks.getState().cubeOrientationMode, 'aligned');
+  assert.ok(ctrl.hooks.getState().cubeAngles.every((a) => a === 0));
+  assert.equal(JSON.parse(store.getItem('hsg_word_grid_save_v1')).settings.cubeOrientation, 'aligned');
+
+  // Explicit 'random' override applies even to Relaxed mode and flags ambiguous letters
+  ctrl.hooks.act('setCubeOrientation', 'random');
+  ctrl.hooks.act('setForcedBoard', {
+    faces: ['M', 'W', 'N', 'Z', 'U', 'C', 'H', 'I', 'O', 'S', 'X', 'A', 'E', 'R', 'T', 'Qu'],
+    veinIndices: [0, 10],
+    mode: 'relaxed',
+  });
+  const forcedRel = ctrl.hooks.getState();
+  assert.equal(forcedRel.cubeOrientationMode, 'random');
+  assert.deepEqual(
+    forcedRel.cubeOrientationUnderlines,
+    [true, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false],
+  );
+
+  ctrl.destroy();
+});

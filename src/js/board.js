@@ -2,7 +2,7 @@
 // Authoritative spec: WF-1 §3/§5, WF-3 §5C, WF-6 ERR-05/ERR-08/ERR-09, CD-WF1-04/CD-WF1-05/CD-WF1-14.
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
 
-import { DAILY_DIG_CONFIG, GRID_CONFIGS, SCORING, SPECIMEN_CONFIG } from './config.js';
+import { CUBE_ORIENTATION, DAILY_DIG_CONFIG, GRID_CONFIGS, RIVALS, SCORING, SPECIMEN_CONFIG } from './config.js';
 import {
   BLOCKED,
   CHILD_SHIFT,
@@ -20,6 +20,8 @@ import { createRng, deriveSeed, getDailySeed, normalizeSeed } from './rng.js';
 
 export const VOWEL_SET = new Set(['A', 'E', 'I', 'O', 'U']);
 export const RARE_SET = new Set(['Qu', 'QU', 'J', 'X', 'Z']);
+export const AMBIGUOUS_ORIENTATION_LETTERS = new Set(CUBE_ORIENTATION.ambiguousLetters);
+const FALLBACK_SIBLING_ALPHABET = Object.freeze(['E', 'A', 'R', 'T', 'S', 'O', 'I', 'N', 'L', 'D', 'C', 'H', 'P', 'M', 'U', 'G']);
 
 function buildNeighbors(n) {
   const table = new Array(n * n);
@@ -109,6 +111,110 @@ export function normalizeFace(raw) {
   const t = raw.trim();
   if (t === 'Qu' || t === 'QU' || t === 'qu' || t === 'qU') return 'Qu';
   return t.toUpperCase();
+}
+
+// ── Difficulty-Linked Cube Letter Orientation Helpers (OD-W4-03, Reopened CD-WF1-11) ──
+export function normalizeOrientationAngle(angleDeg = 0) {
+  const step = Math.round((Number(angleDeg) || 0) / 90);
+  return (((step % 4) + 4) % 4) * 90;
+}
+
+export function isAmbiguousOrientationLetter(face) {
+  return AMBIGUOUS_ORIENTATION_LETTERS.has(normalizeFace(face));
+}
+
+export function needsOrientationUnderline(face, resolvedMode = 'random') {
+  return resolvedMode === 'random' && isAmbiguousOrientationLetter(face);
+}
+
+// Resolves settings.cubeOrientation ('auto'|'aligned'|'random') for a given round context:
+//   'aligned' -> 'aligned'
+//   'random'  -> 'random'
+//   'auto'    -> Relaxed & Tier 1 Easy Rival (Boone) => 'aligned';
+//                Solo Timed (4x4 & 5x5), Daily Dig, & Tiers 2-4 Rivals => 'random'.
+export function resolveCubeOrientationMode(setting = CUBE_ORIENTATION.defaultMode, ctx = {}) {
+  if (setting === 'aligned') return 'aligned';
+  if (setting === 'random') return 'random';
+  const mode = typeof ctx?.mode === 'string' ? ctx.mode.toLowerCase() : 'solo';
+  const rivalId = typeof ctx?.rivalId === 'string' ? ctx.rivalId.toLowerCase() : null;
+  if (CUBE_ORIENTATION.autoAlignedModes.includes(mode)) return 'aligned';
+  if (
+    (mode === 'rival' || mode === 'rivals') &&
+    (CUBE_ORIENTATION.autoAlignedRivals.includes(rivalId) || RIVALS[rivalId]?.tier === 1)
+  ) {
+    return 'aligned';
+  }
+  return 'random';
+}
+
+// Deterministic per-cube shuffle orientation (0|90|180|270 deg) seeded from boardSeed on an
+// independent derived stream so existing rollRng/veinRng trays stay bit-for-bit identical.
+export function generateCubeOrientations(baseSeed, gridSize, nonce = 0) {
+  const cfg = GRID_CONFIGS[gridSize] || GRID_CONFIGS[4];
+  const rng = createRng(deriveSeed(normalizeSeed(baseSeed), 'orient', cfg.size, nonce));
+  const angles = CUBE_ORIENTATION.anglesDeg;
+  const out = new Array(cfg.cubes);
+  for (let i = 0; i < cfg.cubes; i++) {
+    out[i] = angles[rng.randInt(angles.length)];
+  }
+  return out;
+}
+
+// Returns effective clockwise orientation angle (0|90|180|270 deg) for logical cube `logicalIdx`:
+//   - 'aligned' stays upright (0 deg) regardless of tray rotation.
+//   - 'random' adds trayRotSteps * 90 deg to the cube's seeded orientation so rotating the physical
+//     tray rotates letters with the board just like real life.
+export function effectiveCubeAngle(logicalIdx, trayRotSteps = 0, mode = 'aligned', cubeOrientations = null) {
+  if (mode === 'aligned') return 0;
+  let baseAngle = 0;
+  if (Array.isArray(cubeOrientations)) {
+    baseAngle = cubeOrientations[logicalIdx] ?? 0;
+  } else if (cubeOrientations && Array.isArray(cubeOrientations.cubeOrientations)) {
+    baseAngle = cubeOrientations.cubeOrientations[logicalIdx] ?? 0;
+  } else if (typeof cubeOrientations === 'number' && Number.isFinite(cubeOrientations)) {
+    baseAngle = cubeOrientations;
+  }
+  const rotSteps = normalizeRotation(trayRotSteps);
+  return normalizeOrientationAngle(normalizeOrientationAngle(baseAngle) + rotSteps * 90);
+}
+
+export function getEffectiveCubeAngles(boardOrOrientations, trayRotSteps = 0, mode = 'aligned') {
+  const arr = Array.isArray(boardOrOrientations)
+    ? boardOrOrientations
+    : Array.isArray(boardOrOrientations?.cubeOrientations)
+      ? boardOrOrientations.cubeOrientations
+      : [];
+  const out = new Array(arr.length);
+  for (let i = 0; i < arr.length; i++) {
+    out[i] = effectiveCubeAngle(i, trayRotSteps, mode, arr);
+  }
+  return out;
+}
+
+function buildRolledSixFaces(rawFaces, rolledIdx) {
+  const norm = new Array(rawFaces.length);
+  for (let i = 0; i < rawFaces.length; i++) norm[i] = normalizeFace(rawFaces[i]);
+  const top = norm[rolledIdx] ?? norm[0] ?? 'E';
+  const out = [top];
+  for (let i = 0; i < norm.length; i++) {
+    if (i !== rolledIdx) out.push(norm[i]);
+  }
+  while (out.length < 6) out.push(top);
+  return out.slice(0, 6);
+}
+
+function buildFallbackCubeFaces(faces, baseSeed, gridSize) {
+  const rng = createRng(deriveSeed(normalizeSeed(baseSeed), 'forcedCubeFaces', gridSize));
+  const out = new Array(faces.length);
+  for (let i = 0; i < faces.length; i++) {
+    const top = normalizeFace(faces[i]);
+    const six = [top];
+    for (let k = 1; k < 6; k++) {
+      six.push(FALLBACK_SIBLING_ALPHABET[rng.randInt(FALLBACK_SIBLING_ALPHABET.length)]);
+    }
+    out[i] = six;
+  }
+  return out;
 }
 
 export function isValidPath(path, gridSize) {
@@ -708,18 +814,28 @@ export function findTraySpecimens(wordsMap, specimensInput) {
   };
 }
 
-export function rollRawFaces(gridSize, cubeSets, rng) {
+export function rollRawCubes(gridSize, cubeSets, rng) {
   const cubes = extractCubeArray(cubeSets, gridSize);
   const n = cubes.length;
   const order = new Array(n);
   for (let i = 0; i < n; i++) order[i] = i;
   rng.shuffle(order);
   const faces = new Array(n);
+  const cubeFaces = new Array(n);
+  const cubeIds = new Array(n);
   for (let i = 0; i < n; i++) {
-    const fArr = cubes[order[i]].faces;
-    faces[i] = normalizeFace(fArr[rng.randInt(fArr.length)]);
+    const cube = cubes[order[i]];
+    const fArr = cube.faces;
+    const faceIdx = rng.randInt(fArr.length);
+    faces[i] = normalizeFace(fArr[faceIdx]);
+    cubeFaces[i] = buildRolledSixFaces(fArr, faceIdx);
+    cubeIds[i] = cube.id ?? order[i];
   }
-  return faces;
+  return { faces, cubeFaces, cubeIds };
+}
+
+export function rollRawFaces(gridSize, cubeSets, rng) {
+  return rollRawCubes(gridSize, cubeSets, rng).faces;
 }
 
 export function countTrayFaceStats(faces) {
@@ -752,7 +868,8 @@ export function generateBoard(dict, cubeSets, opts = {}) {
 
   for (let nonce = 0; nonce < maxNonces; nonce++) {
     const rollRng = createRng(deriveSeed(baseSeed, 'roll', gridSize, nonce));
-    const faces = rollRawFaces(gridSize, cubeSets, rollRng);
+    const rolled = rollRawCubes(gridSize, cubeSets, rollRng);
+    const faces = rolled.faces;
     const { vowelCount, rareCount } = countTrayFaceStats(faces);
     const vowelOk = vowelCount >= gates.minVowels && vowelCount <= gates.maxVowels;
     const rareOk = rareCount <= gates.maxRare;
@@ -782,6 +899,7 @@ export function generateBoard(dict, cubeSets, opts = {}) {
         rotation,
       });
       const traySpec = findTraySpecimens(solved.words, specimenLookup);
+      const cubeOrientations = generateCubeOrientations(baseSeed, gridSize, nonce);
       return {
         gridSize,
         minLen: cfg.minLen,
@@ -791,6 +909,9 @@ export function generateBoard(dict, cubeSets, opts = {}) {
         rerolls: nonce,
         passedAllGates: true,
         faces,
+        cubeFaces: rolled.cubeFaces,
+        cubeOrientations,
+        orientationUnderlines: faces.map((f) => isAmbiguousOrientationLetter(f)),
         veinIndices: veinRes.veinIndices,
         bridges5Plus: veinRes.bridges5Plus,
         vowelCount,
@@ -821,6 +942,7 @@ export function generateBoard(dict, cubeSets, opts = {}) {
         score,
         nonce,
         faces,
+        cubeFaces: rolled.cubeFaces,
         veinRes,
         vowelCount,
         rareCount,
@@ -837,6 +959,7 @@ export function generateBoard(dict, cubeSets, opts = {}) {
     rotation,
   });
   const traySpec = findTraySpecimens(solved.words, specimenLookup);
+  const cubeOrientations = generateCubeOrientations(baseSeed, gridSize, fb.nonce);
   return {
     gridSize,
     minLen: cfg.minLen,
@@ -846,6 +969,9 @@ export function generateBoard(dict, cubeSets, opts = {}) {
     rerolls: maxNonces,
     passedAllGates: false,
     faces: fb.faces,
+    cubeFaces: fb.cubeFaces,
+    cubeOrientations,
+    orientationUnderlines: fb.faces.map((f) => isAmbiguousOrientationLetter(f)),
     veinIndices: fb.veinRes.veinIndices,
     bridges5Plus: fb.veinRes.bridges5Plus,
     vowelCount: fb.vowelCount,
@@ -909,6 +1035,16 @@ export function createBoardFromFaces(rawFaces, dict, opts = {}) {
   const solved = solveBoard(faces, dict, { gridSize, veinIndices, ruleset, rotation });
   const { vowelCount, rareCount } = countTrayFaceStats(faces);
   const traySpec = findTraySpecimens(solved.words, specimenLookup);
+  const cubeOrientations =
+    Array.isArray(opts.cubeOrientations) && opts.cubeOrientations.length === cfg.cubes
+      ? opts.cubeOrientations.map(normalizeOrientationAngle)
+      : generateCubeOrientations(baseSeed, gridSize, 0);
+  const cubeFaces =
+    Array.isArray(opts.cubeFaces) &&
+    opts.cubeFaces.length === cfg.cubes &&
+    opts.cubeFaces.every((arr) => Array.isArray(arr) && arr.length === 6)
+      ? opts.cubeFaces.map((arr) => arr.map(normalizeFace))
+      : buildFallbackCubeFaces(faces, baseSeed, gridSize);
 
   return {
     gridSize,
@@ -919,6 +1055,9 @@ export function createBoardFromFaces(rawFaces, dict, opts = {}) {
     rerolls: 0,
     passedAllGates: true,
     faces,
+    cubeFaces,
+    cubeOrientations,
+    orientationUnderlines: faces.map((f) => isAmbiguousOrientationLetter(f)),
     veinIndices,
     bridges5Plus,
     vowelCount,
