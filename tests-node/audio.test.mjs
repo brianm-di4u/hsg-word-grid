@@ -470,6 +470,43 @@ test('W4-S4-01: live engine enforces Beat 1B >=48ms/<=16 throttle, Rival Pip coo
   engine.resumeFromPause('button');
   assert.equal(intervals.size, 1, 'Resume restores music pump');
 
+  // Silent pause-exit via clearPauseState() for non-resume exits from S08_PAUSED_VEILED (W4-S4-01 hotfix)
+  engine.suspendForPause('button');
+  assert.equal(engine.getDebugState().paused, true);
+  assert.equal(intervals.size, 0);
+  assert.equal(engine.getDebugState().activeAmbienceNodeCount, 0);
+  assert.equal(engine.playCue('sluice_veil_open').reason, 'paused', 'Gameplay cue blocked while paused');
+  const logLenBeforeClear = logs.length;
+  assert.equal(engine.clearPauseState(), true, 'clearPauseState returns true when clearing paused state');
+  assert.equal(engine.getDebugState().paused, false, 'clearPauseState clears paused flag');
+  assert.equal(intervals.size, 1, 'clearPauseState restores music scheduler');
+  assert.ok(engine.getDebugState().activeAmbienceNodeCount > 0, 'clearPauseState restores ambience nodes');
+  assert.equal(
+    logs.slice(logLenBeforeClear).some((e) => e.cue === 'veil_resume_open'),
+    false,
+    'clearPauseState does NOT play veil_resume_open',
+  );
+  assert.equal(engine.playCue('sluice_veil_open').played, true, 'Gameplay cues play again after clearPauseState');
+  assert.equal(engine.clearPauseState(), false, 'clearPauseState returns false when already unpaused');
+
+  // clearPauseState({ sync: false }) clears paused for round_end_resolve without restarting old loop prematurely
+  engine.suspendForPause('button');
+  assert.equal(engine.clearPauseState({ sync: false }), true);
+  assert.equal(engine.getDebugState().paused, false);
+  assert.equal(intervals.size, 0, 'sync:false defers scheduler restart until next screen sets music/ambience');
+  assert.equal(engine.playCue('round_end_resolve').played, true, 'round_end_resolve plays after sync:false clear');
+  engine.clearPauseState();
+  assert.equal(intervals.size, 1, 'follow-up clearPauseState() ensures scheduler restarts when eligible');
+
+  // clearPauseState() respects mute hibernation (clears paused flag without restarting muted loop)
+  engine.suspendForPause('button');
+  engine.setMuted(true);
+  engine.clearPauseState();
+  assert.equal(engine.getDebugState().paused, false, 'paused cleared even while muted');
+  assert.equal(intervals.size, 0, 'muted scheduler remains halted after clearPauseState');
+  engine.setMuted(false);
+  assert.equal(intervals.size, 1, 'unmuting after clearPauseState immediately restores music loop');
+
   // Mute & musicVolume === 0 hibernation (CD-WF4-10)
   engine.setMuted(true);
   assert.equal(intervals.size, 0, 'Mute halts scheduler completely');

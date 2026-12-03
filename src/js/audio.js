@@ -1993,6 +1993,16 @@ export function createAudioEngine(options = {}) {
     return true;
   }
 
+  // Silent pause-exit for non-resume exits from S08_PAUSED_VEILED (Quit, Restart, Daily Save/Finish)
+  function clearPauseState(opts = {}) {
+    const wasPaused = paused;
+    paused = false;
+    if (opts.sync !== false && (wasPaused || (shouldRunContinuous() && schedulerTimer === null))) {
+      syncContinuousLoop();
+    }
+    return wasPaused;
+  }
+
   // document.hidden / pagehide: 15ms ramp + ctx.suspend() + clearInterval + ambience disconnect (ERR-07)
   function suspendForHidden(reason = 'hidden') {
     hidden = true;
@@ -2107,6 +2117,7 @@ export function createAudioEngine(options = {}) {
     cancelAllCeremonies,
     suspendForPause,
     resumeFromPause,
+    clearPauseState,
     suspendForHidden,
     resumeFromVisible,
     playSliderAudition,

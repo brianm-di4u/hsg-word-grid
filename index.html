@@ -1329,6 +1329,8 @@ function cancelBeat1B(fadeMs=AUDIO.beat1BCancelFadeMs){beat1BTicksThisWave=0;if(
 function cancelAllCeremonies(){cancelBeat1B(AUDIO.beat1BCancelFadeMs)}
 function suspendForPause(reason='manual'){paused=true;haltContinuousLoop();playCue('sluice_veil_pause_shut',{reason});return true}
 function resumeFromPause(reason='manual'){paused=false;playCue('veil_resume_open',{reason});syncContinuousLoop();return true}
+function clearPauseState(opts={}){const wasPaused=paused;paused=false;if(opts.sync!==false&&(wasPaused||(shouldRunContinuous()&&schedulerTimer===null))){syncContinuousLoop()}
+return wasPaused}
 function suspendForHidden(reason='hidden'){hidden=true;haltContinuousLoop();if(suspendTimerId!==null){clock.clearTimeout(suspendTimerId);suspendTimerId=null}
 if(graph&&ctx){graph.setMuted(true,ctx.currentTime,AUDIO.suspendRampMs/1000);if(reason==='pagehide'){try{ctx.suspend?.().catch?.(()=>{})}catch{}}else{suspendTimerId=clock.setTimeout(()=>{suspendTimerId=null;if(hidden&&ctx){try{ctx.suspend?.().catch?.(()=>{})}catch{}}},AUDIO.suspendRampMs+1)}}
 emitLog(reason==='pagehide'?'audio_suspend_pagehide':'audio_suspend_hidden','audio_suspend',{reason,gain:0});return true}
@@ -1345,7 +1347,7 @@ haltContinuousLoop();while(unbinds.length){try{unbinds.pop()()}catch{}}
 if(ctx){try{ctx.onstatechange=null}catch{}
 try{ctx.close?.().catch?.(()=>{})}catch{}}
 ctx=null;graph=null}
-return{unlock,playCue,setMusicState,setAmbience,setVolumes,setMuted,setMotionProfile,resetBeat1BWave,cancelBeat1B,cancelAllCeremonies,suspendForPause,resumeFromPause,suspendForHidden,resumeFromVisible,playSliderAudition,recoverContext,audioList,audioRender:(name,seconds,wantWav,opts)=>renderAudioOffline(name,seconds,wantWav,opts),getDebugState,destroy}}
+return{unlock,playCue,setMusicState,setAmbience,setVolumes,setMuted,setMotionProfile,resetBeat1BWave,cancelBeat1B,cancelAllCeremonies,suspendForPause,resumeFromPause,clearPauseState,suspendForHidden,resumeFromVisible,playSliderAudition,recoverContext,audioList,audioRender:(name,seconds,wantWav,opts)=>renderAudioOffline(name,seconds,wantWav,opts),getDebugState,destroy}}
 return{AUDIO_MANIFEST,renderAudioOffline,createAudioEngine};
 })();
 const __m18=(()=>{
