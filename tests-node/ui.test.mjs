@@ -9,6 +9,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import {
+  SCREENS,
+  classifyViewport,
+  computeViewportLayout,
+  formatAdaptiveOnboardingCue,
+  formatAssayHeaderLabel,
+  formatNk08FilterLabel,
+  formatRankDeltaLabel,
+  formatSlot1RelaxedLabel,
+  formatSlot4Telemetry,
+  formatTracePreviewModel,
+} from '../src/js/ui.js';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HTML = fs.readFileSync(path.join(ROOT, 'src/index.html'), 'utf8');
 const CSS = fs.readFileSync(path.join(ROOT, 'src/styles/main.css'), 'utf8');
@@ -114,4 +127,142 @@ test('W5-S1-01: unclipped chamfer focus hosts (CD-WF5-06), SC 1.4.11 borders (CD
   assert.ok(CSS.includes('--ui-scale'));
   assert.ok(CSS.includes('@media (forced-colors: active)'));
   assert.ok(CSS.includes('@media (hover: hover) and (pointer: fine)'));
+});
+
+test('W6-P-N01: 4-class viewport layout formulas across VP-01..VP-07 at 100% and 115% scale (ERR-03, CD-WF6-04)', () => {
+  // VP-01: 360x560 Class A Portrait (100% and 115%)
+  const vp01_4 = computeViewportLayout({ vw: 360, dvh: 560, gridSize: 4, uiScale: 1.0, dpr: 3 });
+  assert.equal(vp01_4.vpClass, 'A');
+  assert.equal(vp01_4.dpr, 2, 'DPR capped at 2');
+  assert.equal(vp01_4.activeTrayPx, 336);
+  assert.equal(vp01_4.compactSlot4, true);
+  assert.equal(vp01_4.compactOd1Assay, true);
+  assert.equal(vp01_4.portraitAssaySplit, true);
+  assert.equal(vp01_4.rivalPanValue, 0.0);
+
+  const vp01_5 = computeViewportLayout({ vw: 360, dvh: 560, gridSize: 5, uiScale: 1.0 });
+  assert.equal(vp01_5.activeTrayPx, 330);
+  assert.ok(vp01_5.activeCubePx >= 52, `VP-01 5x5 active cube ${vp01_5.activeCubePx} must be >= 52px`);
+  assert.equal(vp01_5.assayTrayPx, 256);
+  assert.ok(vp01_5.assayCubePx >= 44 && Math.abs(vp01_5.assayCubePx - 44.8) < 0.01);
+  assert.equal(vp01_5.canAssayCubeFilter, true);
+
+  // 115% scale subtracts 210 instead of 204 when height-constrained (e.g. 420x540)
+  const h100 = computeViewportLayout({ vw: 420, dvh: 540, gridSize: 4, uiScale: 1.0 });
+  const h115 = computeViewportLayout({ vw: 420, dvh: 540, gridSize: 4, uiScale: 1.15 });
+  assert.equal(h100.activeTrayPx, 336);
+  assert.equal(h115.activeTrayPx, 330);
+  assert.equal(h115.useShortLabels, true);
+
+  // VP-02: 390x844 Portrait
+  const vp02 = computeViewportLayout({ vw: 390, dvh: 844, gridSize: 5 });
+  assert.equal(vp02.vpClass, 'A');
+  assert.ok(vp02.activeCubePx >= 52);
+
+  // VP-03: 667x320dvh Compact Landscape Class B
+  const vp03 = computeViewportLayout({ vw: 667, dvh: 320, gridSize: 5, handedness: 'right' });
+  assert.equal(vp03.vpClass, 'B');
+  assert.equal(vp03.activeTrayPx, 304);
+  assert.ok(Math.abs(vp03.activeCubePx - 54.4) < 0.05 && vp03.activeCubePx >= 52);
+  assert.equal(vp03.compactSlot4, false);
+  assert.equal(vp03.rivalPanValue, 0.55);
+
+  // VP-04: 812x375 Landscape Left-Handed Mirror
+  const vp04 = computeViewportLayout({ vw: 812, dvh: 375, gridSize: 5, handedness: 'left' });
+  assert.equal(vp04.vpClass, 'B');
+  assert.equal(vp04.activeTrayPx, 340);
+  assert.equal(vp04.rivalPanValue, -0.55);
+
+  // VP-05: 768x1024 Tablet Class C
+  const vp05 = computeViewportLayout({ vw: 768, dvh: 1024, gridSize: 5 });
+  assert.equal(vp05.vpClass, 'C');
+  assert.ok(vp05.activeTrayPx <= 500);
+
+  // VP-06 & VP-07: Desktop & Ultrawide Class D
+  const vp06 = computeViewportLayout({ vw: 1280, dvh: 800, gridSize: 5 });
+  const vp07 = computeViewportLayout({ vw: 2560, dvh: 1080, gridSize: 5 });
+  assert.equal(vp06.vpClass, 'D');
+  assert.equal(vp07.vpClass, 'D');
+  assert.equal(vp07.workbenchMaxWidthPx, 920);
+  assert.ok(vp06.activeTrayPx <= 520 && vp07.activeTrayPx <= 520);
+  assert.equal(classifyViewport(1440, 900), 'D');
+});
+
+test('W6-P-N01: Non-Oracle Trace Preview (CD-WF5-02), Slot 2/4 fit (ERR-03) & S11 NK-08 label', () => {
+  // Pre-release tracing MUST NEVER expose validity, points, or Specimen oracle
+  const tracing = formatTracePreviewModel({
+    phase: 'tracing',
+    word: 'quartz',
+    expandedLength: 6,
+    veinHits: 2,
+    ruleset: 'quartz',
+    isKeyboardTyping: true,
+    matchedPathCount: 3,
+    valid: true,
+    inDict: true,
+    points: 42,
+    isSpecimen: true,
+  });
+  assert.equal(tracing.phase, 'tracing');
+  assert.equal(tracing.text, 'QUARTZ');
+  assert.equal(tracing.veinBadge, '◇—◇ 3x');
+  assert.equal(tracing.showTabChip, true);
+  assert.equal(tracing.resultBadge, null, 'pre-release tracing must not preview points or validity');
+  assert.equal(tracing.specimenFlash, false, 'pre-release tracing must not leak Specimen status');
+
+  // Pure Classic suppresses Vein badge; >=10 expanded letters activates long-word step-down
+  const classicLong = formatTracePreviewModel({
+    phase: 'tracing',
+    word: 'NOVACULITE',
+    expandedLength: 10,
+    veinHits: 2,
+    ruleset: 'classic',
+  });
+  assert.equal(classicLong.veinBadge, null);
+  assert.equal(classicLong.isLongWord, true);
+
+  // Round-1 adaptive onboarding cue parameterizes minLen (3 on 4x4, 4 on 5x5)
+  assert.equal(formatAdaptiveOnboardingCue(4, 'hybrid'), 'Drag, tap, or type 3+ connected letters');
+  assert.equal(formatAdaptiveOnboardingCue(5, 'touch'), 'Swipe or tap 4+ connected letters');
+  assert.equal(formatAdaptiveOnboardingCue(5, 'keyboard'), 'Arrow keys + Space, or type 4+ letters');
+
+  // Post-release claim & plain rejection copy (zero technical jargon)
+  const claim = formatTracePreviewModel({ phase: 'claim', word: 'quartz', points: 26, veinHits: 1, isSpecimen: true });
+  assert.equal(claim.resultBadge, '+26');
+  assert.equal(claim.specimenFlash, true);
+  const rej5 = formatTracePreviewModel({ phase: 'reject', reason: 'too_short', gridSize: 5 });
+  assert.equal(rej5.text, 'Need 4+ letters on 5×5');
+  assert.equal(formatTracePreviewModel({ phase: 'reject', reason: 'already_claimed' }).text, 'Already claimed');
+  assert.equal(formatTracePreviewModel({ phase: 'reject', reason: 'not_in_dict' }).text, 'Not in word list');
+
+  // Slot 4 compact 360px limits & Slot 2 passive Specimen ownership (ERR-03)
+  const rivalCompact = formatSlot4Telemetry({ mode: 'rival', rivalClaims: 7, compactSlot4: true });
+  assert.equal(rivalCompact.maxWidthPx, 68);
+  assert.equal(rivalCompact.ariaLabel, 'Claims: 7');
+  assert.equal(rivalCompact.countText, '7');
+
+  const glintCompact = formatSlot4Telemetry({ mode: 'relaxed', glintsRemaining: 3, compactSlot4: true });
+  assert.equal(glintCompact.maxWidthPx, 64);
+  assert.equal(glintCompact.ariaLabel, 'Vein Glint, 3 remaining');
+  assert.equal(glintCompact.countText, '3');
+
+  const glintDone = formatSlot4Telemetry({ mode: 'relaxed', glintsRemaining: 2, allCommonFound: true, compactSlot4: false });
+  assert.equal(glintDone.disabled, true);
+  assert.equal(glintDone.ariaLabel, 'All everyday words found!');
+
+  // Passive Specimen '✦ N' lives in Slot 2, NOT Slot 4
+  const slot2Start = HTML.indexOf('id="slot-2"');
+  const slotCenterStart = HTML.indexOf('id="slot-center"');
+  const specPipIdx = HTML.indexOf('id="hud-specimen-pip"');
+  assert.ok(specPipIdx > slot2Start && specPipIdx < slotCenterStart, 'Specimen pip must reside in Slot 2');
+
+  // S11 NK-08 filter bar, Relaxed 115% label, Crown ★ % readout
+  assert.equal(formatNk08FilterLabel('Q', 4), 'Via Q (4) · Clear');
+  assert.equal(formatSlot1RelaxedLabel(1.0), 'Finish & Assay');
+  assert.equal(formatSlot1RelaxedLabel(1.15), 'Finish');
+  assert.equal(formatRankDeltaLabel({ isCrown: true, ratio: 0.86 }), 'Crown ★ · 86%');
+  assert.equal(formatRankDeltaLabel({ pointsToNext: 12, nextRank: { label: 'Quartz Seam', shortLabel: 'Seam' } }, { useShortLabels: true }), '+12 to Seam');
+  assert.equal(formatRankDeltaLabel(null, { mode: 'relaxed', harvestPct: 42 }), '42% Harvest');
+  assert.equal(formatAssayHeaderLabel({ label: 'Quartz Seam', shortLabel: 'Seam' }, 84, true), 'ASSAY REVIEW · Seam · 84');
+  assert.equal(Object.keys(SCREENS).length, 12);
 });
