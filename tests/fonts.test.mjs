@@ -160,4 +160,38 @@ export const tests = [
       t.equal(Number(res.clsTotal.toFixed(4)), 0, `file:// CLS === 0.000 (got ${res.clsTotal})`);
     },
   },
+  {
+    name: 'fonts: missing/failed vendor/font-heading.css settles error-safely without deadlocking isIdle() or blocking play',
+    viewports: ['desktop'],
+    allowConsoleErrors: true,
+    async run(t) {
+      const pageErrors = [];
+      const unexpectedConsoleErrors = [];
+      t.page.on('pageerror', (e) => pageErrors.push(String(e?.message || e)));
+      t.page.on('console', (m) => {
+        if (m.type() === 'error') {
+          const txt = m.text();
+          if (!/ERR_FAILED|Failed to load resource/i.test(txt)) unexpectedConsoleErrors.push(txt);
+        }
+      });
+
+      await t.page.route('**/vendor/font-heading.css*', (route) => route.abort('failed'));
+      await t.page.reload({ waitUntil: 'domcontentloaded' });
+      await waitBootSettled(t);
+
+      const st = await t.state();
+      const idle = await t.game('isIdle');
+      t.equal(pageErrors.length, 0, `Zero uncaught pageerrors on font failure (${JSON.stringify(pageErrors)})`);
+      t.equal(unexpectedConsoleErrors.length, 0, `Zero unexpected console errors (${JSON.stringify(unexpectedConsoleErrors)})`);
+      t.equal(st.headingFontSettled, true, 'headingFontSettled === true when vendor/font-heading.css aborts');
+      t.equal(st.headingFontLoaded, false, 'headingFontLoaded === false when vendor/font-heading.css aborts');
+      t.equal(st.bootDecodeSettled, true, 'bootDecodeSettled === true so boot never deadlocks');
+      t.equal(idle, true, 'window.__game.isIdle() settles cleanly on font failure');
+
+      // Title remains 100% playable with QSHeadingFallback
+      await t.page.click('#btn-quick-dig');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY', null, { timeout: 5000 });
+      await t.page.unroute('**/vendor/font-heading.css*');
+    },
+  },
 ];
