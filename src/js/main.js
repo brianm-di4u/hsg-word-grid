@@ -26,6 +26,7 @@ import { createAriaGridOverlay } from './aria-grid.js';
 import { createInputController } from './input.js';
 import { SCREENS, createUiController, formatRivalShortName } from './ui.js';
 import { computeSpecimenCounts, createSpecimenCaseController } from './specimen-ui.js';
+import { createAudioEngine } from './audio.js';
 import { createGameHooks } from './hooks.js';
 
 const S = SCREENS;
@@ -162,6 +163,7 @@ export function createGameController(opts = {}) {
     unlockedSpecs: [], buriedSpec: null, assayEntries: [], assayTab: 'finds',
     assayWord: null, filterCube: -1, filterLetter: null, filterCount: 0,
     nextDig: null, lastDailySummary: null, primaryInput: 'hybrid',
+    prevChainVeinHits: 0, lastEscapementSec: -1,
   };
 
   const getMotion = () => {
@@ -187,11 +189,31 @@ export function createGameController(opts = {}) {
     for (const c of R.claims) for (const i of c.path) u.add(i);
     return R.board.veinIndices.filter((v) => !u.has(v));
   };
+  const visualCoordsForLogical = (idx) => {
+    const n = R.gridSize, r = Math.floor(idx / n), c = idx % n, rot = R.rotation;
+    return {
+      row: rot === 1 ? c : rot === 2 ? n - 1 - r : rot === 3 ? n - 1 - c : r,
+      col: rot === 1 ? n - 1 - r : rot === 2 ? n - 1 - c : rot === 3 ? r : c,
+    };
+  };
+  const currentMusicMeta = () => ({ rivalId: R.mode === 'rival' ? R.rivalId : null, ruleset: R.ruleset });
   const openSet = (p = {}) => { syncSettingsUi(); const st = storage.getStatus(); ui.openSettings({ ...p, newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable }); };
-  const cancelAll = () => { cancelExpTimer(); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); hooks.logAudio('cancel_all_ceremonies', {}); };
+  const cancelAll = () => { cancelExpTimer(); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
 
   const scheduler = new RoundClockScheduler(clk);
   const particles = createParticlePool({ clock: clk, seed: seedSeq });
+  const initSt = storage.getState().settings;
+  let hooks = null;
+  const audio = createAudioEngine({
+    clock: clk, window: win, document: doc,
+    muted: Boolean(initSt.audio.muted),
+    sfxVolume: initSt.audio.sfxVolume,
+    musicVolume: initSt.audio.musicVolume,
+    motionProfile: getMotion(),
+    seed: seedSeq,
+    createAudioContext: opts.createAudioContext,
+    onLog: (ev, meta) => hooks?.logAudio(ev, meta),
+  });
 
   const ui = createUiController({
     document: doc, window: win, clock: clk,
@@ -203,23 +225,24 @@ export function createGameController(opts = {}) {
       onGlintClick: () => triggerGlint(),
       onReplayClick: () => replayCurrent(),
       onLaunchMode: (cfg) => (cfg.mode === 'daily' ? openDailyFlow({ ruleset: cfg.ruleset }) : startMode(cfg)),
-      onRivalPreview: (rivalId) => hooks.logAudio('nk03_rival_preview', { rivalId }),
-      onS06ClassicChange: (ruleset) => { R.ruleset = ruleset; hooks.logAudio('s06_classic_toggle', { ruleset }); },
+      onRivalPreview: (rivalId) => audio.playCue('nk03_rival_preview', { rivalId }),
+      onS06ClassicChange: (ruleset) => { R.ruleset = ruleset; audio.playCue('nk06_classic_toggle', { ruleset }); },
       onPauseAction: (act) => handlePauseAction(act),
       onResetSave: () => handleResetSave(),
-      onNk07Seal: () => hooks.logAudio('nk07_crystal_chime', { year: 1967 }),
+      onNk07Seal: () => audio.playCue('nk07_crystal_chime', { year: 1967 }),
       onEscapeAction: (a) => (a === 'clear_chain' ? input.clearChain('escape') : a === 'pause' ? pauseRound('escape') : a === 'resume' && resumeRound('escape')),
       onOpenSettingsFromDrawer: (p) => openSet(p),
       onAssayViewToggle: (nxt) => { input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll(); },
       onRestoreAssaySnapshot: (snap) => restoreAfterCase(snap),
-      onBeat1BAudioTick: (ev) => hooks.logAudio('beat1b_strike_tick', ev),
-      onCancelAudio: (fadeMs) => hooks.logAudio('beat1b_cancel_fade', { fadeMs }),
+      onBeat1BAudioTick: (ev) => audio.playCue('beat1b_strike_tick', ev),
+      onCancelAudio: (fadeMs) => audio.cancelBeat1B(fadeMs),
       onExternalCancel: () => { rig.cancelAllCeremonies(); particles.purgeAll(); },
-      onBeat1Settled: (st) => hooks.logAudio(st.outcome === 'loss' ? 'assay_outcome_loss' : 'assay_outcome_win', { outcome: st.outcome, margin: st.netMargin }),
+      onBeat1Settled: (st) => audio.playCue(st.outcome === 'loss' ? 'assay_outcome_loss' : 'assay_outcome_win', { outcome: st.outcome, margin: st.netMargin }),
+      onSpecimenFlip: (ev) => audio.playCue('specimen_card_flip', ev),
+      onUiClick: (id) => audio.playCue('ui_click', { id }),
     },
   });
 
-  const initSt = storage.getState().settings;
   ui.applyPreferences(initSt);
   ui.applyViewportLayout({ gridSize: 4, uiScale: initSt.uiScale, handedness: initSt.handedness });
   const initLay = ui.getLayout();
@@ -259,12 +282,24 @@ export function createGameController(opts = {}) {
       },
       onChainChange: (ev) => onChainChange(ev),
       onClaim: (p) => (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY ? (clearGhost(), commitWord(p.path, p.source || 'tap')) : null),
-      onPeel: () => hooks.logAudio('trace_peel', {}),
-      onCursorMove: ({ vIdx }) => { supFoc = false; gFoc = true; renderer.setState({ focusedVisualIndex: vIdx }); },
+      onPeel: (ev) => {
+        const coords = ev && Number.isInteger(ev.removedLogical) ? visualCoordsForLogical(ev.removedLogical) : {};
+        audio.playCue('trace_peel', { step: (ev?.path?.length || 0) + 1, ...coords, gridSize: R.gridSize });
+      },
+      onClear: (ev) => {
+        R.prevChainVeinHits = 0;
+        if (ev?.reason === 'escape') audio.playCue('trace_clear', { reason: ev.reason });
+      },
+      onTypeMismatch: (ev) => audio.playCue('trace_mismatch', { letter: ev?.letter }),
+      onPathCycle: (ev) => audio.playCue('trace_path_cycle', { index: ev?.index, total: ev?.total }),
+      onCursorMove: ({ vr, vc, vIdx }) => {
+        supFoc = false; gFoc = true; renderer.setState({ focusedVisualIndex: vIdx });
+        audio.playCue('ui_focus_brush', { row: vr, col: vc, gridSize: R.gridSize });
+      },
       onRotate: (res) => {
         R.rotation = res.nextRotation;
         storage.updateOnboarding({ hasUsedRotate: true });
-        hooks.logAudio('tray_rotate_detent', { dir: res.dir, rotation: res.nextRotation });
+        audio.playCue('tray_rotate', { dir: res.dir, rotation: res.nextRotation });
         if (gFoc) renderer.setState({ focusedVisualIndex: res.focusedVisualIndex });
         else renderer.requestRender();
         syncAria();
@@ -312,6 +347,7 @@ export function createGameController(opts = {}) {
     const st = storage.getState().settings;
     ui.applyPreferences(st);
     rig.setMotionProfile(getMotion());
+    audio.setMotionProfile(getMotion());
     input.setTapOnly(Boolean(st.tapOnly));
     renderer.setState({ highContrast: st.contrast === 'high' });
     syncLayoutAll();
@@ -322,7 +358,7 @@ export function createGameController(opts = {}) {
     const next = typeof force === 'boolean' ? force : !storage.getState().settings.audio.muted;
     storage.updateSettings({ audio: { muted: next } });
     syncSettingsUi();
-    hooks.logAudio(next ? 'audio_muted' : 'audio_unmuted', { muted: next });
+    audio.setMuted(next);
     return next;
   }
 
@@ -387,6 +423,7 @@ export function createGameController(opts = {}) {
       for (const m of R.harvestInfo.finishPulseMilestonesReached) {
         if (!R.relaxedPulsed.has(m)) { R.relaxedPulsed.add(m); pulse = true; }
       }
+      if (pulse) audio.playCue('relaxed_milestone', { harvestPct: R.harvestInfo.pct });
     }
     ui.updateHudSlots({
       mode: R.mode, ruleset: R.ruleset, remainingMs: rel ? Infinity : scheduler.getRemainingMs(),
@@ -431,6 +468,7 @@ export function createGameController(opts = {}) {
     renderer.setState({ tracePath: p });
     syncAria();
     if (!p.length) {
+      R.prevChainVeinHits = 0;
       if (ev.action !== 'post_claim' && ev.action !== 'round_expire') showEmptyPreview();
       return;
     }
@@ -440,9 +478,17 @@ export function createGameController(opts = {}) {
       veinHits: vh, isKeyboardTyping: ev.fsmState === 'KEYBOARD_TYPE_ACTIVE', matchedPathCount: ev.pathCount || 1,
     });
     if (ev.action === 'start' || ev.action === 'append' || ev.action === 'type' || ev.action === 'drag_start') {
-      const onV = R.ruleset !== 'classic' && R.board.veinIndices.includes(p[p.length - 1]);
-      hooks.logAudio(onV ? 'trace_step_vein' : p.length <= 2 ? 'trace_step_1' : 'trace_step_2', { step: p.length, veinHits: vh });
+      const tip = p[p.length - 1];
+      const coords = visualCoordsForLogical(tip);
+      const isQu = R.board.faces[tip] === 'Qu';
+      const onV = R.ruleset !== 'classic' && R.board.veinIndices.includes(tip);
+      if (R.prevChainVeinHits < 2 && vh >= 2) {
+        audio.playCue('trace_bridge_lock', { step: p.length, ...coords, gridSize: R.gridSize, veinHits: vh });
+      } else {
+        audio.playCue(onV ? 'trace_step_vein' : 'trace_step', { step: p.length, ...coords, gridSize: R.gridSize, isQu, veinHits: vh });
+      }
     }
+    R.prevChainVeinHits = vh;
   }
 
   function rotateBoard(dir) {
@@ -471,7 +517,7 @@ export function createGameController(opts = {}) {
       if (!opt.silentReject) {
         rig.triggerRejection('too_short', path); renderer.requestRender();
         ui.updateTracePreview({ phase: 'reject', reason: 'too_short', gridSize: R.gridSize, ruleset: R.ruleset });
-        hooks.logAudio('reject_too_short', { word, expandedLength: expLen });
+        audio.playCue('reject_too_short', { word, expandedLength: expLen });
       }
       return { accepted: false, reason: 'too_short', word };
     }
@@ -479,7 +525,7 @@ export function createGameController(opts = {}) {
       if (!opt.silentReject) {
         rig.triggerRejection('already_claimed', path); renderer.requestRender();
         ui.updateTracePreview({ phase: 'reject', reason: 'already_claimed', gridSize: R.gridSize, ruleset: R.ruleset });
-        ui.pulseDuplicateWordFeedback(word); hooks.logAudio('reject_already_claimed', { word });
+        ui.pulseDuplicateWordFeedback(word); audio.playCue('reject_already_claimed', { word });
       }
       return { accepted: false, reason: 'already_claimed', word };
     }
@@ -488,11 +534,12 @@ export function createGameController(opts = {}) {
         rig.triggerRejection('not_in_dict', path, centersForPath(path));
         renderer.requestRender();
         ui.updateTracePreview({ phase: 'reject', reason: 'not_in_list', gridSize: R.gridSize, ruleset: R.ruleset });
-        hooks.logAudio('reject_not_in_list', { word });
+        audio.playCue('reject_not_in_dict', { word });
       }
       return { accepted: false, reason: 'not_in_list', word };
     }
 
+    const prevRankIdx = R.rankInfo?.currentRank ? SCORING.assayRanks.findIndex((rk) => rk.id === R.rankInfo.currentRank.id) : -1;
     const sc = scoreWord({
       faces: R.board.faces, path, gridSize: R.gridSize, veinIndices: R.board.veinIndices,
       ruleset: R.ruleset, specimenMap: specMap, awardedSpecimenCards: R.awardedSpec,
@@ -523,6 +570,7 @@ export function createGameController(opts = {}) {
       R.glintCube = -1; R.glintLen = 0; renderer.setState({ glintCellIndex: -1 });
     }
     R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, R.durationSec || SCORING.defaultDurationSec);
+    const nextRankIdx = R.rankInfo?.currentRank ? SCORING.assayRanks.findIndex((rk) => rk.id === R.rankInfo.currentRank.id) : -1;
     if (R.mode === 'relaxed') R.harvestInfo = computeRelaxedHarvest(R.claims, R.board.solved);
     if (!isRes && R.mode === 'daily' && !R.isPracticeDaily) {
       storage.flushDailyCheckpoint({ foundWords: [sc.word], remainingMs: scheduler.getRemainingMs(), paused: false });
@@ -537,8 +585,24 @@ export function createGameController(opts = {}) {
         phase: 'claim', word: sc.word, points: sc.totalPoints, gridSize: R.gridSize,
         ruleset: R.ruleset, veinHits: sc.veinHits, isSpecimen: sc.isSpecimen,
       });
-      hooks.logAudio(sc.isBridge ? 'claim_tier3_bridge' : sc.veinHits === 1 ? 'claim_tier2_vein' : 'claim_tier1', { word: sc.word, points: sc.totalPoints });
-      if (sc.isSpecimen) hooks.logAudio('claim_specimen_chime', { cardId: sc.specimenCardId, word: sc.word });
+      const claimCue = sc.isBridge ? 'claim_bridge_3x'
+        : sc.veinHits === 1 ? 'claim_vein_2x'
+        : sc.letterLength >= 7 ? 'claim_long_7_plus'
+        : sc.letterLength >= 5 ? 'claim_medium_5_6'
+        : 'claim_short_3_4';
+      audio.playCue(claimCue, { word: sc.word, points: sc.totalPoints, letterLength: sc.letterLength });
+      if (sc.isSpecimen) {
+        audio.playCue('claim_specimen_bonus', {
+          cardId: sc.specimenCardId, word: sc.word,
+          staggerSec: KINEMATICS.MICRO_STAGGER_MS.specimenFlash / 1000,
+        });
+      }
+      if (nextRankIdx > prevRankIdx && nextRankIdx >= 0) {
+        audio.playCue('assay_rank_up', {
+          tier: nextRankIdx, rank: R.rankInfo.currentRank.id,
+          staggerSec: KINEMATICS.MICRO_STAGGER_MS.rankPulse / 1000,
+        });
+      }
       ariaGrid.getAnnouncer().announcePolite(sc.isSpecimen ? `${sc.word}, ${sc.totalPoints} points, Hot Springs Specimen!` : `${sc.word}, ${sc.totalPoints} points.`);
     }
     syncHud(); renderLedger(); syncAria();
@@ -574,6 +638,7 @@ export function createGameController(opts = {}) {
       dailyDate: prep.dailyDate || null, isPracticeDaily: Boolean(opt.isPracticeDaily),
       isLastLight: false, midwayFired: false, autoBanked: 0, unlockedSpecs: [], buriedSpec: null,
       assayEntries: [], assayTab: 'finds', assayWord: null, filterCube: -1, filterLetter: null, filterCount: 0, nextDig: null,
+      prevChainVeinHits: 0, lastEscapementSec: -1,
     });
     R.rankInfo = evaluateAssayRank(0, R.cCommon, R.gridSize, R.durationSec || SCORING.defaultDurationSec);
     if (R.mode === 'rival') {
@@ -608,13 +673,15 @@ export function createGameController(opts = {}) {
     R.active = true;
     ui.setScreen(S.S07_ACTIVE_PLAY); hideRelaxedConfirm(); syncLayoutAll();
     const allowGhost = storage.getState().onboarding.roundsCompleted === 0 && (R.mode === 'solo' || R.mode === 'relaxed');
-    hooks.logAudio('sluice_latch_open', { mode: R.mode, gridSize: R.gridSize });
+    audio.setMusicState(rel ? 'STATE_RELAXED_CREEK' : 'STATE_SURFACE_PANNING', currentMusicMeta());
+    audio.setAmbience(rel ? 'relaxed_creek_bed' : 'active_sluice');
+    audio.playCue('sluice_veil_open', { mode: R.mode, gridSize: R.gridSize });
     if (opt.skipVeil) {
       rig.openFromPause(); input.onTumbleComplete();
     } else {
       const tRes = rig.openSluiceAndTumble({ ruleset: R.ruleset, onComplete: () => { if (R.active) { input.onTumbleComplete(); syncAria(); renderer.requestRender(); } } });
       if (tRes.durationMs === 0) input.onTumbleComplete();
-      else hooks.logAudio('cube_tumble_clatter', { landings: tRes.landingTimestampsMs.length });
+      else audio.playCue('tray_tumble', { landingTimestampsMs: tRes.landingTimestampsMs, ruleset: R.ruleset });
     }
     scheduler.start({
       untimed: rel, durationMs: fullMs, initialElapsedMs: initEl,
@@ -623,24 +690,39 @@ export function createGameController(opts = {}) {
       onSecondTick: ({ remainingMs }) => {
         if (!R.active) return;
         syncHud();
+        if (!rel && Number.isFinite(remainingMs)) {
+          const sec = Math.ceil(remainingMs / 1000);
+          if (sec >= 1 && sec <= AUDIO.lastLightEscapementExclusiveSec && sec !== R.lastEscapementSec) {
+            R.lastEscapementSec = sec;
+            audio.playCue('last_light_escapement', { sec, finalFive: sec <= 5 });
+          }
+        }
         if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ remainingMs, paused: false });
       },
       onRivalPip: ({ index }) => {
         if (!R.active || !R.rivalPlan) return;
         R.rivalClaims = Math.max(R.rivalClaims, index + 1);
         rig.triggerRivalPip(R.rivalId); renderer.requestRender(); syncHud();
-        hooks.logAudio('rival_pip_soft', { rivalId: R.rivalId, claims: R.rivalClaims, pan: ui.getLayout().rivalPanValue });
+        audio.playCue('rival_claim_pip', { rivalId: R.rivalId, claims: R.rivalClaims, pan: ui.getLayout().rivalPanValue });
         ariaGrid.getAnnouncer().announceRivalClaims(R.rivalPlan.rivalName, R.rivalClaims);
       },
       onActBoundary: ({ id }) => {
         if (!R.active) return;
-        if (id === 'midway') { R.midwayFired = true; hooks.logAudio('act_midway', { mode: R.mode }); }
-        else if (id === 'last_light') {
+        if (id === 'midway') {
+          R.midwayFired = true;
+          audio.playCue('midway_milestone', { mode: R.mode });
+          audio.setMusicState('STATE_VEIN_DRIVE', currentMusicMeta());
+        } else if (id === 'last_light') {
           R.isLastLight = true; rig.triggerLastLightEntry(untVeins()); renderer.requestRender(); syncHud();
-          hooks.logAudio('last_light_entry', { sec: getLastLightSec(R.durationSec) });
+          audio.playCue('last_light_entry', { sec: getLastLightSec(R.durationSec) });
+          audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());
           ariaGrid.getAnnouncer().announceTimerMilestone(30);
         } else if (id === 'final_15s') {
-          hooks.logAudio('last_light_escapement', { sec: 15 }); ariaGrid.getAnnouncer().announceTimerMilestone(15);
+          if (R.lastEscapementSec !== 15) {
+            R.lastEscapementSec = 15;
+            audio.playCue('last_light_escapement', { sec: 15, finalFive: false });
+          }
+          ariaGrid.getAnnouncer().announceTimerMilestone(15);
         } else if (id === 'final_5s') ariaGrid.getAnnouncer().announceTimerMilestone(5);
       },
       onGhostTrace: () => {
@@ -655,6 +737,7 @@ export function createGameController(opts = {}) {
     }
     if (!rel && scheduler.getRemainingMs() <= getLastLightSec(R.durationSec) * 1000) {
       R.isLastLight = true; rig.triggerLastLightEntry(untVeins());
+      audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());
     }
     syncHud(); showEmptyPreview(); syncAria(); renderer.requestRender();
   }
@@ -718,7 +801,7 @@ export function createGameController(opts = {}) {
     rig.snapVeilClosed(); ariaGrid.stripForVeil(); scheduler.pause(); renderer.renderFrame();
     if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: true });
     ui.openPauseVeil({ mode: R.mode, remainingMs: R.mode === 'relaxed' ? 0 : scheduler.getRemainingMs() });
-    syncSettingsUi(); hooks.logAudio('veil_pause_shut', { reason });
+    syncSettingsUi(); audio.suspendForPause(reason);
     ariaGrid.getAnnouncer().announceAssertive('Game paused. Tray veiled.');
     return true;
   }
@@ -728,7 +811,7 @@ export function createGameController(opts = {}) {
     ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); input.setVeiled(false); scheduler.resume();
     syncLayoutAll(); syncHud(); syncAria(); renderer.renderFrame();
     if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: false });
-    hooks.logAudio('veil_resume_open', { reason });
+    audio.resumeFromPause(reason);
     return true;
   }
 
@@ -767,7 +850,7 @@ export function createGameController(opts = {}) {
     R.glintCube = res.targetCube; R.glintLen = res.length;
     renderer.setState({ glintCellIndex: R.glintCube }); syncHud(); syncAria();
     ui.updateTracePreview({ phase: 'empty', gridSize: R.gridSize, ruleset: R.ruleset, glintActive: true, glintWordLen: res.length });
-    hooks.logAudio('relaxed_glint', { cube: res.targetCube, remaining: R.glintsLeft });
+    audio.playCue('relaxed_glint', { cube: res.targetCube, remaining: R.glintsLeft });
     ariaGrid.getAnnouncer().announcePolite(res.message);
     return res;
   }
@@ -783,7 +866,7 @@ export function createGameController(opts = {}) {
       if (cm.accepted && cm.claim) R.autoBanked = cm.claim.totalPoints;
     }
     const expAt = clk.now();
-    hooks.logAudio('expiry_gong', { mode: R.mode, autoBankedPoints: R.autoBanked });
+    audio.playCue('round_end_resolve', { mode: R.mode, autoBanked: R.autoBanked > 0, autoBankedPoints: R.autoBanked });
     ariaGrid.getAnnouncer().announceAssertive(R.autoBanked > 0 ? `Time is up. Auto-banked ${R.autoBanked} points.` : 'Time is up. Assaying sluice.');
     if (opt.immediateAssay || R.mode === 'relaxed' || getMotion() === 'reduced') {
       enterAssay(expAt);
@@ -849,6 +932,9 @@ export function createGameController(opts = {}) {
 
     ui.cancelAllCeremonies();
     rig.cancelAllCeremonies();
+    audio.resetBeat1BWave();
+    audio.setMusicState('STATE_ASSAY_RESOLUTION', { rivalId: null, ruleset: R.ruleset });
+    audio.setAmbience('assay_porch');
     rig.openFromPause();
     rig.startAssayReview({ isRival: R.mode === 'rival', contestedCount: R.rivalSettlement?.contestedCount || 0 });
     if (autoW) { rig.startAssayPathCascade(autoW.path, { isSpecimen: autoW.isSpecimen }); renderer.setState({ assayPath: autoW.path, assayPathIsSpecimen: autoW.isSpecimen, tracePath: [] }); }
@@ -940,6 +1026,7 @@ export function createGameController(opts = {}) {
     const path = best ? best.path : entry.path;
     rig.startAssayPathCascade(path, { isSpecimen: entry.isSpecimen });
     renderer.setState({ assayPath: path, assayPathIsSpecimen: entry.isSpecimen }); renderer.requestRender();
+    audio.playCue('assay_path_ripple', { word: entry.word, isSpecimen: entry.isSpecimen });
     syncAria(); renderAssayList();
     return { word: entry.word, path, isSpecimen: entry.isSpecimen };
   }
@@ -990,6 +1077,8 @@ export function createGameController(opts = {}) {
     input.abortActiveDrag('return_title'); input.setAssayMode(false); input.setVeiled(true);
     rig.snapVeilClosed(); ariaGrid.stripForVeil(); ui.focus.closeLayer('replaced');
     ui.setScreen(S.S02_TITLE_BENCH); refreshTitle(); renderer.renderFrame();
+    audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
+    audio.setAmbience('title_bench');
     return getState();
   }
 
@@ -1057,11 +1146,23 @@ export function createGameController(opts = {}) {
       on(ge, 'focusout', (ev) => { if (!ge.contains?.(ev.relatedTarget)) clrFoc(); });
       on(doc, 'keydown', () => { supFoc = false; });
     }
+    let lastSliderAudMs = -Infinity;
     for (const [id, ch] of [['set-sfx-range', 'sfx'], ['pause-sfx-range', 'sfx'], ['set-music-range', 'music'], ['pause-music-range', 'music']]) {
       const el = $(id);
       if (!el) continue;
-      const h = () => { const v = Math.max(0, Math.min(1, Number(el.value) / 100)); storage.updateSettings({ audio: ch === 'sfx' ? { sfxVolume: v } : { musicVolume: v } }); syncSettingsUi(); hooks.logAudio(ch === 'sfx' ? 'audition_sfx_slider' : 'audition_music_slider', { volume: v }); };
-      on(el, 'input', h); on(el, 'change', h);
+      const applyVol = (audition) => {
+        const v = Math.max(0, Math.min(1, Number(el.value) / 100));
+        storage.updateSettings({ audio: ch === 'sfx' ? { sfxVolume: v } : { musicVolume: v } });
+        syncSettingsUi();
+        audio.setVolumes(ch === 'sfx' ? { sfxVolume: v, immediate: true } : { musicVolume: v, immediate: true });
+        const now = clk.now();
+        if (audition || now - lastSliderAudMs >= 140) {
+          lastSliderAudMs = now;
+          audio.playSliderAudition(ch);
+        }
+      };
+      on(el, 'input', () => applyVol(false));
+      on(el, 'change', () => applyVol(true));
     }
     for (const b of $('set-motion-group')?.querySelectorAll?.('[data-motion-val]') || []) on(b, 'click', () => applySettings({ motion: b.getAttribute('data-motion-val') }));
     for (const b of $('set-scale-group')?.querySelectorAll?.('[data-scale-val]') || []) on(b, 'click', () => applySettings({ uiScale: Number(b.getAttribute('data-scale-val')) }));
@@ -1071,14 +1172,17 @@ export function createGameController(opts = {}) {
 
     // Lifecycle & Zero-Leak Veil Guards (CD-WF6-08, CD-WF4-05)
     on(doc, 'visibilitychange', () => {
-      if (!doc.hidden) return;
-      hooks.logAudio('audio_suspend_hidden', {});
-      if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && R.mode !== 'relaxed') pauseRound('visibilitychange');
-      else input.abortActiveDrag('visibilitychange');
+      if (doc.hidden) {
+        audio.suspendForHidden('hidden');
+        if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && R.mode !== 'relaxed') pauseRound('visibilitychange');
+        else input.abortActiveDrag('visibilitychange');
+      } else {
+        audio.resumeFromVisible();
+      }
     });
     if (win) {
       on(win, 'pagehide', () => {
-        hooks.logAudio('audio_suspend_pagehide', {}); input.abortActiveDrag('pagehide');
+        audio.suspendForHidden('pagehide'); input.abortActiveDrag('pagehide');
         if (R.active && R.mode === 'daily' && !R.isPracticeDaily) {
           storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: ui.getScreen() === S.S08_PAUSED_VEILED });
         }
@@ -1090,7 +1194,7 @@ export function createGameController(opts = {}) {
       const onRes = () => { input.abortActiveDrag('resize'); syncLayoutAll(); };
       on(win, 'resize', onRes); on(win, 'orientationchange', onRes);
       const mq = win.matchMedia?.('(prefers-reduced-motion: reduce)');
-      if (mq?.addEventListener) { const f = () => rig.setMotionProfile(getMotion()); mq.addEventListener('change', f); unbinds.push(() => mq.removeEventListener('change', f)); }
+      if (mq?.addEventListener) { const f = () => { const m = getMotion(); rig.setMotionProfile(m); audio.setMotionProfile(m); }; mq.addEventListener('change', f); unbinds.push(() => mq.removeEventListener('change', f)); }
     }
     storage.attachStorageSync(win || null);
     unbinds.push(storage.subscribe((ev) => {
@@ -1212,7 +1316,10 @@ export function createGameController(opts = {}) {
         const ms = typeof payload === 'number' ? payload : Number(p.ms);
         scheduler.setRemainingMs(ms);
         if (R.active && R.mode !== 'relaxed') {
-          if (ms <= getLastLightSec(R.durationSec) * 1000 && !R.isLastLight) { R.isLastLight = true; rig.triggerLastLightEntry(untVeins()); }
+          if (ms <= getLastLightSec(R.durationSec) * 1000 && !R.isLastLight) {
+            R.isLastLight = true; rig.triggerLastLightEntry(untVeins());
+            audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());
+          }
           if (R.mode === 'rival' && R.rivalPlan) R.rivalClaims = getRivalClaimsUpTo(R.rivalPlan, Math.max(0, R.durationSec * 1000 - ms)).claimsFiled;
           syncHud(); renderer.requestRender();
         }
@@ -1249,21 +1356,23 @@ export function createGameController(opts = {}) {
   }
 
   const api = {
-    clock: clk, storage, ui, specimenUi, rig, renderer, particles, ariaGrid, input, scheduler,
+    clock: clk, storage, ui, specimenUi, rig, renderer, particles, ariaGrid, input, scheduler, audio,
     isReady: () => true, isIdle, setSeed: (n) => { explicitSeed = normalizeSeed(n); return explicitSeed; },
     getState, getLayoutMetrics, getRenderStats: () => renderer.getRenderStats(), step, act,
     waitForDict: () => dictPromise,
     destroy: () => {
-      destroyed = true; cancelAll(); scheduler.destroy(); input.destroy(); specimenUi.destroy();
+      destroyed = true; cancelAll(); audio.destroy(); scheduler.destroy(); input.destroy(); specimenUi.destroy();
       ui.destroy(); ariaGrid.destroy(); renderer.destroy(); storage.detachStorageSync();
       while (unbinds.length) { try { unbinds.pop()(); } catch {} }
     },
   };
-  const hooks = createGameHooks(api, { clock: clk });
+  hooks = createGameHooks(api, { clock: clk, audioEngine: audio });
   api.hooks = hooks;
 
   // Immediate S02_TITLE_BENCH first paint (OQ-WF6-06, CD-WF6-08)
   bindAll(); ui.setScreen(S.S02_TITLE_BENCH); syncSettingsUi(); refreshTitle(); renderer.renderFrame();
+  audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
+  audio.setAmbience('title_bench');
 
   function finishBoot(loaded) {
     if (destroyed) return;

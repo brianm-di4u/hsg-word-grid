@@ -349,6 +349,7 @@ export function createAssayCeremonyController(o = {}) {
   const onCA = typeof o.onCancelAudio === 'function' ? o.onCancelAudio : null;
   const onExt = typeof o.onExternalCancel === 'function' ? o.onExternalCancel : null;
   const onSet = typeof o.onBeat1Settled === 'function' ? o.onBeat1Settled : null;
+  const onFlip = typeof o.onSpecimenFlip === 'function' ? o.onSpecimenFlip : null;
 
   const timers = new Set();
   let ph = 'idle', anims = 0, expAt = -Infinity, skipAt = -Infinity, lastAu = -Infinity, ticks = 0, rev = 0, cur = null;
@@ -429,7 +430,13 @@ export function createAssayCeremonyController(o = {}) {
         c.appendChild(mk('strong', '', ` ${sp.title || sp.word || ''}`));
         if (sp.blurb || sp.habitatWhisper) c.appendChild(mk('p', 'assay-note', sp.blurb || sp.habitatWhisper));
         box.appendChild(c);
-        if (!red) { anims++; sch(() => { c.classList?.remove('is-flipping'); anims = Math.max(0, anims - 1); }, i * KINEMATICS.SPECIMEN_CARD_STAGGER_MS + KINEMATICS.SPECIMEN_CARD_FLIP_MS); }
+        if (!red) {
+          anims++;
+          sch(() => { onFlip?.({ cardId: sp.cardId, word: sp.word, index: i }); }, i * KINEMATICS.SPECIMEN_CARD_STAGGER_MS);
+          sch(() => { c.classList?.remove('is-flipping'); anims = Math.max(0, anims - 1); }, i * KINEMATICS.SPECIMEN_CARD_STAGGER_MS + KINEMATICS.SPECIMEN_CARD_FLIP_MS);
+        } else if (i === 0) {
+          onFlip?.({ cardId: sp.cardId, word: sp.word, index: 0 });
+        }
       });
     } else if (buried) {
       const c = mk('div', 'specimen-unlock-card specimen-unlock-card--buried');
@@ -482,6 +489,7 @@ export function createUiController(o = {}) {
     clock: clk, document: doc, isReducedMotion: isRed,
     onBeat1BAudioTick: cb.onBeat1BAudioTick, onCancelAudio: cb.onCancelAudio,
     onExternalCancel: cb.onExternalCancel, onBeat1Settled: cb.onBeat1Settled,
+    onSpecimenFlip: cb.onSpecimenFlip,
   });
 
   const setup = { mode: 'rival', rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: 'quartz' };
@@ -713,35 +721,36 @@ export function createUiController(o = {}) {
       ['btn-pause', () => cb.onPauseClick?.()], ['btn-mute', () => cb.onMuteClick?.()],
       ['btn-rotate-ccw', () => cb.onRotateClick?.(-1)], ['btn-rotate-cw', () => cb.onRotateClick?.(1)],
       ['btn-assay-rotate', () => cb.onRotateClick?.(1)], ['btn-glint', () => cb.onGlintClick?.()],
-      ['btn-assay-toggle', () => toggleAssayView()], ['btn-s10-inspect', () => toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS)],
-      ['btn-beat1-skip', () => ceremony.skipBeat1()],
+      ['btn-assay-toggle', () => { cb.onUiClick?.('btn-assay-toggle'); toggleAssayView(); }], ['btn-s10-inspect', () => { cb.onUiClick?.('btn-s10-inspect'); toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); }],
+      ['btn-beat1-skip', () => { cb.onUiClick?.('btn-beat1-skip'); ceremony.skipBeat1(); }],
       ['btn-assay-replay', () => { if (ceremony.canTriggerReplay().allowed) { cancelAllCeremonies(); cb.onReplayClick?.(); } }],
     ]) { const e = $(id); if (e) unbinds.push(bindTouchDedupButton(e, fn, { clock: clk })); }
 
-    onId('btn-od1-dismiss', () => { od1Dis = true; hide('od1-title-banner', true); hide('btn-od1-chip', false); cls('screen-title', 'has-od1-banner', false); });
-    onId('btn-od1-chip', () => { od1Dis = false; hide('od1-title-banner', false); hide('btn-od1-chip', true); cls('screen-title', 'has-od1-banner', true); });
-    onId('btn-mode-settings', () => (cb.onOpenSettingsFromDrawer ? cb.onOpenSettingsFromDrawer({ tab: 'settings', returnFocusId: 'btn-more-modes' }) : openSettings({ tab: 'settings', returnFocusId: 'btn-more-modes', newerVersionBlocked: od1Blk, statelessReadOnly: statRo })));
+    onId('btn-od1-dismiss', () => { cb.onUiClick?.('btn-od1-dismiss'); od1Dis = true; hide('od1-title-banner', true); hide('btn-od1-chip', false); cls('screen-title', 'has-od1-banner', false); });
+    onId('btn-od1-chip', () => { cb.onUiClick?.('btn-od1-chip'); od1Dis = false; hide('od1-title-banner', false); hide('btn-od1-chip', true); cls('screen-title', 'has-od1-banner', true); });
+    onId('btn-mode-settings', () => { cb.onUiClick?.('btn-mode-settings'); return (cb.onOpenSettingsFromDrawer ? cb.onOpenSettingsFromDrawer({ tab: 'settings', returnFocusId: 'btn-more-modes' }) : openSettings({ tab: 'settings', returnFocusId: 'btn-more-modes', newerVersionBlocked: od1Blk, statelessReadOnly: statRo })); });
     onId('btn-s03-launch', () => { const cfg = { ...setup }; focus.closeLayer('replaced'); cb.onLaunchMode?.(cfg); });
-    for (const id of ['btn-s03-close', 'btn-s04-back', 'btn-s05-close', 'btn-s12-close']) onId(id, () => focus.closeLayer('button'));
+    for (const id of ['btn-s03-close', 'btn-s04-back', 'btn-s05-close', 'btn-s12-close']) onId(id, () => { cb.onUiClick?.(id); focus.closeLayer('button'); });
     onId('btn-s06-classic', toggleS06Classic); onId('btn-nk07-seal', triggerNk07SealGleam);
-    onId('rtab-howto', () => setSTab('howto')); onId('rtab-settings', () => setSTab('settings'));
+    onId('rtab-howto', () => { cb.onUiClick?.('rtab-howto'); setSTab('howto'); }); onId('rtab-settings', () => { cb.onUiClick?.('rtab-settings'); setSTab('settings'); });
     onId('btn-reset-save', () => {
       if ($('btn-reset-save')?.disabled) return;
+      cb.onUiClick?.('btn-reset-save');
       hide('reset-inline-confirm', false);
       focus.openInlineConfirm({ id: 'reset-confirm', containerEl: $('reset-inline-confirm'), initialFocusEl: $('btn-reset-confirm-no'), onDismiss: () => hide('reset-inline-confirm', true) });
     });
-    onId('btn-reset-confirm-yes', () => { focus.dismissInlineConfirm('confirmed'); cb.onResetSave?.(); });
-    onId('btn-reset-confirm-no', () => focus.dismissInlineConfirm('cancel'));
-    onId('btn-pause-confirm-yes', () => { const a = pendP; focus.dismissInlineConfirm('confirmed'); if (a) cb.onPauseAction?.(a); });
-    onId('btn-pause-confirm-no', () => focus.dismissInlineConfirm('cancel'));
+    onId('btn-reset-confirm-yes', () => { cb.onUiClick?.('btn-reset-confirm-yes'); focus.dismissInlineConfirm('confirmed'); cb.onResetSave?.(); });
+    onId('btn-reset-confirm-no', () => { cb.onUiClick?.('btn-reset-confirm-no'); focus.dismissInlineConfirm('cancel'); });
+    onId('btn-pause-confirm-yes', () => { cb.onUiClick?.('btn-pause-confirm-yes'); const a = pendP; focus.dismissInlineConfirm('confirmed'); if (a) cb.onPauseAction?.(a); });
+    onId('btn-pause-confirm-no', () => { cb.onUiClick?.('btn-pause-confirm-no'); focus.dismissInlineConfirm('cancel'); });
 
     const pPairs = [['ptab-controls', 'ppanel-controls'], ['ptab-options', 'ppanel-options'], ['ptab-rules', 'ppanel-rules']];
-    for (const [tid] of pPairs) onId(tid, () => { for (const [t2, p2] of pPairs) { const on = t2 === tid; atr(t2, 'aria-selected', on ? 'true' : 'false'); atr(t2, 'tabindex', on ? '0' : '-1'); hide(p2, !on); } });
+    for (const [tid] of pPairs) onId(tid, () => { cb.onUiClick?.(tid); for (const [t2, p2] of pPairs) { const on = t2 === tid; atr(t2, 'aria-selected', on ? 'true' : 'false'); atr(t2, 'tabindex', on ? '0' : '-1'); hide(p2, !on); } });
 
-    for (const b of $('s03-mode-tabs')?.querySelectorAll?.('[data-mode-tab]') || []) on(b, 'click', () => { setup.mode = b.getAttribute('data-mode-tab'); syncDrawer(); });
-    onId('opt-grid-4', () => { setup.gridSize = 4; syncDrawer(); }); onId('opt-grid-5', () => { setup.gridSize = 5; syncDrawer(); });
-    for (const d of [120, 180, 300]) onId(`opt-dur-${d}`, () => { setup.durationSec = d; syncDrawer(); });
-    onId('btn-s03-classic', () => { setup.ruleset = setup.ruleset === 'classic' ? 'quartz' : 'classic'; syncDrawer(); });
+    for (const b of $('s03-mode-tabs')?.querySelectorAll?.('[data-mode-tab]') || []) on(b, 'click', () => { cb.onUiClick?.(b.id || 's03-mode-tab'); setup.mode = b.getAttribute('data-mode-tab'); syncDrawer(); });
+    onId('opt-grid-4', () => { cb.onUiClick?.('opt-grid-4'); setup.gridSize = 4; syncDrawer(); }); onId('opt-grid-5', () => { cb.onUiClick?.('opt-grid-5'); setup.gridSize = 5; syncDrawer(); });
+    for (const d of [120, 180, 300]) onId(`opt-dur-${d}`, () => { cb.onUiClick?.(`opt-dur-${d}`); setup.durationSec = d; syncDrawer(); });
+    onId('btn-s03-classic', () => { cb.onUiClick?.('btn-s03-classic'); setup.ruleset = setup.ruleset === 'classic' ? 'quartz' : 'classic'; syncDrawer(); });
 
     on(doc, 'keydown', (ev) => {
       const cur = layoutHud.getScreen();

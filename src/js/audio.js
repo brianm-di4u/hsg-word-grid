@@ -473,8 +473,8 @@ const BASE_SCORES = Object.freeze({
       A: [0, 3, 5, 4], // D - G - Bm - A
       B: [5, 2, 3, 0], // Bm - F#m - G - D
     },
-    leadGain: 0.16,
-    bassGain: 0.18,
+    leadGain: 0.44,
+    bassGain: 0.48,
     leadRest: 0.18,
     rhythms: [[0, 3, 6], [0, 4, 6], [0, 2, 5], [2, 4, 7]],
   }),
@@ -491,8 +491,8 @@ const BASE_SCORES = Object.freeze({
       B: [3, 0, 5, 4, 3, 1, 4, 4],
       C: [5, 3, 0, 4, 1, 3, 4, 0],
     },
-    leadGain: 0.18,
-    bassGain: 0.21,
+    leadGain: 0.48,
+    bassGain: 0.54,
     leadRest: 0.10,
     rhythms: [[0, 2, 4, 6], [0, 3, 4, 6], [0, 2, 5, 7], [1, 3, 4, 6], [0, 4, 6]],
   }),
@@ -509,8 +509,8 @@ const BASE_SCORES = Object.freeze({
       B: [5, 3, 0, 4, 2, 5, 1, 4],
       C: [3, 4, 5, 0, 1, 3, 4, 0],
     },
-    leadGain: 0.20,
-    bassGain: 0.22,
+    leadGain: 0.52,
+    bassGain: 0.56,
     leadRest: 0.05,
     rhythms: [[0, 1, 3, 4, 6], [0, 2, 3, 5, 6], [0, 2, 4, 5, 7], [0, 3, 4, 6, 7]],
   }),
@@ -526,8 +526,8 @@ const BASE_SCORES = Object.freeze({
       A: [0, 5, 6, 3, 0, 2, 5, 6], // Bm - G - A - Em ...
       B: [5, 6, 2, 0, 3, 5, 6, 0],
     },
-    leadGain: 0.21,
-    bassGain: 0.23,
+    leadGain: 0.56,
+    bassGain: 0.58,
     leadRest: 0.0,
     rhythms: [[0, 1, 2, 4, 5, 6], [0, 2, 3, 4, 6, 7], [0, 1, 3, 4, 5, 7]],
   }),
@@ -543,9 +543,9 @@ const BASE_SCORES = Object.freeze({
       A: [0, 3, 4, 0],
       B: [5, 3, 1, 0],
     },
-    leadGain: 0.15,
-    bassGain: 0.16,
-    leadRest: 0.35, // sparse breathing gaps
+    leadGain: 0.42,
+    bassGain: 0.46,
+    leadRest: 0.25, // gentle breathing gaps without dead silence
     rhythms: [[0, 4], [0, 3, 6], [2, 6], [0, 5]],
   }),
   STATE_RELAXED_CREEK: Object.freeze({
@@ -561,9 +561,9 @@ const BASE_SCORES = Object.freeze({
       B: [5, 3, 1, 0],
       C: [3, 0, 5, 0],
     },
-    leadGain: 0.14,
-    bassGain: 0.15,
-    leadRest: 0.32,
+    leadGain: 0.40,
+    bassGain: 0.44,
+    leadRest: 0.24,
     rhythms: [[0, 4], [0, 3, 6], [0, 2, 6], [4, 6]],
   }),
 });
@@ -788,7 +788,7 @@ export function scheduleMusicRange(ctx, graph, startBar, endBar, stateId, opts =
     // Voice 2 (optional): Subtle Open-D Pine Air Pad (dropped in Act 3 & Pure Classic)
     if (cfg.airPad && B.first && b % 2 === 0) {
       const padNote = scaleDegreeMidi(cfg.mode, B.d, -1);
-      playMusicVoice(ctx, graph, 'air_pad', t0, padNote, barSec * 1.8, 0.045, rng.float(-0.2, 0.2));
+      playMusicVoice(ctx, graph, 'air_pad', t0, padNote, barSec * 1.8, 0.12, rng.float(-0.2, 0.2));
       pitches.add(padNote);
       notes++;
     }
@@ -957,6 +957,7 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     const d = Math.max(0.005, dMs / 1000);
     const r = Math.max(0.005, rMs / 1000);
     const end = start + a + d + r;
+    const scaledLevel = level * 2.15;
     const osc = ctx.createOscillator();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, start);
@@ -966,8 +967,8 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     const env = makeGain(ctx, 0.0001, null);
     if (opts.voiceEnvs) opts.voiceEnvs.push(env);
     env.gain.setValueAtTime(0.0001, start);
-    env.gain.linearRampToValueAtTime(level, start + a);
-    env.gain.exponentialRampToValueAtTime(Math.max(0.0001, level * 0.12), start + a + d);
+    env.gain.linearRampToValueAtTime(scaledLevel, start + a);
+    env.gain.exponentialRampToValueAtTime(Math.max(0.0001, scaledLevel * 0.12), start + a + d);
     env.gain.exponentialRampToValueAtTime(0.0001, end);
     osc.connect(env);
     let tail = env;
@@ -1063,8 +1064,9 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
   // 5. trace_clear (Escape dry cedar brush 240-700 Hz BP, 75ms)
   if (id === 'trace_clear') {
     const j = jitter(rng, 18);
-    noiseHit(t, 4, 42 * j.dec, 28, 0.20 * j.g, 'bandpass', 460 * j.flt, 1.3, { bus: 'gameplay', wetSend: 0.08 }, 280, j.off);
-    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.20, pan };
+    noiseHit(t, 4, 42 * j.dec, 28, 1.35 * j.g, 'bandpass', 460 * j.flt, 1.3, { bus: 'gameplay', wetSend: 0.08 }, 280, j.off);
+    tone(310 * j.f, t, 3, 36 * j.dec, 22, 0.16 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.08 }, 195, 720);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.22, pan };
   }
 
   // Extra keyboard cues: trace_mismatch (35ms dry wood detent) & trace_path_cycle (40ms -6 dB quartz shift)
@@ -1280,9 +1282,9 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
   // 23. rival_claim_pip (quiet peripheral dry wooden tally notch, 1.2 kHz BP, LPF 2.2 kHz, dynamic pan)
   if (id === 'rival_claim_pip') {
     const j = jitter(rng, 16);
-    noiseHit(t, 1.5, 15 * j.dec, 10, 0.16 * j.g, 'bandpass', 1200 * j.flt, 2.4, { bus: 'ui', pan, wetSend: 0.08 }, null, j.off);
-    tone(540 * j.f, t, 1.5, 18 * j.dec, 12, 0.10 * j.g, 'triangle', { bus: 'ui', pan, wetSend: 0.08 }, 420, 2200);
-    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.16, pan };
+    noiseHit(t, 1.5, 15 * j.dec, 10, 0.95 * j.g, 'bandpass', 1200 * j.flt, 2.4, { bus: 'ui', pan, wetSend: 0.08 }, null, j.off);
+    tone(540 * j.f, t, 1.5, 18 * j.dec, 12, 0.18 * j.g, 'triangle', { bus: 'ui', pan, wetSend: 0.08 }, 420, 2200);
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.20, pan };
   }
 
   // 24. nk07_crystal_chime (5-note D-Major quartz arpeggio D5-F#5-A5-C#6-D6)
@@ -1661,6 +1663,7 @@ export function createAudioEngine(options = {}) {
   const sfxVoiceEnds = [];
   const traceVoiceEnds = [];
   let lastTraceStepMs = -Infinity;
+  let lastTraceVeinMs = -Infinity;
   let lastRivalPipMs = -Infinity;
   let lastClaimBurstMs = -Infinity;
   let lastBeat1BTickMs = -Infinity;
@@ -1765,6 +1768,7 @@ export function createAudioEngine(options = {}) {
     nextBarTime = Math.max(nextBarTime, ctx.currentTime + 0.02);
     if (schedulerTimer === null) {
       schedulerTimer = setIntervalFn(pumpMusic, 25);
+      if (schedulerTimer && typeof schedulerTimer.unref === 'function') schedulerTimer.unref();
     }
     if (activeAmbNodes.length === 0) startAmbienceIfEligible();
     pumpMusic();
@@ -1842,12 +1846,17 @@ export function createAudioEngine(options = {}) {
       lastRivalPipMs = nowMs;
     }
 
-    // trace_step >= 22ms retrigger guard (WF-4 §4B)
-    if (id === 'trace_step' || id === 'trace_step_vein') {
+    // trace_step >= 22ms retrigger guard (WF-4 §4B); never swallow a distinct Vein hit right after a regular cube
+    if (id === 'trace_step') {
       if (nowMs - lastTraceStepMs < AUDIO.traceRetriggerGuardMs) {
         return { played: false, reason: 'trace_retrigger_guard' };
       }
       lastTraceStepMs = nowMs;
+    } else if (id === 'trace_step_vein') {
+      if (nowMs - lastTraceVeinMs < AUDIO.traceRetriggerGuardMs) {
+        return { played: false, reason: 'trace_retrigger_guard' };
+      }
+      lastTraceVeinMs = nowMs;
     }
 
     if (id.startsWith('claim_')) lastClaimBurstMs = nowMs;

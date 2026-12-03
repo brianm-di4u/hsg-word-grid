@@ -12,6 +12,9 @@ import { fileURLToPath } from 'node:url';
 
 import { AUDIO, ASSET_BUDGETS, KINEMATICS, RIVAL_IDS } from '../src/js/config.js';
 import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
+import { createGameHooks, CANONICAL_AUDIO_LIST, GAME_HOOKS_VERSION } from '../src/js/hooks.js';
+import { createGameController } from '../src/js/main.js';
+import { loadDict } from '../src/js/dict.js';
 import {
   AUDIO_MANIFEST,
   NAMED_MIXES,
@@ -568,4 +571,206 @@ test('W4-S4-01: renderAudioOffline supports all targets, aliases, named mixes, W
   const stats = measureStereoBuffer(quiet, quiet, 8000);
   assert.equal(stats.peak, 0);
   assert.equal(stats.longestSilence, 1);
+});
+
+test('W6-S6-02: hooks.js audioList/audioRender merge window.__FV, increment omitted seeds, and emit WF-4 getAudioLog schema', async () => {
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 500 });
+  const receivedOpts = [];
+  const fakeCtrl = {
+    clock: clk,
+    isReady: () => true,
+    isIdle: () => true,
+    setSeed: (n) => n,
+    getState: () => ({}),
+    getLayoutMetrics: () => ({}),
+    getRenderStats: () => ({}),
+    step: () => ({}),
+    act: () => ({}),
+  };
+  const hooks = createGameHooks(fakeCtrl, { clock: clk });
+  assert.equal(GAME_HOOKS_VERSION, '1.1.0-wave3');
+  assert.deepEqual(CANONICAL_AUDIO_LIST, AUDIO_MANIFEST);
+  assert.equal(hooks.audioList().music.length, 6);
+  assert.equal(hooks.audioList().ambience.length, 4);
+  assert.equal(hooks.audioList().cues.length, 24);
+  assert.ok(!hooks.audioList().ambience.includes('sluice_water_bed'), 'CD-WF4-11: no active sluice water bed in manifest');
+
+  hooks.attachAudioEngine({
+    audioList: () => ({ music: [...AUDIO_MANIFEST.music], ambience: [...AUDIO_MANIFEST.ambience], cues: [...AUDIO_MANIFEST.cues] }),
+    audioRender: async (name, seconds, wantWav, opts) => {
+      receivedOpts.push({ name, seconds, wantWav, opts });
+      return { ok: true, name, seconds, peak: 0.42, opts };
+    },
+  });
+
+  const prevFv = globalThis.__FV;
+  try {
+    globalThis.__FV = { sfxVolume: 1.0, musicVolume: 1.0, masterVolume: 1.0 };
+    const r1 = await hooks.audioRender('claim_bridge_3x', 1.2, false);
+    const r2 = await hooks.audioRender('claim_bridge_3x', 1.2, false);
+    const r3 = await hooks.audioRender('claim_bridge_3x', 1.2, false, { seed: 42, sfxVolume: 0.5 });
+    assert.equal(r1.opts.sfxVolume, 1.0, '__FV sfxVolume merged');
+    assert.equal(r1.opts.musicVolume, 1.0, '__FV musicVolume merged');
+    assert.equal(r1.opts.ambienceVolume, 1.0, 'ambienceVolume tracks __FV musicVolume when omitted');
+    assert.notEqual(r1.opts.seed, r2.opts.seed, 'omitted seeds auto-increment deterministically for full-volume distinct > 1');
+    assert.equal(r3.opts.seed, 42, 'explicit opts.seed takes precedence');
+    assert.equal(r3.opts.sfxVolume, 0.5, 'explicit opts override __FV');
+  } finally {
+    if (prevFv === undefined) delete globalThis.__FV;
+    else globalThis.__FV = prevFv;
+  }
+
+  // Verify WF-4 getAudioLog schema + backward-compatible event field
+  const entry = hooks.logAudio('claim_bridge_3x', {
+    bus: 'sfxGameplayBus', cue: 'claim_bridge_3x', state: 'STATE_LAST_LIGHT',
+    pan: 0.25, pitchRatio: 1.002, gain: 0.34, muted: false, vfxDriftMs: 3,
+  });
+  assert.equal(entry.event, 'claim_bridge_3x');
+  assert.equal(entry.cue, 'claim_bridge_3x');
+  assert.equal(entry.bus, 'sfxGameplayBus');
+  assert.equal(entry.state, 'STATE_LAST_LIGHT');
+  assert.equal(entry.pan, 0.25);
+  assert.equal(entry.pitchRatio, 1.002);
+  assert.equal(entry.gain, 0.34);
+  assert.equal(entry.muted, false);
+  assert.equal(entry.vfxDriftMs, 3);
+  assert.equal(entry.tMs, 500);
+});
+
+test('W6-S6-02: main.js wires live audio engine across gameplay cues, music states, ambience, pause/hidden & NK-07', async (t) => {
+  const dictB64 = fs.readFileSync(path.join(ROOT, 'data/dict.b64.txt'), 'utf8').trim();
+  const cubesData = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/cubes.json'), 'utf8'));
+  const specimensData = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/specimens.json'), 'utf8'));
+  const dict = await loadDict(dictB64);
+
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 10000 });
+  const map = new Map();
+  const storageBackend = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+    clear: () => map.clear(),
+  };
+  const noop = () => {};
+  const grad = { addColorStop: noop };
+  const c2d = {
+    save: noop, restore: noop, translate: noop, scale: noop, rotate: noop, transform: noop, setTransform: noop,
+    beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop, arc: noop, arcTo: noop, quadraticCurveTo: noop,
+    rect: noop, fill: noop, stroke: noop, clip: noop, clearRect: noop, fillRect: noop, strokeRect: noop,
+    drawImage: noop, fillText: noop, strokeText: noop, setLineDash: noop,
+    measureText: (t) => ({ width: String(t || '').length * 10 }),
+    createLinearGradient: () => grad, createRadialGradient: () => grad,
+    globalAlpha: 1, globalCompositeOperation: 'source-over', fillStyle: '#000', strokeStyle: '#000',
+    lineWidth: 1, lineJoin: 'miter', lineCap: 'butt', font: '16px sans-serif', textAlign: 'center', textBaseline: 'middle',
+    imageSmoothingEnabled: true, imageSmoothingQuality: 'medium', shadowBlur: 0,
+  };
+  const mockCanvas = { width: 336, height: 336, style: {}, getContext: () => c2d };
+  const docListeners = new Map();
+  const doc = {
+    hidden: false,
+    documentElement: { setAttribute: noop, removeAttribute: noop, style: { setProperty: noop }, scrollWidth: 1280, scrollHeight: 800 },
+    body: { classList: { add: noop, remove: noop, toggle: noop } },
+    getElementById: () => null,
+    querySelectorAll: () => [],
+    addEventListener(t, fn) { if (!docListeners.has(t)) docListeners.set(t, new Set()); docListeners.get(t).add(fn); },
+    removeEventListener(t, fn) { docListeners.get(t)?.delete(fn); },
+    dispatchEvent(ev) { for (const fn of [...(docListeners.get(ev.type) || [])]) fn(ev); },
+  };
+  const winListeners = new Map();
+  const win = {
+    innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, __TEST__: true,
+    location: { search: '?art=0' },
+    matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
+    addEventListener(t, fn) { if (!winListeners.has(t)) winListeners.set(t, new Set()); winListeners.get(t).add(fn); },
+    removeEventListener(t, fn) { winListeners.get(t)?.delete(fn); },
+    dispatchEvent(ev) { for (const fn of [...(winListeners.get(ev.type) || [])]) fn(ev); },
+  };
+
+  let ctxRef = null;
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk, dict, cubesData, specimensData,
+    storageBackend, canvas: mockCanvas, createCanvas: () => ({ ...mockCanvas }),
+    createAudioContext: () => { ctxRef = makeMockAudioContext({ currentTime: 1.0 }); return ctxRef; },
+  });
+  let destroyed = false;
+  const safeDestroy = () => { if (!destroyed) { destroyed = true; ctrl.destroy(); } };
+  t.after(safeDestroy);
+  try {
+
+  // Boot state: STATE_TITLE_PORCH + title_bench
+  assert.equal(ctrl.audio.getDebugState().musicState, 'STATE_TITLE_PORCH');
+  assert.equal(ctrl.audio.getDebugState().ambienceState, 'title_bench');
+
+  // Unlock & start forced Quartz board with Vein Bridge + Specimen ("QUARTZ" / "PINE")
+  ctrl.audio.unlock();
+  ctrl.hooks.clearAudioLog();
+  ctrl.hooks.act('setForcedBoard', {
+    faces: ['Q', 'U', 'A', 'R', 'T', 'Z', 'S', 'P', 'P', 'I', 'N', 'E', 'C', 'O', 'V', 'E'],
+    veinIndices: [1, 10], // U (row 0 col 1) and N (row 2 col 2) -> Chebyshev distance = 2!
+    mode: 'solo',
+    ruleset: 'quartz',
+    durationSec: 180,
+    startActive: true,
+  });
+  assert.equal(ctrl.audio.getDebugState().musicState, 'STATE_SURFACE_PANNING');
+  assert.equal(ctrl.audio.getDebugState().ambienceState, 'active_sluice');
+
+  // Trace & claim valid words, rejections, rotate, peel, bridge lock
+  ctrl.hooks.act('tracePath', { path: [8, 9, 10, 11], submit: true }); // PINE (hits vein 10 -> claim_vein_2x)
+  clk.advance(50);
+  ctrl.hooks.act('tracePath', { path: [8, 9, 10, 11], submit: true }); // duplicate -> reject_already_claimed
+  clk.advance(50);
+  ctrl.hooks.act('tracePath', { path: [8, 9], submit: true }); // too short -> reject_too_short
+  clk.advance(50);
+  ctrl.hooks.act('tracePath', { path: [0, 4, 5], submit: true }); // QTZ -> reject_not_in_dict
+  clk.advance(50);
+  ctrl.hooks.act('rotate', 1); // tray_rotate
+  clk.advance(50);
+  ctrl.hooks.act('ringCrystalSeal'); // nk07_crystal_chime
+
+  // Trigger Pause & Resume + visibilitychange(hidden)
+  ctrl.hooks.act('pause');
+  assert.equal(ctrl.audio.getDebugState().paused, true);
+  assert.equal(ctrl.audio.getDebugState().schedulerActive, false);
+  ctrl.hooks.act('resume');
+  assert.equal(ctrl.audio.getDebugState().paused, false);
+
+  // Advance to Last-Light (<= 30s), verify music transition + escapement, then expire to Assay
+  ctrl.hooks.act('setTimeRemaining', 15000);
+  assert.equal(ctrl.audio.getDebugState().musicState, 'STATE_LAST_LIGHT');
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  assert.equal(ctrl.audio.getDebugState().musicState, 'STATE_ASSAY_RESOLUTION');
+  assert.equal(ctrl.audio.getDebugState().ambienceState, 'assay_porch');
+
+  // Verify logged cues include canonical WF-4 names and complete telemetry schema
+  const events = new Set(ctrl.hooks.getAudioLog().map((e) => e.cue));
+  for (const expected of [
+    'sluice_veil_open', 'trace_step', 'trace_step_vein', 'claim_vein_2x',
+    'reject_already_claimed', 'reject_too_short', 'reject_not_in_dict',
+    'tray_rotate', 'nk07_crystal_chime', 'sluice_veil_pause_shut',
+    'veil_resume_open', 'round_end_resolve',
+  ]) {
+    assert.ok(events.has(expected), `main.js must fire canonical audio cue ${expected}`);
+  }
+  const sample = ctrl.hooks.getAudioLog().find((e) => e.cue === 'claim_vein_2x');
+  assert.equal(sample.bus, 'sfxGameplayBus');
+  assert.equal(typeof sample.pitchRatio, 'number');
+  assert.equal(typeof sample.gain, 'number');
+  assert.equal(typeof sample.vfxDriftMs, 'number');
+
+  // Relaxed mode switches to STATE_RELAXED_CREEK + relaxed_creek_bed
+  ctrl.hooks.act('startRelaxed', { gridSize: 4, seed: 11, skipVeil: true });
+  assert.equal(ctrl.audio.getDebugState().musicState, 'STATE_RELAXED_CREEK');
+  assert.equal(ctrl.audio.getDebugState().ambienceState, 'relaxed_creek_bed');
+
+  // Return to title restores STATE_TITLE_PORCH + title_bench
+  ctrl.hooks.act('returnToTitle');
+  assert.equal(ctrl.audio.getDebugState().musicState, 'STATE_TITLE_PORCH');
+  assert.equal(ctrl.audio.getDebugState().ambienceState, 'title_bench');
+
+  safeDestroy();
+  assert.ok(ctxRef && ctxRef.closeCalls >= 1, 'destroy() cleanly closes AudioContext');
+  } finally {
+    safeDestroy();
+  }
 });

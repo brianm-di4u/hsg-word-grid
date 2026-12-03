@@ -4,53 +4,12 @@
 
 import { AUDIO } from './config.js';
 import { gameClock } from './clock.js';
+import { AUDIO_MANIFEST, renderAudioOffline } from './audio.js';
 
-export const GAME_HOOKS_VERSION = '1.0.0-wave2';
+export const GAME_HOOKS_VERSION = '1.1.0-wave3';
 
 // Canonical WF-4 / WF-6 §3C audio target manifest (6 music states, 4 ambience beds, 24 cues).
-// Wave 3's src/js/audio.js binds directly into these exact names via attachAudioEngine().
-export const CANONICAL_AUDIO_LIST = Object.freeze({
-  music: Object.freeze([
-    'STATE_TITLE_PORCH',
-    'STATE_SOLO_FLOW',
-    'STATE_RELAXED_STUDY',
-    'STATE_RIVAL_BOONE_HOLLOWAY',
-    'STATE_RIVAL_VANCE_MERCER',
-    'STATE_LAST_LIGHT',
-  ]),
-  ambience: Object.freeze([
-    'porch_creek_soft',
-    'sluice_water_bed',
-    'thermal_steam_hush',
-    'ouachita_dusk_wind',
-  ]),
-  cues: Object.freeze([
-    'sluice_latch_open',
-    'cube_tumble_clatter',
-    'veil_pause_shut',
-    'veil_resume_open',
-    'tray_rotate_detent',
-    'trace_step_1',
-    'trace_step_2',
-    'trace_step_vein',
-    'trace_peel',
-    'claim_tier1',
-    'claim_tier2_vein',
-    'claim_tier3_bridge',
-    'claim_specimen_chime',
-    'reject_too_short',
-    'reject_already_claimed',
-    'reject_not_in_list',
-    'rival_pip_soft',
-    'last_light_entry',
-    'last_light_escapement',
-    'expiry_gong',
-    'beat1b_strike_tick',
-    'assay_outcome_win',
-    'assay_outcome_loss',
-    'nk07_crystal_chime',
-  ]),
-});
+export const CANONICAL_AUDIO_LIST = AUDIO_MANIFEST;
 
 export function createGameHooks(controller, options = {}) {
   if (!controller || typeof controller !== 'object') {
@@ -59,12 +18,22 @@ export function createGameHooks(controller, options = {}) {
   const clock = options.clock || controller.clock || gameClock;
   const audioLog = [];
   let audioEngine = options.audioEngine || null;
+  let renderCallSeq = 0;
 
   function logAudio(event, meta = {}) {
+    const m = meta && typeof meta === 'object' ? { ...meta } : {};
     const entry = {
       event: String(event || ''),
+      cue: String(m.cue || event || ''),
       tMs: Number(clock.now().toFixed(2)),
-      meta: meta && typeof meta === 'object' ? { ...meta } : {},
+      bus: String(m.bus || 'sfxUiBus'),
+      state: String(m.state || ''),
+      pan: Number.isFinite(m.pan) ? m.pan : 0,
+      pitchRatio: Number.isFinite(m.pitchRatio) ? m.pitchRatio : 1,
+      gain: Number.isFinite(m.gain) ? m.gain : 0,
+      muted: Boolean(m.muted),
+      vfxDriftMs: Number.isFinite(m.vfxDriftMs) ? m.vfxDriftMs : 0,
+      meta: m,
     };
     audioLog.push(entry);
     if (audioLog.length > 256) audioLog.shift();
@@ -94,15 +63,20 @@ export function createGameHooks(controller, options = {}) {
     const fv = typeof globalThis !== 'undefined' && globalThis.__FV && typeof globalThis.__FV === 'object'
       ? globalThis.__FV
       : {};
+    const ov = opts && typeof opts === 'object' ? opts : {};
+    const explicitSeed = ov.seed !== undefined ? ov.seed : fv.seed;
+    const seed = explicitSeed !== undefined ? explicitSeed : ++renderCallSeq;
     const merged = {
       sfxVolume: AUDIO.defaultSfxVolume,
       musicVolume: AUDIO.defaultMusicVolume,
-      ambienceVolume: AUDIO.defaultMusicVolume,
       masterVolume: 1.0,
-      seed: 1,
       ...fv,
-      ...(opts && typeof opts === 'object' ? opts : {}),
+      ...ov,
+      seed,
     };
+    if (merged.ambienceVolume === undefined) {
+      merged.ambienceVolume = merged.musicVolume ?? AUDIO.defaultAmbienceVolume;
+    }
     return merged;
   }
 
@@ -111,16 +85,7 @@ export function createGameHooks(controller, options = {}) {
     if (audioEngine && typeof audioEngine.audioRender === 'function') {
       return audioEngine.audioRender(name, seconds, wantWav, merged);
     }
-    return {
-      ok: false,
-      phase: 'wave2_audio_pending',
-      name: String(name || ''),
-      seconds: Number(seconds) || 0,
-      wantWav: Boolean(wantWav),
-      opts: merged,
-      peak: 0,
-      rms: 0,
-    };
+    return renderAudioOffline(name, seconds, wantWav, merged);
   }
 
   const hooks = {
