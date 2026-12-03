@@ -8,6 +8,7 @@ import { gameClock } from './clock.js';
 import {
   areAdjacent,
   expandedPathLength,
+  findWordPaths,
   getNeighbors,
   logicalToVisualIndex,
   normalizeFace,
@@ -313,13 +314,68 @@ export function bindTouchDedupButton(buttonEl, handler, options = {}) {
   };
 }
 
+// ── Conflict-Free Non-Alpha Control Validator (CD-WF1-12) ────────────────────
+export function isValidNonAlphaControlKey(key) {
+  if (typeof key !== 'string' || key.length === 0) return false;
+  if (/^[a-zA-Z]$/.test(key)) return false; // A-Z reserved 100% for live word typing
+  if (key === ' ' || key === 'Space' || key === 'Spacebar') return false; // Space reserved for WCAG activation
+  return true;
+}
+
+function normalizeKeyId(evt) {
+  if (!evt) return '';
+  if (typeof evt.code === 'string' && evt.code) return evt.code;
+  if (typeof evt.key === 'string') return evt.key;
+  return '';
+}
+
+function isEditableFormTarget(target) {
+  if (!target) return false;
+  const tag = String(target.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (typeof target.getAttribute === 'function') {
+    const ce = target.getAttribute('contenteditable');
+    if (ce === '' || ce === 'true') return true;
+  }
+  return false;
+}
+
+function isInsideElement(node, ancestor) {
+  let cur = node;
+  while (cur) {
+    if (cur === ancestor) return true;
+    cur = cur.parentNode || null;
+  }
+  return false;
+}
+
+function samePath(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 // ── Main L3 InputTraceFSM Controller ─────────────────────────────────────────
 export function createInputController(options = {}) {
   const clock = options.clock || gameClock;
   const gridElement = options.gridElement || null;
+  const keyTarget =
+    options.keyTarget !== undefined
+      ? options.keyTarget
+      : (typeof document !== 'undefined' ? document : null);
   const ariaGrid = options.ariaGrid || null;
   const rig = options.rig || null;
   const callbacks = options.callbacks || {};
+  const controls = {
+    rotateCcw: isValidNonAlphaControlKey(options.controls?.rotateCcw)
+      ? options.controls.rotateCcw
+      : INPUT_GUARDS.defaultControls.rotateCcw,
+    rotateCw: isValidNonAlphaControlKey(options.controls?.rotateCw)
+      ? options.controls.rotateCw
+      : INPUT_GUARDS.defaultControls.rotateCw,
+  };
 
   let layout = options.layout || {
     gridSize: 4,
@@ -346,6 +402,13 @@ export function createInputController(options = {}) {
   let prePointerDownFsmState = fsmState;
   let chain = [];
 
+  // Keyboard Live Typing + Atomic Qu + Tab Path Cycling + WCAG Roving Cursor (ERR-08)
+  let typedTokens = []; // Array<{ text: string, isQu: boolean }>
+  let swallowNextU = false; // Zero-timeout atomic Qu U-absorber (CD-WF4-04)
+  let matchedPaths = [];
+  let pathCycleIndex = 0;
+  let focusedVisualIndex = Number.isInteger(options.focusedVisualIndex) ? options.focusedVisualIndex : 0;
+
   // Pointer & Tap-Only tracking
   let activePointerId = null;
   let activePointerType = '';
@@ -363,8 +426,10 @@ export function createInputController(options = {}) {
   let pendingRotatePointer = null;
   let pendingOpeningInput = null;
 
-  // Symmetrical 0:00.0 Expiry Guard (ERR-10, CD-WF6-07)
+  // Symmetrical 0:00.0 Expiry Guard — Pointer & Keyboard (ERR-10, CD-WF5-10, CD-WF6-07)
   const expiryHeldPointerIds = new Set();
+  const pressedKeys = new Set();
+  const heldKeysAtExpiry = new Set();
   let expiryTimestampMs = -Infinity;
   let lastExpiryPointerUpMs = -Infinity;
   let destroyed = false;
@@ -396,6 +461,13 @@ export function createInputController(options = {}) {
     return { thetaRad: frame.thetaRad || 0, gridScale: frame.gridScale || 1 };
   }
 
+  function getHitTestRotation(rotTransform) {
+    if (rotTransform && rig && typeof rig.getRotation === 'function') {
+      return normalizeRotation(rig.getRotation());
+    }
+    return rotation;
+  }
+
   function getRotationElapsedMs(rotTransform) {
     if (Number.isFinite(rotationStartedAtMs)) {
       return Math.max(0, clock.now() - rotationStartedAtMs);
@@ -406,6 +478,19 @@ export function createInputController(options = {}) {
       return frac >= 0.933 ? INPUT_GUARDS.rotatePointerBufferStartMs : 50;
     }
     return 0;
+  }
+
+  function getTypedBufferString() {
+    let out = '';
+    for (let i = 0; i < typedTokens.length; i++) out += typedTokens[i].text;
+    return out;
+  }
+
+  function resetTypingBuffer() {
+    typedTokens = [];
+    swallowNextU = false;
+    matchedPaths = [];
+    pathCycleIndex = 0;
   }
 
   function emitChainChange(meta = {}) {
@@ -420,6 +505,8 @@ export function createInputController(options = {}) {
         word,
         expandedLength: expandedLen,
         fsmState,
+        pathIndex: fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE ? pathCycleIndex : 0,
+        pathCount: fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE ? matchedPaths.length : (chain.length > 0 ? 1 : 0),
         ...meta,
       });
     }
@@ -445,8 +532,9 @@ export function createInputController(options = {}) {
   }
 
   function clearChain(reason = 'clear') {
-    const hadChain = chain.length > 0;
+    const hadChain = chain.length > 0 || typedTokens.length > 0;
     chain = [];
+    resetTypingBuffer();
     if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
     if (!isAssay) fsmState = L3_INPUT_STATES.INPUT_IDLE;
     if (hadChain) {
@@ -466,6 +554,7 @@ export function createInputController(options = {}) {
 
     if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
     chain = [];
+    resetTypingBuffer();
     fsmState = L3_INPUT_STATES.INPUT_IDLE;
     lastTapLogicalIdx = -1;
     headAddedTs = -Infinity;
@@ -505,6 +594,11 @@ export function createInputController(options = {}) {
         callbacks.onAssayCubeFilter(logicalIdx);
       }
       return { action: 'assay_filter', logicalIdx };
+    }
+
+    // Single-owner arbitration: switching from keyboard typing to tap/cursor clears typing metadata
+    if (fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE) {
+      resetTypingBuffer();
     }
 
     const ts = Number.isFinite(opts.ts) ? opts.ts : clock.now();
@@ -586,7 +680,8 @@ export function createInputController(options = {}) {
   // ── Pointer Event Handlers (Attached to Permanent pointer-events: auto ARIA Grid) ──
   function beginPointerAt(localPos, pointerId, pointerType, evtTs) {
     const rotTransform = getActiveRotTransform();
-    const hit = hitTestPhase1Cell(localPos.x, localPos.y, layout, rotation, rotTransform);
+    const hitRot = getHitTestRotation(rotTransform);
+    const hit = hitTestPhase1Cell(localPos.x, localPos.y, layout, hitRot, rotTransform);
     if (!hit) return false;
 
     activePointerId = pointerId;
@@ -672,6 +767,7 @@ export function createInputController(options = {}) {
 
     const samples = getCoalescedPointerEvents(e);
     const rotTransform = getActiveRotTransform();
+    const hitRot = getHitTestRotation(rotTransform);
     const deadzone = computeDragDeadzonePx(layout.cubeSize);
 
     for (let s = 0; s < samples.length; s++) {
@@ -681,11 +777,12 @@ export function createInputController(options = {}) {
 
       if (fsmState === L3_INPUT_STATES.POINTER_DOWN_PENDING) {
         const distFromDown = Math.hypot(currPos.x - pointerDownPos.x, currPos.y - pointerDownPos.y);
-        const hoverHit = hitTestPhase1Cell(currPos.x, currPos.y, layout, rotation, rotTransform);
+        const hoverHit = hitTestPhase1Cell(currPos.x, currPos.y, layout, hitRot, rotTransform);
         const enteredAdjacent =
           hoverHit && hoverHit.logicalIdx !== downLogicalIdx && areAdjacent(downLogicalIdx, hoverHit.logicalIdx, layout.gridSize);
 
         if (distFromDown >= deadzone || enteredAdjacent) {
+          resetTypingBuffer();
           fsmState = L3_INPUT_STATES.DRAG_TRACE_ACTIVE;
           chain = [downLogicalIdx];
           lastChainChangeTs = sampleTs;
@@ -706,7 +803,7 @@ export function createInputController(options = {}) {
             currPos,
             chain,
             layout,
-            rotation,
+            rotation: hitRot,
             rotTransform,
             sampleTs,
             lastChainChangeTs,
@@ -733,7 +830,7 @@ export function createInputController(options = {}) {
 
         // Update elastic Z-Layer 2 under-face lead-stub (clamped <= 0.42*S inside rig)
         if (rig && typeof rig.setLeadStub === 'function' && chain.length > 0) {
-          const headVIdx = logicalToVisualIndex(chain[chain.length - 1], layout.gridSize, rotation);
+          const headVIdx = logicalToVisualIndex(chain[chain.length - 1], layout.gridSize, hitRot);
           const headRect = getCellRects(layout)[headVIdx];
           if (headRect) {
             const unrot = toUnrotatedLocal(currPos.x, currPos.y, layout, rotTransform);
@@ -800,7 +897,8 @@ export function createInputController(options = {}) {
 
     // Discrete tap (mouse click, touch tap, or Tap-Only)
     const rotTransform = getActiveRotTransform();
-    const upHit = hitTestPhase1Cell(localPos.x, localPos.y, layout, rotation, rotTransform);
+    const hitRot = getHitTestRotation(rotTransform);
+    const upHit = hitTestPhase1Cell(localPos.x, localPos.y, layout, hitRot, rotTransform);
     const chosenIdx = upHit ? upHit.logicalIdx : prevDownIdx;
     if (chosenIdx >= 0) {
       tapCube(chosenIdx, { ts: evtTs, source: 'tap' });
@@ -860,7 +958,471 @@ export function createInputController(options = {}) {
     return wasDragActive || wasPending;
   }
 
-  // Synchronous 0:00.0 Expiry Auto-Commit & Pointer Release Guard (ERR-10, CD-WF1-06, CD-WF6-07)
+  // ── W6-S3-03: Conflict-Free Keyboard Live Typing, Atomic Qu, Tab Cycle, WCAG Cursor & HA-3 Rotation ──
+  function handleTypeLetter(rawLetter) {
+    if (veiled || isAssay) return { action: 'ignored' };
+    const letter = String(rawLetter || '').toUpperCase();
+    if (!/^[A-Z]$/.test(letter)) return { action: 'ignored' };
+
+    // Single-owner arbitration: typing cancels any active pointer drag or tap/cursor chain
+    if (fsmState === L3_INPUT_STATES.DRAG_TRACE_ACTIVE || fsmState === L3_INPUT_STATES.POINTER_DOWN_PENDING) {
+      abortActiveDrag('keyboard_override');
+    } else if (fsmState !== L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE && chain.length > 0) {
+      chain = [];
+      resetTypingBuffer();
+    }
+
+    // Zero-timeout atomic Qu U-absorber (ERR-08, CD-WF4-04): swallowed 'U' emits 0 audio
+    if (letter === 'U' && swallowNextU && fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE) {
+      swallowNextU = false;
+      const res = {
+        action: 'swallow_u',
+        letter: 'U',
+        swallowedU: true,
+        silent: true,
+        word: getTypedBufferString(),
+        path: [...chain],
+        pathIndex: pathCycleIndex,
+        pathCount: matchedPaths.length,
+      };
+      if (typeof callbacks.onTypeStep === 'function') callbacks.onTypeStep(res);
+      return res;
+    }
+
+    const prevBuf = getTypedBufferString();
+    const n = layout.gridSize;
+    const pathOpts = { gridSize: n, veinIndices, ruleset, rotation };
+
+    if (letter === 'Q') {
+      // Match all Qu faces (both Qu faces on 5x5!), ranked 3x > 2x > 1x then visual rotated row-major start index
+      const candQu = findWordPaths(faces, prevBuf + 'QU', pathOpts).filter(
+        (entry) => entry.path.length > 0 && faces[entry.path[entry.path.length - 1]] === 'Qu',
+      );
+      if (candQu.length > 0) {
+        typedTokens.push({ text: 'QU', isQu: true });
+        swallowNextU = true; // zero-timeout atomic Qu
+        matchedPaths = candQu;
+        pathCycleIndex = 0;
+        chain = [...matchedPaths[0].path];
+        fsmState = L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE;
+        emitChainChange({ action: 'type', letter: 'Q', isQu: true, source: 'keyboard' });
+        const res = {
+          action: 'type',
+          letter: 'Q',
+          isQu: true,
+          swallowedU: false,
+          silent: false,
+          word: getTypedBufferString(),
+          path: [...chain],
+          pathIndex: 0,
+          pathCount: matchedPaths.length,
+        };
+        if (typeof callbacks.onTypeStep === 'function') callbacks.onTypeStep(res);
+        return res;
+      }
+      // Fallback for hypothetical single-letter Q face
+      const candSingleQ = findWordPaths(faces, prevBuf + 'Q', pathOpts);
+      if (candSingleQ.length > 0) {
+        typedTokens.push({ text: 'Q', isQu: false });
+        swallowNextU = false;
+        matchedPaths = candSingleQ;
+        pathCycleIndex = 0;
+        chain = [...matchedPaths[0].path];
+        fsmState = L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE;
+        emitChainChange({ action: 'type', letter: 'Q', isQu: false, source: 'keyboard' });
+        const res = {
+          action: 'type',
+          letter: 'Q',
+          isQu: false,
+          swallowedU: false,
+          silent: false,
+          word: getTypedBufferString(),
+          path: [...chain],
+          pathIndex: 0,
+          pathCount: matchedPaths.length,
+        };
+        if (typeof callbacks.onTypeStep === 'function') callbacks.onTypeStep(res);
+        return res;
+      }
+      // Mismatch preserves existing valid prefix (0ms lockout, WF-4 §2D)
+      const mis = { action: 'mismatch', letter: 'Q', prefix: prevBuf, path: [...chain] };
+      if (typeof callbacks.onTypeMismatch === 'function') callbacks.onTypeMismatch(mis);
+      return mis;
+    }
+
+    // Standard A-Z letter (non-Q, or non-swallowed U)
+    swallowNextU = false;
+    const paths = findWordPaths(faces, prevBuf + letter, pathOpts);
+    if (paths.length === 0) {
+      const mis = { action: 'mismatch', letter, prefix: prevBuf, path: [...chain] };
+      if (typeof callbacks.onTypeMismatch === 'function') callbacks.onTypeMismatch(mis);
+      return mis;
+    }
+
+    typedTokens.push({ text: letter, isQu: false });
+    matchedPaths = paths;
+    pathCycleIndex = 0;
+    chain = [...matchedPaths[0].path];
+    fsmState = L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE;
+    emitChainChange({ action: 'type', letter, isQu: false, source: 'keyboard' });
+    const res = {
+      action: 'type',
+      letter,
+      isQu: false,
+      swallowedU: false,
+      silent: false,
+      word: getTypedBufferString(),
+      path: [...chain],
+      pathIndex: 0,
+      pathCount: matchedPaths.length,
+    };
+    if (typeof callbacks.onTypeStep === 'function') callbacks.onTypeStep(res);
+    return res;
+  }
+
+  function handleBackspace() {
+    if (veiled || isAssay) return { action: 'ignored' };
+
+    if (fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE && typedTokens.length > 0) {
+      // Atomic Qu peel: pops entire { text: 'QU', isQu: true } token as 1 cube!
+      const popped = typedTokens.pop();
+      swallowNextU = false;
+      const removedLogical = chain.length > 0 ? chain[chain.length - 1] : -1;
+
+      if (typedTokens.length === 0) {
+        matchedPaths = [];
+        pathCycleIndex = 0;
+        chain = [];
+        fsmState = L3_INPUT_STATES.INPUT_IDLE;
+      } else {
+        const remBuf = getTypedBufferString();
+        matchedPaths = findWordPaths(faces, remBuf, {
+          gridSize: layout.gridSize,
+          veinIndices,
+          ruleset,
+          rotation,
+        });
+        pathCycleIndex = 0;
+        chain = matchedPaths.length > 0 ? [...matchedPaths[0].path] : [];
+        if (chain.length === 0) fsmState = L3_INPUT_STATES.INPUT_IDLE;
+      }
+
+      emitChainChange({ action: 'peel', removedLogical, peeledQu: popped.isQu, source: 'keyboard' });
+      if (typeof callbacks.onPeel === 'function') {
+        callbacks.onPeel({ removedLogical, peeledQu: popped.isQu, path: [...chain], source: 'keyboard' });
+      }
+      return { action: 'peel', peeledQu: popped.isQu, word: getTypedBufferString(), path: [...chain] };
+    }
+
+    if (chain.length > 0) {
+      const removedLogical = chain.pop();
+      if (chain.length === 0) fsmState = L3_INPUT_STATES.INPUT_IDLE;
+      emitChainChange({ action: 'peel', removedLogical, source: 'keyboard' });
+      if (typeof callbacks.onPeel === 'function') {
+        callbacks.onPeel({ removedLogical, path: [...chain], source: 'keyboard' });
+      }
+      return { action: 'peel', removedLogical, path: [...chain] };
+    }
+
+    return { action: 'none' };
+  }
+
+  // Tab cycles alternate valid paths ONLY while typing buffer is non-empty (CD-WF4-04, ERR-08)
+  function handleTabCycle(reverse = false) {
+    if (veiled || isAssay) return { handled: false };
+    if (fsmState !== L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE || typedTokens.length === 0) {
+      return { handled: false };
+    }
+    if (matchedPaths.length <= 1) {
+      return { handled: true, cycled: false, index: pathCycleIndex, total: matchedPaths.length, path: [...chain] };
+    }
+    const delta = reverse ? -1 : 1;
+    pathCycleIndex = (pathCycleIndex + delta + matchedPaths.length) % matchedPaths.length;
+    chain = [...matchedPaths[pathCycleIndex].path];
+    emitChainChange({ action: 'path_cycle', pathIndex: pathCycleIndex, pathCount: matchedPaths.length, source: 'keyboard' });
+    if (typeof callbacks.onPathCycle === 'function') {
+      callbacks.onPathCycle({ path: [...chain], index: pathCycleIndex, total: matchedPaths.length });
+    }
+    if (ariaGrid && typeof ariaGrid.getAnnouncer === 'function') {
+      ariaGrid.getAnnouncer().announcePathCycle(pathCycleIndex, matchedPaths.length);
+    }
+    return { handled: true, cycled: true, index: pathCycleIndex, total: matchedPaths.length, path: [...chain] };
+  }
+
+  function moveGridCursor(key, ctrlKey = false) {
+    if (veiled) return null;
+    const n = layout.gridSize;
+    let vr = Math.floor(focusedVisualIndex / n);
+    let vc = focusedVisualIndex % n;
+
+    if (key === 'ArrowUp') vr = Math.max(0, vr - 1);
+    else if (key === 'ArrowDown') vr = Math.min(n - 1, vr + 1);
+    else if (key === 'ArrowLeft') vc = Math.max(0, vc - 1);
+    else if (key === 'ArrowRight') vc = Math.min(n - 1, vc + 1);
+    else if (key === 'Home') {
+      vr = ctrlKey ? 0 : vr;
+      vc = 0;
+    } else if (key === 'End') {
+      vr = ctrlKey ? n - 1 : vr;
+      vc = n - 1;
+    } else {
+      return null;
+    }
+
+    focusedVisualIndex = vr * n + vc;
+    const logicalIdx = visualToLogicalIndex(focusedVisualIndex, n, rotation);
+    if (ariaGrid && typeof ariaGrid.setFocusedVisualIndex === 'function') {
+      ariaGrid.setFocusedVisualIndex(focusedVisualIndex, { focusDom: true });
+    }
+    if (typeof callbacks.onCursorMove === 'function') {
+      callbacks.onCursorMove({ vr, vc, vIdx: focusedVisualIndex, logicalIdx });
+    }
+    return { vr, vc, vIdx: focusedVisualIndex, logicalIdx };
+  }
+
+  function activateGridCursor() {
+    if (veiled) return { action: 'ignored_veiled' };
+    const n = layout.gridSize;
+    const logicalIdx = visualToLogicalIndex(focusedVisualIndex, n, rotation);
+    return tapCube(logicalIdx, { ts: clock.now(), source: 'keyboard_cursor' });
+  }
+
+  // HA-3 Chain-Preserving 90-Degree Rotation (ERR-08, CD-WF4-04):
+  // - Cancels continuous DRAG_TRACE_ACTIVE cleanly
+  // - Preserves & remaps TAP_CHAIN_ACTIVE, KEYBOARD_TYPE_ACTIVE, and KEYBOARD_CURSOR_ACTIVE in logical indices
+  // - Moves roving CellSocket cursor to rotated visual coords when chain.length > 0; keeps visual (r,c) when chain empty
+  function rotateTray(dir) {
+    if (veiled) return null;
+    const stepDir = dir < 0 ? -1 : 1;
+    const n = layout.gridSize;
+    const prevRotation = rotation;
+    const nextRotation = normalizeRotation(prevRotation + stepDir);
+    const prevFocusedLogical = visualToLogicalIndex(focusedVisualIndex, n, prevRotation);
+
+    let chainPreserved = false;
+    if (fsmState === L3_INPUT_STATES.DRAG_TRACE_ACTIVE || fsmState === L3_INPUT_STATES.POINTER_DOWN_PENDING) {
+      abortActiveDrag('rotate');
+      chainPreserved = false;
+    } else if (chain.length > 0) {
+      chainPreserved = true;
+    }
+
+    rotation = nextRotation;
+    rotationStartedAtMs = clock.now();
+
+    // Re-rank matchedPaths under nextRotation while locking onto the preserved logical chain
+    if (fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE && typedTokens.length > 0 && chain.length > 0) {
+      const preservedChain = [...chain];
+      const buf = getTypedBufferString();
+      const reranked = findWordPaths(faces, buf, {
+        gridSize: n,
+        veinIndices,
+        ruleset,
+        rotation: nextRotation,
+      });
+      matchedPaths = reranked;
+      const matchIdx = reranked.findIndex((entry) => samePath(entry.path, preservedChain));
+      if (matchIdx >= 0) {
+        pathCycleIndex = matchIdx;
+        chain = [...reranked[matchIdx].path];
+      } else {
+        pathCycleIndex = 0;
+      }
+    }
+
+    // ERR-08 roving cursor focus rule
+    if (chain.length > 0) {
+      focusedVisualIndex = logicalToVisualIndex(prevFocusedLogical, n, nextRotation);
+    }
+    if (ariaGrid && typeof ariaGrid.setFocusedVisualIndex === 'function') {
+      ariaGrid.setFocusedVisualIndex(focusedVisualIndex, { focusDom: false });
+    }
+
+    if (rig && typeof rig.rotate === 'function') {
+      rig.rotate(stepDir, {
+        onComplete: () => {
+          onRotationComplete();
+        },
+      });
+    }
+
+    if (ariaGrid && typeof ariaGrid.getAnnouncer === 'function') {
+      ariaGrid.getAnnouncer().announceRotation(stepDir);
+    }
+
+    emitChainChange({ action: 'rotate', dir: stepDir, rotation: nextRotation, chainPreserved });
+    const result = {
+      dir: stepDir,
+      prevRotation,
+      nextRotation,
+      chainPreserved,
+      chain: [...chain],
+      focusedVisualIndex,
+    };
+    if (typeof callbacks.onRotate === 'function') {
+      callbacks.onRotate(result);
+    }
+    return result;
+  }
+
+  function clearPressedKeys() {
+    pressedKeys.clear();
+    heldKeysAtExpiry.clear();
+  }
+
+  function handleKeyDown(e) {
+    if (destroyed || !e) return;
+    if (isEditableFormTarget(e.target)) return;
+
+    const key = typeof e.key === 'string' ? e.key : '';
+    const keyId = normalizeKeyId(e);
+    if (keyId) pressedKeys.add(keyId);
+
+    // Symmetrical 0:00.0 Keyboard Expiry Guard (ERR-10, CD-WF5-10):
+    // Block held repeats, pre-expiry held keys until keyup, and Enter/Space inside 300ms window
+    if (isAssay && (key === 'Enter' || key === ' ' || key === 'Spacebar')) {
+      if (shouldBlockPostExpiryEvent(e)) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        return;
+      }
+    }
+
+    // Alt+M -> Master Mute (CD-WF4-10: NEVER bare 'M'!)
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (key === 'm' || key === 'M')) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof callbacks.onToggleMute === 'function') callbacks.onToggleMute();
+      return;
+    }
+
+    // Conflict-free 90° Rotation: [ / ] or Alt+ArrowLeft / Alt+ArrowRight (Active Play & Assay HA-5)
+    if (!veiled && !e.ctrlKey && !e.metaKey) {
+      if (e.altKey && key === 'ArrowLeft') {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        rotateTray(-1);
+        return;
+      }
+      if (e.altKey && key === 'ArrowRight') {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        rotateTray(1);
+        return;
+      }
+      if (!e.altKey && key === controls.rotateCcw) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        rotateTray(-1);
+        return;
+      }
+      if (!e.altKey && key === controls.rotateCw) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        rotateTray(1);
+        return;
+      }
+    }
+
+    // Escape: Clear active non-empty chain, else delegate to Pause/drawer precedence
+    if (key === 'Escape') {
+      if (!veiled && !isAssay && chain.length > 0) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        clearChain('escape');
+        return;
+      }
+      if (typeof callbacks.onEscapeEmpty === 'function') {
+        callbacks.onEscapeEmpty({ isAssay, veiled });
+      }
+      return;
+    }
+
+    if (veiled) return;
+
+    // Tab: cycles alternate valid paths ONLY while keyboard typing buffer is non-empty!
+    // When empty (including KEYBOARD_CURSOR_ACTIVE with empty chain), NEVER preventDefault -> zero WCAG trap!
+    if (key === 'Tab') {
+      const res = handleTabCycle(Boolean(e.shiftKey));
+      if (res.handled && typeof e.preventDefault === 'function') {
+        e.preventDefault();
+      }
+      return;
+    }
+
+    // WCAG Roving Grid Cursor navigation (Arrows without Alt, Home/End, Ctrl+Home/End)
+    // In Assay Review, only handle grid arrows when focus is inside the grid (never hijack Assay tablist arrows)
+    if (
+      !e.altKey &&
+      !e.metaKey &&
+      (key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowLeft' || key === 'ArrowRight' || key === 'Home' || key === 'End')
+    ) {
+      if (isAssay && gridElement && !isInsideElement(e.target, gridElement)) {
+        return;
+      }
+      if (!e.ctrlKey || key === 'Home' || key === 'End') {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        moveGridCursor(key, Boolean(e.ctrlKey));
+      }
+      return;
+    }
+
+    const targetIsExternalButton =
+      e.target &&
+      String(e.target.tagName || '').toUpperCase() === 'BUTTON' &&
+      (!gridElement || !isInsideElement(e.target, gridElement));
+
+    // Space: WCAG gridcell activation (never hijacks Space on external HUD buttons — CD-WF1-12)
+    if ((key === ' ' || key === 'Spacebar') && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (targetIsExternalButton) return;
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      activateGridCursor();
+      return;
+    }
+
+    // Enter: claims active chain (Active Play) or triggers NK-08 Assay cube filter when focused in grid
+    if (key === 'Enter' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (targetIsExternalButton) return;
+      if (isAssay) {
+        if (gridElement && isInsideElement(e.target, gridElement)) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          activateGridCursor();
+        }
+        return;
+      }
+      if (chain.length > 0) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        claimActiveChain('keyboard');
+      }
+      return;
+    }
+
+    // Backspace: atomic Qu peel / 1-step chain peel
+    if (key === 'Backspace' && !isAssay && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (chain.length > 0 || typedTokens.length > 0) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        handleBackspace();
+      }
+      return;
+    }
+
+    // Bare A-Z strictly reserved for live word typing (CD-WF1-12)
+    if (!isAssay && !e.altKey && !e.ctrlKey && !e.metaKey && /^[a-zA-Z]$/.test(key)) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof callbacks.onAnyUserInput === 'function') {
+        callbacks.onAnyUserInput({ type: 'keydown', key });
+      }
+      handleTypeLetter(key);
+    }
+  }
+
+  function handleKeyUp(e) {
+    if (!e) return;
+    const keyId = normalizeKeyId(e);
+    if (keyId) {
+      pressedKeys.delete(keyId);
+      heldKeysAtExpiry.delete(keyId);
+    }
+    if (typeof e.key === 'string' && e.key) {
+      pressedKeys.delete(e.key);
+      heldKeysAtExpiry.delete(e.key);
+    }
+  }
+
+  // Synchronous 0:00.0 Expiry Auto-Commit & Symmetrical Pointer+Keyboard Guard (ERR-10, CD-WF1-06, CD-WF6-07)
   function onRoundExpire() {
     const autoCommitPath = [...chain];
     const autoCommitWord = pathToWord(faces, autoCommitPath);
@@ -877,8 +1439,13 @@ export function createInputController(options = {}) {
     pendingRotatePointer = null;
     pendingOpeningInput = null;
 
+    // Snapshot all keys held across 0:00.0 so held Enter/Space/repeats cannot skip Beat 1 or Replay
+    heldKeysAtExpiry.clear();
+    for (const k of pressedKeys) heldKeysAtExpiry.add(k);
+
     if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
     chain = [];
+    resetTypingBuffer();
     isAssay = true;
     fsmState = L3_INPUT_STATES.ASSAY_INSPECT_ONLY;
     expiryTimestampMs = clock.now();
@@ -890,6 +1457,7 @@ export function createInputController(options = {}) {
       expandedLength,
       validLength,
       releasedPointerId,
+      heldKeysAtExpiry: Array.from(heldKeysAtExpiry),
     };
   }
 
@@ -897,6 +1465,19 @@ export function createInputController(options = {}) {
     if (!Number.isFinite(expiryTimestampMs)) return false;
     const now = clock.now();
     const type = evt && evt.type ? evt.type : '';
+
+    if (type === 'keydown') {
+      if (evt.repeat) return true;
+      const keyId = normalizeKeyId(evt);
+      if ((keyId && heldKeysAtExpiry.has(keyId)) || (evt.key && heldKeysAtExpiry.has(evt.key))) {
+        return true;
+      }
+      if (now - expiryTimestampMs < INPUT_GUARDS.expiryGuardMs) {
+        return true;
+      }
+      return false;
+    }
+
     if (evt && evt.pointerId != null && expiryHeldPointerIds.has(evt.pointerId)) {
       return true;
     }
@@ -911,7 +1492,11 @@ export function createInputController(options = {}) {
 
   function isPostExpiryGuarded() {
     if (!Number.isFinite(expiryTimestampMs)) return false;
-    return expiryHeldPointerIds.size > 0 || clock.now() - expiryTimestampMs < INPUT_GUARDS.expiryGuardMs;
+    return (
+      expiryHeldPointerIds.size > 0 ||
+      heldKeysAtExpiry.size > 0 ||
+      clock.now() - expiryTimestampMs < INPUT_GUARDS.expiryGuardMs
+    );
   }
 
   function onRotationStart() {
@@ -969,6 +1554,7 @@ export function createInputController(options = {}) {
     if (nextLayout) {
       layout = nextLayout;
       minLen = GRID_CONFIGS[layout.gridSize]?.minLen ?? minLen;
+      if (focusedVisualIndex >= layout.gridSize * layout.gridSize) focusedVisualIndex = 0;
     }
   }
 
@@ -985,10 +1571,12 @@ export function createInputController(options = {}) {
     if (isAssay) {
       abortActiveDrag('enter_assay');
       chain = [];
+      resetTypingBuffer();
       fsmState = L3_INPUT_STATES.ASSAY_INSPECT_ONLY;
     } else {
       expiryTimestampMs = -Infinity;
       expiryHeldPointerIds.clear();
+      heldKeysAtExpiry.clear();
       lastExpiryPointerUpMs = -Infinity;
       fsmState = L3_INPUT_STATES.INPUT_IDLE;
     }
@@ -1001,6 +1589,15 @@ export function createInputController(options = {}) {
     }
   }
 
+  function setControls(nextControls = {}) {
+    if (isValidNonAlphaControlKey(nextControls.rotateCcw)) {
+      controls.rotateCcw = nextControls.rotateCcw;
+    }
+    if (isValidNonAlphaControlKey(nextControls.rotateCw)) {
+      controls.rotateCw = nextControls.rotateCw;
+    }
+  }
+
   if (gridElement && typeof gridElement.addEventListener === 'function') {
     gridElement.addEventListener('pointerdown', handlePointerDown);
     gridElement.addEventListener('pointermove', handlePointerMove);
@@ -1009,10 +1606,15 @@ export function createInputController(options = {}) {
     gridElement.addEventListener('click', handleWrapperClick);
     gridElement.addEventListener('contextmenu', handleContextMenu);
   }
+  if (keyTarget && typeof keyTarget.addEventListener === 'function') {
+    keyTarget.addEventListener('keydown', handleKeyDown);
+    keyTarget.addEventListener('keyup', handleKeyUp);
+  }
 
   function destroy() {
     destroyed = true;
     abortActiveDrag('destroy');
+    clearPressedKeys();
     if (gridElement && typeof gridElement.removeEventListener === 'function') {
       gridElement.removeEventListener('pointerdown', handlePointerDown);
       gridElement.removeEventListener('pointermove', handlePointerMove);
@@ -1021,6 +1623,10 @@ export function createInputController(options = {}) {
       gridElement.removeEventListener('click', handleWrapperClick);
       gridElement.removeEventListener('contextmenu', handleContextMenu);
     }
+    if (keyTarget && typeof keyTarget.removeEventListener === 'function') {
+      keyTarget.removeEventListener('keydown', handleKeyDown);
+      keyTarget.removeEventListener('keyup', handleKeyUp);
+    }
   }
 
   return {
@@ -1028,6 +1634,11 @@ export function createInputController(options = {}) {
       fsmState,
       chain: [...chain],
       word: pathToWord(faces, chain),
+      typedBuffer: getTypedBufferString(),
+      swallowNextU,
+      pathIndex: pathCycleIndex,
+      pathCount: matchedPaths.length,
+      focusedVisualIndex,
       expandedLength: expandedPathLength(faces, chain),
       rotation,
       veiled,
@@ -1035,6 +1646,7 @@ export function createInputController(options = {}) {
       tapOnly,
       activePointerId,
       expiryHeldPointerIds: Array.from(expiryHeldPointerIds),
+      heldKeysAtExpiry: Array.from(heldKeysAtExpiry),
       postExpiryGuarded: isPostExpiryGuarded(),
     }),
     setBoardState,
@@ -1042,11 +1654,21 @@ export function createInputController(options = {}) {
     setVeiled,
     setAssayMode,
     setTapOnly,
+    setControls,
     tapCube,
     claimActiveChain,
     claimFromTracePreview,
     clearChain,
     abortActiveDrag,
+    handleTypeLetter,
+    handleBackspace,
+    handleTabCycle,
+    moveGridCursor,
+    activateGridCursor,
+    rotateTray,
+    handleKeyDown,
+    handleKeyUp,
+    clearPressedKeys,
     onRoundExpire,
     shouldBlockPostExpiryEvent,
     isPostExpiryGuarded,

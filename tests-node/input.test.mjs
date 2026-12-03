@@ -20,6 +20,7 @@ import {
   hitTestPhase1Cell,
   evaluateSweptDragStep,
   bindTouchDedupButton,
+  isValidNonAlphaControlKey,
   createInputController,
 } from '../src/js/input.js';
 
@@ -815,6 +816,398 @@ test('W4-S2-02: synchronous 0:00.0 expiry releases pointer capture, auto-commits
   const blockedAssay = ctrl.tapCube(4);
   assert.equal(blockedAssay.action, 'assay_filter_below_44px');
   assert.deepEqual(filterCalls, [3]);
+
+  ctrl.destroy();
+  overlay.destroy();
+});
+
+// ── W6-S3-03: Conflict-Free A-Z/Qu/Tab Keyboard Typing, WCAG Cursor, HA-3 Rotation & Key Expiry Guard ──
+function makeKeyEvt(type, opts = {}) {
+  return {
+    type,
+    key: opts.key ?? '',
+    code: opts.code ?? (opts.key ? `Key${String(opts.key).toUpperCase()}` : ''),
+    altKey: Boolean(opts.altKey),
+    ctrlKey: Boolean(opts.ctrlKey),
+    metaKey: Boolean(opts.metaKey),
+    shiftKey: Boolean(opts.shiftKey),
+    repeat: Boolean(opts.repeat),
+    target: opts.target ?? null,
+    bubbles: true,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+  };
+}
+
+test('W6-S3-03: conflict-free A-Z typing, dual 5x5 Qu matching, zero-timeout swallowNextU, atomic Backspace & Tab path cycling', () => {
+  const { doc } = createMockDom();
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 1000 });
+  const layout = computeTrayLayout({ outerPx: 330, gridSize: 5, dpr: 2 });
+
+  // 5x5 tray with TWO Qu faces (idx 0 and idx 24); idx 24 is a 2x Vein cube so typing Q prefers idx 24 over idx 0!
+  // Path A (1x): 0(Qu) -> 1(A) -> 2(R) -> 3(T) -> 4(Z)
+  // Path B (3x Bridge via veins 24 and 12): 24(Qu) -> 18(A) -> 12(R) -> 13(T) -> 14(Z)
+  const faces = [
+    'Qu', 'A', 'R', 'T', 'Z',
+    'M',  'E', 'S', 'L', 'O',
+    'N',  'P', 'R', 'T', 'Z',
+    'C',  'D', 'F', 'A', 'G',
+    'H',  'I', 'J', 'K', 'Qu',
+  ];
+  const veinIndices = [12, 24];
+
+  const overlay = createAriaGridOverlay({ document: doc, container, layout, veiled: false });
+  overlay.syncState({ layout, faces, veinIndices, veiled: false });
+
+  const typeSteps = [];
+  const mismatches = [];
+  const cycles = [];
+  const claims = [];
+  let muteToggles = 0;
+  let rotates = 0;
+
+  const ctrl = createInputController({
+    gridElement: overlay.getElement(),
+    keyTarget: doc.body,
+    ariaGrid: overlay,
+    clock,
+    layout,
+    faces,
+    veinIndices,
+    callbacks: {
+      onTypeStep: (s) => typeSteps.push(s),
+      onTypeMismatch: (m) => mismatches.push(m),
+      onPathCycle: (c) => cycles.push(c),
+      onClaim: (c) => claims.push(c),
+      onToggleMute: () => { muteToggles++; },
+      onRotate: () => { rotates++; },
+    },
+  });
+
+  // Validator rejects bare A-Z and Space for custom controls (CD-WF1-12)
+  assert.equal(isValidNonAlphaControlKey('R'), false);
+  assert.equal(isValidNonAlphaControlKey('q'), false);
+  assert.equal(isValidNonAlphaControlKey(' '), false);
+  assert.equal(isValidNonAlphaControlKey('['), true);
+
+  // Bare 'M' types 'M' (NEVER toggles mute!), bare 'R'/'Q'/'E' never rotate!
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'm', code: 'KeyM' }));
+  assert.equal(muteToggles, 0, 'bare M must NEVER trigger Mute (CD-WF4-10)');
+  assert.equal(ctrl.getState().typedBuffer, 'M');
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'Escape', code: 'Escape' }));
+  assert.equal(ctrl.getState().chain.length, 0);
+
+  // Alt+M toggles Mute cleanly
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'm', code: 'KeyM', altKey: true }));
+  assert.equal(muteToggles, 1, 'Alt+M toggles Mute');
+  assert.equal(rotates, 0);
+
+  // Typing 'Q' matches BOTH Qu faces on 5x5, selecting Vein Qu (idx 24, 2x) over non-vein Qu (idx 0, 1x)!
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'q', code: 'KeyQ' }));
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE);
+  assert.equal(ctrl.getState().typedBuffer, 'QU');
+  assert.equal(ctrl.getState().swallowNextU, true);
+  assert.equal(ctrl.getState().pathCount, 2, 'Q matches BOTH Qu faces on 5x5 (ERR-08)');
+  assert.deepEqual(ctrl.getState().chain, [24], 'optimal path picks 2x Vein Qu (24) over 1x Qu (0)');
+  assert.equal(typeSteps[typeSteps.length - 1].isQu, true);
+
+  // Zero-timeout swallowNextU: even 10 seconds later, typing 'U' is absorbed silently (0 audio)!
+  clock.advance(10000);
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'u', code: 'KeyU' }));
+  assert.equal(ctrl.getState().typedBuffer, 'QU');
+  assert.equal(ctrl.getState().swallowNextU, false);
+  assert.equal(typeSteps[typeSteps.length - 1].swallowedU, true);
+  assert.equal(typeSteps[typeSteps.length - 1].silent, true, 'swallowed U emits 0 audio (WF-4 §2D)');
+
+  // Complete 'A-R-T-Z' -> finds BOTH 3x Twin-Vein Bridge [24,18,12,13,14] AND 1x [0,1,2,3,4], selecting 3x first!
+  for (const ch of ['a', 'r', 't', 'z']) {
+    doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ch }));
+  }
+  assert.equal(ctrl.getState().typedBuffer, 'QUARTZ');
+  assert.equal(ctrl.getState().pathCount, 2);
+  assert.deepEqual(ctrl.getState().chain, [24, 18, 12, 13, 14], 'auto-selects 3x Twin-Vein Bridge over 1x');
+
+  // Invalid letter 'X' preserves existing prefix with 0ms lockout
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'x' }));
+  assert.equal(mismatches.length, 1);
+  assert.equal(ctrl.getState().typedBuffer, 'QUARTZ', 'mismatch preserves valid prefix');
+  assert.deepEqual(ctrl.getState().chain, [24, 18, 12, 13, 14]);
+
+  // Tab cycles to alternate 1x path [0,1,2,3,4] while buffer is non-empty!
+  const tab1 = makeKeyEvt('keydown', { key: 'Tab', code: 'Tab' });
+  doc.body.dispatchEvent(tab1);
+  assert.equal(tab1.defaultPrevented, true, 'Tab prevents default only when typing buffer non-empty');
+  assert.equal(cycles.length, 1);
+  assert.deepEqual(ctrl.getState().chain, [0, 1, 2, 3, 4], 'Tab cycles to alternate valid path');
+
+  // Shift+Tab cycles back to 3x Bridge [24,18,12,13,14]
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'Tab', code: 'Tab', shiftKey: true }));
+  assert.deepEqual(ctrl.getState().chain, [24, 18, 12, 13, 14]);
+
+  // Enter claims immediately -> 0ms lockout back to INPUT_IDLE
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'Enter', code: 'Enter' }));
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].word, 'QUARTZ');
+  assert.deepEqual(claims[0].path, [24, 18, 12, 13, 14]);
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.INPUT_IDLE);
+
+  // Shortcut Q-A-R-T-Z (without U!) works identically, and Backspace peels Qu atomically as 1 cube!
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'q' }));
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'a' }));
+  assert.equal(ctrl.getState().typedBuffer, 'QUA');
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'Backspace', code: 'Backspace' }));
+  assert.equal(ctrl.getState().typedBuffer, 'QU');
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'Backspace', code: 'Backspace' }));
+  assert.equal(ctrl.getState().typedBuffer, '', 'Backspace peels Qu atomically as 1 cube (ERR-08)');
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.INPUT_IDLE);
+
+  // When buffer is empty, Tab MUST NOT preventDefault (zero WCAG keyboard trap — CD-WF4-04!)
+  const freeTab = makeKeyEvt('keydown', { key: 'Tab', code: 'Tab' });
+  doc.body.dispatchEvent(freeTab);
+  assert.equal(freeTab.defaultPrevented, false, 'Tab exits grid freely when typing buffer is empty');
+
+  ctrl.destroy();
+  overlay.destroy();
+});
+
+test('W6-S3-03: WCAG roving grid cursor (Arrows/Home/End/Space), Tab grid exit & external HUD Space safety', () => {
+  const { doc } = createMockDom();
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const hudBtn = doc.createElement('button');
+  doc.body.appendChild(hudBtn);
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 1000 });
+  const layout = computeTrayLayout({ outerPx: 336, gridSize: 4, dpr: 2 });
+  const faces = ['Qu', 'A', 'R', 'T', 'E', 'S', 'T', 'N', 'I', 'O', 'L', 'C', 'D', 'M', 'P', 'H'];
+
+  const overlay = createAriaGridOverlay({ document: doc, container, layout, veiled: false });
+  overlay.syncState({ layout, faces, veiled: false });
+  const claims = [];
+  let escapesEmpty = 0;
+
+  const ctrl = createInputController({
+    gridElement: overlay.getElement(),
+    keyTarget: doc.body,
+    ariaGrid: overlay,
+    clock,
+    layout,
+    faces,
+    callbacks: {
+      onClaim: (c) => claims.push(c),
+      onEscapeEmpty: () => { escapesEmpty++; },
+    },
+  });
+
+  // Arrow navigation updates roving tabindex & DOM focus cleanly
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'ArrowRight', code: 'ArrowRight' }));
+  assert.equal(ctrl.getState().focusedVisualIndex, 1);
+  assert.equal(overlay.getCellButton(1).getAttribute('tabindex'), '0');
+  assert.equal(doc.activeElement, overlay.getCellButton(1));
+
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'End', code: 'End', ctrlKey: true }));
+  assert.equal(ctrl.getState().focusedVisualIndex, 15);
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'Home', code: 'Home', ctrlKey: true }));
+  assert.equal(ctrl.getState().focusedVisualIndex, 0);
+
+  // Tab exits grid cleanly when chain is empty even with gridcell focused (zero WCAG trap!)
+  const exitTab = makeKeyEvt('keydown', { key: 'Tab', code: 'Tab', target: overlay.getCellButton(0) });
+  doc.body.dispatchEvent(exitTab);
+  assert.equal(exitTab.defaultPrevented, false);
+
+  // Space on external HUD button MUST NOT be hijacked by grid (CD-WF1-12)
+  const hudSpace = makeKeyEvt('keydown', { key: ' ', code: 'Space', target: hudBtn });
+  doc.body.dispatchEvent(hudSpace);
+  assert.equal(hudSpace.defaultPrevented, false);
+  assert.deepEqual(ctrl.getState().chain, []);
+
+  // Space on gridcell selects Qu (0), ArrowRight + Space selects A (1) -> expandedLen = 3 >= minLen(3) -> Space on head claims!
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ' ', code: 'Space', target: overlay.getCellButton(0) }));
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.KEYBOARD_CURSOR_ACTIVE);
+  assert.deepEqual(ctrl.getState().chain, [0]);
+
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'ArrowRight', code: 'ArrowRight', target: overlay.getCellButton(0) }));
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ' ', code: 'Space', target: overlay.getCellButton(1) }));
+  assert.deepEqual(ctrl.getState().chain, [0, 1]);
+
+  // Head Space claims cleanly because Qu + A = 3 letters >= minLen 3!
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ' ', code: 'Space', target: overlay.getCellButton(1) }));
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].word, 'QUA');
+
+  // Escape on empty chain delegates to Pause/drawer handler
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'Escape', code: 'Escape' }));
+  assert.equal(escapesEmpty, 1);
+
+  ctrl.destroy();
+  overlay.destroy();
+});
+
+test('W6-S3-03: HA-3 90° rotation cancels drag, preserves tap/type/cursor chains in logical indices, tracks cursor & re-ranks visual tie-break', () => {
+  const { doc } = createMockDom();
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 1000 });
+  const layout = computeTrayLayout({ outerPx: 336, gridSize: 4, dpr: 2 });
+  const rects = getCellRects(layout);
+  // Two identical 1x 'CAT' paths at corners: [0,1,2] (top-left) and [12,13,14] (bottom-left)
+  const faces = [
+    'C', 'A', 'T', 'X',
+    'D', 'E', 'F', 'G',
+    'H', 'I', 'J', 'K',
+    'C', 'A', 'T', 'Y',
+  ];
+
+  const overlay = createAriaGridOverlay({ document: doc, container, layout, veiled: false });
+  overlay.syncState({ layout, faces, veiled: false });
+  const rig = createTrayRig({ clock, gridSize: 4, cubeSize: layout.cubeSize });
+  const ctrl = createInputController({
+    gridElement: overlay.getElement(),
+    keyTarget: doc.body,
+    ariaGrid: overlay,
+    rig,
+    clock,
+    layout,
+    faces,
+  });
+
+  // 1. Continuous DRAG_TRACE_ACTIVE is cancelled cleanly on '[' / ']' Rotation
+  const gridEl = overlay.getElement();
+  gridEl.dispatchEvent(makePointerEvt('pointerdown', { pointerId: 9, clientX: rects[0].cx, clientY: rects[0].cy, timeStamp: 1000 }));
+  gridEl.dispatchEvent(makePointerEvt('pointermove', { pointerId: 9, clientX: rects[1].cx, clientY: rects[1].cy, timeStamp: 1020 }));
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.DRAG_TRACE_ACTIVE);
+  assert.deepEqual(ctrl.getState().chain, [0, 1]);
+
+  const rotFromDrag = ctrl.rotateTray(1);
+  assert.equal(rotFromDrag.chainPreserved, false, 'continuous DRAG_TRACE_ACTIVE cancels cleanly on Rotate');
+  assert.deepEqual(ctrl.getState().chain, []);
+  assert.equal(gridEl.hasPointerCapture(9), false);
+  // Finish 160ms rig rotation cleanly -> rotation === 1
+  rig.step(160);
+  assert.equal(ctrl.getState().rotation, 1);
+  assert.equal(rig.getRotation(), 1);
+
+  // 2. Empty chain keeps visual (vr, vc) cursor slot unchanged on Rotation (ERR-08)
+  ctrl.moveGridCursor('ArrowRight'); // visual (0,1) -> vIdx = 1
+  assert.equal(ctrl.getState().focusedVisualIndex, 1);
+  ctrl.rotateTray(-1); // back to rotation 0 via CCW
+  rig.step(160);
+  assert.equal(ctrl.getState().focusedVisualIndex, 1, 'empty chain keeps visual (r,c) cursor slot on Rotate');
+
+  // 3. TAP_CHAIN_ACTIVE preserved verbatim in logical indices across Alt+ArrowRight
+  ctrl.tapCube(0);
+  ctrl.tapCube(1);
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.TAP_CHAIN_ACTIVE);
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'ArrowRight', altKey: true }));
+  assert.equal(ctrl.getState().rotation, 1);
+  assert.deepEqual(ctrl.getState().chain, [0, 1], 'TAP_CHAIN_ACTIVE preserved in logical indices across Rotate (ERR-08)');
+  rig.step(160);
+  ctrl.clearChain();
+
+  // 4. KEYBOARD_CURSOR_ACTIVE with non-empty chain preserves logical chain AND tracks rotated visual coords of cursor cube!
+  // Reset rotation to 0, focus visual (0,0) = logical 0, press Space -> chain = [0]
+  ctrl.rotateTray(-1);
+  rig.step(160);
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'Home', ctrlKey: true })); // vIdx = 0 (logical 0)
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ' ', code: 'Space' }));
+  assert.deepEqual(ctrl.getState().chain, [0]);
+  assert.equal(ctrl.getState().focusedVisualIndex, 0);
+
+  // Press ']' (CW 90°): logical (0,0) rotates to visual (0,3) -> vIdx = 3!
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ']', code: 'BracketRight' }));
+  assert.equal(ctrl.getState().rotation, 1);
+  assert.deepEqual(ctrl.getState().chain, [0], 'KEYBOARD_CURSOR_ACTIVE chain preserved in logical indices');
+  assert.equal(ctrl.getState().focusedVisualIndex, 3, 'cursor moves to rotated visual coords of logical cube when chain > 0 (ERR-08)');
+  rig.step(160);
+  ctrl.clearChain();
+
+  // 5. KEYBOARD_TYPE_ACTIVE preserves logical chain across Rotate AND uses rotated visual row-major tie-break!
+  // At rotation 1 (90° CW): logical [12,13,14] starts at logical (3,0) -> visual (0,0) (vIdx 0),
+  // whereas logical [0,1,2] starts at logical (0,0) -> visual (0,3) (vIdx 3)!
+  // So typing 'CAT' at rotation 1 MUST auto-select [12,13,14] (lowest VISUAL rotated row-major start)!
+  for (const ch of ['c', 'a', 't']) {
+    doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ch }));
+  }
+  assert.deepEqual(ctrl.getState().chain, [12, 13, 14], 'visual rotated row-major tie-break picks visual (0,0) = logical 12 (ERR-08)');
+
+  // Now rotate back CCW ('[') to rotation 0: preserved chain stays [12,13,14], while matchedPaths re-ranks [0,1,2] first!
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: '[', code: 'BracketLeft' }));
+  assert.equal(ctrl.getState().rotation, 0);
+  assert.deepEqual(ctrl.getState().chain, [12, 13, 14], 'KEYBOARD_TYPE_ACTIVE preserved across Rotate');
+  assert.equal(ctrl.getState().pathIndex, 1, 'pathIndex updated to preserved chain inside re-ranked visual order');
+  // Pressing Tab cycles cleanly to [0,1,2]
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'Tab', code: 'Tab' }));
+  assert.deepEqual(ctrl.getState().chain, [0, 1, 2]);
+  rig.step(160);
+  ctrl.clearChain();
+
+  // 6. Rapid 180° double-tap ']' ']' advances cleanly to rotation 2 without stale onComplete overwrite!
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ']', code: 'BracketRight' }));
+  rig.step(50);
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ']', code: 'BracketRight' }));
+  assert.equal(ctrl.getState().rotation, 2);
+  rig.step(120); // first 90° finishes at 160ms, queued 2nd 90° starts
+  assert.equal(ctrl.getState().rotation, 2, 'first onComplete does NOT overwrite queued 180° target rotation');
+  rig.step(160);
+  assert.equal(rig.getRotation(), 2);
+  assert.equal(ctrl.getState().rotation, 2);
+
+  ctrl.destroy();
+  overlay.destroy();
+});
+
+test('W6-S3-03: symmetrical 0:00.0 keyboard expiry guard blocks held keys until keyup, repeats & <300ms presses', () => {
+  const { doc } = createMockDom();
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 5000 });
+  const layout = computeTrayLayout({ outerPx: 336, gridSize: 4, dpr: 2 });
+  const faces = ['C', 'A', 'T', 'S', 'E', 'R', 'N', 'O', 'L', 'I', 'D', 'P', 'M', 'G', 'H', 'B'];
+
+  const overlay = createAriaGridOverlay({ document: doc, container, layout, veiled: false });
+  overlay.syncState({ layout, faces, veiled: false });
+  const ctrl = createInputController({
+    gridElement: overlay.getElement(),
+    keyTarget: doc.body,
+    ariaGrid: overlay,
+    clock,
+    layout,
+    faces,
+  });
+
+  // Player types 'CAT' (normal keydown+keyup) and holds Space right as 0:00.0 hits!
+  for (const ch of ['c', 'a', 't']) {
+    doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ch }));
+    doc.body.dispatchEvent(makeKeyEvt('keyup', { key: ch }));
+  }
+  // Simulate Space being held down right before expiry
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ' ', code: 'Space', target: doc.createElement('button') }));
+  const exp = ctrl.onRoundExpire();
+  assert.deepEqual(exp.autoCommitPath, [0, 1, 2], 'auto-commits typed chain at 0:00.0');
+  assert.equal(exp.autoCommitWord, 'CAT');
+  assert.ok(exp.heldKeysAtExpiry.includes('Space'));
+
+  // 1. Fresh Enter at +150ms (< 300ms guard) -> BLOCKED!
+  clock.step(150);
+  const earlyEnter = makeKeyEvt('keydown', { key: 'Enter', code: 'Enter' });
+  assert.equal(ctrl.shouldBlockPostExpiryEvent(earlyEnter), true, 'Enter blocked within 300ms expiry guard');
+
+  // 2. Held Space repeat even at +500ms (> 300ms) -> STILL BLOCKED until keyup AND !repeat!
+  clock.advance(350); // total 500ms
+  const repeatSpace = makeKeyEvt('keydown', { key: ' ', code: 'Space', repeat: true });
+  assert.equal(ctrl.shouldBlockPostExpiryEvent(repeatSpace), true, 'event.repeat always blocked post-expiry');
+  const heldSpace = makeKeyEvt('keydown', { key: ' ', code: 'Space', repeat: false });
+  assert.equal(ctrl.shouldBlockPostExpiryEvent(heldSpace), true, 'pre-expiry held key blocked until keyup');
+
+  // 3. Fire keyup for Space -> fresh non-repeat Space/Enter passes, while event.repeat is STILL blocked!
+  doc.body.dispatchEvent(makeKeyEvt('keyup', { key: ' ', code: 'Space' }));
+  assert.equal(ctrl.shouldBlockPostExpiryEvent(makeKeyEvt('keydown', { key: 'Enter', code: 'Enter', repeat: true })), true, 'event.repeat remains blocked even after keyup & >300ms');
+  assert.equal(ctrl.shouldBlockPostExpiryEvent(makeKeyEvt('keydown', { key: ' ', code: 'Space' })), false);
+  assert.equal(ctrl.shouldBlockPostExpiryEvent(makeKeyEvt('keydown', { key: 'Enter', code: 'Enter' })), false);
+  assert.equal(ctrl.isPostExpiryGuarded(), false);
 
   ctrl.destroy();
   overlay.destroy();
