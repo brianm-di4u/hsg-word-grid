@@ -1,0 +1,410 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { KINEMATICS, MICRO_ANATOMY, PARTICLES, RIVAL_IDS } from '../src/js/config.js';
+import { LIGHTING, ON_QUARTZ_SIGNALS, SEMANTIC_CHANNELS, rotationScale } from '../src/js/materials.js';
+import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
+import {
+  POOL_SIZE,
+  MOTE_SHAPES,
+  MOTE_PALETTE,
+  evalRockInLake,
+  createParticlePool,
+} from '../src/js/particles.js';
+import {
+  L2_STATES,
+  RENDER_MODES,
+  ANIM_SEQUENCES,
+  computeRotationCornerAlpha,
+  inverseGridPivotPoint,
+  computeRivalPipPose,
+  enforceRc01Pose,
+  createTrayRig,
+} from '../src/js/rig.js';
+
+function makeRecordingCtx() {
+  const ops = [];
+  let shadowBlurWrites = 0;
+  let fillCalls = 0;
+  let beginPathCalls = 0;
+  const compositeOps = new Set();
+  const fillStyles = [];
+  let alpha = 1;
+  let comp = 'source-over';
+
+  const ctx = {
+    fillStyle: '#000000',
+    strokeStyle: '#000000',
+    lineWidth: 1,
+    font: '16px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    imageSmoothingEnabled: true,
+    imageSmoothingQuality: 'low',
+    get globalAlpha() { return alpha; },
+    set globalAlpha(v) { alpha = v; },
+    get globalCompositeOperation() { return comp; },
+    set globalCompositeOperation(v) { comp = v; compositeOps.add(v); },
+    get shadowBlur() { return 0; },
+    set shadowBlur(v) { shadowBlurWrites++; ops.push({ op: 'shadowBlur', v }); },
+    save() { ops.push({ op: 'save' }); },
+    restore() { ops.push({ op: 'restore' }); },
+    translate(x, y) { ops.push({ op: 'translate', x, y }); },
+    rotate(a) { ops.push({ op: 'rotate', a }); },
+    scale(x, y) { ops.push({ op: 'scale', x, y }); },
+    beginPath() { beginPathCalls++; ops.push({ op: 'beginPath' }); },
+    moveTo(x, y) { ops.push({ op: 'moveTo', x, y }); },
+    lineTo(x, y) { ops.push({ op: 'lineTo', x, y }); },
+    closePath() { ops.push({ op: 'closePath' }); },
+    fill() { fillCalls++; fillStyles.push(ctx.fillStyle); ops.push({ op: 'fill', fillStyle: ctx.fillStyle, alpha }); },
+    stroke() { ops.push({ op: 'stroke', strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth }); },
+    get shadowBlurWrites() { return shadowBlurWrites; },
+    get fillCalls() { return fillCalls; },
+    get beginPathCalls() { return beginPathCalls; },
+    compositeOps,
+    fillStyles,
+    ops,
+  };
+  return ctx;
+}
+
+// ── W4-S1-01: Z-Layer 2.5 Priority-Tiered 32-Struct Shard Pool ───────────────
+test('W4-S1-01: particles.js uses fixed 32-struct SoA TypedArrays, Rock-in-Lake curve & <=3 source-over passes', () => {
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 1000 });
+  const pool = createParticlePool({ clock, seed: 42 });
+
+  // Fixed 32-struct SoA TypedArray check
+  assert.equal(POOL_SIZE, 32);
+  assert.equal(pool._buffers.active instanceof Uint8Array, true);
+  assert.equal(pool._buffers.active.length, 32);
+  assert.equal(pool._buffers.originX instanceof Float32Array, true);
+  assert.equal(pool._buffers.originX.length, 32);
+  const st0 = pool.getStats();
+  assert.equal(st0.poolSize, 32);
+  assert.equal(st0.zLayer, 2.5);
+  assert.equal(st0.blendMode, 'source-over');
+  assert.equal(st0.shadowBlurCalls, 0);
+  assert.ok(st0.soaByteLength > 0 && st0.soaByteLength <= 2048, 'compact ~1.6 KB SoA footprint');
+
+  // Rock-in-Lake non-linear timing curve check (inward pinch -> easeOutQuart -> settle)
+  const pinch = evalRockInLake(0.05);
+  assert.ok(pinch.r < -0.04, `t=0.05 should pinch inward (got ${pinch.r})`);
+  const snapMid = evalRockInLake(0.26);
+  assert.ok(snapMid.r > 0.75, `t=0.26 should snap outward non-linearly (got ${snapMid.r})`);
+  const snapEnd = evalRockInLake(0.42);
+  assert.ok(Math.abs(snapEnd.r - 0.94) < 1e-6, `t=0.42 reaches 0.94 (got ${snapEnd.r})`);
+  const late = evalRockInLake(0.8);
+  assert.ok(late.scale < 0.6 && late.alpha < 0.65 && late.alpha > 0, 'hang & settle decays smoothly');
+  const end = evalRockInLake(1.0);
+  assert.equal(end.scale, 0);
+  assert.equal(end.alpha, 0);
+
+  // Zero motes for idle, too_short, already_claimed
+  const cubes = [{ x: -30, y: -30, cellIndex: 0 }, { x: 30, y: -30, cellIndex: 1 }];
+  assert.equal(pool.spawnBurst({ kind: 'idle', cubes, cubeSize: 58 }).spawned, 0);
+  assert.equal(pool.spawnBurst({ kind: 'reject_too_short', cubes, cubeSize: 58 }).spawned, 0);
+  assert.equal(pool.spawnBurst({ kind: 'reject_already_claimed', cubes, cubeSize: 58 }).spawned, 0);
+
+  // Off-dict <= 3 matte specks
+  const offRes = pool.spawnBurst({ kind: 'reject_off_dict', cubes, cubeSize: 58 });
+  assert.ok(offRes.spawned > 0 && offRes.spawned <= 3);
+  pool.purgeAll();
+
+  // Tier 3 Bridge + Specimen spawns <= 22 motes with +95ms Specimen Rose stagger
+  const bridgeRes = pool.spawnBurst({
+    kind: 'word_claim',
+    cubes,
+    cubeSize: 58,
+    wordLength: 6,
+    isBridge: true,
+    isSpecimen: true,
+    nowMs: 1000,
+  });
+  assert.equal(bridgeRes.tier, 3);
+  assert.equal(bridgeRes.spawned, PARTICLES.tierCaps.bridge3x); // 22 hard cap
+
+  // Advance 60ms so Teal/White are visible, Rose still delayed (+95ms)
+  pool.step(60);
+  const ctx = makeRecordingCtx();
+  const passes = pool.render(ctx);
+  assert.ok(passes >= 1 && passes <= 3, `render passes must be <= 3 (got ${passes})`);
+  assert.equal(ctx.shadowBlurWrites, 0, 'ZERO ctx.shadowBlur writes');
+  assert.equal(ctx.compositeOps.has('lighter'), false, 'NEVER uses lighter blend mode');
+  assert.equal(ctx.compositeOps.has('source-over'), true, 'uses strictly source-over');
+
+  // Advance another 60ms (t=120ms > 95ms) so staggered Rose sparks become visible too
+  pool.step(60);
+  const ctx2 = makeRecordingCtx();
+  const passes2 = pool.render(ctx2);
+  assert.ok(passes2 <= 3, `even with Teal+White+Rose active, passes <= 3 (got ${passes2})`);
+  assert.ok(ctx2.fillStyles.includes(SEMANTIC_CHANNELS.novaculiteRose.darkSurfaceAccent), 'Rose sparks active after +95ms stagger');
+});
+
+test('W4-S1-01: particles.js priority-tiered eviction protects young Tier 3 shards from Tier 1/2 overwrite', () => {
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 2000 });
+  const pool = createParticlePool({ clock, seed: 7 });
+  const cubes = [
+    { x: -60, y: -60, cellIndex: 0 },
+    { x: 0, y: -60, cellIndex: 1 },
+    { x: 60, y: -60, cellIndex: 2 },
+  ];
+
+  // Fill 22 Tier 3 Bridge shards
+  const b1 = pool.spawnBurst({ kind: 'word_claim', cubes, cubeSize: 58, wordLength: 7, isBridge: true, nowMs: 2000 });
+  assert.equal(b1.spawned, 22);
+  pool.step(40); // age ~40/280 = 0.14 (< 0.65 guard!)
+
+  // Attempt to push 14 Tier 2 Vein shards (22 + 14 = 36 > 32!)
+  const b2 = pool.spawnBurst({ kind: 'word_claim', cubes, cubeSize: 58, wordLength: 5, isVein: true, nowMs: 2500 });
+  assert.equal(pool.getActiveCount(), 32, 'pool never exceeds 32');
+  assert.equal(b2.spawned, 10, 'only 10 free slots taken; 4 dropped instead of overwriting young Tier 3');
+
+  const snap = pool.getActiveMotesSnapshot();
+  const tier3Alive = snap.filter((m) => m.tier === 3).length;
+  assert.equal(tier3Alive, 22, 'ALL 22 young Tier 3 shards survived protected from Tier 2 overwrite');
+  assert.ok(pool.getStats().droppedByGuard >= 4);
+
+  // Even when all 32 slots are Tier 3 aged past 0.65, Tier 1 still cannot evict Tier 3 (slotTier > requestedTier)
+  pool.purgeAll();
+  pool.spawnBurst({ kind: 'word_claim', cubes, cubeSize: 58, wordLength: 7, isBridge: true, nowMs: 2600 }); // 22 T3
+  pool.step(20);
+  pool.spawnBurst({ kind: 'word_claim', cubes, cubeSize: 58, wordLength: 7, nowMs: 2700 }); // +10 -> 32 T3
+  pool.step(175); // oldest T3 now ~195/280 = 0.70 >= 0.65
+  const t3Before = pool.getActiveMotesSnapshot().filter((m) => m.tier === 3).length;
+  assert.equal(t3Before, 32);
+  pool.spawnBurst({ kind: 'word_claim', cubes, cubeSize: 58, wordLength: 4, nowMs: 2900 });
+  const t3After = pool.getActiveMotesSnapshot().filter((m) => m.tier === 3).length;
+  assert.equal(t3After, 32, 'Tier 1 never evicts higher-tier Tier 3 shards even past 0.65 age');
+
+  // Rapid-Sieve throttle (<180ms between Tier 1/2 claims halves count)
+  pool.purgeAll();
+  const r1 = pool.spawnBurst({ kind: 'word_claim', cubes, cubeSize: 58, wordLength: 4, nowMs: 3300 });
+  const r2 = pool.spawnBurst({ kind: 'word_claim', cubes, cubeSize: 58, wordLength: 4, nowMs: 3380 });
+  assert.equal(r1.spawned, 6);
+  assert.equal(r2.spawned, 3, 'rapid-sieve <180ms halves Tier 1 density');
+
+  // 2.0x accelerated settle during rotation
+  pool.purgeAll();
+  pool.spawnBurst({ kind: 'word_claim', cubes, cubeSize: 58, wordLength: 3, nowMs: 4000 }); // <= 160ms life
+  pool.step(90, { rotating: true }); // effective 180ms > 160ms
+  assert.equal(pool.getActiveCount(), 0, '2.0x rotation settle expires 160ms motes within 90ms');
+
+  // Synchronous Veil purge & reduced-motion static parity
+  pool.spawnBurst({ kind: 'word_claim', cubes, cubeSize: 58, wordLength: 5, nowMs: 5000 });
+  assert.ok(pool.getActiveCount() > 0);
+  pool.setVeiled(true);
+  assert.equal(pool.getActiveCount(), 0, 'Veil purges particles synchronously in 0ms');
+  pool.setVeiled(false);
+
+  pool.setMotionProfile('reduced');
+  const red = pool.spawnBurst({ kind: 'word_claim', cubes, cubeSize: 58, wordLength: 5, isVein: true, nowMs: 6000 });
+  assert.equal(red.spawned, 0, 'reduced motion emits 0 particles');
+  assert.equal(red.reducedMotionStaticFlash.rimColor, ON_QUARTZ_SIGNALS.reducedMotionClaimInnerBevel);
+  assert.equal(MOTE_SHAPES.SPARK_4PT, 1);
+  assert.equal(MOTE_PALETTE.length, 4);
+});
+
+// ── W4-S1-01: Mohs-7 Kinematics Rig (rig.js) ─────────────────────────────────
+test('W4-S1-01: rig.js enforces 240ms Veil+Tumble, 0ms Pause snap, <=3% bevel-only compression & 0% glyph distortion', () => {
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+  const pool = createParticlePool({ clock, seed: 11 });
+  const rig = createTrayRig({ clock, particles: pool, gridSize: 5, cubeSize: 58, veinIndices: [0, 12], startVeiled: true });
+
+  // No VEIL_SLIDING_CLOSED state exists (CD-WF4-05)
+  assert.equal(Object.values(L2_STATES).includes('VEIL_SLIDING_CLOSED'), false);
+  assert.equal(rig.isVeiled(), true);
+
+  let completed = false;
+  const openInfo = rig.openSluiceAndTumble({
+    veinIndices: [0, 12],
+    onComplete: () => { completed = true; },
+  });
+  assert.equal(openInfo.durationMs, 240);
+  assert.ok(openInfo.landingTimestampsMs.length > 0 && openInfo.landingTimestampsMs.length <= 8);
+
+  // At t=12ms (inside 0..24ms latch breakaway): still veiled, latchOffsetY < 0
+  rig.step(12);
+  let fs = rig.getFrameState();
+  assert.equal(fs.veiled, true, 'remains veiled during 0..24ms latch breakaway');
+  assert.ok(fs.latchOffsetY < 0 && fs.latchOffsetY >= -2);
+
+  // At t=96ms: un-veiled, cube 0 near landing -> check bevel-only compression <= 3% & 0% glyph distortion
+  let maxBevelSx = 1;
+  let minBevelSy = 1;
+  for (let ms = 12; ms < 240; ms += 6) {
+    rig.step(6);
+    for (let i = 0; i < 25; i++) {
+      const p = rig.getCubePose(i);
+      assert.equal(p.glyphScaleX, 1.0, `glyphScaleX must stay 1.0 (0% distortion) at t=${ms}`);
+      assert.equal(p.glyphScaleY, 1.0, `glyphScaleY must stay 1.0 (0% distortion) at t=${ms}`);
+      assert.ok(p.bevelScaleX <= 1.0301, `bevel compression sx <= 1.030 (got ${p.bevelScaleX})`);
+      assert.ok(p.bevelScaleY >= 0.9709, `bevel compression sy >= 0.971 (got ${p.bevelScaleY})`);
+      if (p.bevelScaleX > maxBevelSx) maxBevelSx = p.bevelScaleX;
+      if (p.bevelScaleY < minBevelSy) minBevelSy = p.bevelScaleY;
+    }
+  }
+  assert.ok(maxBevelSx > 1.005 && minBevelSy < 0.995, 'Mohs-7 bevel compression actually exercised on landing');
+  assert.equal(completed, true, 'VEIL_OPEN_AND_TUMBLE completes at 240ms');
+  assert.equal(rig.getFrameState().l2State, L2_STATES.RESTING_ALIGNED);
+
+  // 0ms Pause Veil snap purges particles and lead-stub synchronously
+  rig.setTraceChain([0, 1]);
+  rig.setLeadStub(12, 8);
+  pool.spawnBurst({ kind: 'word_claim', cubes: [{ x: 0, y: 0, cellIndex: 0 }], cubeSize: 58, wordLength: 5, nowMs: 1000 });
+  assert.ok(pool.getActiveCount() > 0);
+  rig.snapVeilClosed();
+  fs = rig.getFrameState();
+  assert.equal(fs.veiled, true);
+  assert.equal(fs.l2State, L2_STATES.VEILED_CLOSED);
+  assert.equal(fs.leadStub, null);
+  assert.equal(pool.getActiveCount(), 0);
+
+  // 0ms Pause -> Resume reveal
+  rig.openFromPause();
+  assert.equal(rig.isVeiled(), false);
+  assert.equal(rig.getFrameState().l2State, L2_STATES.RESTING_ALIGNED);
+});
+
+test('W4-S1-01: rig.js enforces RC-01 <= 1.5px/side on 5x5, activeHeadLiftPx=-1.5, 0px shake & ERR-02 signals', () => {
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+  const pool = createParticlePool({ clock, seed: 19 });
+  const rig = createTrayRig({ clock, particles: pool, gridSize: 5, cubeSize: 58, veinIndices: [0, 12] });
+
+  // Active-Head lift = -1.5px Y, 1.00x scale, 0px X lean
+  rig.setTraceChain([2, 7]);
+  const headPose = rig.getCubePose(7);
+  assert.equal(headPose.offsetY, -1.5);
+  assert.equal(headPose.offsetX, 0);
+  assert.equal(headPose.bevelScaleX, 1.0);
+  assert.equal(headPose.bevelScaleY, 1.0);
+
+  // Word Claim Confirm (Tier 3 Bridge + Specimen): 0ms lockout, 0px tray shake, RC-01 <= 1.5px/side
+  const claimRes = rig.triggerWordClaim({
+    path: [0, 6, 12, 13, 14],
+    wordLength: 5,
+    isBridge: true,
+    isSpecimen: true,
+    cubes: [{ x: 0, y: 0, cellIndex: 0 }],
+    nowMs: 100,
+  });
+  assert.equal(claimRes.lockoutMs, 0);
+  assert.equal(claimRes.shakePx, 0);
+  assert.equal(rig.getFrameState().trayShakeX, 0);
+  assert.equal(rig.getFrameState().trayShakeY, 0);
+
+  let sawSpecimenRim = false;
+  for (let ms = 0; ms <= 300; ms += 10) {
+    for (const idx of [0, 6, 12, 13, 14]) {
+      const p = rig.getCubePose(idx);
+      const exX = Math.abs(p.offsetX) + Math.max(0, (p.bevelScaleX - 1) * 58 * 0.5);
+      const exY = Math.abs(p.offsetY) + Math.max(0, (p.bevelScaleY - 1) * 58 * 0.5) + Math.max(0, p.zLift);
+      assert.ok(exX <= 1.501, `RC-01 X excursion <= 1.5px on 5x5 (got ${exX})`);
+      assert.ok(exY <= 1.501, `RC-01 Y excursion <= 1.5px on 5x5 (got ${exY})`);
+      assert.equal(p.glyphScaleX, 1.0);
+      assert.equal(p.glyphScaleY, 1.0);
+      if (p.rimSignal && p.rimSignal.color === ON_QUARTZ_SIGNALS.specimenOuterBevelPulse) {
+        sawSpecimenRim = true;
+      }
+    }
+    rig.step(10);
+  }
+  assert.equal(sawSpecimenRim, true, 'Specimen dark mineral #7A3B34 outer-bevel pulse fires');
+
+  // Rejections: Too-Short, Already-Claimed (ERR-02 #2B2A27 + pocketEcho), Off-Dict (<= ±1.5px, 1.00x)
+  rig.triggerRejection('already_claimed', [1, 2]);
+  const dupPose = rig.getCubePose(1);
+  assert.equal(dupPose.offsetX, 0);
+  assert.equal(dupPose.rimSignal.color, ON_QUARTZ_SIGNALS.alreadyClaimedInnerOutline);
+  assert.equal(dupPose.pocketEcho, true);
+
+  rig.triggerRejection('not_in_dict', [3, 4]);
+  for (let ms = 0; ms <= 115; ms += 5) {
+    const p = rig.getCubePose(3);
+    assert.ok(Math.abs(p.offsetX) <= 1.501, `Off-dict shake <= ±1.5px (got ${p.offsetX})`);
+    assert.equal(p.bevelScaleX, 1.0);
+    assert.equal(p.bevelScaleY, 1.0);
+    rig.step(5);
+  }
+
+  // Direct RC-01 clamp verification on excessive excursions & non-unit glyph distortion
+  const clamped = enforceRc01Pose(
+    { offsetX: 2.5, offsetY: -2.2, zLift: 0.4, bevelScaleX: 1.15, bevelScaleY: 1.15, glyphScaleX: 1.2, glyphScaleY: 0.8 },
+    5,
+    58,
+  );
+  assert.ok(Math.abs(clamped.offsetX) <= 1.5 && Math.abs(clamped.offsetY) <= 1.5);
+  assert.equal(clamped.glyphScaleX, 1.0);
+  assert.equal(clamped.glyphScaleY, 1.0);
+  const clampedExX = Math.abs(clamped.offsetX) + Math.max(0, (clamped.bevelScaleX - 1) * 58 * 0.5);
+  const clampedExY = Math.abs(clamped.offsetY) + Math.max(0, (clamped.bevelScaleY - 1) * 58 * 0.5) + clamped.zLift;
+  assert.ok(clampedExX <= 1.501 && clampedExY <= 1.501);
+});
+
+test('W4-S1-01: rig.js 160ms TRAY_ROTATE_90, 145ms compass detent, s(t) scaling, one-shot Last-Light & Rival pips', () => {
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+  const rig = createTrayRig({ clock, gridSize: 5, cubeSize: 44.8, veinIndices: [0, 12] });
+
+  let detentOrientation = -1;
+  rig.rotate(1, { onDetent: (o) => { detentOrientation = o; } });
+  assert.equal(rig.isRotating(), true);
+
+  // At 45 degrees via animAt checkpoint: s(t) = 1/sqrt(2), cornerRigAlpha = 0.65
+  const mid = rig.animAt(ANIM_SEQUENCES.TRAY_ROTATE_90, 0, { dir: 1, thetaRad: Math.PI / 4 });
+  assert.ok(Math.abs(mid.gridScale - rotationScale(Math.PI / 4)) < 1e-6);
+  assert.ok(Math.abs(mid.gridScale - Math.SQRT1_2) < 1e-6);
+  assert.equal(mid.cornerRigAlpha, MICRO_ANATOMY.cornerRigMidSpinAlpha); // 0.65
+  assert.equal(computeRotationCornerAlpha(0), 1.0);
+
+  // Verify inverseGridPivotPoint exact round-trip at 45 deg
+  const inv = inverseGridPivotPoint(160, 110, 128, 128, Math.PI / 4);
+  const dx = inv.x - 128;
+  const dy = inv.y - 128;
+  const s = rotationScale(Math.PI / 4);
+  const fwdX = 128 + s * (dx * Math.cos(Math.PI / 4) - dy * Math.sin(Math.PI / 4));
+  const fwdY = 128 + s * (dx * Math.sin(Math.PI / 4) + dy * Math.cos(Math.PI / 4));
+  assert.ok(Math.abs(fwdX - 160) < 1e-6 && Math.abs(fwdY - 110) < 1e-6);
+
+  // Fresh 160ms rotation checking 145ms detent and 160ms completion
+  const rig2 = createTrayRig({ clock, gridSize: 5, cubeSize: 58, veinIndices: [0, 12] });
+  detentOrientation = -1;
+  rig2.rotate(1, { onDetent: (o) => { detentOrientation = o; } });
+  rig2.step(140);
+  assert.equal(detentOrientation, -1, 'compass detent has not fired before 145ms');
+  rig2.step(5); // 145ms
+  assert.equal(detentOrientation, 1, 'compass detent fires exactly at 145ms');
+  assert.equal(rig2.getCompassOrientation(), 1);
+  rig2.step(15); // 160ms
+  assert.equal(rig2.isRotating(), false);
+  assert.equal(rig2.getRotation(), 1);
+
+  // One-shot Last-Light Entry Glint: settles to 0 Hz idle after 450ms (zero 1.0 Hz canvas strobe)
+  rig2.triggerLastLightEntry([0, 12]);
+  assert.equal(rig2.isIdle(), false);
+  rig2.step(200);
+  rig2.step(200);
+  rig2.step(50); // 450ms
+  assert.equal(rig2.isIdle(), true, 'Last-Light returns to 0 Hz idle after 450ms one-shot');
+  assert.equal(rig2.getFrameState().lastLightRimAlpha, 1.0);
+  assert.equal(rig2.getFrameState().lastLightCubeTint, LIGHTING.lastLightCubeTint); // 0.0
+
+  // Original-Shen 4 Rival pips: distinct motions & strictly <= 1.5px inside 44x44px
+  const poses = RIVAL_IDS.map((id) => computeRivalPipPose(id, 40, 'full'));
+  assert.ok(poses[0].offsetY < 0 && Math.abs(poses[0].offsetY) <= 1.5, 'Boone jaunty upward bob <= 1.5px');
+  assert.ok(poses[1].scale > 1.0 && poses[1].scale <= 1.041, 'Holloway crisp scale double-tick');
+  assert.equal(poses[2].offsetY, 0, 'Vance clinical 0px translation flash');
+  assert.ok(poses[3].offsetY > 0 && poses[3].offsetY <= 1.0, 'Mercer weighted downward stamp <= 1.0px');
+
+  // Compact 44.8px Assay cascade scale === 1.00x (ERR-06) & cancelAllCeremonies synchronous teardown
+  const rig3 = createTrayRig({ clock, gridSize: 5, cubeSize: 44.8 });
+  rig3.startAssayReview({ contestedCount: 24 });
+  const casc = rig3.startAssayPathCascade([0, 1, 2, 3]);
+  assert.equal(casc.cascadeScale, KINEMATICS.ASSAY_CASCADE_SCALE_COMPACT); // 1.00x
+  assert.equal(rig3.isIdle(), false);
+  rig3.cancelAllCeremonies();
+  assert.equal(rig3.isIdle(), true, 'cancelAllCeremonies synchronously restores idle');
+
+  // Ambient Visit-1 ghost trace is excluded from isIdle()
+  rig3.setGhostTrace([0, 1, 2]);
+  assert.equal(rig3.isIdle(), true, 'ambient ghostTrace must not stall isIdle()');
+  assert.equal(RENDER_MODES.ASSAY_REVIEW, 'assay_review');
+});

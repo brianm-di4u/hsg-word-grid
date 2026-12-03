@@ -1,0 +1,1529 @@
+// Mohs-7 Mineral Kinematics Rig & Four-Layer Interruptible "Sluice-Lock" Animation FSM.
+// Authoritative spec: WF-3 §5A, WF-4 §1-§2, WF-6 ERR-01/ERR-02/ERR-06/ERR-08,
+// CD-WF2-06, CD-WF4-01..07, CD-WF5-10, CD-WF6-01.
+// Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
+
+import {
+  KINEMATICS,
+  MICRO_ANATOMY,
+  RIVALS,
+  computeBeat1BStrideMs,
+} from './config.js';
+import {
+  LIGHTING,
+  ON_QUARTZ_SIGNALS,
+  SEMANTIC_CHANNELS,
+  rotationScale,
+} from './materials.js';
+import { normalizeRotation } from './board.js';
+import { gameClock } from './clock.js';
+
+// L2 Tray Kinematics FSM states (NO VEIL_SLIDING_CLOSED state — CD-WF4-05 0ms Pause snap)
+export const L2_STATES = Object.freeze({
+  VEILED_CLOSED: 'VEILED_CLOSED',
+  VEIL_OPENING_AND_TUMBLING: 'VEIL_OPENING_AND_TUMBLING',
+  RESTING_ALIGNED: 'RESTING_ALIGNED',
+  ROTATING_CW: 'ROTATING_CW',
+  ROTATING_CCW: 'ROTATING_CCW',
+});
+
+export const RENDER_MODES = Object.freeze({
+  ACTIVE: 'active',
+  ASSAY_REVIEW: 'assay_review',
+  VEILED: 'veiled',
+  PURE_CLASSIC: 'pure_classic',
+});
+
+export const ANIM_SEQUENCES = Object.freeze({
+  VEIL_OPEN_AND_TUMBLE: 'VEIL_OPEN_AND_TUMBLE',
+  VEIL_PAUSE_CLOSE: 'VEIL_PAUSE_CLOSE',
+  CUBE_TRACE_SELECT: 'CUBE_TRACE_SELECT',
+  CUBE_BACKTRACK_PEEL: 'CUBE_BACKTRACK_PEEL',
+  WORD_CLAIM_CONFIRM: 'WORD_CLAIM_CONFIRM',
+  REJECTION_MICRO_POSES: 'REJECTION_MICRO_POSES',
+  TRAY_ROTATE_90: 'TRAY_ROTATE_90',
+  LAST_LIGHT_ENTRY_GLINT: 'LAST_LIGHT_ENTRY_GLINT',
+  RIVAL_PIP_CLAIM_PULSE: 'RIVAL_PIP_CLAIM_PULSE',
+  ASSAY_SHOWDOWN_AND_CARD_FLIP: 'ASSAY_SHOWDOWN_AND_CARD_FLIP',
+  ASSAY_PATH_CASCADE: 'ASSAY_PATH_CASCADE',
+});
+
+// ── Non-Linear Mineral Easing Curves (CD-WF4-01: zero linear outside reduced motion) ──
+function clamp01(t) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return t;
+}
+
+export function easeInQuad(t) {
+  const u = clamp01(t);
+  return u * u;
+}
+
+export function easeOutQuad(t) {
+  const u = clamp01(t);
+  return 1 - (1 - u) * (1 - u);
+}
+
+export function easeOutCubic(t) {
+  const u = clamp01(t);
+  const inv = 1 - u;
+  return 1 - inv * inv * inv;
+}
+
+export function easeOutQuart(t) {
+  const u = clamp01(t);
+  const inv = 1 - u;
+  return 1 - inv * inv * inv * inv;
+}
+
+// Exact cubic-bezier(x1, y1, x2, y2) solver for TRAY_ROTATE_90: cubic-bezier(0.22, 1.0, 0.36, 1.0)
+function sampleBezier(a, b, t) {
+  return ((1 - 3 * b + 3 * a) * t + (3 * b - 6 * a)) * t * t + 3 * a * t;
+}
+
+function sampleBezierSlope(a, b, t) {
+  return 3 * (1 - 3 * b + 3 * a) * t * t + 2 * (3 * b - 6 * a) * t + 3 * a;
+}
+
+export function cubicBezier(x1, y1, x2, y2, rawX) {
+  const x = clamp01(rawX);
+  if (x === 0 || x === 1) return x;
+  let t = x;
+  for (let i = 0; i < 6; i++) {
+    const err = sampleBezier(x1, x2, t) - x;
+    if (Math.abs(err) < 1e-6) break;
+    const slope = sampleBezierSlope(x1, x2, t);
+    if (Math.abs(slope) < 1e-6) break;
+    t = clamp01(t - err / slope);
+  }
+  return sampleBezier(y1, y2, t);
+}
+
+export function easeSluiceRotate(t) {
+  return cubicBezier(0.22, 1.0, 0.36, 1.0, t);
+}
+
+export const EASING = Object.freeze({
+  easeInQuad,
+  easeOutQuad,
+  easeOutCubic,
+  easeOutQuart,
+  cubicBezier,
+  easeSluiceRotate,
+});
+
+// RC-04: CornerRig mid-spin alpha dips to 0.65 across [15 deg, 75 deg]
+export function computeRotationCornerAlpha(thetaRad) {
+  const deg = (Math.abs(thetaRad) * 180) / Math.PI;
+  const minDeg = MICRO_ANATOMY.cornerRigMidSpinMinDeg; // 15
+  const maxDeg = MICRO_ANATOMY.cornerRigMidSpinMaxDeg; // 75
+  const dipAlpha = MICRO_ANATOMY.cornerRigMidSpinAlpha; // 0.65
+  if (deg <= 0.01 || deg >= 89.99) return 1.0;
+  if (deg >= minDeg && deg <= maxDeg) return dipAlpha;
+  if (deg < minDeg) {
+    const k = deg / minDeg;
+    return 1.0 - (1.0 - dipAlpha) * easeOutQuad(k);
+  }
+  const k = (deg - maxDeg) / (90 - maxDeg);
+  return dipAlpha + (1.0 - dipAlpha) * easeInQuad(k);
+}
+
+// Inverse GridPivot coordinate mapping for zero-drop hit-testing during 160ms rotation (CD-WF4-04)
+export function inverseGridPivotPoint(px, py, pivotX, pivotY, thetaRad = 0, scale = null) {
+  const s = scale != null && scale > 0 ? scale : rotationScale(thetaRad);
+  const dx = (px - pivotX) / s;
+  const dy = (py - pivotY) / s;
+  const cos = Math.cos(-thetaRad);
+  const sin = Math.sin(-thetaRad);
+  return {
+    x: pivotX + dx * cos - dy * sin,
+    y: pivotY + dx * sin + dy * cos,
+  };
+}
+
+// ZDI-06 Original-Shen Rival HUD Pip Motion (strictly <= 1.5px inside 44x44px)
+export function computeRivalPipPose(rivalId, elapsedMs, motionProfile = 'full') {
+  const profile = RIVALS[rivalId] || RIVALS.boone;
+  if (motionProfile === 'reduced') {
+    const dur = 180;
+    const active = elapsedMs >= 0 && elapsedMs < dur;
+    const u = active ? clamp01(elapsedMs / dur) : 1;
+    return {
+      rivalId: profile.id,
+      active,
+      durationMs: dur,
+      offsetX: 0,
+      offsetY: 0,
+      scale: 1.0,
+      borderGlow: active ? 1 - u * 0.5 : 0,
+    };
+  }
+
+  const dur = profile.pipPulseMs || 180;
+  const active = elapsedMs >= 0 && elapsedMs < dur;
+  if (!active) {
+    return {
+      rivalId: profile.id,
+      active: false,
+      durationMs: dur,
+      offsetX: 0,
+      offsetY: 0,
+      scale: 1.0,
+      borderGlow: 0,
+    };
+  }
+  const u = clamp01(elapsedMs / dur);
+
+  if (profile.id === 'boone') {
+    // 180ms jaunty -1.5px Y easeOutQuad bob + warm border glint
+    const env = u < 0.4 ? easeOutQuad(u / 0.4) : 1 - easeOutQuad((u - 0.4) / 0.6);
+    return {
+      rivalId: 'boone',
+      active: true,
+      durationMs: dur,
+      offsetX: 0,
+      offsetY: -1.5 * env,
+      scale: 1.0,
+      borderGlow: env,
+    };
+  }
+  if (profile.id === 'holloway') {
+    // 120ms brisk 1.00 -> 1.04 -> 1.00 double-tick pulse
+    const tick = u < 0.5 ? Math.sin(Math.PI * (u / 0.5)) : 0.75 * Math.sin(Math.PI * ((u - 0.5) / 0.5));
+    return {
+      rivalId: 'holloway',
+      active: true,
+      durationMs: dur,
+      offsetX: 0,
+      offsetY: 0,
+      scale: 1.0 + 0.04 * tick,
+      borderGlow: tick,
+    };
+  }
+  if (profile.id === 'vance') {
+    // 100ms 0px-translation clinical border snap flash
+    return {
+      rivalId: 'vance',
+      active: true,
+      durationMs: dur,
+      offsetX: 0,
+      offsetY: 0,
+      scale: 1.0,
+      borderGlow: 1 - easeOutQuad(u),
+    };
+  }
+  // Mercer: 200ms weighted +1.0px Y downward stamp settle + matte-brass rim glow
+  const stamp = u < 0.3 ? easeInQuad(u / 0.3) : 1 - easeOutCubic((u - 0.3) / 0.7);
+  return {
+    rivalId: 'mercer',
+    active: true,
+    durationMs: dur,
+    offsetX: 0,
+    offsetY: 1.0 * stamp,
+    scale: 1.0,
+    borderGlow: stamp,
+  };
+}
+
+// Compute Mohs-7 gravity tumble curve for a single cube (2 damped micro-chatters, <= 3% bevel compression)
+function evalCubeTumble(localElapsedMs) {
+  const dropDur = 54; // initial gravity descent
+  const compDur = KINEMATICS.bevelCompressionDurationMs; // 33ms (2 frames)
+  const hop1Dur = 36; // 0.9px first micro-chatter (~30%)
+  const hop2Dur = 20; // 0.2px second damped settle
+  const totalDur = dropDur + hop1Dur + hop2Dur;
+
+  if (localElapsedMs <= 0) {
+    return {
+      zLift: 3.0,
+      bevelScaleX: 1.0,
+      bevelScaleY: 1.0,
+      settled: false,
+      landed: false,
+    };
+  }
+  if (localElapsedMs >= totalDur) {
+    return {
+      zLift: 0,
+      bevelScaleX: 1.0,
+      bevelScaleY: 1.0,
+      settled: true,
+      landed: true,
+    };
+  }
+
+  let zLift = 0;
+  if (localElapsedMs < dropDur) {
+    const u = localElapsedMs / dropDur;
+    zLift = 3.0 * (1 - easeInQuad(u));
+  } else if (localElapsedMs < dropDur + hop1Dur) {
+    const u = (localElapsedMs - dropDur) / hop1Dur;
+    zLift = u < 0.5
+      ? 0.9 * easeOutQuad(u * 2)
+      : 0.9 * (1 - easeInQuad((u - 0.5) * 2));
+  } else {
+    const u = (localElapsedMs - dropDur - hop1Dur) / hop2Dur;
+    zLift = u < 0.5
+      ? 0.2 * easeOutQuad(u * 2)
+      : 0.2 * (1 - easeInQuad((u - 0.5) * 2));
+  }
+
+  let bevelScaleX = 1.0;
+  let bevelScaleY = 1.0;
+  if (localElapsedMs >= dropDur && localElapsedMs < dropDur + compDur) {
+    const cu = (localElapsedMs - dropDur) / compDur;
+    const k = Math.sin(Math.PI * cu);
+    bevelScaleX = 1 + (KINEMATICS.bevelCompressionSx - 1) * k; // <= 1.030
+    bevelScaleY = 1 + (KINEMATICS.bevelCompressionSy - 1) * k; // >= 0.971
+  }
+
+  return {
+    zLift,
+    bevelScaleX,
+    bevelScaleY,
+    settled: false,
+    landed: localElapsedMs >= dropDur,
+  };
+}
+
+// RC-01 strict excursion clamp during active play (<= 1.5px/side on 5x5, <= 2.2px/side on 4x4)
+export function enforceRc01Pose(pose, gridSize, cubeSize) {
+  const maxEx = gridSize === 5 ? KINEMATICS.rc01MaxExcursionPx5x5 : KINEMATICS.rc01MaxExcursionPx4x4;
+  const halfS = Math.max(1, cubeSize) * 0.5;
+
+  // Enforce 0% glyph distortion unconditionally (CD-WF4-01, RC-05)
+  pose.glyphScaleX = 1.0;
+  pose.glyphScaleY = 1.0;
+
+  // Clamp lateral/vertical offsets + zLift so total translation stays <= maxEx
+  if (pose.offsetX > maxEx) pose.offsetX = maxEx;
+  if (pose.offsetX < -maxEx) pose.offsetX = -maxEx;
+  if (pose.offsetY > maxEx) pose.offsetY = maxEx;
+  if (pose.offsetY < -maxEx) pose.offsetY = -maxEx;
+  if (pose.zLift > 0 && Math.abs(pose.offsetY) + pose.zLift > maxEx) {
+    pose.zLift = Math.max(0, maxEx - Math.abs(pose.offsetY));
+  }
+
+  // Clamp combined translation + half-scale bevel expansion <= maxEx per side
+  const remX = Math.max(0, maxEx - Math.abs(pose.offsetX));
+  const maxScaleX = 1 + remX / halfS;
+  if (pose.bevelScaleX > maxScaleX) pose.bevelScaleX = maxScaleX;
+
+  const remY = Math.max(0, maxEx - Math.abs(pose.offsetY) - Math.max(0, pose.zLift));
+  const maxScaleY = 1 + remY / halfS;
+  if (pose.bevelScaleY > maxScaleY) pose.bevelScaleY = maxScaleY;
+
+  return pose;
+}
+
+export function createTrayRig(options = {}) {
+  const clock = options.clock || gameClock;
+  let particles = options.particles || null;
+
+  let gridSize = options.gridSize === 5 ? 5 : 4;
+  let cubeSize = Number(options.cubeSize) > 0 ? Number(options.cubeSize) : 58;
+  let ruleset = options.ruleset === 'classic' ? 'classic' : 'quartz';
+  let veinIndices = Array.isArray(options.veinIndices) ? [...options.veinIndices] : [];
+
+  // Animator Context Toggles (WF-3 §5A Stage 3)
+  let motionProfile = options.motionProfile === 'reduced' ? 'reduced' : 'full';
+  const lightLock = LIGHTING.lightLock; // 'screen_315_nw'
+  let renderMode = options.renderMode || RENDER_MODES.ACTIVE;
+  let clockMode = options.clockMode || clock.getMode();
+  let artFallback = options.artFallback || 'procedural_only';
+
+  // L2 Tray Kinematics FSM
+  let l2State = options.startVeiled ? L2_STATES.VEILED_CLOSED : L2_STATES.RESTING_ALIGNED;
+  let rotation = normalizeRotation(options.rotation || 0);
+  let compassOrientation = rotation;
+
+  // Rotation state (160ms canonical, 145ms compass detent, queue depth 1)
+  const rotAnim = {
+    active: false,
+    dir: 0,
+    elapsedMs: 0,
+    durationMs: KINEMATICS.TRAY_ROTATE_90_MS,
+    startTheta: 0,
+    targetTheta: 0,
+    currentTheta: 0,
+    queuedDir: 0,
+    compassDetentFired: false,
+    onDetent: null,
+    onComplete: null,
+  };
+
+  // Veil opening & tumble state (240ms canonical)
+  const veilAnim = {
+    active: false,
+    elapsedMs: 0,
+    durationMs: KINEMATICS.VEIL_OPEN_AND_TUMBLE_MS,
+    latchOffsetY: 0,
+    openProgress: options.startVeiled ? 0 : 1,
+    inputBufferOpen: false,
+    cubeStartMs: new Float32Array(25),
+    landingTimestampsMs: [],
+    onComplete: null,
+  };
+
+  // Frame-1 Twin-Vein gleam (non-blocking 240ms after tumble)
+  const frame1VeinGleam = {
+    active: false,
+    elapsedMs: 0,
+    durationMs: KINEMATICS.FRAME1_VEIN_GLEAM_MS,
+  };
+
+  // One-shot Last-Light Entry Glint (zero 1.0 Hz canvas strobe — CD-WF4-07)
+  const lastLight = {
+    active: false, // true only during the 450ms one-shot transition
+    enabled: false, // true while in Last-Light phase (static outer rim)
+    rimAlpha: 0,
+    elapsedMs: 0,
+    rimFadeMs: KINEMATICS.LAST_LIGHT_RIM_FADE_MS, // 220ms
+    glintDurationMs: KINEMATICS.LAST_LIGHT_ENTRY_GLINT_MS, // 450ms
+    untouchedVeins: new Set(),
+  };
+
+  // Active trace kinematics (Head -1.5px Y lift, prior Head settle, peel settle, lead-stub)
+  const trace = {
+    path: [],
+    headIdx: -1,
+    headElapsedMs: 0,
+    // Map<logicalIdx, { startOffsetY, elapsedMs, durationMs }>
+    settling: new Map(),
+    leadStub: null, // { dx, dy } clamped <= 0.42 * cubeSize
+  };
+
+  // Per-cube L4 additive feedback FX (strictly non-blocking, 0ms lockout)
+  // Each entry: { kind, elapsedMs, delayMs, durationMs, tier, isSpecimen, isBridge,
+  //               brillianceHoldMs, specimenPulseElapsedMs, specimenPulseActive,
+  //               preemptFromX, preemptFromY, preemptElapsedMs }
+  const cubeFx = new Map();
+  let seamRejectionFx = null; // { kind, path, elapsedMs, durationMs }
+  let seamClaimFx = null; // { path, isVein, isBridge, isSpecimen, elapsedMs, durationMs, holdMs }
+
+  // Rival HUD Pip pulse state
+  const rivalPip = {
+    active: false,
+    rivalId: 'boone',
+    elapsedMs: 0,
+    durationMs: 180,
+  };
+
+  // Post-round Assay state (ERR-01, ERR-06, CD-WF5-10)
+  const assay = {
+    dimActive: false,
+    dimElapsedMs: 0,
+    dimDurationMs: KINEMATICS.ASSAY_DIM_TRANSITION_MS,
+    dimProgress: 0,
+    showdownActive: false,
+    showdownElapsedMs: 0,
+    showdownContestedCount: 0,
+    showdownStrideMs: 45,
+    showdownDurationMs: 0,
+    cascadeActive: false,
+    cascadePath: [],
+    cascadeIsSpecimen: false,
+    cascadeElapsedMs: 0,
+    cascadeDurationMs: 0,
+    cascadeProgress: 0,
+  };
+
+  // Ambient Visit-1 idle ghost-trace (explicitly excluded from isIdle() per WF-4 §2A)
+  const ghostTrace = {
+    active: false,
+    path: [],
+    elapsedMs: 0,
+  };
+
+  function attachParticles(pool) {
+    particles = pool;
+    if (particles) {
+      particles.setMotionProfile(motionProfile);
+      particles.setVeiled(isVeiled());
+    }
+  }
+
+  function isVeiled() {
+    if (renderMode === RENDER_MODES.VEILED) return true;
+    if (l2State === L2_STATES.VEILED_CLOSED) return true;
+    if (
+      l2State === L2_STATES.VEIL_OPENING_AND_TUMBLING &&
+      veilAnim.elapsedMs < KINEMATICS.VEIL_LATCH_BREAKAWAY_MS
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function configure(cfg = {}) {
+    if (cfg.gridSize === 4 || cfg.gridSize === 5) gridSize = cfg.gridSize;
+    if (Number(cfg.cubeSize) > 0) cubeSize = Number(cfg.cubeSize);
+    if (cfg.ruleset === 'classic' || cfg.ruleset === 'quartz') {
+      ruleset = cfg.ruleset;
+      if (ruleset === 'classic' && renderMode === RENDER_MODES.ACTIVE) {
+        renderMode = RENDER_MODES.PURE_CLASSIC;
+      } else if (ruleset === 'quartz' && renderMode === RENDER_MODES.PURE_CLASSIC) {
+        renderMode = RENDER_MODES.ACTIVE;
+      }
+    }
+    if (Array.isArray(cfg.veinIndices)) veinIndices = [...cfg.veinIndices];
+    if (cfg.rotation !== undefined) {
+      rotation = normalizeRotation(cfg.rotation);
+      compassOrientation = rotation;
+    }
+  }
+
+  function setMotionProfile(next) {
+    motionProfile = next === 'reduced' ? 'reduced' : 'full';
+    if (particles) particles.setMotionProfile(motionProfile);
+    if (motionProfile === 'reduced') {
+      // Snap in-flight motion cleanly to settled endpoints
+      if (rotAnim.active) {
+        rotation = normalizeRotation(rotation + rotAnim.dir);
+        compassOrientation = rotation;
+        rotAnim.active = false;
+        rotAnim.currentTheta = 0;
+        rotAnim.queuedDir = 0;
+        l2State = L2_STATES.RESTING_ALIGNED;
+      }
+      if (veilAnim.active) {
+        veilAnim.active = false;
+        veilAnim.openProgress = 1;
+        veilAnim.latchOffsetY = 0;
+        l2State = L2_STATES.RESTING_ALIGNED;
+      }
+      if (lastLight.active) {
+        lastLight.active = false;
+        lastLight.rimAlpha = lastLight.enabled ? 1 : 0;
+      }
+      if (assay.dimActive) {
+        assay.dimActive = false;
+        assay.dimProgress = 1;
+      }
+      if (assay.cascadeActive) {
+        assay.cascadeActive = false;
+        assay.cascadeProgress = 1;
+      }
+    }
+  }
+
+  function setRenderMode(next) {
+    if (Object.values(RENDER_MODES).includes(next)) {
+      renderMode = next;
+      if (particles) particles.setVeiled(isVeiled());
+    }
+  }
+
+  function setClockMode(next) {
+    clockMode = next;
+  }
+
+  function setArtFallback(next) {
+    artFallback = next === 'webp' ? 'webp' : 'procedural_only';
+  }
+
+  function clearLeadStub() {
+    trace.leadStub = null;
+  }
+
+  function setLeadStub(dx, dy) {
+    if (isVeiled() || rotAnim.active) {
+      trace.leadStub = null;
+      return;
+    }
+    const maxLen = 0.42 * cubeSize;
+    const len = Math.hypot(dx, dy);
+    if (!Number.isFinite(len) || len <= 0.5) {
+      trace.leadStub = null;
+      return;
+    }
+    const scale = len > maxLen ? maxLen / len : 1;
+    trace.leadStub = { dx: dx * scale, dy: dy * scale };
+  }
+
+  // Sequence 1: Canonical 240ms VEIL_OPEN_AND_TUMBLE (CD-WF4-12)
+  function openSluiceAndTumble(opts = {}) {
+    if (Array.isArray(opts.veinIndices)) veinIndices = [...opts.veinIndices];
+    if (renderMode === RENDER_MODES.VEILED) {
+      renderMode = ruleset === 'classic' ? RENDER_MODES.PURE_CLASSIC : RENDER_MODES.ACTIVE;
+    }
+    const veinSet = new Set(ruleset === 'classic' ? [] : veinIndices);
+    const cellCount = gridSize * gridSize;
+
+    // Build deterministic NW->SE diagonal wave start times (40..120ms, +15ms Vein lag)
+    const maxDiag = (gridSize - 1) * 2;
+    const rawLandings = [];
+    for (let i = 0; i < cellCount; i++) {
+      const r = Math.floor(i / gridSize);
+      const c = i % gridSize;
+      const diagFrac = maxDiag > 0 ? (r + c) / maxDiag : 0;
+      const startMs = 40 + diagFrac * 70 + (veinSet.has(i) ? KINEMATICS.VEIN_SETTLE_LAG_MS : 0);
+      veilAnim.cubeStartMs[i] = startMs;
+      // Primary gravity impact occurs 54ms after cube drop start
+      rawLandings.push(Math.round(startMs + 54));
+    }
+
+    // Export <= 8 sorted landing timestamps for synchronized audio clatters
+    rawLandings.sort((a, b) => a - b);
+    const maxClatters = 8;
+    const exportedLandings = [];
+    const stride = Math.max(1, Math.floor(rawLandings.length / maxClatters));
+    for (let k = 0; k < rawLandings.length && exportedLandings.length < maxClatters; k += stride) {
+      exportedLandings.push(rawLandings[k]);
+    }
+    veilAnim.landingTimestampsMs = exportedLandings;
+
+    if (motionProfile === 'reduced') {
+      l2State = L2_STATES.RESTING_ALIGNED;
+      veilAnim.active = false;
+      veilAnim.elapsedMs = KINEMATICS.VEIL_OPEN_AND_TUMBLE_MS;
+      veilAnim.openProgress = 1;
+      veilAnim.latchOffsetY = 0;
+      veilAnim.inputBufferOpen = false;
+      frame1VeinGleam.active = false;
+      if (particles) particles.setVeiled(false);
+      if (typeof opts.onComplete === 'function') opts.onComplete({ landingTimestampsMs: exportedLandings });
+      return { durationMs: 0, landingTimestampsMs: exportedLandings };
+    }
+
+    l2State = L2_STATES.VEIL_OPENING_AND_TUMBLING;
+    veilAnim.active = true;
+    veilAnim.elapsedMs = 0;
+    veilAnim.durationMs = KINEMATICS.VEIL_OPEN_AND_TUMBLE_MS; // 240ms
+    veilAnim.latchOffsetY = 0;
+    veilAnim.openProgress = 0;
+    veilAnim.inputBufferOpen = false;
+    veilAnim.onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
+    if (particles) particles.setVeiled(true); // stays veiled during 0..24ms latch breakaway
+
+    return {
+      durationMs: KINEMATICS.VEIL_OPEN_AND_TUMBLE_MS,
+      landingTimestampsMs: exportedLandings,
+    };
+  }
+
+  // Sequence 2: 0ms synchronous VEIL_PAUSE_CLOSE (CD-WF4-05, CD-WF1-13)
+  function snapVeilClosed() {
+    l2State = L2_STATES.VEILED_CLOSED;
+    veilAnim.active = false;
+    veilAnim.openProgress = 0;
+    veilAnim.latchOffsetY = 0;
+    veilAnim.inputBufferOpen = false;
+    rotAnim.active = false;
+    rotAnim.currentTheta = 0;
+    rotAnim.queuedDir = 0;
+    trace.leadStub = null;
+    frame1VeinGleam.active = false;
+    if (particles) {
+      particles.setVeiled(true);
+      particles.purgeAll();
+    }
+  }
+
+  // 0ms synchronous Pause -> Resume reveal (zero free-peek overhang per CD-WF4-05)
+  function openFromPause() {
+    if (renderMode === RENDER_MODES.VEILED) {
+      renderMode = ruleset === 'classic' ? RENDER_MODES.PURE_CLASSIC : RENDER_MODES.ACTIVE;
+    }
+    l2State = L2_STATES.RESTING_ALIGNED;
+    veilAnim.active = false;
+    veilAnim.openProgress = 1;
+    veilAnim.latchOffsetY = 0;
+    if (particles) particles.setVeiled(false);
+  }
+
+  // Sequence 7: 160ms TRAY_ROTATE_90 with 145ms compass detent & queue depth 1 (CD-WF6-01, RC-04)
+  function rotate(dir, opts = {}) {
+    const stepDir = dir < 0 ? -1 : 1;
+    trace.leadStub = null; // purge lead-stub cleanly on rotation
+
+    if (isVeiled()) return false;
+
+    if (motionProfile === 'reduced') {
+      rotation = normalizeRotation(rotation + stepDir);
+      compassOrientation = rotation;
+      rotAnim.active = false;
+      rotAnim.currentTheta = 0;
+      rotAnim.queuedDir = 0;
+      l2State = L2_STATES.RESTING_ALIGNED;
+      if (typeof opts.onDetent === 'function') opts.onDetent(compassOrientation);
+      if (typeof opts.onComplete === 'function') opts.onComplete(rotation);
+      return true;
+    }
+
+    if (rotAnim.active) {
+      if (stepDir === -rotAnim.dir) {
+        // Opposite direction reverses cleanly from current angle (WF-4 §2C P1)
+        const prevCurrent = rotAnim.currentTheta;
+        rotAnim.dir = stepDir;
+        rotAnim.startTheta = prevCurrent;
+        rotAnim.targetTheta = 0;
+        rotAnim.elapsedMs = 0;
+        rotAnim.durationMs = Math.max(40, Math.round(KINEMATICS.TRAY_ROTATE_90_MS * (Math.abs(prevCurrent) / (Math.PI * 0.5))));
+        rotAnim.queuedDir = 0;
+        rotAnim.compassDetentFired = false;
+        l2State = stepDir > 0 ? L2_STATES.ROTATING_CW : L2_STATES.ROTATING_CCW;
+        return true;
+      }
+      // Queue depth 1 for seamless +180° double-tap spin
+      rotAnim.queuedDir = stepDir;
+      return true;
+    }
+
+    rotAnim.active = true;
+    rotAnim.dir = stepDir;
+    rotAnim.elapsedMs = 0;
+    rotAnim.durationMs = KINEMATICS.TRAY_ROTATE_90_MS; // 160ms
+    rotAnim.startTheta = 0;
+    rotAnim.targetTheta = stepDir * Math.PI * 0.5;
+    rotAnim.currentTheta = 0;
+    rotAnim.queuedDir = 0;
+    rotAnim.compassDetentFired = false;
+    rotAnim.onDetent = typeof opts.onDetent === 'function' ? opts.onDetent : null;
+    rotAnim.onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
+    l2State = stepDir > 0 ? L2_STATES.ROTATING_CW : L2_STATES.ROTATING_CCW;
+    return true;
+  }
+
+  // Sequences 3 & 4: CUBE_TRACE_SELECT (60ms) & CUBE_BACKTRACK_PEEL (50ms)
+  function setTraceChain(nextPath = []) {
+    const prevPath = trace.path;
+    const prevHead = trace.headIdx;
+    const clean = Array.isArray(nextPath) ? [...nextPath] : [];
+    const nextHead = clean.length > 0 ? clean[clean.length - 1] : -1;
+
+    // Detect peeled or replaced head cube -> settle smoothly from -1.5px Y to 0px
+    if (prevHead >= 0 && prevHead !== nextHead && motionProfile === 'full') {
+      const wasPeel = clean.length === prevPath.length - 1 && prevPath[prevPath.length - 1] === prevHead;
+      trace.settling.set(prevHead, {
+        startOffsetY: KINEMATICS.activeHeadLiftPx, // -1.5px
+        elapsedMs: 0,
+        durationMs: wasPeel ? KINEMATICS.CUBE_BACKTRACK_PEEL_MS : KINEMATICS.CUBE_TRACE_SETTLE_MS,
+      });
+    }
+
+    // Preempt any in-flight L4 feedback on newly touched head cube with smooth 35ms blend
+    if (nextHead >= 0 && nextHead !== prevHead) {
+      trace.settling.delete(nextHead);
+      trace.headElapsedMs = 0;
+      const existing = cubeFx.get(nextHead);
+      if (existing) {
+        existing.preemptElapsedMs = 0;
+        existing.preempting = true;
+      }
+    }
+
+    trace.path = clean;
+    trace.headIdx = nextHead;
+    if (clean.length === 0) {
+      trace.leadStub = null;
+    }
+  }
+
+  // Sequence 5: WORD_CLAIM_CONFIRM (160/240/280ms, 0ms lockout, 0px shake, Act 3 micro-stagger)
+  function triggerWordClaim(spec = {}) {
+    const path = Array.isArray(spec.path) ? [...spec.path] : [];
+    const wordLength = Number(spec.wordLength) || path.length;
+    const isBridge = Boolean(spec.isBridge);
+    const isVein = Boolean(spec.isVein) && !isBridge;
+    const isSpecimen = Boolean(spec.isSpecimen);
+
+    const tier = isBridge || wordLength >= 7 ? 3 : isVein || isSpecimen || wordLength >= 5 ? 2 : 1;
+    const durationMs =
+      tier === 3
+        ? KINEMATICS.WORD_CLAIM_CONFIRM_MS.tier3
+        : tier === 2
+          ? KINEMATICS.WORD_CLAIM_CONFIRM_MS.tier2
+          : KINEMATICS.WORD_CLAIM_CONFIRM_MS.tier1;
+    const holdMs =
+      tier === 3
+        ? KINEMATICS.CLAIM_BRILLIANCE_HOLD_MS.tier3
+        : tier === 2
+          ? KINEMATICS.CLAIM_BRILLIANCE_HOLD_MS.tier2
+          : KINEMATICS.CLAIM_BRILLIANCE_HOLD_MS.tier1;
+
+    const staggerStep = path.length > 1 ? Math.min(22, Math.floor((durationMs * 0.32) / (path.length - 1))) : 0;
+
+    for (let i = 0; i < path.length; i++) {
+      const idx = path[i];
+      trace.settling.delete(idx);
+      cubeFx.set(idx, {
+        kind: 'claim_confirm',
+        tier,
+        isVein,
+        isBridge,
+        isSpecimen,
+        delayMs: motionProfile === 'reduced' ? 0 : i * staggerStep,
+        elapsedMs: 0,
+        durationMs: motionProfile === 'reduced' ? (isBridge ? 200 : isSpecimen ? 180 : 160) : durationMs,
+        holdMs: motionProfile === 'reduced' ? 0 : holdMs,
+        specimenPulseDelayMs: isSpecimen && (isVein || isBridge)
+          ? KINEMATICS.MICRO_STAGGER_MS.specimenFlash
+          : 0,
+        specimenPulseDurationMs: isSpecimen ? KINEMATICS.MICRO_STAGGER_MS.specimenFlashDuration : 0,
+        preempting: false,
+        preemptElapsedMs: 0,
+      });
+    }
+
+    seamClaimFx = {
+      path,
+      isVein,
+      isBridge,
+      isSpecimen,
+      elapsedMs: 0,
+      durationMs: motionProfile === 'reduced' ? (isBridge ? 200 : isSpecimen ? 180 : 160) : durationMs,
+      holdMs,
+    };
+
+    if (particles && Array.isArray(spec.cubes) && spec.cubes.length > 0) {
+      particles.spawnBurst({
+        kind: 'word_claim',
+        cubes: spec.cubes,
+        cubeSize,
+        wordLength,
+        isVein,
+        isBridge,
+        isSpecimen,
+        nowMs: spec.nowMs,
+      });
+    }
+
+    trace.path = [];
+    trace.headIdx = -1;
+    trace.leadStub = null;
+
+    return { tier, durationMs, lockoutMs: KINEMATICS.postClaimLockoutMs, shakePx: KINEMATICS.activeTrayShakePx };
+  }
+
+  // Sequence 6: REJECTION_MICRO_POSES (80/110/115ms, <= ±1.5px, 1.00x scale, 0ms lockout)
+  function triggerRejection(kind, path = [], cubes = []) {
+    const cleanPath = Array.isArray(path) ? [...path] : [];
+    const durMap = {
+      too_short: KINEMATICS.REJECTION_MS.tooShort, // 80ms
+      already_claimed: KINEMATICS.REJECTION_MS.alreadyClaimed, // 110ms
+      not_in_dict: KINEMATICS.REJECTION_MS.notInDict, // 115ms
+    };
+    const normKind = durMap[kind] ? kind : 'not_in_dict';
+    const durationMs = motionProfile === 'reduced' ? 120 : durMap[normKind];
+
+    for (let i = 0; i < cleanPath.length; i++) {
+      trace.settling.delete(cleanPath[i]);
+      cubeFx.set(cleanPath[i], {
+        kind: `reject_${normKind}`,
+        delayMs: 0,
+        elapsedMs: 0,
+        durationMs,
+        preempting: false,
+        preemptElapsedMs: 0,
+      });
+    }
+
+    if (normKind === 'not_in_dict' || normKind === 'already_claimed') {
+      seamRejectionFx = {
+        kind: normKind,
+        path: cleanPath,
+        elapsedMs: 0,
+        durationMs,
+      };
+    } else {
+      seamRejectionFx = null;
+    }
+
+    if (normKind === 'not_in_dict' && particles && cubes.length > 0) {
+      particles.spawnBurst({
+        kind: 'reject_off_dict',
+        cubes,
+        cubeSize,
+      });
+    }
+
+    trace.path = [];
+    trace.headIdx = -1;
+    trace.leadStub = null;
+
+    return { kind: normKind, durationMs, lockoutMs: KINEMATICS.postRejectionLockoutMs };
+  }
+
+  // Sequence 8: One-Shot LAST_LIGHT_ENTRY_GLINT (450ms -> 0 Hz sleep, ZERO 1.0 Hz canvas strobe)
+  function triggerLastLightEntry(untouchedVeinIndices = []) {
+    lastLight.enabled = true;
+    lastLight.untouchedVeins = new Set(Array.isArray(untouchedVeinIndices) ? untouchedVeinIndices : []);
+    if (motionProfile === 'reduced') {
+      lastLight.active = false;
+      lastLight.rimAlpha = 1.0;
+      lastLight.elapsedMs = lastLight.glintDurationMs;
+      return { durationMs: 0 };
+    }
+    lastLight.active = true;
+    lastLight.elapsedMs = 0;
+    lastLight.rimAlpha = 0;
+    return { durationMs: lastLight.glintDurationMs }; // 450ms one-shot
+  }
+
+  function clearLastLight() {
+    lastLight.active = false;
+    lastLight.enabled = false;
+    lastLight.rimAlpha = 0;
+    lastLight.elapsedMs = 0;
+    lastLight.untouchedVeins.clear();
+  }
+
+  // Sequence 9: RIVAL_PIP_CLAIM_PULSE
+  function triggerRivalPip(rivalId) {
+    const profile = RIVALS[rivalId] || RIVALS.boone;
+    rivalPip.rivalId = profile.id;
+    rivalPip.elapsedMs = 0;
+    rivalPip.durationMs = motionProfile === 'reduced' ? 180 : profile.pipPulseMs;
+    rivalPip.active = true;
+    return { rivalId: profile.id, durationMs: rivalPip.durationMs };
+  }
+
+  // Sequence 10 & 11: ASSAY_SHOWDOWN_AND_CARD_FLIP & ASSAY_PATH_CASCADE (ERR-01, ERR-06)
+  function startAssayReview(opts = {}) {
+    renderMode = RENDER_MODES.ASSAY_REVIEW;
+    clearLastLight();
+    trace.path = [];
+    trace.headIdx = -1;
+    trace.leadStub = null;
+
+    const contestedCount = Math.max(0, Math.floor(Number(opts.contestedCount) || 0));
+    const strideMs = computeBeat1BStrideMs(contestedCount); // <= 45ms, total <= 800ms
+
+    if (motionProfile === 'reduced' || opts.dimImmediate) {
+      assay.dimActive = false;
+      assay.dimProgress = 1;
+      assay.dimElapsedMs = assay.dimDurationMs;
+    } else {
+      assay.dimActive = true;
+      assay.dimElapsedMs = 0;
+      assay.dimProgress = 0;
+    }
+
+    if (contestedCount > 0 && motionProfile !== 'reduced' && !opts.skipShowdown) {
+      assay.showdownActive = true;
+      assay.showdownElapsedMs = 0;
+      assay.showdownContestedCount = contestedCount;
+      assay.showdownStrideMs = strideMs;
+      assay.showdownDurationMs = Math.min(KINEMATICS.ASSAY_BEAT1B_MAX_MS, contestedCount * strideMs);
+    } else {
+      assay.showdownActive = false;
+      assay.showdownContestedCount = contestedCount;
+      assay.showdownStrideMs = strideMs;
+      assay.showdownDurationMs = 0;
+    }
+
+    return {
+      strideMs,
+      beat1BDurationMs: assay.showdownDurationMs,
+    };
+  }
+
+  function startAssayPathCascade(path = [], opts = {}) {
+    const clean = Array.isArray(path) ? [...path] : [];
+    assay.cascadePath = clean;
+    assay.cascadeIsSpecimen = Boolean(opts.isSpecimen);
+    if (clean.length === 0) {
+      assay.cascadeActive = false;
+      assay.cascadeProgress = 0;
+      assay.cascadeDurationMs = 0;
+      return { durationMs: 0, cascadeScale: 1.0 };
+    }
+    const dur = Math.min(KINEMATICS.ASSAY_PATH_CASCADE_MAX_MS, 90 + 35 * Math.max(0, clean.length - 1));
+    const cascadeScale = cubeSize < MICRO_ANATOMY.compactAssayMaxCubePx
+      ? KINEMATICS.ASSAY_CASCADE_SCALE_COMPACT // 1.00x on <56px (ERR-06)
+      : KINEMATICS.ASSAY_CASCADE_SCALE_LARGE; // 1.025x on >=56px
+
+    if (motionProfile === 'reduced') {
+      assay.cascadeActive = false;
+      assay.cascadeElapsedMs = dur;
+      assay.cascadeDurationMs = dur;
+      assay.cascadeProgress = 1;
+      return { durationMs: 0, cascadeScale: 1.0 };
+    }
+
+    assay.cascadeActive = true;
+    assay.cascadeElapsedMs = 0;
+    assay.cascadeDurationMs = dur;
+    assay.cascadeProgress = 0;
+    return { durationMs: dur, cascadeScale };
+  }
+
+  // Synchronous teardown on early Replay or mode exit (ERR-01, CD-WF5-10)
+  function cancelAllCeremonies() {
+    assay.showdownActive = false;
+    assay.showdownElapsedMs = 0;
+    assay.showdownDurationMs = 0;
+    assay.cascadeActive = false;
+    assay.cascadePath = [];
+    assay.cascadeElapsedMs = 0;
+    assay.cascadeDurationMs = 0;
+    assay.cascadeProgress = 0;
+    assay.dimActive = false;
+    assay.dimProgress = 0;
+    cubeFx.clear();
+    seamClaimFx = null;
+    seamRejectionFx = null;
+    frame1VeinGleam.active = false;
+    rivalPip.active = false;
+    clearLastLight();
+    ghostTrace.active = false;
+    ghostTrace.path = [];
+    if (particles) particles.purgeAll();
+  }
+
+  function setGhostTrace(path = []) {
+    if (Array.isArray(path) && path.length >= 2) {
+      ghostTrace.active = true;
+      ghostTrace.path = [...path];
+      ghostTrace.elapsedMs = 0;
+    } else {
+      ghostTrace.active = false;
+      ghostTrace.path = [];
+    }
+  }
+
+  // Advance L2 + L4 + particles by clamped dtMs (<= 200ms)
+  function step(rawDtMs) {
+    const dt = clock.clampSimDt(rawDtMs);
+    if (dt <= 0) return !isIdle();
+
+    // 1. VEIL_OPEN_AND_TUMBLE (240ms)
+    if (veilAnim.active) {
+      const prevElapsed = veilAnim.elapsedMs;
+      veilAnim.elapsedMs += dt;
+      const t = veilAnim.elapsedMs;
+
+      if (t < KINEMATICS.VEIL_LATCH_BREAKAWAY_MS) {
+        veilAnim.latchOffsetY = -2 * easeOutQuad(t / KINEMATICS.VEIL_LATCH_BREAKAWAY_MS);
+        veilAnim.openProgress = 0;
+      } else {
+        if (prevElapsed < KINEMATICS.VEIL_LATCH_BREAKAWAY_MS && particles) {
+          particles.setVeiled(false);
+        }
+        veilAnim.latchOffsetY = -2;
+        const slideSpan = KINEMATICS.VEIL_SLIDE_END_MS - KINEMATICS.VEIL_LATCH_BREAKAWAY_MS; // 136ms
+        veilAnim.openProgress = easeOutCubic((t - KINEMATICS.VEIL_LATCH_BREAKAWAY_MS) / slideSpan);
+      }
+
+      veilAnim.inputBufferOpen = t >= KINEMATICS.VEIL_INPUT_BUFFER_START_MS && t < veilAnim.durationMs;
+
+      if (t >= veilAnim.durationMs) {
+        veilAnim.active = false;
+        veilAnim.openProgress = 1;
+        veilAnim.latchOffsetY = 0;
+        veilAnim.inputBufferOpen = false;
+        l2State = L2_STATES.RESTING_ALIGNED;
+        // Start non-blocking 240ms Frame-1 Twin-Vein gleam (if Glowing Quartz)
+        if (ruleset !== 'classic' && veinIndices.length > 0 && motionProfile === 'full') {
+          frame1VeinGleam.active = true;
+          frame1VeinGleam.elapsedMs = 0;
+        }
+        const cb = veilAnim.onComplete;
+        veilAnim.onComplete = null;
+        if (cb) cb({ landingTimestampsMs: veilAnim.landingTimestampsMs });
+      }
+    }
+
+    // 2. TRAY_ROTATE_90 (160ms, 145ms compass detent)
+    if (rotAnim.active) {
+      rotAnim.elapsedMs += dt;
+      const u = clamp01(rotAnim.elapsedMs / rotAnim.durationMs);
+      const eased = easeSluiceRotate(u);
+      rotAnim.currentTheta = rotAnim.startTheta + (rotAnim.targetTheta - rotAnim.startTheta) * eased;
+
+      if (!rotAnim.compassDetentFired && rotAnim.elapsedMs >= KINEMATICS.COMPASS_DETENT_MS && rotAnim.targetTheta !== 0) {
+        rotAnim.compassDetentFired = true;
+        compassOrientation = normalizeRotation(rotation + rotAnim.dir);
+        if (rotAnim.onDetent) rotAnim.onDetent(compassOrientation);
+      }
+
+      if (rotAnim.elapsedMs >= rotAnim.durationMs) {
+        if (rotAnim.targetTheta !== 0) {
+          rotation = normalizeRotation(rotation + rotAnim.dir);
+        }
+        compassOrientation = rotation;
+        const queued = rotAnim.queuedDir;
+        const cb = rotAnim.onComplete;
+        rotAnim.active = false;
+        rotAnim.currentTheta = 0;
+        rotAnim.queuedDir = 0;
+        rotAnim.onDetent = null;
+        rotAnim.onComplete = null;
+        l2State = L2_STATES.RESTING_ALIGNED;
+        if (cb) cb(rotation);
+        if (queued !== 0) {
+          rotate(queued);
+        }
+      }
+    }
+
+    // 3. Frame-1 Vein Gleam
+    if (frame1VeinGleam.active) {
+      frame1VeinGleam.elapsedMs += dt;
+      if (frame1VeinGleam.elapsedMs >= frame1VeinGleam.durationMs) {
+        frame1VeinGleam.active = false;
+      }
+    }
+
+    // 4. One-shot Last-Light Entry Glint (450ms -> 0 Hz sleep)
+    if (lastLight.active) {
+      lastLight.elapsedMs += dt;
+      lastLight.rimAlpha = easeOutQuad(lastLight.elapsedMs / lastLight.rimFadeMs);
+      if (lastLight.elapsedMs >= lastLight.glintDurationMs) {
+        lastLight.active = false;
+        lastLight.rimAlpha = 1.0;
+      }
+    }
+
+    // 5. Trace head & settling cubes
+    if (trace.headIdx >= 0 && trace.headElapsedMs < KINEMATICS.CUBE_TRACE_SELECT_MS) {
+      trace.headElapsedMs = Math.min(KINEMATICS.CUBE_TRACE_SELECT_MS, trace.headElapsedMs + dt);
+    }
+    for (const [idx, s] of trace.settling.entries()) {
+      s.elapsedMs += dt;
+      if (s.elapsedMs >= s.durationMs) {
+        trace.settling.delete(idx);
+      }
+    }
+
+    // 6. Per-cube L4 additive feedback FX
+    for (const [idx, fx] of cubeFx.entries()) {
+      if (fx.preempting) {
+        fx.preemptElapsedMs += dt;
+        if (fx.preemptElapsedMs >= KINEMATICS.PREEMPT_BLEND_MS) {
+          cubeFx.delete(idx);
+          continue;
+        }
+      }
+      if (fx.delayMs > 0) {
+        fx.delayMs = Math.max(0, fx.delayMs - dt);
+      } else {
+        fx.elapsedMs += dt;
+      }
+      const totalSpan = fx.specimenPulseDurationMs
+        ? Math.max(fx.durationMs, (fx.specimenPulseDelayMs || 0) + fx.specimenPulseDurationMs)
+        : fx.durationMs;
+      if (fx.elapsedMs >= totalSpan) {
+        cubeFx.delete(idx);
+      }
+    }
+
+    if (seamClaimFx) {
+      seamClaimFx.elapsedMs += dt;
+      if (seamClaimFx.elapsedMs >= seamClaimFx.durationMs) {
+        seamClaimFx = null;
+      }
+    }
+    if (seamRejectionFx) {
+      seamRejectionFx.elapsedMs += dt;
+      if (seamRejectionFx.elapsedMs >= seamRejectionFx.durationMs) {
+        seamRejectionFx = null;
+      }
+    }
+
+    // 7. Rival Pip pulse
+    if (rivalPip.active) {
+      rivalPip.elapsedMs += dt;
+      if (rivalPip.elapsedMs >= rivalPip.durationMs) {
+        rivalPip.active = false;
+      }
+    }
+
+    // 8. Assay Dim, Showdown & Path Cascade
+    if (assay.dimActive) {
+      assay.dimElapsedMs += dt;
+      assay.dimProgress = easeOutQuad(assay.dimElapsedMs / assay.dimDurationMs);
+      if (assay.dimElapsedMs >= assay.dimDurationMs) {
+        assay.dimActive = false;
+        assay.dimProgress = 1;
+      }
+    }
+    if (assay.showdownActive) {
+      assay.showdownElapsedMs += dt;
+      if (assay.showdownElapsedMs >= assay.showdownDurationMs) {
+        assay.showdownActive = false;
+      }
+    }
+    if (assay.cascadeActive) {
+      assay.cascadeElapsedMs += dt;
+      assay.cascadeProgress = assay.cascadeDurationMs > 0
+        ? easeOutQuad(assay.cascadeElapsedMs / assay.cascadeDurationMs)
+        : 1;
+      if (assay.cascadeElapsedMs >= assay.cascadeDurationMs) {
+        assay.cascadeActive = false;
+        assay.cascadeProgress = 1;
+      }
+    }
+
+    // 9. Ambient Ghost-Trace (excluded from isIdle)
+    if (ghostTrace.active) {
+      ghostTrace.elapsedMs += dt;
+    }
+
+    // 10. Step Z-Layer 2.5 particle pool (2.0x settle during 160ms rotation)
+    if (particles) {
+      particles.step(dt, { rotating: rotAnim.active });
+    }
+
+    return !isIdle();
+  }
+
+  // Deterministic animAt(sequenceName, ms, payload) checkpoint evaluator (WF-4 §1D)
+  function animAt(sequenceName, ms = 0, payload = {}) {
+    const t = Math.max(0, Number(ms) || 0);
+    switch (sequenceName) {
+      case ANIM_SEQUENCES.VEIL_OPEN_AND_TUMBLE:
+        openSluiceAndTumble(payload);
+        if (t > 0 && motionProfile === 'full') {
+          let rem = t;
+          while (rem > 0) {
+            const slice = Math.min(rem, 16);
+            step(slice);
+            rem -= slice;
+          }
+        }
+        return getFrameState();
+      case ANIM_SEQUENCES.VEIL_PAUSE_CLOSE:
+        snapVeilClosed();
+        return getFrameState();
+      case ANIM_SEQUENCES.TRAY_ROTATE_90:
+        if (rotAnim.active) {
+          rotAnim.active = false;
+          rotAnim.currentTheta = 0;
+        }
+        l2State = L2_STATES.RESTING_ALIGNED;
+        rotate(payload.dir ?? 1);
+        if (Number.isFinite(payload.thetaRad) && motionProfile === 'full') {
+          rotAnim.currentTheta = payload.thetaRad;
+          rotAnim.elapsedMs = Math.round(KINEMATICS.TRAY_ROTATE_90_MS * (Math.abs(payload.thetaRad) / (Math.PI * 0.5)));
+        } else if (t > 0 && motionProfile === 'full') {
+          step(Math.min(t, KINEMATICS.TRAY_ROTATE_90_MS));
+        }
+        return getFrameState();
+      case ANIM_SEQUENCES.LAST_LIGHT_ENTRY_GLINT:
+        triggerLastLightEntry(payload.untouchedVeins || veinIndices);
+        if (t > 0 && motionProfile === 'full') {
+          let rem = t;
+          while (rem > 0) {
+            const slice = Math.min(rem, 50);
+            step(slice);
+            rem -= slice;
+          }
+        }
+        return getFrameState();
+      case ANIM_SEQUENCES.WORD_CLAIM_CONFIRM:
+        triggerWordClaim(payload);
+        if (t > 0) {
+          let rem = t;
+          while (rem > 0) {
+            const slice = Math.min(rem, 20);
+            step(slice);
+            rem -= slice;
+          }
+        }
+        return getFrameState();
+      case ANIM_SEQUENCES.REJECTION_MICRO_POSES:
+        triggerRejection(payload.kind || 'not_in_dict', payload.path || [0, 1], payload.cubes || []);
+        if (t > 0) step(Math.min(t, 120));
+        return getFrameState();
+      case ANIM_SEQUENCES.ASSAY_PATH_CASCADE:
+        startAssayPathCascade(payload.path || [0, 1, 2], payload);
+        if (t > 0) {
+          let rem = t;
+          while (rem > 0) {
+            const slice = Math.min(rem, 20);
+            step(slice);
+            rem -= slice;
+          }
+        }
+        return getFrameState();
+      default:
+        return getFrameState();
+    }
+  }
+
+  // Compute exact pose for logical cube index `idx` (strictly RC-01 & 0% glyph distortion enforced)
+  function getCubePose(idx) {
+    const pose = {
+      offsetX: 0,
+      offsetY: 0,
+      zLift: 0,
+      bevelScaleX: 1.0,
+      bevelScaleY: 1.0,
+      glyphScaleX: 1.0, // ALWAYS 1.0 (CD-WF4-01)
+      glyphScaleY: 1.0, // ALWAYS 1.0 (CD-WF4-01)
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      shadowAlpha: 1.0,
+      rimSignal: null, // ERR-02 dark mineral on-quartz signal override
+      pocketEcho: false, // ERR-02 #EDEAE2 dark-pocket echo for Already Claimed
+      brillianceHold: false,
+      veinGleamProgress: -1,
+    };
+
+    // 1. Tumble descent (pre-play, not constrained to active-play 1.5px altitude)
+    if (veilAnim.active && motionProfile === 'full') {
+      const localElapsed = veilAnim.elapsedMs - veilAnim.cubeStartMs[idx];
+      const tb = evalCubeTumble(localElapsed);
+      pose.zLift = tb.zLift;
+      pose.bevelScaleX = tb.bevelScaleX;
+      pose.bevelScaleY = tb.bevelScaleY;
+      // 315° NW key light casts SE shadow (+0.707*z, +0.707*z, alpha 1.0 -> 0.72 at z=3px)
+      pose.shadowOffsetX = 0.707 * tb.zLift;
+      pose.shadowOffsetY = 0.707 * tb.zLift;
+      pose.shadowAlpha = 1.0 - 0.28 * (tb.zLift / 3.0);
+      return pose;
+    }
+
+    // 2. Active-Head -1.5px Y lift & prior-head / peel settle (ERR-06, RC-01)
+    if (trace.headIdx === idx) {
+      pose.offsetY = KINEMATICS.activeHeadLiftPx; // strictly -1.5px Y at 1.00x scale
+      pose.shadowOffsetX = 0.45;
+      pose.shadowOffsetY = 0.45;
+    } else if (trace.settling.has(idx)) {
+      const s = trace.settling.get(idx);
+      const u = clamp01(s.elapsedMs / s.durationMs);
+      const eased = s.durationMs === KINEMATICS.CUBE_BACKTRACK_PEEL_MS ? easeOutQuad(u) : easeOutCubic(u);
+      pose.offsetY = s.startOffsetY * (1 - eased);
+    }
+
+    // 3. Per-cube L4 additive feedback FX
+    const fx = cubeFx.get(idx);
+    if (fx && fx.delayMs <= 0) {
+      const preemptWeight = fx.preempting ? 1 - clamp01(fx.preemptElapsedMs / KINEMATICS.PREEMPT_BLEND_MS) : 1;
+
+      if (fx.kind === 'claim_confirm') {
+        const u = clamp01(fx.elapsedMs / fx.durationMs);
+        if (motionProfile === 'reduced') {
+          pose.rimSignal = {
+            kind: fx.isSpecimen && !fx.isBridge ? 'specimen_rim' : 'reduced_claim_inner',
+            color: fx.isSpecimen && !fx.isBridge
+              ? ON_QUARTZ_SIGNALS.specimenOuterBevelPulse // #7A3B34
+              : ON_QUARTZ_SIGNALS.reducedMotionClaimInnerBevel, // #174A54
+          };
+        } else {
+          // Anticipation -> Crest pop (<= 1.03x + <= 0.6px lift <= 1.47px) -> Brilliance Hold -> Settle
+          const antFrac = fx.tier === 3 ? 0.086 : fx.tier === 2 ? 0.083 : 0.1;
+          const crestEnd = antFrac + 0.26;
+          const holdEnd = crestEnd + (fx.holdMs / fx.durationMs);
+          if (u < antFrac) {
+            const p = u / antFrac;
+            const pinch = 1 - 0.015 * Math.sin(Math.PI * p) * preemptWeight;
+            pose.bevelScaleX = pinch;
+            pose.bevelScaleY = pinch;
+          } else if (u < crestEnd) {
+            const p = easeOutQuad((u - antFrac) / (crestEnd - antFrac));
+            const s = 1 + 0.028 * p * preemptWeight;
+            pose.bevelScaleX = s;
+            pose.bevelScaleY = s;
+            pose.zLift = 0.6 * p * preemptWeight;
+          } else if (u < holdEnd) {
+            const s = 1 + 0.028 * preemptWeight;
+            pose.bevelScaleX = s;
+            pose.bevelScaleY = s;
+            pose.zLift = 0.6 * preemptWeight;
+            pose.brillianceHold = true;
+          } else {
+            const p = easeOutQuad((u - holdEnd) / Math.max(0.01, 1 - holdEnd));
+            const s = 1 + 0.028 * (1 - p) * preemptWeight;
+            pose.bevelScaleX = s;
+            pose.bevelScaleY = s;
+            pose.zLift = 0.6 * (1 - p) * preemptWeight;
+          }
+        }
+
+        // Specimen dark mineral outer-bevel rim pulse (#7A3B34, staggered +95ms on combined Vein+Specimen)
+        if (fx.isSpecimen && fx.elapsedMs >= fx.specimenPulseDelayMs) {
+          const spElapsed = fx.elapsedMs - fx.specimenPulseDelayMs;
+          if (spElapsed < fx.specimenPulseDurationMs) {
+            pose.rimSignal = {
+              kind: 'specimen_rim',
+              color: ON_QUARTZ_SIGNALS.specimenOuterBevelPulse, // #7A3B34
+              alpha: 1 - easeOutQuad(spElapsed / fx.specimenPulseDurationMs) * 0.45,
+            };
+          }
+        }
+      } else if (fx.kind === 'reject_too_short') {
+        const u = clamp01(fx.elapsedMs / fx.durationMs);
+        if (motionProfile === 'reduced') {
+          pose.rimSignal = {
+            kind: 'too_short_rim',
+            color: ON_QUARTZ_SIGNALS.tooShortReducedMotionRim, // #574332
+          };
+        } else {
+          // 80ms +1.5px Y cedar tap at 1.00x scale
+          pose.offsetY += 1.5 * Math.sin(Math.PI * u) * preemptWeight;
+        }
+      } else if (fx.kind === 'reject_already_claimed') {
+        const u = clamp01(fx.elapsedMs / fx.durationMs);
+        // ERR-02 Signal #5: dark #2B2A27 inner double-outline + #EDEAE2 dark-pocket echo
+        pose.rimSignal = {
+          kind: 'already_claimed_double',
+          color: ON_QUARTZ_SIGNALS.alreadyClaimedInnerOutline, // #2B2A27
+        };
+        pose.pocketEcho = true;
+        if (motionProfile === 'full') {
+          // 0px horizontal + twin vertical hop at 0ms (-1.0px) and +68ms (-0.7px)
+          const tMs = fx.elapsedMs;
+          let hop = 0;
+          if (tMs < 46) {
+            hop = -1.0 * Math.sin(Math.PI * (tMs / 46));
+          } else if (tMs >= KINEMATICS.REJECTION_DOUBLE_KNOCK_MS && tMs < 110) {
+            hop = -0.7 * Math.sin(Math.PI * ((tMs - KINEMATICS.REJECTION_DOUBLE_KNOCK_MS) / 42));
+          }
+          pose.offsetY += hop * preemptWeight;
+        }
+      } else if (fx.kind === 'reject_not_in_dict') {
+        const u = clamp01(fx.elapsedMs / fx.durationMs);
+        if (motionProfile === 'reduced') {
+          pose.rimSignal = {
+            kind: 'off_dict_rim',
+            color: SEMANTIC_CHANNELS.offDictShale.seamColor, // #6E726B
+          };
+        } else {
+          // 115ms <= ±1.5px damped horizontal shale shake at strictly 1.00x scale (RC-05)
+          const damp = Math.exp(-3.0 * u);
+          pose.offsetX += 1.5 * damp * Math.sin(2.5 * Math.PI * u) * preemptWeight;
+          pose.bevelScaleX = 1.0;
+          pose.bevelScaleY = 1.0;
+        }
+      }
+    }
+
+    // 4. Assay path cascade pop (strictly 1.00x on <56px Assay cubes per ERR-06)
+    if (renderMode === RENDER_MODES.ASSAY_REVIEW && assay.cascadeActive && assay.cascadePath.length > 0) {
+      const pathPos = assay.cascadePath.indexOf(idx);
+      if (pathPos >= 0 && cubeSize >= MICRO_ANATOMY.compactAssayMaxCubePx && motionProfile === 'full') {
+        const segStart = pathPos / Math.max(1, assay.cascadePath.length);
+        const localU = clamp01((assay.cascadeProgress - segStart) * assay.cascadePath.length);
+        const pop = Math.sin(Math.PI * localU);
+        const extra = (KINEMATICS.ASSAY_CASCADE_SCALE_LARGE - 1) * pop;
+        pose.bevelScaleX = 1 + extra;
+        pose.bevelScaleY = 1 + extra;
+      }
+    }
+
+    // 5. Frame-1 Vein Gleam & One-Shot Last-Light Vein Glint (Z-Layer 5 rim-locked)
+    if (ruleset !== 'classic' && veinIndices.includes(idx) && motionProfile === 'full') {
+      if (frame1VeinGleam.active) {
+        pose.veinGleamProgress = clamp01(frame1VeinGleam.elapsedMs / frame1VeinGleam.durationMs);
+      } else if (lastLight.active && lastLight.untouchedVeins.has(idx)) {
+        pose.veinGleamProgress = clamp01(lastLight.elapsedMs / lastLight.glintDurationMs);
+      }
+    }
+
+    return enforceRc01Pose(pose, gridSize, cubeSize);
+  }
+
+  // Explicitly excludes ambient Title sun-dapple & Visit-1 idle ghost-trace (WF-4 §2A, LESSONS.md:61)
+  function isIdle() {
+    if (veilAnim.active || rotAnim.active) return false;
+    if (frame1VeinGleam.active) return false;
+    if (lastLight.active) return false;
+    if (trace.settling.size > 0) return false;
+    if (cubeFx.size > 0 || seamClaimFx !== null || seamRejectionFx !== null) return false;
+    if (rivalPip.active) return false;
+    if (assay.dimActive || assay.showdownActive || assay.cascadeActive) return false;
+    if (particles && particles.getActiveCount() > 0) return false;
+    return true;
+  }
+
+  function getRotationRad() {
+    return rotAnim.active ? rotAnim.currentTheta : 0;
+  }
+
+  function getRotationScale() {
+    return rotAnim.active ? rotationScale(rotAnim.currentTheta) : 1.0;
+  }
+
+  function getCornerRigAlpha() {
+    return rotAnim.active ? computeRotationCornerAlpha(rotAnim.currentTheta) : 1.0;
+  }
+
+  function getFrameState() {
+    const thetaRad = getRotationRad();
+    return {
+      l2State,
+      renderMode,
+      motionProfile,
+      lightLock,
+      clockMode,
+      artFallback,
+      ruleset,
+      gridSize,
+      cubeSize,
+      veiled: isVeiled(),
+      veilOpenProgress: veilAnim.openProgress,
+      latchOffsetY: veilAnim.latchOffsetY,
+      inputBufferOpen: veilAnim.inputBufferOpen,
+      rotation,
+      compassOrientation,
+      rotating: rotAnim.active,
+      thetaRad,
+      gridScale: rotationScale(thetaRad),
+      cornerRigAlpha: computeRotationCornerAlpha(thetaRad),
+      trayShakeX: KINEMATICS.activeTrayShakePx, // strictly 0 (CD-WF4-03)
+      trayShakeY: KINEMATICS.activeTrayShakePx, // strictly 0 (CD-WF4-03)
+      lastLightEnabled: lastLight.enabled,
+      lastLightRimAlpha: lastLight.enabled ? lastLight.rimAlpha : 0,
+      lastLightCubeTint: LIGHTING.lastLightCubeTint, // strictly 0.0 (CD-WF3-06)
+      tracePath: [...trace.path],
+      headIdx: trace.headIdx,
+      leadStub: trace.leadStub ? { ...trace.leadStub } : null,
+      seamClaimFx: seamClaimFx ? { ...seamClaimFx } : null,
+      seamRejectionFx: seamRejectionFx ? { ...seamRejectionFx } : null,
+      rivalPip: rivalPip.active
+        ? computeRivalPipPose(rivalPip.rivalId, rivalPip.elapsedMs, motionProfile)
+        : computeRivalPipPose(rivalPip.rivalId, -1, motionProfile),
+      assayDimProgress: assay.dimProgress,
+      assayShowdownActive: assay.showdownActive,
+      assayShowdownStrideMs: assay.showdownStrideMs,
+      assayCascadePath: [...assay.cascadePath],
+      assayCascadeProgress: assay.cascadeProgress,
+      assayCascadeIsSpecimen: assay.cascadeIsSpecimen,
+      ghostTraceActive: ghostTrace.active,
+      ghostTracePath: [...ghostTrace.path],
+      idle: isIdle(),
+    };
+  }
+
+  return {
+    configure,
+    attachParticles,
+    setMotionProfile,
+    setRenderMode,
+    setClockMode,
+    setArtFallback,
+    openSluiceAndTumble,
+    snapVeilClosed,
+    openFromPause,
+    rotate,
+    setTraceChain,
+    setLeadStub,
+    clearLeadStub,
+    triggerWordClaim,
+    triggerRejection,
+    triggerLastLightEntry,
+    clearLastLight,
+    triggerRivalPip,
+    startAssayReview,
+    startAssayPathCascade,
+    cancelAllCeremonies,
+    setGhostTrace,
+    step,
+    animAt,
+    getCubePose,
+    getFrameState,
+    isVeiled,
+    isRotating: () => rotAnim.active,
+    isIdle,
+    getRotation: () => rotation,
+    getCompassOrientation: () => compassOrientation,
+    getRotationRad,
+    getRotationScale,
+    getCornerRigAlpha,
+    getLandingTimestamps: () => [...veilAnim.landingTimestampsMs],
+  };
+}
