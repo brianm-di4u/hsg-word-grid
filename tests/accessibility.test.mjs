@@ -264,10 +264,18 @@ export const tests = [
       const sampleFocusRing = async (vIdx) => t.page.evaluate((idx) => {
         const canvas = document.getElementById('sluice-canvas');
         const ctx = canvas.getContext('2d');
+        const gl = ctx ? null : (canvas.getContext('webgl2') || canvas.getContext('webgl'));
         const m = window.__game.getLayoutMetrics();
         const dpr = m.trayLayout.dpr;
         const r = m.cellRects[idx];
-        const px = (x, y) => Array.from(ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data);
+        const px = (x, y) => {
+          const sx = Math.max(0, Math.min(canvas.width - 1, Math.round(x * dpr)));
+          const sy = Math.max(0, Math.min(canvas.height - 1, Math.round(y * dpr)));
+          if (ctx) return Array.from(ctx.getImageData(sx, sy, 1, 1).data);
+          const buf = new Uint8Array(4);
+          gl.readPixels(sx, canvas.height - 1 - sy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return Array.from(buf);
+        };
         return { outer: px(r.x - 1, r.cy), inner: px(r.x + 1, r.cy) };
       }, vIdx);
 
@@ -309,10 +317,19 @@ export const tests = [
       t.expect((await t.state()).foundWords.includes('PINE'), 'WCAG roving grid cursor Arrows + Space claimed PINE');
 
       // Tab out of grid (empty chain) clears visible canvas focus ring
+      const ringBeforeExit = await sampleFocusRing(13);
+      t.expect(
+        ringBeforeExit.outer[0] >= 240 && ringBeforeExit.inner[0] <= 65,
+        `Cell 13 holds active #FFFFFF/#2B2A27 focus ring before Tab exit (outer=rgb(${ringBeforeExit.outer.slice(0, 3)}), inner=rgb(${ringBeforeExit.inner.slice(0, 3)}))`,
+      );
       await t.page.keyboard.press('Tab');
       await t.waitFrames(1);
       const ringAfterExit = await sampleFocusRing(13);
-      t.expect(ringAfterExit.outer[0] < 100, `Canvas focus ring clears on Tab grid exit (got rgb(${ringAfterExit.outer.slice(0, 3)}))`);
+      // Clearing removes both #FFFFFF outer stripe (dropping to dark cedar <100 on 2.5D or shaded 3D side wall ~123) and #2B2A27 inner stripe (restoring bright quartz >=180)
+      t.expect(
+        ringAfterExit.outer[0] < 180 && ringAfterExit.inner[0] >= 180,
+        `Canvas focus ring clears on Tab grid exit (outer=rgb(${ringAfterExit.outer.slice(0, 3)}), inner=rgb(${ringAfterExit.inner.slice(0, 3)}))`,
+      );
     },
   },
   {

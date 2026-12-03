@@ -739,10 +739,19 @@ export const tests = [
       const activePx = await t.page.evaluate(() => {
         const canvas = document.getElementById('sluice-canvas');
         const ctx = canvas.getContext('2d');
+        const gl = ctx ? null : (canvas.getContext('webgl2') || canvas.getContext('webgl'));
         const m = window.__game.getLayoutMetrics();
         const dpr = m.trayLayout.dpr;
         const sampleGray = (x, y) => {
-          const d = ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data;
+          const sx = Math.max(0, Math.min(canvas.width - 1, Math.round(x * dpr)));
+          const sy = Math.max(0, Math.min(canvas.height - 1, Math.round(y * dpr)));
+          let d;
+          if (ctx) {
+            d = ctx.getImageData(sx, sy, 1, 1).data;
+          } else {
+            d = new Uint8Array(4);
+            gl.readPixels(sx, canvas.height - 1 - sy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, d);
+          }
           return { r: d[0], g: d[1], b: d[2], gray: 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2] };
         };
         // Sample bright quartz flat face offset slightly from glyph center & dark cedar divider groove
@@ -764,10 +773,19 @@ export const tests = [
       const assayPx = await t.page.evaluate(() => {
         const canvas = document.getElementById('sluice-canvas');
         const ctx = canvas.getContext('2d');
+        const gl = ctx ? null : (canvas.getContext('webgl2') || canvas.getContext('webgl'));
         const m = window.__game.getLayoutMetrics();
         const dpr = m.trayLayout.dpr;
         const sample = (x, y) => {
-          const d = ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data;
+          const sx = Math.max(0, Math.min(canvas.width - 1, Math.round(x * dpr)));
+          const sy = Math.max(0, Math.min(canvas.height - 1, Math.round(y * dpr)));
+          let d;
+          if (ctx) {
+            d = ctx.getImageData(sx, sy, 1, 1).data;
+          } else {
+            d = new Uint8Array(4);
+            gl.readPixels(sx, canvas.height - 1 - sy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, d);
+          }
           return { r: d[0], g: d[1], b: d[2], gray: 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2] };
         };
         // QUARTZ path = [0,1,2,3,6]; cell 15 ('S') is inactive Assay-Dim (#969B93 = rgb(150,155,147))

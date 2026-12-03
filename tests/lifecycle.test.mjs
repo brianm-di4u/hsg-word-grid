@@ -63,13 +63,21 @@ export const tests = [
       const sampleMaxCubeGray = async () => t.page.evaluate(() => {
         const canvas = document.getElementById('sluice-canvas');
         const ctx = canvas.getContext('2d');
+        const gl = ctx ? null : (canvas.getContext('webgl2') || canvas.getContext('webgl'));
         const m = window.__game.getLayoutMetrics();
         const dpr = m.trayLayout.dpr;
+        const buf = new Uint8Array(4);
         let maxGray = 0;
         for (const r of m.cellRects) {
-          const sx = Math.round((r.x + r.width * 0.24) * dpr);
-          const sy = Math.round((r.y + r.height * 0.24) * dpr);
-          const d = ctx.getImageData(sx, sy, 1, 1).data;
+          const sx = Math.max(0, Math.min(canvas.width - 1, Math.round((r.x + r.width * 0.24) * dpr)));
+          const sy = Math.max(0, Math.min(canvas.height - 1, Math.round((r.y + r.height * 0.24) * dpr)));
+          let d;
+          if (ctx) {
+            d = ctx.getImageData(sx, sy, 1, 1).data;
+          } else {
+            gl.readPixels(sx, canvas.height - 1 - sy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            d = buf;
+          }
           const gray = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
           if (gray > maxGray) maxGray = gray;
         }
@@ -247,7 +255,7 @@ export const tests = [
       // Advance 350ms (past 300ms expiry guard, STILL mid-Beat 1A ceremony!) and click Replay immediately!
       await stepMs(t, 350);
       await t.page.click('#btn-assay-replay');
-      await stepMs(t, 600); // settle Round 2 tumble (240ms) + Frame-1 Vein gleam (240ms)
+      await stepMs(t, 900); // settle Round 2 3D/2.5D tumble (780ms per OD-W4-01) + Frame-1 Vein gleam
 
       const r2Start = await t.state();
       t.equal(r2Start.screen, 'S07_ACTIVE_PLAY', 'Early Replay transitions straight into Round 2 S07_ACTIVE_PLAY');

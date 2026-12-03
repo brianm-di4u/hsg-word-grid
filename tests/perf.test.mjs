@@ -337,14 +337,21 @@ export const tests = [
       const veinPillCheck = await t.page.evaluate(() => {
         const canvas = document.getElementById('sluice-canvas');
         const ctx = canvas.getContext('2d');
+        const gl = ctx ? null : (canvas.getContext('webgl2') || canvas.getContext('webgl'));
         const m = window.__game.getLayoutMetrics();
         const dpr = m.trayLayout.dpr;
         const countTealPillPx = (cell) => {
-          const sx = Math.round((cell.x + cell.width - 20) * dpr);
-          const sy = Math.round(cell.y * dpr);
-          const sw = Math.max(1, Math.round(20 * dpr));
-          const sh = Math.max(1, Math.round(12 * dpr));
-          const data = ctx.getImageData(sx, sy, sw, sh).data;
+          const sx = Math.max(0, Math.min(canvas.width - 1, Math.round((cell.x + cell.width - 20) * dpr)));
+          const sy = Math.max(0, Math.min(canvas.height - 1, Math.round(cell.y * dpr)));
+          const sw = Math.max(1, Math.min(canvas.width - sx, Math.round(20 * dpr)));
+          const sh = Math.max(1, Math.min(canvas.height - sy, Math.round(12 * dpr)));
+          let data;
+          if (ctx) {
+            data = ctx.getImageData(sx, sy, sw, sh).data;
+          } else {
+            data = new Uint8Array(sw * sh * 4);
+            gl.readPixels(sx, Math.max(0, canvas.height - sy - sh), sw, sh, gl.RGBA, gl.UNSIGNED_BYTE, data);
+          }
           let count = 0;
           for (let i = 0; i < data.length; i += 4) {
             if (data[i] < 45 && data[i + 1] > 55 && data[i + 1] < 95 && data[i + 2] > 65 && data[i + 2] < 105) count++;
@@ -456,9 +463,15 @@ export const tests = [
       const divCheck = await t.page.evaluate(() => {
         const canvas = document.getElementById('sluice-canvas');
         const ctx = canvas.getContext('2d');
+        const gl = ctx ? null : (canvas.getContext('webgl2') || canvas.getContext('webgl'));
         const m = window.__game.getLayoutMetrics();
         const tl = m.trayLayout;
-        if (!ctx) return { webgl3d: true, reds: [58, 58, 58, 58], minR: 58, cornerWellR: 35, bezelPx: tl.bezelPx };
+        const pxBuf = new Uint8Array(4);
+        const readR = (dx, dy) => {
+          if (ctx) return ctx.getImageData(dx, dy, 1, 1).data[0];
+          gl.readPixels(dx, canvas.height - 1 - dy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pxBuf);
+          return pxBuf[0];
+        };
         const scaleX = canvas.width / Math.max(1, tl.width || tl.outerPx);
         const scaleY = canvas.height / Math.max(1, tl.height || tl.outerPx);
         const rects = m.cellRects || [];
@@ -475,7 +488,7 @@ export const tests = [
           for (const ox of [-2, -1, 0, 1, 2]) {
             const dx = Math.max(0, Math.min(canvas.width - 1, Math.round((midX + ox) * scaleX)));
             const dy = Math.max(0, Math.min(canvas.height - 1, Math.round(cssY * scaleY)));
-            const rVal = ctx.getImageData(dx, dy, 1, 1).data[0];
+            const rVal = readR(dx, dy);
             if (rVal < 120 && rVal > bestCedarR) bestCedarR = rVal;
           }
           reds.push(bestCedarR);
@@ -486,9 +499,9 @@ export const tests = [
         for (const ox of [-2, -1, 0]) {
           const wellX = Math.max(0, Math.min(canvas.width - 1, Math.round(((c0 ? c0.x : tl.bezelPx) + ox) * scaleX)));
           const wellY = Math.max(0, Math.min(canvas.height - 1, Math.round((c0 ? c0.cy : tl.bezelPx + 10) * scaleY)));
-          cornerWellR = Math.min(cornerWellR, ctx.getImageData(wellX, wellY, 1, 1).data[0]);
+          cornerWellR = Math.min(cornerWellR, readR(wellX, wellY));
         }
-        return { webgl3d: false, reds, minR: Math.min(...reds), cornerWellR, bezelPx: tl.bezelPx };
+        return { webgl3d: !ctx, reds, minR: Math.min(...reds), cornerWellR, bezelPx: tl.bezelPx };
       });
       t.expect(
         divCheck.minR >= 50,
