@@ -27,6 +27,7 @@ import { createInputController } from './input.js';
 import { SCREENS, createUiController, formatRivalShortName } from './ui.js';
 import { computeSpecimenCounts, createSpecimenCaseController } from './specimen-ui.js';
 import { createAudioEngine } from './audio.js';
+import { createArtLoader } from './art.js';
 import { createGameHooks } from './hooks.js';
 
 const S = SCREENS;
@@ -41,13 +42,6 @@ function getInlinedGlobal(k) {
     if (k === 'ART_MANIFEST' && typeof ART_MANIFEST !== 'undefined') return ART_MANIFEST;
   } catch {}
   return null;
-}
-
-function isArtDisabled(win, manifest) {
-  try {
-    if (/(?:^|[?&])art=0(?:&|$)/.test(win?.location?.search || '')) return true;
-  } catch {}
-  return !manifest || !Array.isArray(manifest.files) || manifest.files.length === 0;
 }
 
 function buildAssayEntries(r, specMap) {
@@ -141,8 +135,8 @@ export function createGameController(opts = {}) {
   let resolveDict = null;
   const dictPromise = dictReady ? Promise.resolve(dict) : new Promise((res) => { resolveDict = res; });
 
-  const artOff = isArtDisabled(win, artManifest);
-  const bootArtSettled = true;
+  const art = createArtLoader({ document: doc, window: win, manifest: artManifest });
+  const artOff = art.isArtDisabled();
   let queuedStart = null;
   let seedSeq = normalizeSeed(opts.initialSeed ?? 20261202);
   let explicitSeed = opts.initialSeed !== undefined ? normalizeSeed(opts.initialSeed) : null;
@@ -1205,7 +1199,7 @@ export function createGameController(opts = {}) {
   }
 
   function isIdle() {
-    return dictReady && bootArtSettled && !queuedStart && expiryTimerId === null && rig.isIdle() && particles.getActiveCount() === 0 && ui.isIdle();
+    return dictReady && art.isBootSettled() && !queuedStart && expiryTimerId === null && rig.isIdle() && particles.getActiveCount() === 0 && ui.isIdle();
   }
 
   function getState() {
@@ -1213,7 +1207,8 @@ export function createGameController(opts = {}) {
     const sp = computeSpecimenCounts(sv.specimens, SPECIMEN_CONFIG.totalCards);
     const ins = input.getState(), rf = rig.getFrameState();
     return {
-      ready: true, dictReady, bootDecodeSettled: dictReady && bootArtSettled,
+      ready: true, dictReady, bootDecodeSettled: dictReady && art.isBootSettled(),
+      headingFontLoaded: art.isHeadingFontLoaded(), headingFontSettled: art.isFontSettled(),
       screen: ui.getScreen(), mode: R.mode, ruleset: R.ruleset, gridSize: R.gridSize, durationSec: R.durationSec,
       rotation: R.rotation, veiled: rf.veiled, paused: ui.getScreen() === S.S08_PAUSED_VEILED, expired: scheduler.isExpired(),
       score: R.score, wordCount: R.claims.length, foundWords: R.claims.map((c) => c.word),
@@ -1356,12 +1351,12 @@ export function createGameController(opts = {}) {
   }
 
   const api = {
-    clock: clk, storage, ui, specimenUi, rig, renderer, particles, ariaGrid, input, scheduler, audio,
+    clock: clk, storage, ui, specimenUi, rig, renderer, particles, ariaGrid, input, scheduler, audio, art,
     isReady: () => true, isIdle, setSeed: (n) => { explicitSeed = normalizeSeed(n); return explicitSeed; },
     getState, getLayoutMetrics, getRenderStats: () => renderer.getRenderStats(), step, act,
     waitForDict: () => dictPromise,
     destroy: () => {
-      destroyed = true; cancelAll(); audio.destroy(); scheduler.destroy(); input.destroy(); specimenUi.destroy();
+      destroyed = true; cancelAll(); art.destroy(); audio.destroy(); scheduler.destroy(); input.destroy(); specimenUi.destroy();
       ui.destroy(); ariaGrid.destroy(); renderer.destroy(); storage.detachStorageSync();
       while (unbinds.length) { try { unbinds.pop()(); } catch {} }
     },
@@ -1369,8 +1364,9 @@ export function createGameController(opts = {}) {
   hooks = createGameHooks(api, { clock: clk, audioEngine: audio });
   api.hooks = hooks;
 
-  // Immediate S02_TITLE_BENCH first paint (OQ-WF6-06, CD-WF6-08)
+  // Immediate S02_TITLE_BENCH first paint (OQ-WF6-06, CD-WF6-08), then post-paint heading font load (CD-WF3-11)
   bindAll(); ui.setScreen(S.S02_TITLE_BENCH); syncSettingsUi(); refreshTitle(); renderer.renderFrame();
+  art.loadHeadingFont();
   audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
   audio.setAmbience('title_bench');
 

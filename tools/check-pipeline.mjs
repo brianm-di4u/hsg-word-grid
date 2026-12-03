@@ -144,6 +144,7 @@ export function checkStaticConfigAndMaterials() {
   expect(ASSET_BUDGETS.maxDawgBase64Bytes === 385 * 1024, 'maxDawgBase64Bytes must be 385 KB');
   expect(ASSET_BUDGETS.maxIndexHtmlRawBytes === 1000 * 1024, 'maxIndexHtmlRawBytes must be 1,000 KB (OD-W2-01)');
   expect(ASSET_BUDGETS.maxIndexHtmlGzipBytes === 450 * 1024, 'maxIndexHtmlGzipBytes must be 450 KB (OD-W2-01)');
+  expect(ASSET_BUDGETS.maxHeadingFontCssBytes === 38 * 1024, 'maxHeadingFontCssBytes must be 38 KB (OQ-WF6-01)');
   expect(ASSET_BUDGETS.maxBootWebpBytes === 250 * 1024, 'maxBootWebpBytes must be 250 KB');
   expect(ASSET_BUDGETS.maxTotalWebpBytes === 450 * 1024, 'maxTotalWebpBytes must be 450 KB');
   expect(ASSET_BUDGETS.maxSyncDfsMs === 1.5, 'maxSyncDfsMs must be 1.5 ms');
@@ -401,6 +402,46 @@ export function checkPipeline(opts = {}) {
     }
   }
 
+  // 6b. Heading font CSS budget, vendor/ hygiene & SIL OFL 1.1 attribution (OQ-WF6-01, CD-WF3-11)
+  const vendorDir = path.join(rootDir, 'vendor');
+  const fontCssPath = path.join(vendorDir, 'font-heading.css');
+  if (fs.existsSync(vendorDir)) {
+    for (const entry of fs.readdirSync(vendorDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.toLowerCase().endsWith('.woff2')) {
+        errors.push(`vendor/${entry.name} is a raw .woff2 inside portal-synced vendor/ (CD-WF3-11: keep raw .woff2 in art-src/fonts/)`);
+      }
+    }
+  }
+  if (!fs.existsSync(fontCssPath)) {
+    errors.push('vendor/font-heading.css missing — run node tools/build-fonts.mjs');
+  } else {
+    const fontCssBuf = fs.readFileSync(fontCssPath);
+    const fontCss = fontCssBuf.toString('utf8');
+    metrics.headingFontCssBytes = fontCssBuf.length;
+    if (fontCssBuf.length > ASSET_BUDGETS.maxHeadingFontCssBytes) {
+      errors.push(`vendor/font-heading.css (${fontCssBuf.length} B) exceeds ${ASSET_BUDGETS.maxHeadingFontCssBytes} B cap`);
+    }
+    if (/url\(\s*['"]?(?:https?:)?\/\//i.test(fontCss)) {
+      errors.push('vendor/font-heading.css contains forbidden remote URL');
+    }
+    if (!fontCss.includes('font-family:"Arvo"') || !fontCss.includes('data:font/woff2;base64,')) {
+      errors.push('vendor/font-heading.css must inline Arvo Bold 700 as data:font/woff2;base64');
+    }
+    if (!fs.existsSync(path.join(vendorDir, 'OFL.txt'))) {
+      errors.push('vendor/OFL.txt missing SIL OFL 1.1 license copy');
+    }
+    if (!fs.existsSync(path.join(rootDir, 'data', 'LICENSES', 'Arvo-OFL.txt'))) {
+      errors.push('data/LICENSES/Arvo-OFL.txt missing SIL OFL 1.1 attribution');
+    }
+  }
+  const srcIndexPath = path.join(rootDir, 'src', 'index.html');
+  if (fs.existsSync(srcIndexPath)) {
+    const srcHtml = fs.readFileSync(srcIndexPath, 'utf8');
+    if (/font-heading\.css/i.test(srcHtml)) {
+      errors.push('src/index.html must not statically link vendor/font-heading.css (CD-WF3-11: load dynamically in src/js/art.js)');
+    }
+  }
+
   // 7. Built index.html existence, zero external URLs, raw/gzip budgets, and inlined ART_MANIFEST parity
   const builtPath = path.join(rootDir, 'index.html');
   if (!fs.existsSync(builtPath)) {
@@ -422,6 +463,9 @@ export function checkPipeline(opts = {}) {
     const noComments = html.replace(/<!--[\s\S]*?-->/g, '');
     if (/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(noComments) || /url\(\s*['"]?(?:https?:)?\/\//i.test(noComments)) {
       errors.push('index.html contains external http(s) or protocol-relative asset/link reference');
+    }
+    if (/data:font\/woff2/i.test(noComments)) {
+      errors.push('index.html must not inline base64 WOFF2 font data (CD-WF3-11: load vendor/font-heading.css dynamically)');
     }
 
     // Verify inlined ART_MANIFEST parity with assets/manifest.json (CD-WF6-08)

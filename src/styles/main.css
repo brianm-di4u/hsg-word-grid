@@ -1,4 +1,4 @@
-@font-face{font-family:"QSHeadingFallback";src:local("Georgia"),local("Times New Roman");size-adjust:104%;ascent-override:92%;descent-override:24%;line-gap-override:0%}
+@font-face{font-family:"QSHeadingFallback";font-style:normal;font-weight:700;src:local("Georgia Bold"),local("Georgia-Bold"),local("Georgia"),local("Times New Roman Bold"),local("Times New Roman");size-adjust:100.8%;ascent-override:95.3%;descent-override:24.8%;line-gap-override:0%}
 :root{
 --bg:#1F3324;--scrim:#142117;--folio:#263B28;--ch:#2F4A2C;--ch-h:#395935;--ch-p:#233821;
 --caut:#2B2A27;--dis:#253726;--cta:#174A54;--cta-h:#1F5F6B;--cta-p:#113840;

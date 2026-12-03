@@ -8,6 +8,7 @@
     "setup": "cd shared/test-harness && npm install && npx playwright install chromium",
     "data": "node tools/fetch-wordlists.mjs && node tools/build-dict.mjs && node tools/derive-cubes.mjs && node tools/check-facts.mjs && node tools/calibrate-cubes.mjs",
     "build": "node shared/tools/inline.mjs .",
+    "build:fonts": "node tools/build-fonts.mjs",
     "art": "node tools/build-art.mjs",
     "check:facts": "node tools/check-facts.mjs",
     "check:calibrate": "node tools/calibrate-cubes.mjs",
@@ -21,7 +22,8 @@
     "test:ui": "node --test tests-node/ui.test.mjs",
     "test:main": "node --test tests-node/specimen-main.test.mjs",
     "test:audio": "node --test tests-node/audio.test.mjs",
-    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs tests-node/ui.test.mjs tests-node/specimen-main.test.mjs tests-node/audio.test.mjs",
+    "test:fonts": "node --test tests-node/fonts.test.mjs",
+    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs tests-node/ui.test.mjs tests-node/specimen-main.test.mjs tests-node/audio.test.mjs tests-node/fonts.test.mjs",
     "pretest": "npm run test:node && npm run check:facts && npm run check:pipeline"
   }
 }

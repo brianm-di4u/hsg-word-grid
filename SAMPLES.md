@@ -7,7 +7,7 @@ All game code in this repository is original MIT-licensed work written for **Hot
 - **SCOWL 2020.12.07** — Kevin Atkinson (MIT-like license, full notice in `data/LICENSES/SCOWL-Copyright.txt`). Used solely for common-word tier flags (`10/20/35/40/50`) calibrating board-normalized Assay Ranks and AI Rival difficulty tiers.
 
 ## Fonts (SIL OFL 1.1)
-- **Arvo Bold 700** — Anton Koovit (SIL Open Font License 1.1, approved under Owner Decision 3 / `OQ-WF6-01`). Subsetted and bundled offline in `vendor/font-heading.css` for display headings only.
+- **Arvo Bold 700** — Anton Koovit (`@fontsource/arvo` v5.3.0, Latin Bold 700 WOFF2, 17,348 B, SHA-256 `3d908a2c04ec4c59d26d1454008b2d6744480654663a5f88e439f6483976bd37`; SIL Open Font License 1.1, approved under Owner Decision 3 / `OQ-WF6-01`). Raw source kept in `art-src/fonts/arvo-latin-700-normal.woff2` (license in `art-src/fonts/OFL.txt`, `data/LICENSES/Arvo-OFL.txt`, and `vendor/OFL.txt`); base64-inlined into `vendor/font-heading.css` via `tools/build-fonts.mjs` for display headings only.
 
 ## Internal Collection Patterns Reused (MIT, same author/collection)
 - `shared/tools/inline.mjs` & `shared/test-harness/` — vendored from sibling `hsg-word-tiles` (MIT).
