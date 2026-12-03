@@ -17,7 +17,11 @@ All game code in this repository is original MIT-licensed work written for **Hot
 ## Local History & Geological Sources
 - **28 Specimen Case Cards (`data/specimens.json`, `research/town-content.md`)** — Sourced exclusively from the Hot Springs Games shared research corpus (`research/*.md`) and audited Trivia Trail fact bank (`repos/hsg-trivia/data/questions.json`), citing primary National Park Service, USGS Professional Paper 1044-C, Encyclopedia of Arkansas, Arkansas Archeological Survey, AGFC, HMdb, and Wikipedia records. Pending Owner Decision 52 sign-off (`ownerReviewed: false` -> `true`; full review table in `REPORT.md` §9).
 
+## 3D Tabletop Renderer Library (MIT)
+- **Three.js r186 (`vendor/three/`)** — Copyright © 2010–2026 three.js authors (MIT License; full notice in `vendor/three/LICENSE` and `data/LICENSES/Three-MIT.txt`). Vendored locally from sibling `hsg-word-tiles/vendor/three` and tree-shaken at build time by `tools/build-three.mjs` (using build-time-only `esbuild` in `tools/dev/package.json`) into zero-import `src/js/three-lib.js` (`538.2 KB` raw / `135.7 KB` gzip, `39` exports, zero remote URLs, 100% `inline.mjs` & `file://` safe per `OD-W4-01`).
+
 ## Internal Collection Patterns Reused (MIT, same author/collection)
 - `shared/tools/inline.mjs` & `shared/test-harness/` — vendored from sibling `hsg-word-tiles` (MIT).
 - `tools/raw-dir.mjs` & `tools/fetch-wordlists.mjs` — vendored from sibling `hsg-word-tiles` (MIT) to maintain strict repo-local isolation (`HSG_WORKSPACE` opt-in).
+- `tools/build-three.mjs` & dual-renderer `board3d.js` architecture — adapted from sibling `hsg-word-tiles` & `hsg-property-game` (MIT).
 - Front-coded raw-deflated DAWG packing pattern — adapted from sibling `hsg-word-tiles` (`src/js/dict.js`, MIT) and extended to `3..25L` words with 3-bit SCOWL tiers (`OQ-WF6-06`).

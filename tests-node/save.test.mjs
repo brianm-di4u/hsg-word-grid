@@ -182,8 +182,8 @@ test('W6-S1-15: config.js locks all WF-6 Section 3A canonical parameters', () =>
 
   // Budgets, scoring, Assay ranks, specimens, rivals, and storage key hygiene
   assert.equal(ASSET_BUDGETS.maxDawgBase64Bytes, 385 * 1024);
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 1000 * 1024);
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 450 * 1024);
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 1850 * 1024);
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 700 * 1024);
   assert.equal(ASSET_BUDGETS.maxBootWebpBytes, 250 * 1024);
   assert.equal(ASSET_BUDGETS.maxTotalWebpBytes, 450 * 1024);
 
@@ -1045,4 +1045,42 @@ test('W5-OD-03: settings.cubeOrientation defaults to auto, migrates Wave-4 v1 sa
 
   mgr2.resetSave();
   assert.equal(mgr2.getState().settings.cubeOrientation, 'auto');
+});
+
+// ── W5-OD-01A: Vendored MIT Three.js r186, Tree-Shaken three-lib.js & OD-W4-01 Budgets ──
+test('W5-OD-01A: vendored MIT Three.js r186, tree-shaken src/js/three-lib.js, OD-W4-01 budgets & attribution', async () => {
+  // 1. Vendored MIT Three.js r186 & license copies
+  for (const rel of ['vendor/three/LICENSE', 'vendor/three/three.core.js', 'vendor/three/three.module.js', 'data/LICENSES/Three-MIT.txt']) {
+    const full = path.join(root, rel);
+    assert.equal(fs.existsSync(full), true, `${rel} must exist`);
+  }
+  const lic = fs.readFileSync(path.join(root, 'vendor/three/LICENSE'), 'utf8');
+  assert.ok(lic.includes('The MIT License') && lic.includes('three.js authors'), 'vendor/three/LICENSE has MIT header');
+
+  // 2. Tree-shaken src/js/three-lib.js exports every THREE_EXPORTS symbol with zero imports / URLs
+  const { THREE_EXPORTS, stripShaderCommentUrls } = await import('../tools/build-three.mjs');
+  const { THREE } = await import('../src/js/three-lib.js');
+  for (const name of THREE_EXPORTS) {
+    assert.ok(THREE[name] !== undefined, `THREE.${name} must be exported by src/js/three-lib.js`);
+  }
+  const libSrc = fs.readFileSync(path.join(root, 'src/js/three-lib.js'), 'utf8');
+  assert.ok(libSrc.includes('export const THREE = __THREE;'));
+  assert.equal(/^\s*import\b/m.test(libSrc), false, 'src/js/three-lib.js must have zero import statements');
+  assert.equal(/^\s*export\s+\*/m.test(libSrc), false, 'src/js/three-lib.js must have zero export *');
+  assert.equal(/https?:\/\//i.test(libSrc), false, 'src/js/three-lib.js must contain zero http(s):// URLs');
+
+  // Verify URL sanitizer helper directly
+  assert.equal(stripShaderCommentUrls('a\n\t// https://jcgt.org/published/0007/04/01/\nb'), 'a\n\nb');
+  assert.equal(
+    stripShaderCommentUrls('document.createElementNS("http://www.w3.org/1999/xhtml",t)'),
+    'document.createElement(t)',
+  );
+
+  // 3. OD-W4-01 budgets & attribution in SAMPLES.md and About (src/index.html)
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 1850 * 1024);
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 700 * 1024);
+  const samples = fs.readFileSync(path.join(root, 'SAMPLES.md'), 'utf8');
+  assert.ok(samples.includes('Three.js r186') && samples.includes('MIT License'), 'SAMPLES.md cites Three.js r186 MIT');
+  const html = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');
+  assert.ok(html.includes('id="about-three-credit"') && html.includes('Three.js r186'), 'About screen cites Three.js r186 MIT');
 });

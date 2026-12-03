@@ -142,8 +142,8 @@ export function checkStaticConfigAndMaterials() {
   expect(RENDER_BUDGETS.imageSmoothingHighAllowed === false, 'imageSmoothingHighAllowed must be false');
 
   expect(ASSET_BUDGETS.maxDawgBase64Bytes === 385 * 1024, 'maxDawgBase64Bytes must be 385 KB');
-  expect(ASSET_BUDGETS.maxIndexHtmlRawBytes === 1000 * 1024, 'maxIndexHtmlRawBytes must be 1,000 KB (OD-W2-01)');
-  expect(ASSET_BUDGETS.maxIndexHtmlGzipBytes === 450 * 1024, 'maxIndexHtmlGzipBytes must be 450 KB (OD-W2-01)');
+  expect(ASSET_BUDGETS.maxIndexHtmlRawBytes === 1850 * 1024, 'maxIndexHtmlRawBytes must be 1,850 KB (OD-W4-01)');
+  expect(ASSET_BUDGETS.maxIndexHtmlGzipBytes === 700 * 1024, 'maxIndexHtmlGzipBytes must be 700 KB (OD-W4-01)');
   expect(ASSET_BUDGETS.maxHeadingFontCssBytes === 38 * 1024, 'maxHeadingFontCssBytes must be 38 KB (OQ-WF6-01)');
   expect(ASSET_BUDGETS.maxBootWebpBytes === 250 * 1024, 'maxBootWebpBytes must be 250 KB');
   expect(ASSET_BUDGETS.maxTotalWebpBytes === 450 * 1024, 'maxTotalWebpBytes must be 450 KB');
@@ -439,6 +439,30 @@ export function checkPipeline(opts = {}) {
     const srcHtml = fs.readFileSync(srcIndexPath, 'utf8');
     if (/font-heading\.css/i.test(srcHtml)) {
       errors.push('src/index.html must not statically link vendor/font-heading.css (CD-WF3-11: load dynamically in src/js/art.js)');
+    }
+  }
+
+  // 6c. Vendored MIT Three.js r186 & tree-shaken src/js/three-lib.js hygiene (OD-W4-01, W5-OD-01A)
+  const threeDir = path.join(vendorDir, 'three');
+  const threeLibPath = path.join(rootDir, 'src', 'js', 'three-lib.js');
+  for (const rel of ['LICENSE', 'three.core.js', 'three.module.js']) {
+    if (!fs.existsSync(path.join(threeDir, rel))) {
+      errors.push(`vendor/three/${rel} missing (OD-W4-01 vendored MIT Three.js r186)`);
+    }
+  }
+  if (!fs.existsSync(path.join(rootDir, 'data', 'LICENSES', 'Three-MIT.txt'))) {
+    errors.push('data/LICENSES/Three-MIT.txt missing MIT license attribution');
+  }
+  if (!fs.existsSync(threeLibPath)) {
+    errors.push('src/js/three-lib.js missing — run npm run build:three');
+  } else {
+    const threeSrc = fs.readFileSync(threeLibPath, 'utf8');
+    metrics.threeLibBytes = Buffer.byteLength(threeSrc, 'utf8');
+    if (!threeSrc.includes('export const THREE = __THREE;')) {
+      errors.push('src/js/three-lib.js must export `export const THREE = __THREE;`');
+    }
+    if (/https?:\/\//i.test(threeSrc)) {
+      errors.push('src/js/three-lib.js must not contain http(s):// URLs (sanitize in tools/build-three.mjs)');
     }
   }
 

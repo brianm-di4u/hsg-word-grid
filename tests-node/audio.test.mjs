@@ -223,9 +223,9 @@ function makeMockAudioContext(opts = {}) {
   return ctx;
 }
 
-test('W4-S4-01: src/js/audio.js satisfies 0 KB binary audio, inline.mjs hygiene, and OD-W2-01 budgets', () => {
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 1000 * 1024);
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 450 * 1024);
+test('W4-S4-01: src/js/audio.js satisfies 0 KB binary audio, inline.mjs hygiene, and OD-W4-01 budgets', () => {
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 1850 * 1024);
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 700 * 1024);
 
   const src = fs.readFileSync(path.join(ROOT, 'src/js/audio.js'), 'utf8');
   assert.ok(!/^\s*export\s+\*/m.test(src), 'no export *');
