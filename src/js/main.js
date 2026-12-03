@@ -135,8 +135,9 @@ export function createGameController(opts = {}) {
   let resolveDict = null;
   const dictPromise = dictReady ? Promise.resolve(dict) : new Promise((res) => { resolveDict = res; });
 
-  const art = createArtLoader({ document: doc, window: win, manifest: artManifest });
+  const art = createArtLoader({ document: doc, window: win, manifest: artManifest, Image: opts.Image });
   const artOff = art.isArtDisabled();
+  let lastMountedPipRivalId = null;
   let queuedStart = null;
   let seedSeq = normalizeSeed(opts.initialSeed ?? 20261202);
   let explicitSeed = opts.initialSeed !== undefined ? normalizeSeed(opts.initialSeed) : null;
@@ -233,6 +234,8 @@ export function createGameController(opts = {}) {
       onExternalCancel: () => { rig.cancelAllCeremonies(); particles.purgeAll(); },
       onBeat1Settled: (st) => audio.playCue(st.outcome === 'loss' ? 'assay_outcome_loss' : 'assay_outcome_win', { outcome: st.outcome, margin: st.netMargin }),
       onSpecimenFlip: (ev) => audio.playCue('specimen_card_flip', ev),
+      onModeDrawerRivalsReady: (listEl) => art.mountRivalDrawerPortraits(listEl),
+      onRivalShowdownMounted: (rid, imgEl) => art.mountRivalImg(imgEl, rid),
       onUiClick: (id) => audio.playCue('ui_click', { id }),
     },
   });
@@ -307,6 +310,7 @@ export function createGameController(opts = {}) {
 
   const specimenUi = createSpecimenCaseController({
     document: doc, clock: clk, specimensData: specData, getSaveState: () => storage.getState(),
+    onVignetteSlot: (imgEl, trayId, file) => art.mountVignetteImg(imgEl, trayId || file),
   });
   specimenUi.bindDom();
 
@@ -430,7 +434,15 @@ export function createGameController(opts = {}) {
       harvestPct: R.harvestInfo ? R.harvestInfo.pct : 0, relaxedMilestonePulse: pulse,
       rivalClaims: R.rivalClaims, glintsRemaining: R.glintsLeft, allCommonFound: Boolean(R.harvestInfo?.isComplete),
     });
-    if (R.mode === 'rival' && $('rival-pip-monogram')) $('rival-pip-monogram').textContent = RIVAL_MONO[R.rivalId] || 'CB';
+    if (R.mode === 'rival') {
+      if ($('rival-pip-monogram')) $('rival-pip-monogram').textContent = RIVAL_MONO[R.rivalId] || 'CB';
+      if (lastMountedPipRivalId !== R.rivalId) {
+        lastMountedPipRivalId = R.rivalId;
+        art.mountRivalImg($('rival-pip-img'), R.rivalId);
+      }
+    } else {
+      lastMountedPipRivalId = null;
+    }
   }
 
   function renderLedger() {
@@ -639,6 +651,10 @@ export function createGameController(opts = {}) {
       R.rivalPlan = precommitRivalPlan(R.board, R.rivalId, {
         gridSize: R.gridSize, durationSec: R.durationSec, ruleset: R.ruleset, boardSeed: R.board.baseSeed, specimenMap: specMap,
       });
+      lastMountedPipRivalId = R.rivalId;
+      art.mountRivalImg($('rival-pip-img'), R.rivalId);
+    } else {
+      lastMountedPipRivalId = null;
     }
     for (const w of opt.resumeWords || []) {
       const best = findBestPathForWord(R.board.faces, w, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: 0 });
@@ -950,6 +966,7 @@ export function createGameController(opts = {}) {
       rotation: R.rotation, forensicsTab: R.assayTab, selectedWord: R.assayWord,
       newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable, expiryAtMs: expAt,
     });
+    if (R.unlockedSpecs.length > 0) art.prefetchSpecimenVignettes();
     const trayVis = res.initialScreen === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A';
     input.setAssayMode(true); input.setVeiled(!trayVis);
 
@@ -1107,7 +1124,7 @@ export function createGameController(opts = {}) {
     click('btn-daily-dig', () => openDailyFlow({}));
     click('btn-more-modes', () => ui.openModeDrawer({ defaultTab: 'rival', rivalRecords: storage.getState().rivals }));
     for (const id of ['btn-nav-specimens', 'title-specimen-peek', 'btn-assay-open-case']) {
-      click(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id }); });
+      click(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id }); art.prefetchSpecimenVignettes(); });
     }
     click('btn-nav-settings', () => openSet({ tab: 'settings' }));
     click('btn-nav-about', () => ui.openAbout({}));
@@ -1199,7 +1216,7 @@ export function createGameController(opts = {}) {
   }
 
   function isIdle() {
-    return dictReady && art.isBootSettled() && !queuedStart && expiryTimerId === null && rig.isIdle() && particles.getActiveCount() === 0 && ui.isIdle();
+    return dictReady && art.isIdle() && !queuedStart && expiryTimerId === null && rig.isIdle() && particles.getActiveCount() === 0 && ui.isIdle();
   }
 
   function getState() {
@@ -1208,6 +1225,8 @@ export function createGameController(opts = {}) {
     const ins = input.getState(), rf = rig.getFrameState();
     return {
       ready: true, dictReady, bootDecodeSettled: dictReady && art.isBootSettled(),
+      bootArtSettled: art.isBootArtSettled(),
+      artState: art.getState(),
       headingFontLoaded: art.isHeadingFontLoaded(), headingFontSettled: art.isFontSettled(),
       screen: ui.getScreen(), mode: R.mode, ruleset: R.ruleset, gridSize: R.gridSize, durationSec: R.durationSec,
       rotation: R.rotation, veiled: rf.veiled, paused: ui.getScreen() === S.S08_PAUSED_VEILED, expired: scheduler.isExpired(),
@@ -1336,7 +1355,7 @@ export function createGameController(opts = {}) {
       case 'setMute': return toggleMute(typeof payload === 'boolean' ? payload : p.muted);
       case 'cancelAllCeremonies': cancelAll(); return true;
       case 'openModeDrawer': return ui.openModeDrawer({ defaultTab: p.tab || 'rival', rivalRecords: storage.getState().rivals });
-      case 'openSpecimenCase': specimenUi.render({ trayId: p.trayId }); return ui.openSpecimenCase({});
+      case 'openSpecimenCase': specimenUi.render({ trayId: p.trayId }); art.prefetchSpecimenVignettes(); return ui.openSpecimenCase({});
       case 'selectSpecimenTray': return specimenUi.selectTray(typeof payload === 'string' ? payload : p.trayId);
       case 'toggleFieldRecord': return specimenUi.toggleFieldRecord(typeof payload === 'boolean' ? payload : p.expanded);
       case 'openSettings': openSet({ tab: p.tab || 'settings' }); return getState();
@@ -1365,9 +1384,10 @@ export function createGameController(opts = {}) {
   hooks = createGameHooks(api, { clock: clk, audioEngine: audio });
   api.hooks = hooks;
 
-  // Immediate S02_TITLE_BENCH first paint (OQ-WF6-06, CD-WF6-08), then post-paint heading font load (CD-WF3-11)
+  // Immediate S02_TITLE_BENCH first paint (OQ-WF6-06, CD-WF6-08), then post-paint heading font & boot WebP load (CD-WF3-11, W6-S6-03)
   bindAll(); ui.setScreen(S.S02_TITLE_BENCH); syncSettingsUi(); refreshTitle(); renderer.renderFrame();
   art.loadHeadingFont();
+  art.loadBootArt();
   audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
   audio.setAmbience('title_bench');
 

@@ -15,6 +15,15 @@ import { fileURLToPath } from 'node:url';
 
 import { ASSET_BUDGETS, RIVAL_IDS } from '../src/js/config.js';
 import {
+  ASSETS_BASE_PATH,
+  createArtLoader,
+  indexArtManifest,
+  isArtDisabled,
+  normalizeArtFilePath,
+} from '../src/js/art.js';
+import { AI_ART_CREDIT_LINE } from '../src/js/ui.js';
+import { createSpecimenCaseController } from '../src/js/specimen-ui.js';
+import {
   ART_SPEC_REL,
   DEFAULT_AUDIT_THRESHOLDS,
   EXPECTED_ASSET_IDS,
@@ -212,4 +221,278 @@ test('W3-S2-02: analyzePixelStats & evaluateAuditErrors catch cedar brightness/c
     30000,
   );
   assert.ok(sizeErrs.some((e) => e.includes('exceeds per-asset cap')), 'rejects oversized WebP');
+});
+
+function makeArtMockDom() {
+  const byId = new Map();
+  function createEl(tag) {
+    const attrs = new Map();
+    const classes = new Set();
+    const children = [];
+    const el = {
+      tagName: String(tag || 'div').toUpperCase(),
+      parentNode: null,
+      children,
+      isConnected: true,
+      decoding: '',
+      complete: true,
+      naturalWidth: 256,
+      get id() { return attrs.get('id') || ''; },
+      set id(v) { attrs.set('id', String(v)); byId.set(String(v), el); },
+      get src() { return attrs.get('src') || ''; },
+      set src(v) { attrs.set('src', String(v)); },
+      get className() { return Array.from(classes).join(' '); },
+      set className(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); },
+      classList: {
+        add(...cs) { cs.forEach((c) => classes.add(c)); },
+        contains(c) { return classes.has(c); },
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') byId.set(String(v), el);
+        if (k === 'class') el.className = String(v);
+      },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(c) { c.parentNode = el; children.push(c); return c; },
+      focus() { doc.activeElement = el; },
+    };
+    return el;
+  }
+  const doc = {
+    documentElement: createEl('html'),
+    body: createEl('body'),
+    activeElement: null,
+    createElement: createEl,
+    getElementById: (id) => byId.get(id) || null,
+  };
+  const app = createEl('div'); app.id = 'app'; doc.body.appendChild(app);
+  const bgTable = createEl('img'); bgTable.id = 'art-bg-table'; bgTable.setAttribute('hidden', ''); app.appendChild(bgTable);
+  const hero = createEl('div'); hero.id = 'title-hero'; app.appendChild(hero);
+  const bgTitle = createEl('img'); bgTitle.id = 'art-bg-title'; bgTitle.setAttribute('hidden', ''); hero.appendChild(bgTitle);
+  const heroSvg = createEl('svg'); heroSvg.id = 'title-hero-svg'; hero.appendChild(heroSvg);
+  return doc;
+}
+
+test('W6-S6-03: art.js manifest indexing, DOM <img> boot mount, lazy non-focus-stealing rival/vignette decode, ?art=0 zero-load & 3s error settlement', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, MANIFEST_REL), 'utf8'));
+
+  // 1. Safe path normalization & manifest indexing
+  assert.equal(normalizeArtFilePath('bg-title-ouachita.webp'), `${ASSETS_BASE_PATH}bg-title-ouachita.webp`);
+  assert.equal(normalizeArtFilePath('./assets/rival-boone.webp'), `${ASSETS_BASE_PATH}rival-boone.webp`);
+  assert.equal(normalizeArtFilePath('https://evil.example/a.webp'), null, 'rejects remote URL');
+  assert.equal(normalizeArtFilePath('../secret.webp'), null, 'rejects parent traversal');
+
+  const idx = indexArtManifest(manifest);
+  assert.equal(idx.all.length, 10);
+  assert.equal(idx.boot.length, 2);
+  assert.equal(idx.rivals.length, 4);
+  assert.equal(idx.vignettes.length, 4);
+
+  // 2. Painted boot & lazy non-focus-stealing mounts using injectable Image().decode()
+  const doc = makeArtMockDom();
+  const decodedUrls = [];
+  const pendingResolvers = new Map();
+  class MockImage {
+    constructor() { this._src = ''; this.complete = false; this.naturalWidth = 0; }
+    get src() { return this._src; }
+    set src(v) { this._src = String(v); decodedUrls.push(this._src); }
+    decode() {
+      return new Promise((resolve, reject) => {
+        if (this._src.includes('rival-boone')) {
+          pendingResolvers.set('boone', () => { this.complete = true; this.naturalWidth = 256; resolve(); });
+          return;
+        }
+        if (this._src.includes('rival-mercer')) {
+          pendingResolvers.set('mercer', () => { this.complete = true; this.naturalWidth = 256; resolve(); });
+          return;
+        }
+        this.complete = true;
+        this.naturalWidth = 256;
+        resolve();
+      });
+    }
+  }
+
+  const art = createArtLoader({
+    document: doc,
+    window: { location: { search: '' }, Image: MockImage },
+    manifest,
+    Image: MockImage,
+  });
+  assert.equal(art.isArtDisabled(), false);
+  assert.equal(art.isBootArtSettled(), false, 'bootArtSettled starts false until boot WebPs decode');
+  await art.loadHeadingFont(); // headless mock settles immediately (no_dom_head)
+  const bootRes = await art.loadBootArt();
+  assert.equal(bootRes.loadedCount, 2);
+  assert.equal(bootRes.mode, 'painted');
+  assert.equal(art.isBootArtSettled(), true);
+  assert.equal(art.isBootSettled(), true);
+  assert.equal(art.isIdle(), true);
+  assert.equal(doc.documentElement.getAttribute('data-art'), 'painted');
+  assert.equal(doc.getElementById('art-bg-table').getAttribute('src'), 'assets/bg-table-cedar.webp');
+  assert.equal(doc.getElementById('art-bg-table').hasAttribute('hidden'), false);
+  assert.equal(doc.getElementById('art-bg-title').getAttribute('src'), 'assets/bg-title-ouachita.webp');
+  assert.equal(doc.getElementById('art-bg-title').hasAttribute('hidden'), false);
+  assert.equal(doc.getElementById('title-hero-svg').hasAttribute('hidden'), true, 'hides SVG fallback after painted title decodes');
+
+  // Lazy rival mount preserves document.activeElement and prevents stale overwrite races
+  const cardBtn = doc.createElement('button');
+  cardBtn.id = 'rival-opt-holloway';
+  const av = doc.createElement('span'); av.className = 'rival-pip__avatar';
+  const rImg = doc.createElement('img'); rImg.className = 'rival-pip__img'; rImg.setAttribute('hidden', ''); rImg.setAttribute('data-art-rival', 'holloway');
+  const rMono = doc.createElement('span'); rMono.className = 'rival-pip__mono';
+  av.appendChild(rImg); av.appendChild(rMono); cardBtn.appendChild(av); doc.body.appendChild(cardBtn);
+  cardBtn.focus();
+  await art.mountRivalDrawerPortraits(cardBtn);
+  assert.strictEqual(doc.activeElement, cardBtn, 'CD-WF3-12: lazy rival portrait decode must NEVER steal focus');
+  assert.equal(rImg.getAttribute('src'), 'assets/rival-holloway.webp');
+  assert.equal(rImg.hasAttribute('hidden'), false);
+  assert.equal(rMono.hasAttribute('hidden'), true);
+
+  // Race guard: start slow 'boone', immediately switch same slot to 'mercer', resolve 'mercer' then late 'boone'
+  const pipWrap = doc.createElement('span');
+  const pipImg = doc.createElement('img'); pipImg.setAttribute('hidden', '');
+  const pipMono = doc.createElement('span'); pipMono.className = 'rival-pip__mono';
+  pipWrap.appendChild(pipImg); pipWrap.appendChild(pipMono); doc.body.appendChild(pipWrap);
+  const pBoone = art.mountRivalImg(pipImg, 'boone');
+  const pMercer = art.mountRivalImg(pipImg, 'mercer');
+  assert.equal(art.isIdle(), false, 'isIdle() is false while lazy rival portraits are decoding');
+  pendingResolvers.get('mercer')();
+  await pMercer;
+  assert.equal(pipImg.getAttribute('src'), 'assets/rival-mercer.webp');
+  pendingResolvers.get('boone')();
+  await pBoone;
+  assert.equal(pipImg.getAttribute('src'), 'assets/rival-mercer.webp', 'stale boone decode must not overwrite mercer slot');
+  assert.equal(art.isIdle(), true);
+
+  // Lazy Specimen tray vignette mount
+  const vigWrap = doc.createElement('div');
+  const vigImg = doc.createElement('img'); vigImg.setAttribute('hidden', '');
+  const vigSvg = doc.createElement('svg'); vigSvg.className = 'tray-banner__svg';
+  vigWrap.appendChild(vigImg); vigWrap.appendChild(vigSvg); doc.body.appendChild(vigWrap);
+  await art.mountVignetteImg(vigImg, 'geology');
+  assert.equal(vigImg.getAttribute('src'), 'assets/tray-geology.webp');
+  assert.equal(vigImg.getAttribute('width'), '320');
+  assert.equal(vigImg.getAttribute('height'), '180');
+  assert.equal(vigImg.hasAttribute('hidden'), false);
+  assert.equal(vigSvg.hasAttribute('hidden'), true);
+  assert.strictEqual(doc.activeElement, cardBtn, 'vignette decode leaves focus untouched');
+  art.destroy();
+
+  // 3. ?art=0 disables ALL WebP decodes (0 Image instantiations, 0 404s, procedural mode)
+  let art0Instantiations = 0;
+  class ForbiddenImage { constructor() { art0Instantiations++; } }
+  const doc0 = makeArtMockDom();
+  const art0 = createArtLoader({
+    document: doc0,
+    window: { location: { search: '?art=0' }, Image: ForbiddenImage },
+    manifest,
+    Image: ForbiddenImage,
+  });
+  assert.equal(isArtDisabled({ location: { search: '?art=0' } }, manifest), true);
+  assert.equal(art0.isArtDisabled(), true);
+  assert.equal(doc0.documentElement.getAttribute('data-art'), 'procedural');
+  await art0.loadHeadingFont();
+  const boot0 = await art0.loadBootArt();
+  assert.equal(boot0.mode, 'procedural');
+  await art0.prefetchRivalPortraits();
+  await art0.prefetchSpecimenVignettes();
+  assert.equal(art0Instantiations, 0, '?art=0 must issue ZERO Image requests');
+  assert.equal(doc0.getElementById('art-bg-title').hasAttribute('hidden'), true);
+  assert.equal(doc0.getElementById('title-hero-svg').hasAttribute('hidden'), false);
+  assert.equal(art0.isIdle(), true);
+  art0.destroy();
+
+  // 4. Error-safe timeout settlement guarantees isIdle() never deadlocks on stalled WebP decodes
+  class HangingImage {
+    constructor() { this.complete = false; this.naturalWidth = 0; }
+    decode() { return new Promise(() => {}); }
+  }
+  const docHang = makeArtMockDom();
+  const artHang = createArtLoader({
+    document: docHang,
+    window: { location: { search: '' }, Image: HangingImage },
+    manifest,
+    Image: HangingImage,
+    settleTimeoutMs: 60,
+  });
+  await artHang.loadHeadingFont();
+  const hangRes = await artHang.loadBootArt();
+  assert.equal(hangRes.loadedCount, 0);
+  assert.equal(hangRes.mode, 'procedural');
+  assert.equal(artHang.isBootArtSettled(), true);
+  assert.equal(artHang.isIdle(), true, 'stalled boot decode settles error-safely without deadlocking isIdle()');
+  assert.equal(docHang.getElementById('title-hero-svg').hasAttribute('hidden'), false, 'procedural SVG remains visible on decode timeout');
+  artHang.destroy();
+});
+
+test('W6-S6-03: Owner Decision 4/51/136 vendor-neutral AI-art credit parity & zero CSS url(../assets/)', () => {
+  const expected = 'Painted art generated for the Hot Springs Games collection with AI image tools from prompts kept in the repository.';
+  assert.equal(AI_ART_CREDIT_LINE, expected);
+  assert.equal(/\b(openai|gemini|midjourney|dall-?e|finished by hand)\b/i.test(AI_ART_CREDIT_LINE), false, 'credit must be vendor-neutral and omit "finished by hand" (Owner Decisions 4, 51, 136)');
+
+  const srcHtml = fs.readFileSync(path.join(ROOT, 'src', 'index.html'), 'utf8');
+  assert.ok(srcHtml.includes(`id="about-art-credit">${expected}</dd>`), 'src/index.html About screen carries exact vendor-neutral AI-art credit');
+
+  const mainCss = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'main.css'), 'utf8');
+  assert.equal(/url\(\s*['"]?\.\.\/assets\//i.test(mainCss), false, 'CD-WF6-08: zero relative url(../assets/...) in src/styles/main.css');
+  assert.equal(/url\(\s*['"]?assets\//i.test(mainCss), false, 'CD-WF6-08: painted WebPs mount via art.js DOM <img>, never CSS url()');
+});
+
+test('W6-S6-03: specimen-ui connects tray banner to DOM before invoking onVignetteSlot so cached vignettes mount synchronously', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, MANIFEST_REL), 'utf8'));
+  const specData = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'specimens.json'), 'utf8'));
+  const doc = makeArtMockDom();
+  const bodyEl = doc.createElement('div');
+  bodyEl.id = 'specimen-case-body';
+  doc.body.appendChild(bodyEl);
+
+  // Track real isConnected semantics so detached nodes fail applyDecodedToImg
+  const origCreate = doc.createElement;
+  doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    Object.defineProperty(el, 'isConnected', {
+      get() {
+        let cur = el;
+        while (cur) {
+          if (cur === doc.body) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+    });
+    return el;
+  };
+  doc.createElementNS = (_ns, tag) => doc.createElement(tag);
+
+  class InstantImg {
+    constructor() { this.complete = true; this.naturalWidth = 320; }
+    decode() { return Promise.resolve(); }
+  }
+  const art = createArtLoader({
+    document: doc,
+    window: { location: { search: '' }, Image: InstantImg },
+    manifest,
+    Image: InstantImg,
+  });
+  await art.prefetchSpecimenVignettes();
+
+  const specimenUi = createSpecimenCaseController({
+    document: doc,
+    specimensData: specData,
+    getSaveState: () => ({ specimens: {} }),
+    onVignetteSlot: (imgEl, trayId, file) => art.mountVignetteImg(imgEl, trayId || file),
+  });
+  specimenUi.render({ trayId: 'geology' });
+  await Promise.resolve();
+
+  const bannerImg = bodyEl.children[0]?.children[0]?.children[0];
+  assert.ok(bannerImg && bannerImg.tagName === 'IMG', 'tray banner mounts <img>');
+  assert.equal(bannerImg.isConnected, true, 'tray banner <img> is connected to DOM');
+  assert.equal(bannerImg.getAttribute('src'), 'assets/tray-geology.webp', 'prefetched vignette mounts synchronously on render');
+  assert.equal(bannerImg.hasAttribute('hidden'), false, 'prefetched vignette is unhidden');
+  art.destroy();
+  specimenUi.destroy();
 });

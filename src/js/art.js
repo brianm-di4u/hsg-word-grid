@@ -1,5 +1,5 @@
-// Dynamic Heading Font Loader & Manifest-Gated Art Coordinator for Quartz Scramble.
-// Authoritative spec: WF-3 §5B.1, WF-5 §2B.1, WF-6 §3C, CD-WF3-11, OQ-WF6-01, W2-S5-10.
+// Dynamic Heading Font Loader & Manifest-Gated DOM WebP Art Coordinator for Quartz Scramble.
+// Authoritative spec: WF-3 §4A/§5B, WF-5 §2B.1/§4C, WF-6 §3C, CD-WF3-11/12, CD-WF6-08, OQ-WF6-01, W2-S5-10, W6-S6-03.
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let, zero fetch()).
 
 import { ASSET_BUDGETS } from './config.js';
@@ -7,6 +7,52 @@ import { ASSET_BUDGETS } from './config.js';
 export const FONT_HEADING_HREF = 'vendor/font-heading.css';
 export const FONT_HEADING_FAMILY = 'Arvo';
 export const FONT_HEADING_SPEC = '700 16px "Arvo"';
+export const ASSETS_BASE_PATH = 'assets/';
+
+export function normalizeArtFilePath(rawFile) {
+  const s = String(rawFile || '').trim().replace(/\\/g, '/');
+  if (!s || /^(?:https?:)?\/\//i.test(s) || /(?:^|\/)\.\.(?:\/|$)/.test(s)) return null;
+  const clean = s.replace(/^\.\/+/, '').replace(/^assets\/+/, '');
+  if (!clean) return null;
+  return `${ASSETS_BASE_PATH}${clean}`;
+}
+
+export function indexArtManifest(manifest) {
+  const all = [];
+  const byId = new Map();
+  const byFile = new Map();
+  const byRivalId = new Map();
+  const byTrayId = new Map();
+  const boot = [];
+  const rivals = [];
+  const vignettes = [];
+
+  const list = manifest && Array.isArray(manifest.files) ? manifest.files : [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rawFile = raw.file || raw.path || raw.name;
+    const src = normalizeArtFilePath(rawFile);
+    if (!src) continue;
+    const file = src.slice(ASSETS_BASE_PATH.length);
+    const id = String(raw.id || file.replace(/\.[^.]+$/, ''));
+    const role = String(raw.role || (id.startsWith('rival-') ? 'rival' : id.startsWith('tray-') ? 'vignette' : 'backdrop'));
+    const loadPhase = String(raw.loadPhase || (role === 'backdrop' ? 'boot' : 'lazy'));
+    const rivalId = raw.rivalId ? String(raw.rivalId) : (id.startsWith('rival-') ? id.slice('rival-'.length) : null);
+    const trayId = raw.trayId ? String(raw.trayId) : (id.startsWith('tray-') ? id.slice('tray-'.length) : null);
+    const w = Number.isFinite(raw.w) && raw.w > 0 ? Math.round(raw.w) : null;
+    const h = Number.isFinite(raw.h) && raw.h > 0 ? Math.round(raw.h) : null;
+    const entry = Object.freeze({ id, file, src, role, loadPhase, w, h, rivalId, trayId });
+    all.push(entry);
+    byId.set(id, entry);
+    byFile.set(file, entry);
+    if (rivalId) byRivalId.set(rivalId, entry);
+    if (trayId) byTrayId.set(trayId, entry);
+    if (loadPhase === 'boot') boot.push(entry);
+    if (role === 'rival') rivals.push(entry);
+    if (role === 'vignette') vignettes.push(entry);
+  }
+  return Object.freeze({ all, byId, byFile, byRivalId, byTrayId, boot, rivals, vignettes });
+}
 
 export function isArtDisabled(win, manifest) {
   try {
@@ -15,15 +61,54 @@ export function isArtDisabled(win, manifest) {
   return !manifest || !Array.isArray(manifest.files) || manifest.files.length === 0;
 }
 
+function findSiblingByClass(el, className) {
+  const kids = el?.parentNode?.children;
+  if (!kids) return null;
+  for (let i = 0; i < kids.length; i++) {
+    const c = kids[i];
+    if (c !== el && c?.classList?.contains?.(className)) return c;
+  }
+  return null;
+}
+
+function collectImgsWithAttr(root, attrName, out = []) {
+  if (!root) return out;
+  if (typeof root.querySelectorAll === 'function') {
+    try {
+      const nodes = root.querySelectorAll(`img[${attrName}]`);
+      if (nodes && nodes.length) {
+        for (let i = 0; i < nodes.length; i++) out.push(nodes[i]);
+        return out;
+      }
+    } catch {}
+  }
+  const walk = (node) => {
+    const kids = node?.children;
+    if (!kids) return;
+    for (let i = 0; i < kids.length; i++) {
+      const c = kids[i];
+      if (c?.tagName === 'IMG' && c?.hasAttribute?.(attrName)) out.push(c);
+      walk(c);
+    }
+  };
+  walk(root);
+  return out;
+}
+
 export function createArtLoader(opts = {}) {
   const doc = opts.document !== undefined ? opts.document : (typeof document !== 'undefined' ? document : null);
   const win = opts.window !== undefined ? opts.window : (typeof window !== 'undefined' ? window : null);
   const manifest = opts.manifest || { files: [] };
+  const idx = indexArtManifest(manifest);
+  const ImgCtor = opts.Image !== undefined
+    ? opts.Image
+    : (typeof win?.Image === 'function' ? win.Image : (typeof globalThis.Image === 'function' ? globalThis.Image : null));
   const fontHref = typeof opts.fontHref === 'string' && opts.fontHref ? opts.fontHref : FONT_HEADING_HREF;
   const settleTimeoutMs = Number.isFinite(opts.settleTimeoutMs)
     ? Math.max(50, opts.settleTimeoutMs)
     : ASSET_BUDGETS.webPDecodeSettleTimeoutMs;
   const onFontSettled = typeof opts.onFontSettled === 'function' ? opts.onFontSettled : null;
+  const onArtSettled = typeof opts.onArtSettled === 'function' ? opts.onArtSettled : null;
 
   const artOff = isArtDisabled(win, manifest);
   let fontRequested = false;
@@ -34,7 +119,46 @@ export function createArtLoader(opts = {}) {
   let linkEl = null;
   let settleTimer = null;
   let rafHandle = null;
+
+  let bootArtRequested = false;
+  let bootArtSettled = artOff || idx.boot.length === 0;
+  let bootArtPromise = null;
+  let artMode = artOff || idx.boot.length === 0 ? 'procedural' : 'pending';
+  let pendingDecodes = 0;
   let destroyed = false;
+
+  const cache = new Map();
+  const activeTimers = new Set();
+
+  const $ = (id) => (doc?.getElementById ? doc.getElementById(id) : null);
+
+  function setRootArtAttr(mode) {
+    artMode = mode;
+    doc?.documentElement?.setAttribute?.('data-art', mode);
+    $('app')?.setAttribute?.('data-art', mode);
+  }
+
+  // Stamp initial data-art immediately so ?art=0 or empty manifests settle cleanly at paint 0
+  if (artOff || idx.boot.length === 0) {
+    setRootArtAttr('procedural');
+  }
+
+  const addTimer = (fn, ms) => {
+    if (typeof globalThis.setTimeout !== 'function') return null;
+    const id = globalThis.setTimeout(() => {
+      activeTimers.delete(id);
+      fn();
+    }, ms);
+    if (id && typeof id.unref === 'function') id.unref();
+    activeTimers.add(id);
+    return id;
+  };
+
+  const dropTimer = (id) => {
+    if (id === null || id === undefined) return;
+    activeTimers.delete(id);
+    try { globalThis.clearTimeout(id); } catch {}
+  };
 
   const clearSettleTimer = () => {
     if (settleTimer !== null) {
@@ -110,7 +234,6 @@ export function createArtLoader(opts = {}) {
 
       const injectLink = () => {
         if (destroyed || fontSettled) return;
-        // Reuse existing stylesheet if already mounted
         const existing = typeof doc.querySelector === 'function'
           ? doc.querySelector('link[data-hsg-heading-font="arvo"]')
           : null;
@@ -134,7 +257,6 @@ export function createArtLoader(opts = {}) {
         doc.head.appendChild(link);
       };
 
-      // Error-safe settlement ceiling so missing/slow stylesheets never deadlock isIdle()
       if (typeof globalThis.setTimeout === 'function') {
         settleTimer = globalThis.setTimeout(() => {
           settleTimer = null;
@@ -143,7 +265,6 @@ export function createArtLoader(opts = {}) {
         if (settleTimer && typeof settleTimer.unref === 'function') settleTimer.unref();
       }
 
-      // Schedule post-first-paint so initial S02_TITLE_BENCH paints immediately with QSHeadingFallback
       if (!opts.immediate && win && typeof win.requestAnimationFrame === 'function') {
         rafHandle = win.requestAnimationFrame(() => {
           rafHandle = null;
@@ -159,9 +280,319 @@ export function createArtLoader(opts = {}) {
     return fontPromise;
   }
 
+  // Manifest-gated Image().decode() preloader (zero fetch(), 100% file://-safe, 3s error-safe timeout)
+  function decodeManifestEntry(entry) {
+    if (!entry) return Promise.resolve({ id: null, loaded: false, skipped: true });
+    if (destroyed || artOff) {
+      return Promise.resolve({ id: entry.id, file: entry.file, src: entry.src, loaded: false, skipped: true });
+    }
+
+    const existing = cache.get(entry.id);
+    if (existing) return existing.promise;
+
+    if (!ImgCtor) {
+      const res = { id: entry.id, file: entry.file, src: entry.src, loaded: false, skipped: true, error: 'no_image_ctor' };
+      cache.set(entry.id, { status: 'error', entry, src: entry.src, error: res.error, promise: Promise.resolve(res) });
+      return cache.get(entry.id).promise;
+    }
+
+    const record = { status: 'loading', entry, src: entry.src, error: null, promise: null };
+    pendingDecodes++;
+
+    record.promise = new Promise((resolve) => {
+      let settled = false;
+      let timerId = null;
+      const pre = new ImgCtor();
+      try { pre.decoding = 'async'; } catch {}
+
+      const finish = (ok, err = null) => {
+        if (settled) return;
+        settled = true;
+        dropTimer(timerId);
+        timerId = null;
+        pendingDecodes = Math.max(0, pendingDecodes - 1);
+        try { pre.onload = null; pre.onerror = null; } catch {}
+        record.status = ok ? 'loaded' : 'error';
+        record.error = err ? String(err) : null;
+        resolve({
+          id: entry.id,
+          file: entry.file,
+          src: entry.src,
+          loaded: Boolean(ok),
+          error: record.error,
+        });
+      };
+
+      timerId = addTimer(() => finish(false, 'image_timeout'), settleTimeoutMs);
+      pre.onerror = () => finish(false, 'image_load_error');
+
+      const useDecode = typeof pre.decode === 'function';
+      if (!useDecode) {
+        pre.onload = () => finish(true, null);
+      }
+
+      try {
+        pre.src = entry.src;
+      } catch (e) {
+        finish(false, e?.message || 'image_src_error');
+        return;
+      }
+
+      if (useDecode) {
+        let decP;
+        try {
+          decP = Promise.resolve(pre.decode());
+        } catch (e) {
+          decP = Promise.reject(e);
+        }
+        decP
+          .then(() => finish(true, null))
+          .catch((e) => {
+            if (pre.complete && Number(pre.naturalWidth) > 0) finish(true, null);
+            else finish(false, e?.message || 'image_decode_error');
+          });
+      } else if (pre.complete && Number(pre.naturalWidth) > 0) {
+        finish(true, null);
+      }
+    });
+
+    cache.set(entry.id, record);
+    return record.promise;
+  }
+
+  function reserveDimensions(imgEl, entry) {
+    if (!imgEl || !entry) return;
+    if (entry.w && !imgEl.getAttribute?.('width')) imgEl.setAttribute?.('width', String(entry.w));
+    if (entry.h && !imgEl.getAttribute?.('height')) imgEl.setAttribute?.('height', String(entry.h));
+    try { imgEl.decoding = 'async'; } catch {}
+  }
+
+  function showFallback(imgEl, fallbackEl) {
+    imgEl?.setAttribute?.('hidden', '');
+    imgEl?.removeAttribute?.('data-art-loaded');
+    fallbackEl?.removeAttribute?.('hidden');
+  }
+
+  function applyDecodedToImg(imgEl, entry, fallbackEl = null) {
+    if (!imgEl || !entry || destroyed || imgEl.isConnected === false) return Promise.resolve(false);
+    reserveDimensions(imgEl, entry);
+
+    const alreadySame =
+      imgEl.getAttribute?.('src') === entry.src &&
+      imgEl.getAttribute?.('data-art-loaded') === 'true' &&
+      !imgEl.hasAttribute?.('hidden');
+    if (alreadySame) {
+      fallbackEl?.setAttribute?.('hidden', '');
+      return Promise.resolve(true);
+    }
+
+    if (imgEl.getAttribute?.('src') !== entry.src) {
+      imgEl.setAttribute?.('src', entry.src);
+      try { if (imgEl.src !== entry.src) imgEl.src = entry.src; } catch {}
+    }
+
+    const reveal = () => {
+      if (destroyed || imgEl.isConnected === false) return false;
+      imgEl.removeAttribute?.('hidden');
+      imgEl.setAttribute?.('data-art-loaded', 'true');
+      fallbackEl?.setAttribute?.('hidden', '');
+      return true;
+    };
+
+    if (typeof imgEl.decode === 'function' && !(imgEl.complete && Number(imgEl.naturalWidth) > 0)) {
+      return new Promise((resolve) => {
+        let done = false;
+        const tId = addTimer(() => {
+          if (done) return;
+          done = true;
+          resolve(reveal());
+        }, Math.min(settleTimeoutMs, 600));
+        Promise.resolve(imgEl.decode())
+          .then(() => {
+            if (done) return;
+            done = true;
+            dropTimer(tId);
+            resolve(reveal());
+          })
+          .catch(() => {
+            if (done) return;
+            done = true;
+            dropTimer(tId);
+            if (imgEl.complete && Number(imgEl.naturalWidth) > 0) resolve(reveal());
+            else {
+              showFallback(imgEl, fallbackEl);
+              resolve(false);
+            }
+          });
+      });
+    }
+
+    return Promise.resolve(reveal());
+  }
+
+  // Mount boot backdrops strictly via DOM <img> layers (#art-bg-title, #art-bg-table) — zero CSS url(../assets/...)
+  function loadBootArt() {
+    if (bootArtPromise) return bootArtPromise;
+    bootArtRequested = true;
+
+    if (destroyed || artOff || idx.boot.length === 0) {
+      showFallback($('art-bg-table'), null);
+      showFallback($('art-bg-title'), $('title-hero-svg'));
+      setRootArtAttr('procedural');
+      bootArtSettled = true;
+      bootArtPromise = Promise.resolve({
+        loadedCount: 0,
+        total: idx.boot.length,
+        artDisabled: artOff,
+        mode: 'procedural',
+      });
+      return bootArtPromise;
+    }
+
+    const tasks = idx.boot.map((entry) =>
+      decodeManifestEntry(entry).then(async (res) => {
+        if (destroyed) return res;
+        if (res.loaded) {
+          if (entry.id === 'bg-table-cedar') {
+            await applyDecodedToImg($('art-bg-table'), entry, null);
+          } else if (entry.id === 'bg-title-ouachita') {
+            await applyDecodedToImg($('art-bg-title'), entry, $('title-hero-svg'));
+          }
+        } else {
+          if (entry.id === 'bg-table-cedar') showFallback($('art-bg-table'), null);
+          else if (entry.id === 'bg-title-ouachita') showFallback($('art-bg-title'), $('title-hero-svg'));
+        }
+        return res;
+      }),
+    );
+
+    bootArtPromise = Promise.all(tasks).then((results) => {
+      const loadedCount = results.filter((r) => r && r.loaded).length;
+      const mode = loadedCount > 0 ? 'painted' : 'procedural';
+      if (!destroyed) setRootArtAttr(mode);
+      bootArtSettled = true;
+      const summary = { loadedCount, total: idx.boot.length, artDisabled: artOff, mode };
+      if (!destroyed && onArtSettled) {
+        try { onArtSettled(summary); } catch {}
+      }
+      return summary;
+    });
+
+    return bootArtPromise;
+  }
+
+  // Targeted non-focus-stealing rival portrait mount (CD-WF3-12)
+  function mountRivalImg(imgEl, rivalId) {
+    if (!imgEl) return Promise.resolve({ loaded: false, skipped: true });
+    const rid = String(rivalId || '');
+    const monoEl = findSiblingByClass(imgEl, 'rival-pip__mono');
+    imgEl.setAttribute?.('data-art-rival', rid);
+
+    const entry = idx.byRivalId.get(rid) || null;
+    if (artOff || !entry || destroyed) {
+      showFallback(imgEl, monoEl);
+      return Promise.resolve({ id: entry?.id || null, loaded: false, skipped: true });
+    }
+
+    reserveDimensions(imgEl, entry);
+    const cached = cache.get(entry.id);
+    if (cached && cached.status === 'loaded') {
+      return applyDecodedToImg(imgEl, entry, monoEl).then((ok) => ({
+        id: entry.id,
+        file: entry.file,
+        src: entry.src,
+        loaded: ok,
+      }));
+    }
+    if (cached && cached.status === 'error') {
+      showFallback(imgEl, monoEl);
+      return Promise.resolve({ id: entry.id, file: entry.file, src: entry.src, loaded: false, error: cached.error });
+    }
+
+    // Keep fallback monogram visible while decoding off-thread; never rebuild parent DOM or touch focus
+    showFallback(imgEl, monoEl);
+    return decodeManifestEntry(entry).then(async (res) => {
+      if (destroyed || imgEl.isConnected === false) return res;
+      if (imgEl.getAttribute?.('data-art-rival') !== rid) return res;
+      if (res.loaded) await applyDecodedToImg(imgEl, entry, monoEl);
+      else showFallback(imgEl, monoEl);
+      return res;
+    });
+  }
+
+  function mountRivalDrawerPortraits(containerEl) {
+    const imgs = collectImgsWithAttr(containerEl, 'data-art-rival');
+    if (!imgs.length) return Promise.resolve([]);
+    return Promise.all(imgs.map((img) => mountRivalImg(img, img.getAttribute('data-art-rival'))));
+  }
+
+  function prefetchRivalPortraits() {
+    if (artOff || destroyed) return Promise.resolve([]);
+    return Promise.all(idx.rivals.map((e) => decodeManifestEntry(e)));
+  }
+
+  // Targeted non-focus-stealing Specimen Tray header vignette mount (CD-WF3-08, CD-WF3-12)
+  function mountVignetteImg(imgEl, trayIdOrFile) {
+    if (!imgEl) return Promise.resolve({ loaded: false, skipped: true });
+    const key = String(trayIdOrFile || '').trim();
+    const svgEl = findSiblingByClass(imgEl, 'tray-banner__svg');
+    const entry = idx.byTrayId.get(key) || idx.byFile.get(key) || idx.byId.get(key) || null;
+    if (artOff || !entry || destroyed) {
+      showFallback(imgEl, svgEl);
+      return Promise.resolve({ id: entry?.id || null, loaded: false, skipped: true });
+    }
+
+    imgEl.setAttribute?.('data-art-vignette', entry.file);
+    reserveDimensions(imgEl, entry);
+    const cached = cache.get(entry.id);
+    if (cached && cached.status === 'loaded') {
+      return applyDecodedToImg(imgEl, entry, svgEl).then((ok) => ({
+        id: entry.id,
+        file: entry.file,
+        src: entry.src,
+        loaded: ok,
+      }));
+    }
+    if (cached && cached.status === 'error') {
+      showFallback(imgEl, svgEl);
+      return Promise.resolve({ id: entry.id, file: entry.file, src: entry.src, loaded: false, error: cached.error });
+    }
+
+    showFallback(imgEl, svgEl);
+    return decodeManifestEntry(entry).then(async (res) => {
+      if (destroyed || imgEl.isConnected === false) return res;
+      if (imgEl.getAttribute?.('data-art-vignette') !== entry.file) return res;
+      if (res.loaded) await applyDecodedToImg(imgEl, entry, svgEl);
+      else showFallback(imgEl, svgEl);
+      return res;
+    });
+  }
+
+  function prefetchSpecimenVignettes() {
+    if (artOff || destroyed) return Promise.resolve([]);
+    return Promise.all(idx.vignettes.map((e) => decodeManifestEntry(e)));
+  }
+
+  function getLoadedIds() {
+    const out = [];
+    for (const [id, rec] of cache.entries()) if (rec.status === 'loaded') out.push(id);
+    return out;
+  }
+
+  function getFailedIds() {
+    const out = [];
+    for (const [id, rec] of cache.entries()) if (rec.status === 'error') out.push(id);
+    return out;
+  }
+
   function destroy() {
     destroyed = true;
     clearSettleTimer();
+    for (const id of activeTimers) {
+      try { globalThis.clearTimeout(id); } catch {}
+    }
+    activeTimers.clear();
+    pendingDecodes = 0;
     if (rafHandle !== null && win && typeof win.cancelAnimationFrame === 'function') {
       try { win.cancelAnimationFrame(rafHandle); } catch {}
       rafHandle = null;
@@ -171,16 +602,32 @@ export function createArtLoader(opts = {}) {
   return {
     isArtDisabled: () => artOff,
     loadHeadingFont,
+    loadBootArt,
+    mountRivalImg,
+    mountRivalDrawerPortraits,
+    prefetchRivalPortraits,
+    mountVignetteImg,
+    prefetchSpecimenVignettes,
     isHeadingFontLoaded: () => fontLoaded,
     isFontSettled: () => fontSettled,
-    isBootSettled: () => fontSettled,
+    isBootArtSettled: () => bootArtSettled,
+    isBootSettled: () => fontSettled && bootArtSettled,
+    isIdle: () => fontSettled && bootArtSettled && pendingDecodes === 0,
+    getManifestEntry: (key) => idx.byId.get(key) || idx.byFile.get(key) || idx.byRivalId.get(key) || idx.byTrayId.get(key) || null,
     getState: () => ({
       artDisabled: artOff,
+      artMode,
+      manifestCount: idx.all.length,
       fontHref,
       fontRequested,
       fontLoaded,
       fontSettled,
       fontError,
+      bootArtRequested,
+      bootArtSettled,
+      pendingDecodes,
+      loadedIds: getLoadedIds(),
+      failedIds: getFailedIds(),
     }),
     getLinkElement: () => linkEl,
     destroy,

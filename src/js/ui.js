@@ -22,6 +22,8 @@ export const SCREENS = Object.freeze({
 const S = SCREENS;
 export const SHEET_SCREENS = Object.freeze([S.S03_MODE_RIVAL_DRAWER, S.S04_SPECIMEN_CASE, S.S05_RULES_AND_SETTINGS, S.S12_ABOUT_PROVENANCE]);
 export const WORKBENCH_SCREENS = Object.freeze([S.S06_PRE_START_VEILED, S.S07_ACTIVE_PLAY, S.S08_PAUSED_VEILED, S.S09_EXPIRY_AUTO_COMMIT, S.S10_ASSAY_BEAT1_2_SUMMARY, S.S11_ASSAY_BEAT3_FORENSICS]);
+// Owner Decisions 4, 51 & 136: one plain vendor-neutral AI-art credit matching README.md & SAMPLES.md.
+export const AI_ART_CREDIT_LINE = 'Painted art generated for the Hot Springs Games collection with AI image tools from prompts kept in the repository.';
 const MONO = Object.freeze({ boone: 'CB', holloway: 'NH', vance: 'EV', mercer: 'AM' });
 const RIVAL_SHORT = Object.freeze({ boone: 'Caleb', holloway: 'Nora', vance: 'Dr. Vance', mercer: 'Arthur' });
 export function formatRivalShortName(id) { return RIVAL_SHORT[id] || (RIVALS[id] ? RIVALS[id].name.split(' ')[0] : 'Rival'); }
@@ -350,6 +352,7 @@ export function createAssayCeremonyController(o = {}) {
   const onExt = typeof o.onExternalCancel === 'function' ? o.onExternalCancel : null;
   const onSet = typeof o.onBeat1Settled === 'function' ? o.onBeat1Settled : null;
   const onFlip = typeof o.onSpecimenFlip === 'function' ? o.onSpecimenFlip : null;
+  const onShowdownArt = typeof o.onRivalShowdownMounted === 'function' ? o.onRivalShowdownMounted : null;
 
   const timers = new Set();
   let ph = 'idle', anims = 0, expAt = -Infinity, skipAt = -Infinity, lastAu = -Infinity, ticks = 0, rev = 0, cur = null;
@@ -388,6 +391,8 @@ export function createAssayCeremonyController(o = {}) {
     if (!s) { hide('assay-rival-box', true); return { strideMs: 0, totalBeat1BMs: 0, immediate: true }; }
     hide('assay-rival-box', false);
     txt('rival-showdown-name', s.rivalName || 'AI Rival');
+    txt('rival-showdown-monogram', MONO[s.rivalId] || 'QS');
+    onShowdownArt?.(s.rivalId || 'boone', $('rival-showdown-img'));
     txt('tally-player-gross', `Gross ${s.playerGrossScore ?? 0}`); txt('tally-rival-gross', `Gross ${s.rivalGrossScore ?? 0}`);
     const list = Array.isArray(s.contestedWords) ? s.contestedWords : [];
     const strideMs = list.length ? computeBeat1BStrideMs(list.length) : 0, totalBeat1BMs = list.length * strideMs;
@@ -489,7 +494,7 @@ export function createUiController(o = {}) {
     clock: clk, document: doc, isReducedMotion: isRed,
     onBeat1BAudioTick: cb.onBeat1BAudioTick, onCancelAudio: cb.onCancelAudio,
     onExternalCancel: cb.onExternalCancel, onBeat1Settled: cb.onBeat1Settled,
-    onSpecimenFlip: cb.onSpecimenFlip,
+    onSpecimenFlip: cb.onSpecimenFlip, onRivalShowdownMounted: cb.onRivalShowdownMounted,
   });
 
   const setup = { mode: 'rival', rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: 'quartz' };
@@ -557,7 +562,9 @@ export function createUiController(o = {}) {
         const b = mk('button', 'rival-card'); b.type = 'button'; b.id = `rival-opt-${id}`;
         b.setAttribute('role', 'radio'); b.setAttribute('data-rival-id', id);
         b.setAttribute('aria-checked', on ? 'true' : 'false'); b.setAttribute('tabindex', on ? '0' : '-1');
-        const av = mk('span', 'rival-pip__avatar'); av.setAttribute('aria-hidden', 'true'); av.appendChild(mk('span', 'rival-pip__mono', c.monogram));
+        const av = mk('span', 'rival-pip__avatar'); av.setAttribute('aria-hidden', 'true');
+        const rImg = mk('img', 'rival-pip__img'); rImg.setAttribute('alt', ''); rImg.setAttribute('width', '256'); rImg.setAttribute('height', '256'); rImg.setAttribute('decoding', 'async'); rImg.setAttribute('data-art-rival', id); rImg.setAttribute('hidden', '');
+        av.appendChild(rImg); av.appendChild(mk('span', 'rival-pip__mono', c.monogram));
         const inf = mk('span', 'rival-card__info'); inf.appendChild(mk('span', 'rival-card__name', c.name)); inf.appendChild(mk('span', 'rival-card__meta', c.metaLine));
         b.appendChild(av); b.appendChild(inf);
         b.addEventListener('click', () => { setup.rivalId = id; setGrp('s03-rival-list', 'data-rival-id', id); syncDrawer(recs); cb.onRivalPreview?.(id); });
@@ -567,6 +574,7 @@ export function createUiController(o = {}) {
     }
     syncDrawer(recs);
     openSheet(S.S03_MODE_RIVAL_DRAWER, 'sheet-modes', p.returnFocusEl, p.returnFocusId || 'btn-more-modes', $(`mtab-${setup.mode}`));
+    cb.onModeDrawerRivalsReady?.(ls);
     return { ...setup };
   }
 
@@ -685,6 +693,7 @@ export function createUiController(o = {}) {
   }
 
   function openAbout(p = {}) {
+    txt('about-art-credit', AI_ART_CREDIT_LINE);
     openSheet(S.S12_ABOUT_PROVENANCE, 'sheet-about', p.returnFocusEl, p.returnFocusId || 'btn-nav-about', $('btn-s12-close'));
   }
 

@@ -195,6 +195,7 @@ export function createSpecimenCaseController(o = {}) {
   const data = o.specimensData || { trays: [], cards: [], stamps: SPECIMEN_STAMP_IDS };
   const getSave = typeof o.getSaveState === 'function' ? o.getSaveState : () => ({});
   const onTray = typeof o.onTrayChange === 'function' ? o.onTrayChange : null;
+  const onVignetteSlot = typeof o.onVignetteSlot === 'function' ? o.onVignetteSlot : null;
   const trays = Array.isArray(data.trays) ? data.trays : [], cards = Array.isArray(data.cards) ? data.cards : [];
   const byTray = new Map(trays.map((t) => [t.id, []]));
   for (const c of cards) { const k = c.trayId || 'geology'; if (!byTray.has(k)) byTray.set(k, []); byTray.get(k).push(c); }
@@ -244,7 +245,7 @@ export function createSpecimenCaseController(o = {}) {
     const tCards = byTray.get(tm.id) || [], tc = computeSpecimenCounts(sp, tCards.length || 7, tCards.map((c) => c.id));
 
     const ban = mk('div', 'tray-banner'), vw = mk('div', 'tray-banner__vignette');
-    const img = mk('img', 'tray-banner__img'); img.setAttribute('alt', ''); img.setAttribute('data-art-vignette', tm.vignette || ''); img.setAttribute('hidden', '');
+    const img = mk('img', 'tray-banner__img'); img.setAttribute('alt', ''); img.setAttribute('width', '320'); img.setAttribute('height', '180'); img.setAttribute('decoding', 'async'); img.setAttribute('data-art-vignette', tm.vignette || ''); img.setAttribute('hidden', '');
     const vSvg = mkSvgEl(doc, 'svg', { class: 'tray-banner__svg', viewBox: '0 0 320 90', preserveAspectRatio: 'xMidYMid slice', 'aria-hidden': 'true' });
     vSvg.appendChild(mkSvgEl(doc, 'rect', { width: '320', height: '90', fill: '#18291D' }));
     vSvg.appendChild(mkSvgEl(doc, 'path', { d: VIG_D[tm.id] || VIG_D.geology, fill: '#263B28' }));
@@ -254,6 +255,7 @@ export function createSpecimenCaseController(o = {}) {
     bi.appendChild(mk('h3', 'tray-banner__title', tm.label));
     bi.appendChild(mk('p', 'tray-banner__sub', `${tc.collected}/${tc.total} Collected · ${tc.fieldAssayed} Field-Assayed`));
     ban.appendChild(bi); body.appendChild(ban);
+    onVignetteSlot?.(img, tm.id, tm.vignette);
 
     if (tm.id === 'geology') {
       const fp = mk('div', 'frontispiece-card');
