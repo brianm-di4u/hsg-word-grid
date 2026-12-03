@@ -35,13 +35,23 @@ const read = (f) => fs.readFileSync(f, 'utf8').replace(/\r\n?/g, '\n');
 const safeScript = (s) => s.replace(/<\/script/gi, '<\\/script');
 const safeStyle = (s) => s.replace(/<\/style/gi, '<\\/style');
 
+function compactCss(css) {
+  return css
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*([{};,>])\s*/g, '$1')
+    .replace(/;}/g, '}')
+    .trim();
+}
+
 function inlineCss(file, seen = new Set()) {
   if (seen.has(file)) return '';
   seen.add(file);
-  return read(file).replace(/@import\s+(?:url\()?['"]([^'"]+)['"]\)?\s*;/g, (m, rel) => {
+  const raw = read(file).replace(/@import\s+(?:url\()?['"]([^'"]+)['"]\)?\s*;/g, (m, rel) => {
     if (isRemote(rel)) throw new Error(`remote @import not allowed: ${rel} in ${file}`);
     return inlineCss(path.resolve(path.dirname(file), rel), seen);
   });
+  return compactCss(raw);
 }
 
 // Skip a '…' / "…" string or a `…${…}…` template starting at code[i]; returns the index just past it.
@@ -116,7 +126,7 @@ function compactJs(code) {
   let lastWasCtrlKw = false;
 
   function needSpace(nextKind, nextVal) {
-    if (!out || hadNewline) return false;
+    if (!out || out.endsWith('\n')) return false;
     if ((prevKind === 'word' || prevKind === 'num') && (nextKind === 'word' || nextKind === 'num')) return true;
     if (prevVal === '+' && nextVal.startsWith('+')) return true;
     if (prevVal === '-' && nextVal.startsWith('-')) return true;
@@ -126,13 +136,28 @@ function compactJs(code) {
     return false;
   }
 
+const NO_ASI_AFTER = new Set([
+  '{', '(', '[', ',', ';', ':', '?', '=', '+=', '-=', '*=', '/=', '%=', '&&=', '||=', '??=', '**=',
+  '=>', '&&', '||', '??', '==', '!=', '===', '!==', '<', '>', '<=', '>=', '<<', '>>', '>>>',
+  '&', '|', '^', '*', '/', '%', '**', '.', '?.', '...', '!', '~',
+]);
+const NO_ASI_BEFORE = new Set([')', ']', '}', ',', ';', ':', '?', '&&', '||', '??', '?.', '.']);
+const BLOCK_CONT_KEYWORDS = new Set(['else', 'catch', 'finally']);
+
   function emit(kind, val) {
+    // Strip trailing comma before } and redundant semicolon before } (never touch sparse array commas before ])
+    if ((prevVal === ',' || prevVal === ';') && val === '}') {
+      out = out.slice(0, -1);
+    }
+    let emittedNl = false;
     if (hadNewline && out && !out.endsWith('\n')) {
-      // Drop newline after tokens that always continue an expression/block, except before nothing
-      if (prevVal !== '{' && prevVal !== ',' && prevVal !== ';' && prevVal !== '(') {
+      const skipNl = NO_ASI_AFTER.has(prevVal) || NO_ASI_BEFORE.has(val) || (prevVal === '}' && BLOCK_CONT_KEYWORDS.has(val));
+      if (!skipNl) {
         out += '\n';
+        emittedNl = true;
       }
-    } else if (needSpace(kind, val)) {
+    }
+    if (!emittedNl && needSpace(kind, val)) {
       out += ' ';
     }
     out += val;
@@ -327,6 +352,82 @@ function declaredNames(code, i, where) {
   return names;
 }
 
+// Safe iterative dead top-level function elimination for non-entry bundled modules.
+// Only removes top-level functions that are neither exported (used by any importer)
+// nor referenced anywhere else in the raw source (zero false positives with templates/strings).
+function treeShakeModule(code, keptExports) {
+  let out = code;
+  for (let pass = 0; pass < 64; pass++) {
+    let changed = false;
+    const blanked = blankLiterals(out);
+    // Compute brace depth at each line start to guarantee top-level (depth === 0) declarations only
+    let depth = 0;
+    const lineDepths = new Map();
+    for (let i = 0; i < blanked.length; i++) {
+      if (i === 0 || blanked[i - 1] === '\n') lineDepths.set(i, depth);
+      const ch = blanked[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+    }
+    const re = /^(?:async\s+)?function\s*\*?\s*([\w$]+)\s*\(/gm;
+    let m;
+    while ((m = re.exec(blanked)) !== null) {
+      if (lineDepths.get(m.index) !== 0) continue;
+      const name = m[1];
+      if (keptExports.has(name)) continue;
+      const refs = out.match(new RegExp(`\\b${name}\\b`, 'g'));
+      if (!refs || refs.length !== 1) continue;
+      // Skip parameter list (...) first so default params like `opts = {}` aren't mistaken for body `{`
+      let pDepth = 1, pIdx = m.index + m[0].length;
+      while (pIdx < blanked.length && pDepth > 0) {
+        if (blanked[pIdx] === '(') pDepth++;
+        else if (blanked[pIdx] === ')') pDepth--;
+        pIdx++;
+      }
+      const braceOpen = blanked.indexOf('{', pIdx);
+      if (braceOpen < 0) continue;
+      let d = 0, end = -1;
+      for (let i = braceOpen; i < blanked.length; i++) {
+        if (blanked[i] === '{') d++;
+        else if (blanked[i] === '}') {
+          d--;
+          if (d === 0) { end = i + 1; break; }
+        }
+      }
+      if (end > m.index) {
+        out = out.slice(0, m.index) + out.slice(end);
+        changed = true;
+        break;
+      }
+    }
+    if (changed) continue;
+    // Also prune side-effect-free top-level `const NAME = (Object.freeze|deepFreeze|new Set|[|{|literal)...;`
+    const cRe = /^const\s+([\w$]+)\s*=\s*(?:Object\.freeze\(|deepFreeze\(|new Set\(|[\[{'"\d-])/gm;
+    while ((m = cRe.exec(blanked)) !== null) {
+      if (lineDepths.get(m.index) !== 0) continue;
+      const name = m[1];
+      if (keptExports.has(name)) continue;
+      const refs = out.match(new RegExp(`\\b${name}\\b`, 'g'));
+      if (!refs || refs.length !== 1) continue;
+      let dP = 0, dB = 0, dK = 0, end = -1;
+      for (let i = m.index; i < blanked.length; i++) {
+        const ch = blanked[i];
+        if (ch === '(') dP++; else if (ch === ')') dP--;
+        else if (ch === '{') dB++; else if (ch === '}') dB--;
+        else if (ch === '[') dK++; else if (ch === ']') dK--;
+        else if (ch === ';' && dP === 0 && dB === 0 && dK === 0) { end = i + 1; break; }
+      }
+      if (end > m.index) {
+        out = out.slice(0, m.index) + out.slice(end);
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) break;
+  }
+  return out;
+}
+
 // Minimal ES module bundler for local relative imports. Supports:
 //   import X from './a.js'; import { a, b as c } from './a.js'; import * as ns from './a.js'; import './a.js';
 //   export const/let/var a = 1, b = 2; export const { a, b } = o; export function/class name;
@@ -335,15 +436,43 @@ function declaredNames(code, i, where) {
 function bundleModules(entryFile) {
   const order = [];
   const ids = new Map();
+  const usedExports = new Map(); // file -> Set<exportName> | '*'
+  const markUsed = (file, names) => {
+    if (names === '*') { usedExports.set(file, '*'); return; }
+    const cur = usedExports.get(file);
+    if (cur === '*') return;
+    const set = cur || new Set();
+    for (const n of names) set.add(n);
+    usedExports.set(file, set);
+  };
+  markUsed(entryFile, '*');
+
   const visit = (file, stack = []) => {
     if (ids.has(file)) return;
     if (stack.includes(file)) throw new Error('circular import: ' + [...stack, file].map((f) => path.relative(srcDir, f)).join(' → '));
     const code = read(file);
     const deps = [];
-    code.replace(/^\s*import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]\s*;?/gm, (m, spec) => {
+    code.replace(/^\s*import\s+(?:([\s\S]*?)\s+from\s+)?['"]([^'"]+)['"]\s*;?/gm, (m, what, spec) => {
       if (isRemote(spec)) throw new Error(`remote import not allowed: ${spec} in ${file}`);
       if (!spec.startsWith('.')) throw new Error(`bare import not supported (vendor it into src/): ${spec} in ${file}`);
-      deps.push(path.resolve(path.dirname(file), spec));
+      const depFile = path.resolve(path.dirname(file), spec);
+      deps.push(depFile);
+      if (what) {
+        const w = what.trim();
+        if (/^\*\s+as\s+/.test(w)) markUsed(depFile, '*');
+        else {
+          const names = [];
+          const def = w.match(/^([\w$]+)\s*(?:,\s*(\{[\s\S]*\}))?$/);
+          let named = w.startsWith('{') ? w : null;
+          if (def) { names.push('default'); named = def[2] || null; }
+          if (named) {
+            for (const s of named.replace(/[{}]/g, '').split(',').map((x) => x.trim()).filter(Boolean)) {
+              names.push(s.split(/\s+as\s+/)[0].trim());
+            }
+          }
+          markUsed(depFile, names);
+        }
+      }
     });
     for (const d of deps) visit(d, [...stack, file]);
     ids.set(file, '__m' + ids.size);
@@ -392,7 +521,14 @@ function bundleModules(entryFile) {
       const line = code.slice(0, stray.index).split('\n').length;
       throw new Error(`unsupported export form in ${where} (bundled line ${line}): ${stray[0].trim().slice(0, 80)}`);
     }
-    parts.push(`const ${id}=(()=>{\n${compactJs(code)}\nreturn{${exportsList.join(',')}};\n})();`);
+    const used = usedExports.get(file);
+    let keptExportEntries = exportsList;
+    if (used instanceof Set) {
+      keptExportEntries = exportsList.filter((e) => used.has(e.split(':')[0].trim()));
+      const keptLocal = new Set(keptExportEntries.map((e) => (e.includes(':') ? e.split(':')[1] : e).trim()));
+      code = treeShakeModule(code, keptLocal);
+    }
+    parts.push(`const ${id}=(()=>{\n${compactJs(code)}\nreturn{${keptExportEntries.join(',')}};\n})();`);
   }
   const bundled = parts.join('\n');
   // Parse-check compacted bundle at build time so syntax bugs fail fast.
@@ -401,7 +537,7 @@ function bundleModules(entryFile) {
 }
 
 function build() {
-  let html = read(entry);
+  let html = read(entry).replace(/>\s*\n+\s*</g, '><');
   html = html.replace(/<link\s+[^>]*rel=["']stylesheet["'][^>]*>/gi, (tag) => {
     const href = (tag.match(/href=["']([^"']+)["']/i) || [])[1];
     if (!href) return tag;

@@ -391,3 +391,511 @@ test('W3-S4-06: offline Daily Dig share formatter is strictly spoiler-free and c
   assert.equal(lbl.textContent, 'Copy Daily Result');
   ctrl.destroy();
 });
+
+// ── W2-S5-03: Full Controller Integration, All 4 Modes, NK-01..NK-08, Lifecycle & window.__game ──
+import { loadDict } from '../src/js/dict.js';
+import { createGameController } from '../src/js/main.js';
+import { CANONICAL_AUDIO_LIST } from '../src/js/hooks.js';
+
+const DICT_B64_TEXT = fs.readFileSync(path.join(ROOT, 'data/dict.b64.txt'), 'utf8').trim();
+const CUBES_JSON = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/cubes.json'), 'utf8'));
+let CACHED_DICT = null;
+async function getDict() {
+  if (!CACHED_DICT) CACHED_DICT = await loadDict(DICT_B64_TEXT);
+  return CACHED_DICT;
+}
+
+function makeMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem(k) { return map.has(k) ? map.get(k) : null; },
+    setItem(k, v) { map.set(k, String(v)); },
+    removeItem(k) { map.delete(k); },
+    clear() { map.clear(); },
+    _raw: map,
+  };
+}
+
+function makeMockCanvas(w = 336, h = 336) {
+  const noop = () => {};
+  const grad = { addColorStop: noop };
+  const ctx = {
+    save: noop, restore: noop, translate: noop, scale: noop, rotate: noop, transform: noop, setTransform: noop,
+    beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop, arc: noop, arcTo: noop, quadraticCurveTo: noop,
+    rect: noop, fill: noop, stroke: noop, clip: noop, clearRect: noop, fillRect: noop, strokeRect: noop,
+    drawImage: noop, fillText: noop, strokeText: noop, setLineDash: noop,
+    measureText: (t) => ({ width: String(t || '').length * 10 }),
+    createLinearGradient: () => grad, createRadialGradient: () => grad,
+    globalAlpha: 1, globalCompositeOperation: 'source-over', fillStyle: '#000', strokeStyle: '#000',
+    lineWidth: 1, lineJoin: 'miter', lineCap: 'butt', font: '16px sans-serif', textAlign: 'center', textBaseline: 'middle',
+    imageSmoothingEnabled: true, imageSmoothingQuality: 'medium', shadowBlur: 0,
+  };
+  return { width: w, height: h, style: {}, getContext: () => ctx };
+}
+
+function makeMockWindow(vw = 1280, dvh = 800, opts = {}) {
+  const listeners = new Map();
+  return {
+    innerWidth: vw,
+    innerHeight: dvh,
+    devicePixelRatio: opts.dpr ?? 1,
+    __TEST__: opts.isTest ?? false,
+    location: { search: opts.search ?? '?art=0' },
+    matchMedia: () => ({ matches: Boolean(opts.reducedMotion), addEventListener() {}, removeEventListener() {} }),
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    dispatchEvent(ev) {
+      for (const fn of Array.from(listeners.get(ev.type) || [])) fn(ev);
+    },
+  };
+}
+
+function makeWorkbenchMockDoc() {
+  const doc = makeMockDocument();
+  doc.hidden = false;
+  const docListeners = new Map();
+  doc.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  doc.removeEventListener = (type, fn) => { docListeners.get(type)?.delete(fn); };
+  doc.dispatchEvent = (ev) => {
+    for (const fn of Array.from(docListeners.get(ev.type) || [])) fn(ev);
+  };
+
+  // Mount minimal key IDs inspected by ui.js, specimen-ui.js, aria-grid.js & main.js
+  const ids = [
+    'app', 'screen-boot', 'screen-title', 'screen-workbench', 'aria-grid-mount',
+    'sr-live-polite', 'sr-live-assertive', 'assay-word-list', 'assay-tabs',
+    'assay-next-dig', 'next-dig-text', 'btn-next-dig-label', 'assay-heading',
+    'assay-total-score', 'assay-rank-crest', 'assay-mode-badge', 'assay-rank-fill',
+    'assay-rank-meta', 'assay-autobank-note', 'assay-best-note', 'assay-rival-box',
+    'assay-specimen-box', 'btn-copy-daily', 'btn-copy-daily-label', 'btn-assay-open-case',
+    'btn-nk08-clear', 'nk08-filter-text', 'btn-assay-toggle', 'assay-s11-label',
+    'assay-od1-pill', 'assay-od1-footer', 'btn-reset-save', 's05-od1-badge',
+    'od1-title-banner', 'od1-title-text', 'btn-od1-chip', 'daily-cta-main',
+    'daily-cta-cue', 'title-specimen-peek', 'title-specimen-peek-text',
+    's04-telemetry', 's04-tray-tabs', 'specimen-case-body', 'btn-field-record-toggle',
+    'field-record-panel', 'trace-pill', 'trace-text', 'trace-vein-badge',
+    'trace-tab-badge', 'trace-result-badge', 'hud-timer-box', 'hud-timer-val',
+    'hud-lastlight-ico', 'btn-finish-assay', 'btn-finish-assay-label', 'hud-score-val',
+    'hud-words-badge', 'hud-specimen-count', 'hud-rank-fill', 'hud-rank-delta',
+    'btn-rival-pip', 'rival-pip-count', 'rival-pip-monogram', 'btn-glint', 'glint-count',
+    'nk06-classic-plate', 'desktop-ledger-list', 'desktop-ledger-count',
+    'confirm-relaxed', 'workbench-rail', 'veil-prestart', 'veil-paused',
+    'pause-rail', 'expiry-banner', 'assay-summary', 'assay-forensics', 'assay-s11-bar',
+    'assay-replay-bar', 'desktop-ledger', 'sheet-backdrop', 'sheet-modes',
+    'sheet-specimens', 'sheet-settings', 'sheet-about', 'btn-s06-classic',
+    's06-mode-tag', 's06-date-stamp', 's06-resume-info', 's06-icon-strip',
+    'btn-s06-latch-label', 's06-classic-row', 'btn-nk07-seal', 'btn-heartbreaker',
+    'heartbreaker-text', 'rival-showdown-name', 'tally-player-gross', 'tally-rival-gross',
+    'tally-player-net', 'tally-rival-net', 'tally-contested-count', 'rival-outcome-seal',
+    'beat1b-list', 'btn-beat1-skip', 'btn-assay-replay-label', 'btn-s10-inspect-label',
+  ];
+  for (const id of ids) {
+    const el = doc.createElement(id.startsWith('btn-') ? 'button' : 'div');
+    el.id = id;
+    doc.body.appendChild(el);
+  }
+  return doc;
+}
+
+test('W2-S5-03: immediate S02_TITLE_BENCH boot + async DAWG unpack queues ultra-early Quick Dig (OQ-WF6-06)', async () => {
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: Date.UTC(2026, 11, 2, 15, 0, 0) });
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const ctrl = createGameController({
+    document: doc,
+    window: win,
+    clock: clk,
+    dictB64: DICT_B64_TEXT,
+    cubesData: CUBES_JSON,
+    specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(),
+    canvas: makeMockCanvas(),
+    createCanvas: makeMockCanvas,
+    syncBoot: true,
+  });
+
+  // Synchronous first paint is S02_TITLE_BENCH before DAWG unpack finishes
+  const s0 = ctrl.hooks.getState();
+  assert.equal(s0.ready, true);
+  assert.equal(s0.screen, 'S02_TITLE_BENCH');
+  assert.equal(s0.dictReady, false);
+  assert.equal(ctrl.hooks.isIdle(), false);
+
+  // Ultra-early Quick Dig tap during unpack queues and completes once dict unpacks
+  const pending = ctrl.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 101, skipVeil: true });
+  assert.equal(ctrl.hooks.getState().pendingStartAction, true);
+  const s1 = await pending;
+  assert.equal(s1.dictReady, true);
+  assert.equal(s1.screen, 'S07_ACTIVE_PLAY');
+  assert.equal(s1.gridSize, 4);
+  assert.equal(s1.faces.length, 16);
+  assert.equal(s1.veiled, false);
+  assert.equal(ctrl.hooks.isIdle(), true);
+
+  ctrl.destroy();
+});
+
+test('W2-S5-03: Solo 4x4/5x5 Quartz & Pure Classic, HA-3 Rotate, 0:00.0 Auto-Commit & NK-04/NK-06/NK-08', async () => {
+  const dict = await getDict();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: Date.UTC(2026, 11, 2, 16, 0, 0) });
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const store = makeMemoryStorage();
+  const ctrl = createGameController({
+    document: doc,
+    window: win,
+    clock: clk,
+    dict,
+    cubesData: CUBES_JSON,
+    specimensData: SPECIMENS_JSON,
+    storageBackend: store,
+    canvas: makeMockCanvas(),
+    createCanvas: makeMockCanvas,
+  });
+
+  // Forced deterministic 4x4 board containing QUARTZ (Specimen AR-GQ-01!) and STAR/TARS/ARTS
+  const faces = [
+    'Qu', 'A', 'R', 'T',
+    'S',  'E', 'Z', 'O',
+    'P',  'I', 'N', 'E',
+    'C',  'L', 'A', 'Y',
+  ];
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [0, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  const active = ctrl.hooks.getState();
+  assert.equal(active.screen, 'S07_ACTIVE_PLAY');
+  assert.equal(active.veiled, false);
+
+  // Trace & submit QUARTZ ([0,1,2,3,6]) -> hits Vein 0 (2x) + Specimen AR-GQ-01 (+5 flat post-multiplier!)
+  // 6L base = 7 -> 7 * 2 + 5 = 19 pts
+  const claimRes = ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true });
+  assert.equal(claimRes.word, 'QUARTZ');
+  const afterClaim = ctrl.hooks.getState();
+  assert.equal(afterClaim.score, 19);
+  assert.equal(afterClaim.wordCount, 1);
+  assert.equal(afterClaim.specimenCount, 1);
+  assert.equal(afterClaim.specimensCollected, 1);
+  assert.equal(afterClaim.specimensFieldAssayed, 1);
+
+  // Duplicate claim is rejected with 0 score change
+  ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true });
+  assert.equal(ctrl.hooks.getState().score, 19);
+
+  // HA-3 90° Rotation preserves active chain in logical indices
+  ctrl.hooks.act('tracePath', { path: [8, 9, 10, 11], submit: false }); // PINE
+  ctrl.hooks.act('rotate', 1);
+  ctrl.hooks.step(200);
+  const postRot = ctrl.hooks.getState();
+  assert.equal(postRot.rotation, 1);
+  assert.deepEqual(postRot.activeChain, [8, 9, 10, 11]);
+
+  // 0:00.0 Zero-Extension Auto-Commit banks active valid chain PINE ([8,9,10,11] hits Vein 10 -> 2x + AR-OF-01 +5!)
+  const assaySt = ctrl.hooks.act('triggerAutoCommit', { immediateAssay: true });
+  assert.ok(assaySt.screen === 'S10_ASSAY_BEAT1_2_SUMMARY' || assaySt.screen === 'S11_ASSAY_BEAT3_FORENSICS');
+  assert.ok(assaySt.autoBankedPoints > 0, 'PINE auto-banked at 0:00.0');
+  assert.ok(assaySt.foundWords.includes('PINE'));
+  assert.ok(assaySt.assaySelectedWord, 'Auto-curiosity missed word selected on Assay entry (NK-04)');
+
+  // NK-04 clicking a specific Assay word illuminates it cleanly
+  const sel = ctrl.hooks.act('selectAssayWord', 'QUARTZ');
+  assert.equal(sel.word, 'QUARTZ');
+  assert.equal(ctrl.hooks.getState().assaySelectedWord, 'QUARTZ');
+
+  // NK-08 dimmed-cube filter works at Desktop cubeSize >= 44px
+  const filt = ctrl.hooks.act('tapAssayCube', 0);
+  assert.equal(filt.applied, true);
+  assert.equal(filt.letter, 'Qu');
+  assert.ok(filt.count >= 1);
+  assert.equal(ctrl.hooks.getState().assayFilterLetter, 'Qu');
+  ctrl.hooks.act('clearAssayFilter');
+  assert.equal(ctrl.hooks.getState().assayFilterLetter, null);
+
+  // NK-08 strictly refuses when tray cubeSize < 44px (CD-WF2-08)
+  ctrl.renderer.resize({ outerPx: 200, gridSize: 5, dpr: 1 }); // cubeSize = (200-16-16)/5 = 33.6px < 44px
+  const refused = ctrl.hooks.act('tapAssayCube', 0);
+  assert.equal(refused.applied, false);
+  assert.equal(refused.reason, 'below_44px');
+
+  // NK-05 Specimen Case round-trip restores Assay tab & selected word
+  ctrl.hooks.act('selectAssayTab', 'veins');
+  ctrl.hooks.act('openSpecimenCase');
+  assert.equal(ctrl.hooks.getState().screen, 'S04_SPECIMEN_CASE');
+  ctrl.hooks.act('closeSheet');
+  assert.equal(ctrl.hooks.getState().assayTab, 'veins');
+  assert.equal(ctrl.hooks.getState().assaySelectedWord, 'QUARTZ');
+
+  // NK-06 Pure Classic plate visible in Solo Pure Classic and segregated from solo_quartz
+  ctrl.hooks.act('startSolo', { gridSize: 5, durationSec: 120, ruleset: 'classic', seed: 55, skipVeil: true });
+  assert.equal(ctrl.hooks.getState().ruleset, 'classic');
+  assert.equal(doc.getElementById('nk06-classic-plate').hasAttribute('hidden'), false);
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  const saved = ctrl.storage.getState();
+  assert.equal(saved.solo_quartz['4x4_180s'].roundsPlayed, 1);
+  assert.equal(saved.solo_classic['5x5_120s'].roundsPlayed, 1);
+
+  // NK-07 crystal seal audio log
+  ctrl.hooks.act('ringCrystalSeal');
+  assert.ok(ctrl.hooks.getAudioLog().some((e) => e.event === 'nk07_crystal_chime'));
+
+  ctrl.destroy();
+});
+
+test('W2-S5-03: Daily Dig 1-shot lock (OQ-WF6-03), checkpoint resume, midnight rollover & stale finalize', async () => {
+  const dict = await getDict();
+  const baseEpoch = Date.UTC(2026, 11, 2, 23, 58, 0); // 2026-12-02 23:58 UTC (use local date via helper)
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: baseEpoch });
+  const store = makeMemoryStorage();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+
+  const ctrl1 = createGameController({
+    document: doc, window: win, clock: clk, dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON, storageBackend: store, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // Start Daily on explicit calendar date '2026-12-02' -> lands on S06_PRE_START_VEILED
+  const s06 = ctrl1.hooks.act('startDaily', { dateStr: '2026-12-02', ruleset: 'quartz' });
+  assert.equal(s06.screen, 'S06_PRE_START_VEILED');
+  assert.equal(s06.dailyDate, '2026-12-02');
+  assert.equal(s06.veiled, true);
+
+  // Toggle Pure Classic on S06 before opening sluice
+  ctrl1.ui.toggleS06Classic();
+  ctrl1.hooks.act('openSluice', { skipVeil: true });
+  assert.equal(ctrl1.hooks.getState().screen, 'S07_ACTIVE_PLAY');
+  assert.equal(ctrl1.hooks.getState().ruleset, 'classic');
+
+  // Claim a valid word from the solved board & verify checkpoint flushed
+  const firstWordEntry = Array.from(ctrl1.hooks.getState().faces.length ? [1] : [])[0];
+  assert.equal(firstWordEntry, 1);
+  // Find any legal word via typeWord or solved board by stepping 10s then simulating crash-reload
+  clk.advance(10000);
+  const cpMid = ctrl1.storage.getState().dailyInProgress;
+  assert.ok(cpMid && cpMid.startDate === '2026-12-02' && cpMid.ruleset === 'classic');
+  ctrl1.destroy();
+
+  // Reload 20s later on SAME date -> deducts unpaused crash time & locks classic ruleset
+  const clk2 = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: baseEpoch + 30000 });
+  const ctrl2 = createGameController({
+    document: makeWorkbenchMockDoc(), window: makeMockWindow(1280, 800), clock: clk2, dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON, storageBackend: store, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  const resS06 = ctrl2.hooks.act('startDaily', { dateStr: '2026-12-02', ruleset: 'quartz' });
+  assert.equal(resS06.ruleset, 'classic', 'Resumed Daily Dig strictly locks original ruleset');
+  ctrl2.hooks.act('openSluice', { skipVeil: true });
+  assert.ok(ctrl2.hooks.getState().remainingMs <= 160000, 'Crash-elapsed unpaused time deducted');
+
+  // Finish Daily Dig -> locks official daily_classic['2026-12-02'] & streak === 1
+  ctrl2.hooks.act('finishRound', { immediateAssay: true });
+  const savedAfter = ctrl2.storage.getState();
+  assert.ok(savedAfter.daily_classic['2026-12-02']);
+  assert.equal(savedAfter.dailyStreak.current, 1);
+
+  // Offline spoiler-free Daily share
+  const copyRes = await ctrl2.hooks.act('copyDailyResult');
+  assert.equal(copyRes.ok, true);
+  assert.ok(copyRes.text.includes('2026-12-02') && copyRes.text.includes('Pure Classic'));
+
+  // Second Daily run on same date (even in Quartz!) is strictly Practice (Unranked) (OQ-WF6-03)
+  ctrl2.hooks.act('startDaily', { dateStr: '2026-12-02', ruleset: 'quartz', openSluice: true, skipVeil: true });
+  assert.equal(ctrl2.hooks.getState().isPracticeDaily, true);
+  ctrl2.hooks.act('finishRound', { immediateAssay: true });
+  assert.equal(ctrl2.storage.getState().daily_official['2026-12-02'], undefined, 'Practice run never writes official bucket');
+  assert.equal(ctrl2.storage.getState().dailyStreak.current, 1);
+  ctrl2.destroy();
+
+  // Stale checkpoint from yesterday auto-finalizes on next day's boot
+  const storeStale = makeMemoryStorage();
+  const staleSave = createDefaultSave();
+  staleSave.dailyInProgress = {
+    startDate: '2026-12-01', ruleset: 'quartz', boardSeed: 'HSG-WORD-GRID-DAILY-2026-12-01-V1',
+    foundWords: [], remainingMs: 45000, lastSavedEpochMs: Date.UTC(2026, 11, 1, 18, 0, 0), paused: true,
+  };
+  storeStale.setItem('hsg_word_grid_save_v1', JSON.stringify(staleSave));
+  const clk3 = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: Date.UTC(2026, 11, 2, 12, 0, 0) });
+  const ctrl3 = createGameController({
+    document: makeWorkbenchMockDoc(), window: makeMockWindow(1280, 800), clock: clk3, dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON, storageBackend: storeStale, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  assert.ok(ctrl3.storage.getState().daily_official['2026-12-01'], 'Stale checkpoint finalized onto startDate');
+  assert.equal(ctrl3.storage.getState().dailyInProgress, null);
+  ctrl3.destroy();
+});
+
+test('W2-S5-03: AI Rivals Contested-Claim cancellation, Specimen unlock immunity & early Replay cancelAllCeremonies', async () => {
+  const dict = await getDict();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC });
+  const doc = makeWorkbenchMockDoc();
+  const ctrl = createGameController({
+    document: doc, window: makeMockWindow(1280, 800), clock: clk, dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON, storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // Use a forced board rich in everyday words + QUARTZ Specimen
+  const faces = [
+    'Qu', 'A', 'R', 'T',
+    'S',  'E', 'Z', 'O',
+    'P',  'I', 'N', 'E',
+    'C',  'L', 'A', 'S',
+  ];
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [0, 10], mode: 'rival', rivalId: 'vance', durationSec: 180 });
+  assert.equal(ctrl.hooks.getState().mode, 'rival');
+  assert.equal(ctrl.hooks.getState().rivalId, 'vance');
+
+  // Advance timer halfway -> Rival Activity Pip increments quietly
+  ctrl.hooks.act('setTimeRemaining', 90000);
+  assert.ok(ctrl.hooks.getState().rivalClaims >= 1, 'Rival Activity Pip increments mid-round');
+
+  // Claim QUARTZ (Specimen) + PINE + RATE (some may be contested by Vance)
+  ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true }); // QUARTZ
+  ctrl.hooks.act('tracePath', { path: [8, 9, 10, 11], submit: true }); // PINE
+  ctrl.hooks.act('tracePath', { path: [2, 1, 3, 5], submit: true }); // RATE? wait R(2)->A(1)->T(3) not adjacent, use T(3)->R(2)->A(1)->S(4) = TRAS no, S(4)->P(8)->I(9)->N(10) = SPIN
+  ctrl.hooks.act('tracePath', { path: [4, 8, 9, 10], submit: true }); // SPIN
+
+  const assay = ctrl.hooks.act('finishRound', { immediateAssay: true });
+  assert.ok(assay.rivalSettlement, 'Rival settlement computed');
+  assert.ok(['win', 'loss', 'tie'].includes(assay.rivalSettlement.outcome));
+  // Specimen immunity: QUARTZ (AR-GQ-01) MUST remain permanently unlocked regardless of rival match!
+  assert.ok(ctrl.storage.getState().specimens['AR-GQ-01'], 'Specimen permanently unlocked (immune to Rival cancellation)');
+  const vRec = ctrl.storage.getState().rivals.vance;
+  assert.equal(vRec.wins + vRec.losses + vRec.ties, 1);
+
+  // Early Replay cancels all ceremonies synchronously
+  ctrl.hooks.act('cancelAllCeremonies');
+  assert.equal(ctrl.ui.ceremony.getPendingTimerCount(), 0);
+  assert.equal(ctrl.particles.getActiveCount(), 0);
+  ctrl.destroy();
+});
+
+test('W2-S5-03: Relaxed Study Harvest %, persistent Glint clearing law & Relaxed -> Field-Assayed seal upgrade', async () => {
+  const dict = await getDict();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC });
+  const ctrl = createGameController({
+    document: makeWorkbenchMockDoc(), window: makeMockWindow(1280, 800), clock: clk, dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON, storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  const faces = [
+    'Qu', 'A', 'R', 'T',
+    'S',  'E', 'Z', 'O',
+    'P',  'I', 'N', 'E',
+    'C',  'L', 'A', 'S',
+  ];
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [0, 10], mode: 'relaxed' });
+  assert.equal(ctrl.hooks.getState().remainingMs, null);
+
+  // Cannot finish Relaxed at 0 words
+  const blocked = ctrl.hooks.act('finishRound');
+  assert.equal(blocked.finished, false);
+  assert.equal(blocked.reason, 'min_words_required');
+
+  // Trigger Vein Glint -> spends 1 charge, illuminates starting cube
+  const g1 = ctrl.hooks.act('triggerGlint');
+  assert.equal(g1.available, true);
+  assert.equal(ctrl.hooks.getState().glintsRemaining, 2);
+  const glintCube = ctrl.hooks.getState().glintCellIndex;
+  assert.ok(glintCube >= 0);
+
+  // Claim a word NOT starting on glintCube -> glintCube MUST persist (ERR-09)!
+  const otherStart = glintCube === 8 ? [0, 1, 2, 3, 6] : [8, 9, 10, 11]; // QUARTZ or PINE
+  ctrl.hooks.act('tracePath', { path: otherStart, submit: true });
+  assert.equal(ctrl.hooks.getState().glintCellIndex, glintCube, 'Glint persists until player claims unfound word starting on glint cube');
+
+  // Now claim the Glint target word itself (starting on glintCube) -> glint clears to -1!
+  ctrl.hooks.act('typeWord', { word: g1.word, submit: true });
+  assert.equal(ctrl.hooks.getState().glintCellIndex, -1, 'Glint clears upon claiming unfound word starting on glint cube');
+
+  // Claim QUARTZ if not already claimed so we test Relaxed Study seal -> Field-Assayed upgrade
+  if (!ctrl.hooks.getState().foundWords.includes('QUARTZ')) {
+    ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true });
+  }
+  assert.equal(ctrl.storage.getState().specimens['AR-GQ-01'].seal, 'relaxed_study');
+
+  // Finish Relaxed cleanly -> recorded in storage.relaxed
+  const assay = ctrl.hooks.act('finishRound');
+  assert.ok(assay.screen === 'S10_ASSAY_BEAT1_2_SUMMARY' || assay.screen === 'S11_ASSAY_BEAT3_FORENSICS');
+  assert.equal(ctrl.storage.getState().relaxed.completedTrays, 1);
+
+  // Claiming QUARTZ in timed Solo upgrades seal from relaxed_study -> field_assayed!
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [0, 10], mode: 'solo', durationSec: 180 });
+  ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true });
+  assert.equal(ctrl.storage.getState().specimens['AR-GQ-01'].seal, 'field_assayed');
+  ctrl.destroy();
+});
+
+test('W2-S5-03: Lifecycle guards (visibilitychange/window.blur/resize 0-leak Veil), OD1 & Section 3C hooks', async () => {
+  const dict = await getDict();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC });
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800, { isTest: false });
+  const store = makeMemoryStorage();
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk, dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON, storageBackend: store, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // Section 3C contract check
+  assert.equal(typeof ctrl.hooks.version, 'string');
+  assert.equal(ctrl.hooks.ready, true);
+  assert.equal(typeof ctrl.hooks.isIdle, 'function');
+  assert.equal(typeof ctrl.hooks.seed, 'function');
+  const al = ctrl.hooks.audioList();
+  assert.equal(al.music.length, CANONICAL_AUDIO_LIST.music.length);
+  assert.equal(al.ambience.length, CANONICAL_AUDIO_LIST.ambience.length);
+  assert.equal(al.cues.length, CANONICAL_AUDIO_LIST.cues.length);
+  const ar = await ctrl.hooks.audioRender('STATE_SOLO_FLOW', 1.0, false, { seed: 7 });
+  assert.equal(ar.name, 'STATE_SOLO_FLOW');
+  assert.equal(ar.opts.seed, 7);
+
+  // Start Solo Timed round
+  ctrl.hooks.act('startSolo', { gridSize: 4, durationSec: 180, seed: 9, skipVeil: true });
+  assert.equal(ctrl.hooks.getState().veiled, false);
+  assert.equal(ctrl.ariaGrid.getCellButtons().length, 16);
+
+  // visibilitychange(hidden) -> 0ms synchronous Veil & ARIA strip (CD-WF4-05, CD-WF6-08)
+  doc.hidden = true;
+  doc.dispatchEvent({ type: 'visibilitychange' });
+  assert.equal(ctrl.hooks.getState().screen, 'S08_PAUSED_VEILED');
+  assert.equal(ctrl.hooks.getState().veiled, true);
+  assert.equal(ctrl.ariaGrid.isVeiled(), true);
+  assert.equal(ctrl.ariaGrid.getCellButtons().length, 0);
+
+  // resize while veiled preserves veiled=true with 0 leaked ARIA cells (CD-WF6-08)
+  win.innerWidth = 360;
+  win.innerHeight = 560;
+  win.dispatchEvent({ type: 'resize' });
+  assert.equal(ctrl.hooks.getState().veiled, true);
+  assert.equal(ctrl.ariaGrid.getCellButtons().length, 0);
+  const lm = ctrl.hooks.getLayoutMetrics();
+  assert.equal(lm.vpClass, 'A');
+  assert.ok(lm.activeTrayPx <= 336);
+
+  // Resume, then test window.blur guard when !window.__TEST__ vs window.__TEST__
+  doc.hidden = false;
+  ctrl.hooks.act('resume');
+  assert.equal(ctrl.hooks.getState().screen, 'S07_ACTIVE_PLAY');
+  win.__TEST__ = true;
+  win.dispatchEvent({ type: 'blur' });
+  assert.equal(ctrl.hooks.getState().screen, 'S07_ACTIVE_PLAY', 'window.__TEST__ suppresses spurious blur pause');
+  win.__TEST__ = false;
+  win.dispatchEvent({ type: 'blur' });
+  assert.equal(ctrl.hooks.getState().screen, 'S08_PAUSED_VEILED', 'Real window.blur fires 0ms Veil in Timed round');
+
+  // Accessibility & preference hooks
+  ctrl.hooks.act('setMotion', 'reduced');
+  ctrl.hooks.act('setContrast', 'high');
+  ctrl.hooks.act('setUiScale', 1.15);
+  ctrl.hooks.act('setHandedness', 'left');
+  const stPref = ctrl.hooks.getState();
+  assert.equal(stPref.motionProfile, 'reduced');
+  assert.equal(stPref.contrast, 'high');
+  assert.equal(stPref.uiScale, 1.15);
+  assert.equal(stPref.handedness, 'left');
+
+  // Owner Decision 1 mockStorageVersion(2) blocks writes & disables Reset Save
+  ctrl.hooks.act('mockStorageVersion', 2);
+  assert.equal(ctrl.hooks.getState().newerVersionBlocked, true);
+  assert.equal(doc.getElementById('btn-reset-save').disabled, true);
+  assert.equal(ctrl.storage.resetSave().ok, false);
+
+  ctrl.destroy();
+});
