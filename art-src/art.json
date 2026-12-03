@@ -1,0 +1,196 @@
+{
+  "format": "hsg-word-grid-art-spec-v1",
+  "defaultQuality": 0.82,
+  "minQuality": 0.56,
+  "budgets": {
+    "maxBootWebpBytes": 256000,
+    "maxTotalWebpBytes": 460800
+  },
+  "auditThresholds": {
+    "tableMaxMeanLightness": 0.28,
+    "tableMaxP95Lightness": 0.28,
+    "tableMaxMeanSaturation": 0.28,
+    "tableMaxP95LocalContrast": 1.4,
+    "rivalMaxEdgeMeanLightness": 0.25,
+    "rivalMaxEdgeP95Lightness": 0.25,
+    "maxAmethystPixelFraction": 0.005,
+    "maxBrightAmethystPixelFraction": 0.001
+  },
+  "items": [
+    {
+      "id": "bg-title-ouachita",
+      "file": "bg-title-ouachita.webp",
+      "src": "raw/bg-title-ouachita.png",
+      "role": "backdrop",
+      "loadPhase": "boot",
+      "w": 1280,
+      "h": 720,
+      "fit": "cover",
+      "quality": 0.8,
+      "maxBytes": 122880,
+      "polish": {
+        "titleBottomScrim": true
+      }
+    },
+    {
+      "id": "bg-table-cedar",
+      "file": "bg-table-cedar.webp",
+      "src": "raw/bg-table-cedar.png",
+      "role": "backdrop",
+      "loadPhase": "boot",
+      "w": 1280,
+      "h": 800,
+      "fit": "cover",
+      "quality": 0.78,
+      "maxBytes": 81920,
+      "polish": {
+        "tableCalmClamp": {
+          "maxL": 0.24,
+          "minL": 0.08,
+          "maxS": 0.25,
+          "pineEdgeFade": 0.14
+        }
+      }
+    },
+    {
+      "id": "rival-boone",
+      "file": "rival-boone.webp",
+      "src": "raw/rival-boone.png",
+      "role": "rival",
+      "rivalId": "boone",
+      "loadPhase": "lazy",
+      "w": 256,
+      "h": 256,
+      "fit": "cover",
+      "quality": 0.82,
+      "maxBytes": 25600,
+      "polish": {
+        "rivalEdgeVignette": {
+          "innerRadiusRatio": 0.78,
+          "outerRadiusRatio": 1.02,
+          "edgeColor": "#142117",
+          "bottomFadeStartY": 0.84,
+          "bottomMaxAlpha": 0.86
+        }
+      }
+    },
+    {
+      "id": "rival-holloway",
+      "file": "rival-holloway.webp",
+      "src": "raw/rival-holloway.png",
+      "role": "rival",
+      "rivalId": "holloway",
+      "loadPhase": "lazy",
+      "w": 256,
+      "h": 256,
+      "fit": "cover",
+      "quality": 0.82,
+      "maxBytes": 25600,
+      "polish": {
+        "rivalEdgeVignette": {
+          "innerRadiusRatio": 0.78,
+          "outerRadiusRatio": 1.02,
+          "edgeColor": "#142117",
+          "bottomFadeStartY": 0.84,
+          "bottomMaxAlpha": 0.86
+        }
+      }
+    },
+    {
+      "id": "rival-vance",
+      "file": "rival-vance.webp",
+      "src": "raw/rival-vance.png",
+      "role": "rival",
+      "rivalId": "vance",
+      "loadPhase": "lazy",
+      "w": 256,
+      "h": 256,
+      "fit": "cover",
+      "quality": 0.82,
+      "maxBytes": 25600,
+      "polish": {
+        "rivalEdgeVignette": {
+          "innerRadiusRatio": 0.78,
+          "outerRadiusRatio": 1.02,
+          "edgeColor": "#142117",
+          "bottomFadeStartY": 0.84,
+          "bottomMaxAlpha": 0.86
+        }
+      }
+    },
+    {
+      "id": "rival-mercer",
+      "file": "rival-mercer.webp",
+      "src": "raw/rival-mercer.png",
+      "role": "rival",
+      "rivalId": "mercer",
+      "loadPhase": "lazy",
+      "w": 256,
+      "h": 256,
+      "fit": "cover",
+      "quality": 0.82,
+      "maxBytes": 25600,
+      "polish": {
+        "rivalEdgeVignette": {
+          "innerRadiusRatio": 0.78,
+          "outerRadiusRatio": 1.02,
+          "edgeColor": "#142117",
+          "bottomFadeStartY": 0.84,
+          "bottomMaxAlpha": 0.86
+        }
+      }
+    },
+    {
+      "id": "tray-geology",
+      "file": "tray-geology.webp",
+      "src": "raw/tray-geology.png",
+      "role": "vignette",
+      "trayId": "geology",
+      "loadPhase": "lazy",
+      "w": 320,
+      "h": 180,
+      "fit": "cover",
+      "quality": 0.82,
+      "maxBytes": 30720
+    },
+    {
+      "id": "tray-springs",
+      "file": "tray-springs.webp",
+      "src": "raw/tray-springs.png",
+      "role": "vignette",
+      "trayId": "springs",
+      "loadPhase": "lazy",
+      "w": 320,
+      "h": 180,
+      "fit": "cover",
+      "quality": 0.82,
+      "maxBytes": 30720
+    },
+    {
+      "id": "tray-forest",
+      "file": "tray-forest.webp",
+      "src": "raw/tray-forest.png",
+      "role": "vignette",
+      "trayId": "forest",
+      "loadPhase": "lazy",
+      "w": 320,
+      "h": 180,
+      "fit": "cover",
+      "quality": 0.82,
+      "maxBytes": 30720
+    },
+    {
+      "id": "tray-history",
+      "file": "tray-history.webp",
+      "src": "raw/tray-history.png",
+      "role": "vignette",
+      "trayId": "history",
+      "loadPhase": "lazy",
+      "w": 320,
+      "h": 180,
+      "fit": "cover",
+      "quality": 0.82,
+      "maxBytes": 30720
+    }
+  ]
+}
