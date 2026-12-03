@@ -123,6 +123,7 @@ export function createGameController(opts = {}) {
   const dictB64 = opts.dictB64 !== undefined ? opts.dictB64 : getInlinedGlobal('DICT_B64');
 
   const $ = (id) => (doc?.getElementById ? doc.getElementById(id) : null);
+  const nextDigCard = $('assay-next-dig');
   const specMap = buildSpecimenWordMap(specData);
   const cardById = new Map((specData.cards || []).map((c) => [c.id, c]));
 
@@ -851,8 +852,8 @@ export function createGameController(opts = {}) {
       : R.mode === 'solo' && R.gridSize === 4
         ? { text: 'Ready to face Caleb "Creekside" Boone in AI Rivals?', label: 'Try Rivals', action: () => startMode({ mode: 'rival', rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: R.ruleset }) }
         : { text: 'Explore 5×5 Big Vein (4+ letters) for deeper bridges.', label: 'Try 5×5', action: () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: R.ruleset }) };
-    if ($('assay-next-dig')) {
-      $('assay-next-dig').removeAttribute('hidden');
+    if (nextDigCard) {
+      nextDigCard.removeAttribute('hidden');
       if ($('next-dig-text')) $('next-dig-text').textContent = R.nextDig.text;
       if ($('btn-next-dig-label')) $('btn-next-dig-label').textContent = R.nextDig.label;
     }
@@ -898,6 +899,7 @@ export function createGameController(opts = {}) {
       btn.addEventListener('click', () => selectAssayWord(it.word));
       box.appendChild(btn);
     }
+    if (nextDigCard && !nextDigCard.hasAttribute('hidden')) box.appendChild(nextDigCard);
   }
 
   function selectAssayWord(raw) {

@@ -277,6 +277,7 @@ export function createLayoutHudController(o = {}) {
   function updateTracePreview(i = {}) {
     const m = formatTracePreviewModel(i);
     atr('trace-pill', 'data-phase', m.phase); cls('trace-pill', 'is-long-word', m.isLongWord);
+    cls('trace-pill', 'has-badges', Boolean(m.veinBadge || m.showTabChip || m.resultBadge));
     txt('trace-text', m.text); txt('trace-vein-badge', m.veinBadge || ''); hide('trace-vein-badge', !m.veinBadge);
     hide('trace-tab-badge', !m.showTabChip); txt('trace-result-badge', m.resultBadge || '');
     cls('trace-result-badge', 'micro-badge--specimen', m.phase === 'specimen'); hide('trace-result-badge', !m.resultBadge);

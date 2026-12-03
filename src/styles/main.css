@@ -97,16 +97,18 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 .rank-meter__label.is-promoted{color:var(--och)}
 .btn--assay-cta{min-width:108px;min-height:44px}.btn--assay-cta.is-milestone-pulse::before{background:var(--och)}
 .trace-hit{width:100%;min-width:160px;min-height:44px;padding:4px 0;margin:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation}
-.trace-pill{position:relative;width:100%;height:36px;padding:0 10px;border-radius:6px;background:var(--folio);border:1.5px solid var(--bd);color:var(--ink);display:flex;align-items:center;justify-content:center;gap:6px}
+.trace-pill{position:relative;width:100%;height:36px;padding:0 8px;border-radius:6px;background:var(--folio);border:1.5px solid var(--bd);color:var(--ink);display:flex;align-items:center;justify-content:flex-start;gap:6px}
 .trace-pill[data-phase="tracing"]{background:var(--scrim);border-color:var(--bd1);color:var(--ink0)}
 .trace-pill[data-phase="claim"]{background:var(--cta);border-color:var(--bd1);color:var(--ink0)}
 .trace-pill[data-phase="specimen"]{background:var(--spec);border-color:var(--bd);color:var(--ink0)}
 .trace-pill[data-phase="reject"]{background:var(--caut);border-color:var(--och);color:var(--ink)}
 .trace-pill__text{flex:1;min-width:0;text-align:center;font-size:16px;font-weight:800;letter-spacing:.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .trace-pill[data-phase="empty"] .trace-pill__text,.trace-pill[data-phase="reject"] .trace-pill__text{font-size:13px;font-weight:600;letter-spacing:0}
-.trace-pill.is-long-word .trace-pill__text{font-size:14px;letter-spacing:.03em}
-.trace-pill__badges{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:132px;display:inline-flex;align-items:center;justify-content:flex-end;gap:4px;pointer-events:none}
-.micro-badge{display:inline-flex;align-items:center;padding:2px 6px;border-radius:4px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.trace-pill.is-long-word .trace-pill__text{font-size:13px;letter-spacing:.02em}
+.trace-pill.has-badges .trace-pill__text{text-align:left;margin-right:126px}
+.trace-pill.has-badges[data-phase="specimen"] .trace-pill__text{margin-right:164px}
+.trace-pill__badges{position:absolute;inset:0 8px;display:flex;align-items:center;justify-content:flex-end;gap:4px;pointer-events:none}
+.micro-badge{display:inline-flex;align-items:center;padding:2px 5px;border-radius:4px;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .micro-badge--vein{background:var(--cta);color:var(--ink0);border:1px solid var(--bd1)}
 .micro-badge--tab{background:var(--ch);color:var(--ink);border:1px solid var(--bd)}
 .micro-badge--result{background:var(--scrim);color:var(--ink0)}
@@ -198,12 +200,12 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 .assay-hint-line{margin:0;font-size:12px;color:var(--ink2);text-align:center}
 @media (max-height: 600px){.assay-hint-line{display:none}}
 .assay-word-list{flex:1;min-height:0;overflow-y:auto;padding:4px;display:flex;flex-direction:column;gap:4px;background:var(--scrim);border:1px solid var(--ced2);border-radius:6px}
-.assay-word-row{width:100%;min-height:44px;padding:6px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--folio);color:var(--ink);border:1.5px solid var(--bd);border-radius:6px;font-family:var(--f-ui);font-size:14px;font-weight:700;text-align:left;cursor:pointer}
+.assay-word-row{flex:none;width:100%;min-height:44px;padding:6px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--folio);color:var(--ink);border:1.5px solid var(--bd);border-radius:6px;font-family:var(--f-ui);font-size:14px;font-weight:700;text-align:left;cursor:pointer}
 .assay-word-row[aria-current="true"]{background:var(--cta);color:var(--ink0);border-color:var(--bd1)}
 .assay-word-row--contested{color:var(--canc);border-style:dashed;border-color:var(--canc)}
 .assay-word-row--contested .assay-word-row__word{text-decoration:line-through;text-decoration-thickness:1.5px}
 .assay-word-row__meta{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-variant-numeric:tabular-nums}
-.next-dig-card{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:var(--folio);border:1px solid var(--br2);border-radius:6px;font-size:12px}
+.next-dig-card{flex:none;grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:var(--folio);border:1px solid var(--br2);border-radius:6px;font-size:12px}
 .assay-replay-bar{height:48px;flex:none;display:flex;align-items:center;gap:8px}
 .btn--replay{flex:1;min-height:44px}.btn--replay-sub{flex:0 0 auto;min-width:76px;min-height:44px}
 .sheet-backdrop{position:fixed;inset:0;z-index:20;background:rgba(20,33,23,.78)}

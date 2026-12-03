@@ -280,6 +280,18 @@ test('W6-P-N01: Non-Oracle Trace Preview (CD-WF5-02), Slot 2/4 fit (ERR-03) & S1
   assert.equal(formatRankDeltaLabel(null, { mode: 'relaxed', harvestPct: 42 }), '42% Harvest');
   assert.equal(formatAssayHeaderLabel({ label: 'Quartz Seam', shortLabel: 'Seam' }, 84, true), 'ASSAY REVIEW · Seam · 84');
   assert.equal(Object.keys(SCREENS).length, 12);
+
+  // W6-P-N01 hotfix: Trace Preview reserves badge lane via .has-badges (0px overlap at 360px) & #assay-next-dig sits inside #assay-word-list
+  assert.match(CSS, /\.trace-pill\.has-badges\s+\.trace-pill__text\{[^}]*margin-right:\s*12\dpx/);
+  assert.ok(HTML.includes('id="assay-word-list" class="assay-word-list" role="tabpanel" aria-label="Tray word list"><div id="assay-next-dig"'), '#assay-next-dig must sit inside #assay-word-list for 360x560 S11 ~3 visible rows');
+  const td = makeFakeDom();
+  for (const id of ['trace-pill', 'trace-text', 'trace-vein-badge', 'trace-tab-badge', 'trace-result-badge', 'hud-specimen-pip']) td.makeNode('span', id);
+  const tui = createUiController({ document: td });
+  tui.updateTracePreview({ phase: 'empty', gridSize: 5, ruleset: 'quartz' });
+  assert.equal(td.getElementById('trace-pill').classList.contains('has-badges'), false);
+  tui.updateTracePreview({ phase: 'tracing', word: 'DISQUALIFICATIONS', expandedLength: 17, gridSize: 5, ruleset: 'quartz', veinHits: 2, isKeyboardTyping: true, matchedPathCount: 2 });
+  assert.equal(td.getElementById('trace-pill').classList.contains('has-badges'), true);
+  tui.destroy();
 });
 
 // Minimal fake DOM node & document for Node-level FocusManager / Ceremony / Controller tests
