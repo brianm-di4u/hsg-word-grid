@@ -115,6 +115,7 @@ export function evaluateSweptDragStep(params = {}) {
     layout,
     rotation = 0,
     rotTransform = null,
+    cellRects = null,
     sampleTs = 0,
     lastChainChangeTs = -Infinity,
   } = params;
@@ -125,11 +126,11 @@ export function evaluateSweptDragStep(params = {}) {
 
   const n = layout.gridSize;
   const rot = normalizeRotation(rotation);
-  const rects = getCellRects(layout);
-  const S = layout.cubeSize;
+  const useProjected = Array.isArray(cellRects) && cellRects.length === n * n;
+  const rects = useProjected ? cellRects : getCellRects(layout);
 
-  const prev = toUnrotatedLocal(prevPos.x, prevPos.y, layout, rotTransform);
-  const curr = toUnrotatedLocal(currPos.x, currPos.y, layout, rotTransform);
+  const prev = useProjected ? prevPos : toUnrotatedLocal(prevPos.x, prevPos.y, layout, rotTransform);
+  const curr = useProjected ? currPos : toUnrotatedLocal(currPos.x, currPos.y, layout, rotTransform);
   const vx = curr.x - prev.x;
   const vy = curr.y - prev.y;
   const vLen = Math.hypot(vx, vy);
@@ -138,13 +139,15 @@ export function evaluateSweptDragStep(params = {}) {
   const headVIdx = logicalToVisualIndex(headLogical, n, rot);
   const headRect = rects[headVIdx];
   if (!headRect) return { action: 'none' };
+  const S = useProjected ? (headRect.size || layout.cubeSize) : layout.cubeSize;
 
   // 1. Check 1-step backtrack peel onto penultimate cube (r_peel = 0.33 * S, 45ms PointerEvent.timeStamp debounce)
   if (chain.length >= 2) {
     const penLogical = chain[chain.length - 2];
     const penVIdx = logicalToVisualIndex(penLogical, n, rot);
     const penRect = rects[penVIdx];
-    const peelRadius = INPUT_GUARDS.dragPeelRadiusRatio * S; // 0.33 * S
+    const penS = useProjected ? (penRect.size || S) : S;
+    const peelRadius = INPUT_GUARDS.dragPeelRadiusRatio * penS; // 0.33 * S
     const currDistToPen = Math.hypot(curr.x - penRect.cx, curr.y - penRect.cy);
     const segToPen = pointToSegmentInfo(penRect.cx, penRect.cy, prev.x, prev.y, curr.x, curr.y);
     const movingTowardPen =
@@ -201,16 +204,16 @@ export function evaluateSweptDragStep(params = {}) {
   //    - Diagonal bias active -> orthogonal narrows to 0.31*S core, diagonal stays 0.38*S
   //    - Otherwise -> orthogonal 0.36*S (72% diameter), diagonal 0.38*S
   //    - NEVER rejects direct entry into any adjacent cell's 0.31*S core disk (CD-WF4-04)
-  const orthoRadius =
-    (diagonalBiasActive
-      ? INPUT_GUARDS.dragOrthogonalRadiusRatio // 0.31 * S
-      : INPUT_GUARDS.dragMidInsetRatio * 0.5) * S; // 0.36 * S
-  const diagRadius = INPUT_GUARDS.dragDiagonalRadiusRatio * S; // 0.38 * S
+  const orthoRatio = diagonalBiasActive
+    ? INPUT_GUARDS.dragOrthogonalRadiusRatio // 0.31
+    : INPUT_GUARDS.dragMidInsetRatio * 0.5; // 0.36
+  const diagRatio = INPUT_GUARDS.dragDiagonalRadiusRatio; // 0.38
 
   const hits = [];
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i];
-    const radius = c.isDiagonal ? diagRadius : orthoRadius;
+    const cellS = useProjected ? (c.nbRect.size || S) : S;
+    const radius = (c.isDiagonal ? diagRatio : orthoRatio) * cellS;
     const seg = pointToSegmentInfo(c.nbRect.cx, c.nbRect.cy, prev.x, prev.y, curr.x, curr.y);
     if (seg.dist <= radius) {
       hits.push({
@@ -368,6 +371,11 @@ export function createInputController(options = {}) {
   const ariaGrid = options.ariaGrid || null;
   const rig = options.rig || null;
   const callbacks = options.callbacks || {};
+  const geometry = {
+    hitTestCell: typeof options.hitTestCell === 'function' ? options.hitTestCell : null,
+    getCellRects: typeof options.getCellRects === 'function' ? options.getCellRects : null,
+  };
+  let hoverLogicalIdx = -1;
   const controls = {
     rotateCcw: isValidNonAlphaControlKey(options.controls?.rotateCcw)
       ? options.controls.rotateCcw
@@ -677,11 +685,35 @@ export function createInputController(options = {}) {
     return { action: 'reanchor', logicalIdx, path: [...chain] };
   }
 
+  function resolveHitTest(localX, localY, hitRot, rotTransform) {
+    if (geometry.hitTestCell) {
+      return geometry.hitTestCell(localX, localY);
+    }
+    return hitTestPhase1Cell(localX, localY, layout, hitRot, rotTransform);
+  }
+
+  function resolveProjectedRects() {
+    if (geometry.getCellRects) {
+      const r = geometry.getCellRects();
+      if (Array.isArray(r) && r.length === layout.gridSize * layout.gridSize) return r;
+    }
+    return null;
+  }
+
+  function setHoverLogical(nextIdx) {
+    const clean = Number.isInteger(nextIdx) ? nextIdx : -1;
+    if (clean === hoverLogicalIdx) return;
+    hoverLogicalIdx = clean;
+    if (typeof callbacks.onHoverCell === 'function') {
+      callbacks.onHoverCell(hoverLogicalIdx);
+    }
+  }
+
   // ── Pointer Event Handlers (Attached to Permanent pointer-events: auto ARIA Grid) ──
   function beginPointerAt(localPos, pointerId, pointerType, evtTs) {
     const rotTransform = getActiveRotTransform();
     const hitRot = getHitTestRotation(rotTransform);
-    const hit = hitTestPhase1Cell(localPos.x, localPos.y, layout, hitRot, rotTransform);
+    const hit = resolveHitTest(localPos.x, localPos.y, hitRot, rotTransform);
     if (!hit) return false;
 
     activePointerId = pointerId;
@@ -718,6 +750,12 @@ export function createInputController(options = {}) {
 
     const localPos = getLocalCoords(e);
     const evtTs = eventTimestamp(e);
+
+    // Allow tap during pre-round 3D/2.5D cube tumble to skip tumble cleanly (W5-OD-01B/C)
+    if (typeof callbacks.isTumbling === 'function' && callbacks.isTumbling()) {
+      if (typeof callbacks.onSkipTumble === 'function') callbacks.onSkipTumble();
+      return;
+    }
 
     // 190..240ms VEIL_OPEN_AND_TUMBLE input buffer (WF-4 §2C P4)
     if (veiled) {
@@ -761,13 +799,22 @@ export function createInputController(options = {}) {
 
   function handlePointerMove(e) {
     if (destroyed || veiled || isAssay) return;
-    if (activePointerId === null || e.pointerId !== activePointerId) return;
+    if (activePointerId === null || e.pointerId !== activePointerId) {
+      if (activePointerId === null && e.pointerType === 'mouse' && typeof callbacks.onHoverCell === 'function') {
+        const hoverPos = getLocalCoords(e);
+        const rotT = getActiveRotTransform();
+        const hit = resolveHitTest(hoverPos.x, hoverPos.y, getHitTestRotation(rotT), rotT);
+        setHoverLogical(hit ? hit.logicalIdx : -1);
+      }
+      return;
+    }
     // Tap-Only tremor assist disables pointermove drag extension completely (WF-5 §5A.3)
     if (tapOnly) return;
 
     const samples = getCoalescedPointerEvents(e);
     const rotTransform = getActiveRotTransform();
     const hitRot = getHitTestRotation(rotTransform);
+    const projectedRects = resolveProjectedRects();
     const deadzone = computeDragDeadzonePx(layout.cubeSize);
 
     for (let s = 0; s < samples.length; s++) {
@@ -777,7 +824,7 @@ export function createInputController(options = {}) {
 
       if (fsmState === L3_INPUT_STATES.POINTER_DOWN_PENDING) {
         const distFromDown = Math.hypot(currPos.x - pointerDownPos.x, currPos.y - pointerDownPos.y);
-        const hoverHit = hitTestPhase1Cell(currPos.x, currPos.y, layout, hitRot, rotTransform);
+        const hoverHit = resolveHitTest(currPos.x, currPos.y, hitRot, rotTransform);
         const enteredAdjacent =
           hoverHit && hoverHit.logicalIdx !== downLogicalIdx && areAdjacent(downLogicalIdx, hoverHit.logicalIdx, layout.gridSize);
 
@@ -805,6 +852,7 @@ export function createInputController(options = {}) {
             layout,
             rotation: hitRot,
             rotTransform,
+            cellRects: projectedRects,
             sampleTs,
             lastChainChangeTs,
           });
@@ -831,15 +879,24 @@ export function createInputController(options = {}) {
         // Update elastic Z-Layer 2 under-face lead-stub (clamped <= 0.42*S inside rig)
         if (rig && typeof rig.setLeadStub === 'function' && chain.length > 0) {
           const headVIdx = logicalToVisualIndex(chain[chain.length - 1], layout.gridSize, hitRot);
-          const headRect = getCellRects(layout)[headVIdx];
+          const rectsForStub = projectedRects || getCellRects(layout);
+          const headRect = rectsForStub[headVIdx];
           if (headRect) {
-            const unrot = toUnrotatedLocal(currPos.x, currPos.y, layout, rotTransform);
-            rig.setLeadStub(unrot.x - headRect.cx, unrot.y - headRect.cy);
+            if (projectedRects) {
+              rig.setLeadStub(currPos.x - headRect.cx, currPos.y - headRect.cy);
+            } else {
+              const unrot = toUnrotatedLocal(currPos.x, currPos.y, layout, rotTransform);
+              rig.setLeadStub(unrot.x - headRect.cx, unrot.y - headRect.cy);
+            }
           }
         }
         lastDragPos = currPos;
       }
     }
+  }
+
+  function handlePointerLeave() {
+    setHoverLogical(-1);
   }
 
   function handlePointerUp(e) {
@@ -882,7 +939,7 @@ export function createInputController(options = {}) {
 
     if (isAssay) {
       if (shouldBlockPostExpiryEvent(e)) return;
-      const hit = hitTestPhase1Cell(localPos.x, localPos.y, layout, rotation, null);
+      const hit = resolveHitTest(localPos.x, localPos.y, rotation, null);
       const targetIdx = hit ? hit.logicalIdx : prevDownIdx;
       if (targetIdx >= 0) {
         tapCube(targetIdx, { ts: evtTs, source: 'pointer' });
@@ -898,7 +955,7 @@ export function createInputController(options = {}) {
     // Discrete tap (mouse click, touch tap, or Tap-Only)
     const rotTransform = getActiveRotTransform();
     const hitRot = getHitTestRotation(rotTransform);
-    const upHit = hitTestPhase1Cell(localPos.x, localPos.y, layout, hitRot, rotTransform);
+    const upHit = resolveHitTest(localPos.x, localPos.y, hitRot, rotTransform);
     const chosenIdx = upHit ? upHit.logicalIdx : prevDownIdx;
     if (chosenIdx >= 0) {
       tapCube(chosenIdx, { ts: evtTs, source: 'tap' });
@@ -1331,7 +1388,14 @@ export function createInputController(options = {}) {
       return;
     }
 
-    if (veiled) return;
+    if (veiled) {
+      // Allow Space/Enter to skip an active pre-round 3D/2.5D cube tumble cleanly
+      if ((key === ' ' || key === 'Spacebar' || key === 'Enter') && typeof callbacks.isTumbling === 'function' && callbacks.isTumbling()) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        if (typeof callbacks.onSkipTumble === 'function') callbacks.onSkipTumble();
+      }
+      return;
+    }
 
     // Tab: cycles alternate valid paths ONLY while keyboard typing buffer is non-empty!
     // When empty (including KEYBOARD_CURSOR_ACTIVE with empty chain), NEVER preventDefault -> zero WCAG trap!
@@ -1513,7 +1577,7 @@ export function createInputController(options = {}) {
       pendingRotatePointer = null;
       if (!veiled && !isAssay) {
         if (buf.released) {
-          const hit = hitTestPhase1Cell(buf.localPos.x, buf.localPos.y, layout, rotation, null);
+          const hit = resolveHitTest(buf.localPos.x, buf.localPos.y, rotation, null);
           if (hit) tapCube(hit.logicalIdx, { ts: buf.evtTs, source: 'tap' });
         } else {
           beginPointerAt(buf.localPos, buf.pointerId, buf.pointerType, buf.evtTs);
@@ -1529,7 +1593,7 @@ export function createInputController(options = {}) {
       pendingOpeningInput = null;
       if (!isAssay && buf.kind === 'pointerdown') {
         if (buf.released) {
-          const hit = hitTestPhase1Cell(buf.localPos.x, buf.localPos.y, layout, rotation, null);
+          const hit = resolveHitTest(buf.localPos.x, buf.localPos.y, rotation, null);
           if (hit) tapCube(hit.logicalIdx, { ts: buf.evtTs, source: 'tap' });
         } else {
           beginPointerAt(buf.localPos, buf.pointerId, buf.pointerType, buf.evtTs);
@@ -1558,10 +1622,16 @@ export function createInputController(options = {}) {
     }
   }
 
+  function setGeometryProvider(provider = {}) {
+    geometry.hitTestCell = typeof provider?.hitTestCell === 'function' ? provider.hitTestCell : null;
+    geometry.getCellRects = typeof provider?.getCellRects === 'function' ? provider.getCellRects : null;
+  }
+
   function setVeiled(nextVeiled) {
     const v = Boolean(nextVeiled);
     if (v && !veiled) {
       abortActiveDrag('veil_close');
+      setHoverLogical(-1);
     }
     veiled = v;
   }
@@ -1603,6 +1673,7 @@ export function createInputController(options = {}) {
     gridElement.addEventListener('pointermove', handlePointerMove);
     gridElement.addEventListener('pointerup', handlePointerUp);
     gridElement.addEventListener('pointercancel', handlePointerCancel);
+    gridElement.addEventListener('pointerleave', handlePointerLeave);
     gridElement.addEventListener('click', handleWrapperClick);
     gridElement.addEventListener('contextmenu', handleContextMenu);
   }
@@ -1613,6 +1684,7 @@ export function createInputController(options = {}) {
 
   function destroy() {
     destroyed = true;
+    setHoverLogical(-1);
     abortActiveDrag('destroy');
     clearPressedKeys();
     if (gridElement && typeof gridElement.removeEventListener === 'function') {
@@ -1620,6 +1692,7 @@ export function createInputController(options = {}) {
       gridElement.removeEventListener('pointermove', handlePointerMove);
       gridElement.removeEventListener('pointerup', handlePointerUp);
       gridElement.removeEventListener('pointercancel', handlePointerCancel);
+      gridElement.removeEventListener('pointerleave', handlePointerLeave);
       gridElement.removeEventListener('click', handleWrapperClick);
       gridElement.removeEventListener('contextmenu', handleContextMenu);
     }
@@ -1651,6 +1724,7 @@ export function createInputController(options = {}) {
     }),
     setBoardState,
     setLayout,
+    setGeometryProvider,
     setVeiled,
     setAssayMode,
     setTapOnly,

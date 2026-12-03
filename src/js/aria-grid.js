@@ -250,13 +250,15 @@ export function findForbiddenSoftKeyboardInputs(rootEl) {
 }
 
 // ── Permanent 1:1 Physical-Rect ARIA Grid Overlay (ERR-04, CD-WF6-03) ────────
-function applyWrapperStyles(el, outerPx) {
+function applyWrapperStyles(el, widthPx, heightPx = widthPx) {
   if (!el || !el.style) return;
+  const w = Math.max(1, Number(widthPx) || 336);
+  const h = Math.max(1, Number(heightPx) || w);
   el.style.position = 'absolute';
   el.style.left = '0px';
   el.style.top = '0px';
-  el.style.width = `${outerPx}px`;
-  el.style.height = `${outerPx}px`;
+  el.style.width = `${w}px`;
+  el.style.height = `${h}px`;
   el.style.margin = '0';
   el.style.padding = '0';
   el.style.border = '0';
@@ -269,30 +271,45 @@ function applyWrapperStyles(el, outerPx) {
   el.style.zIndex = '2';
 }
 
-function applyRowStyles(rowEl, layout, vr) {
-  if (!rowEl || !rowEl.style) return;
-  const topPx = layout.bezelPx + vr * layout.cellStride;
-  rowEl.style.position = 'absolute';
-  rowEl.style.left = `${layout.bezelPx}px`;
-  rowEl.style.top = `${topPx}px`;
-  rowEl.style.width = `${layout.innerSize}px`;
-  rowEl.style.height = `${layout.cubeSize}px`;
-  rowEl.style.margin = '0';
-  rowEl.style.padding = '0';
-  rowEl.style.border = '0';
-  rowEl.style.boxSizing = 'border-box';
-  rowEl.style.pointerEvents = ARIA_GRID_STYLES.pointerEvents;
-  rowEl.style.touchAction = ARIA_GRID_STYLES.touchAction;
+function applyRowStylesFromRects(rowEl, rowRects) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < rowRects.length; i++) {
+    const r = rowRects[i];
+    if (!r) continue;
+    if (r.x < minX) minX = r.x;
+    if (r.y < minY) minY = r.y;
+    if (r.x + r.width > maxX) maxX = r.x + r.width;
+    if (r.y + r.height > maxY) maxY = r.y + r.height;
+  }
+  if (!Number.isFinite(minX)) return { minX: 0, minY: 0 };
+  if (rowEl && rowEl.style) {
+    rowEl.style.position = 'absolute';
+    rowEl.style.left = `${minX}px`;
+    rowEl.style.top = `${minY}px`;
+    rowEl.style.width = `${Math.max(1, maxX - minX)}px`;
+    rowEl.style.height = `${Math.max(1, maxY - minY)}px`;
+    rowEl.style.margin = '0';
+    rowEl.style.padding = '0';
+    rowEl.style.border = '0';
+    rowEl.style.boxSizing = 'border-box';
+    rowEl.style.pointerEvents = ARIA_GRID_STYLES.pointerEvents;
+    rowEl.style.touchAction = ARIA_GRID_STYLES.touchAction;
+  }
+  return { minX, minY };
 }
 
-function applyCellStyles(btn, layout, vc) {
-  if (!btn || !btn.style) return;
-  const leftPx = vc * layout.cellStride;
+function applyCellStylesFromRect(btn, rect, rowOrigin) {
+  if (!btn || !btn.style || !rect) return;
+  const ox = rowOrigin ? rowOrigin.minX : 0;
+  const oy = rowOrigin ? rowOrigin.minY : 0;
   btn.style.position = 'absolute';
-  btn.style.left = `${leftPx}px`;
-  btn.style.top = '0px';
-  btn.style.width = `${layout.cubeSize}px`;
-  btn.style.height = `${layout.cubeSize}px`;
+  btn.style.left = `${rect.x - ox}px`;
+  btn.style.top = `${rect.y - oy}px`;
+  btn.style.width = `${rect.width}px`;
+  btn.style.height = `${rect.height}px`;
   btn.style.margin = '0';
   btn.style.padding = '0';
   btn.style.border = '0';
@@ -352,6 +369,7 @@ export function createAriaGridOverlay(options = {}) {
   let rowEls = [];
   let cellButtons = [];
   let cellRectCache = [];
+  let customCellRects = null;
   let lastState = {
     faces: [],
     veinIndices: [],
@@ -367,7 +385,7 @@ export function createAriaGridOverlay(options = {}) {
     gridEl.setAttribute('role', 'grid');
     gridEl.setAttribute('aria-label', 'Quartz Sluice Tray');
     gridEl.setAttribute('data-pointer-mode', 'permanent-auto');
-    applyWrapperStyles(gridEl, layout.outerPx);
+    applyWrapperStyles(gridEl, layout.width || layout.outerPx, layout.height || layout.outerPx);
   }
 
   function clearNodeChildren(el) {
@@ -409,13 +427,14 @@ export function createAriaGridOverlay(options = {}) {
       gridEl.setAttribute('data-veiled', 'true');
       gridEl.setAttribute('aria-label', 'Sluice tray covered');
       // Keep wrapper pointer-events: auto / touch-action: none / opacity: 0.001 intact
-      applyWrapperStyles(gridEl, layout.outerPx);
+      applyWrapperStyles(gridEl, layout.width || layout.outerPx, layout.height || layout.outerPx);
     }
   }
 
-  function mountCells(nextLayout) {
+  function mountCells(nextLayout, rects) {
     if (!gridEl || !doc || !doc.createElement) return;
     const n = nextLayout.gridSize === 5 ? 5 : 4;
+    const activeRects = Array.isArray(rects) && rects.length === n * n ? rects : getCellRects(nextLayout);
     clearNodeChildren(gridEl);
     rowEls = [];
     cellButtons = new Array(n * n);
@@ -424,7 +443,8 @@ export function createAriaGridOverlay(options = {}) {
       const rowEl = doc.createElement('div');
       rowEl.setAttribute('role', 'row');
       rowEl.setAttribute('aria-rowindex', String(vr + 1));
-      applyRowStyles(rowEl, nextLayout, vr);
+      const rowSlice = activeRects.slice(vr * n, (vr + 1) * n);
+      const rowOrigin = applyRowStylesFromRects(rowEl, rowSlice);
 
       for (let vc = 0; vc < n; vc++) {
         const vIdx = vr * n + vc;
@@ -439,7 +459,7 @@ export function createAriaGridOverlay(options = {}) {
         btn.setAttribute('data-vc', String(vc));
         btn.setAttribute('data-vidx', String(vIdx));
         btn.textContent = '';
-        applyCellStyles(btn, nextLayout, vc);
+        applyCellStylesFromRect(btn, activeRects[vIdx], rowOrigin);
         rowEl.appendChild(btn);
         cellButtons[vIdx] = btn;
       }
@@ -456,15 +476,24 @@ export function createAriaGridOverlay(options = {}) {
     gridEl.setAttribute('aria-label', isAssayMode ? 'Assay Review Quartz Tray' : 'Quartz Sluice Tray');
   }
 
-  function syncLayout(nextLayout) {
+  function syncLayout(nextLayout, nextCellRects = null) {
     if (!nextLayout) return cellRectCache;
     layout = nextLayout;
-    cellRectCache = getCellRects(layout);
     const n = layout.gridSize === 5 ? 5 : 4;
+    if (Array.isArray(nextCellRects) && nextCellRects.length === n * n) {
+      customCellRects = nextCellRects;
+      cellRectCache = nextCellRects;
+    } else if (nextCellRects === false) {
+      customCellRects = null;
+      cellRectCache = getCellRects(layout);
+    } else {
+      customCellRects = null;
+      cellRectCache = getCellRects(layout);
+    }
     if (focusedVisualIndex >= n * n) focusedVisualIndex = 0;
 
     if (gridEl) {
-      applyWrapperStyles(gridEl, layout.outerPx);
+      applyWrapperStyles(gridEl, layout.width || layout.outerPx, layout.height || layout.outerPx);
     }
 
     if (veiled) {
@@ -474,12 +503,13 @@ export function createAriaGridOverlay(options = {}) {
     }
 
     if (mountedGridSize !== n || cellButtons.length !== n * n) {
-      mountCells(layout);
+      mountCells(layout, cellRectCache);
     } else {
       for (let vr = 0; vr < n; vr++) {
-        applyRowStyles(rowEls[vr], layout, vr);
+        const rowSlice = cellRectCache.slice(vr * n, (vr + 1) * n);
+        const rowOrigin = applyRowStylesFromRects(rowEls[vr], rowSlice);
         for (let vc = 0; vc < n; vc++) {
-          applyCellStyles(cellButtons[vr * n + vc], layout, vc);
+          applyCellStylesFromRect(cellButtons[vr * n + vc], cellRectCache[vr * n + vc], rowOrigin);
         }
       }
     }
@@ -487,9 +517,14 @@ export function createAriaGridOverlay(options = {}) {
   }
 
   function syncState(state = {}) {
+    const providedRects = Array.isArray(state.cellRects) ? state.cellRects : null;
     if (state.layout) {
       layout = state.layout;
-      cellRectCache = getCellRects(layout);
+      cellRectCache = providedRects && providedRects.length === layout.gridSize * layout.gridSize
+        ? providedRects
+        : getCellRects(layout);
+    } else if (providedRects && providedRects.length === layout.gridSize * layout.gridSize) {
+      cellRectCache = providedRects;
     }
     const nextVeiled = Boolean(state.veiled);
     if (nextVeiled) {
@@ -526,7 +561,7 @@ export function createAriaGridOverlay(options = {}) {
       isAssay: isAssayMode,
     };
 
-    syncLayout(layout);
+    syncLayout(layout, providedRects || (customCellRects && customCellRects.length === n * n && !state.layout ? customCellRects : null));
 
     if (gridEl) {
       gridEl.removeAttribute('aria-hidden');

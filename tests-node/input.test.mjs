@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { INPUT_GUARDS, LAYOUT } from '../src/js/config.js';
 import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
-import { computeTrayLayout, getCellRects } from '../src/js/render.js';
+import { computeTrayLayout, getCellRects, projectCellRects25D, hitTestCell25D } from '../src/js/render.js';
 import { createTrayRig, ANIM_SEQUENCES } from '../src/js/rig.js';
 import { rotationScale } from '../src/js/materials.js';
 import {
@@ -1208,6 +1208,86 @@ test('W6-S3-03: symmetrical 0:00.0 keyboard expiry guard blocks held keys until 
   assert.equal(ctrl.shouldBlockPostExpiryEvent(makeKeyEvt('keydown', { key: ' ', code: 'Space' })), false);
   assert.equal(ctrl.shouldBlockPostExpiryEvent(makeKeyEvt('keydown', { key: 'Enter', code: 'Enter' })), false);
   assert.equal(ctrl.isPostExpiryGuarded(), false);
+
+  ctrl.destroy();
+  overlay.destroy();
+});
+
+// ── W5-OD-01C: Unified Projected Geometry Interface Across ARIA Grid & Input ──
+test('W5-OD-01C: ARIA Grid Overlay & Input Controller share projected 2.5D/3D cellRects, hitTestCell, hover & tumble skip', () => {
+  const { doc } = createMockDom();
+  const container = doc.createElement('div');
+  container._rectOffset = { left: 40, top: 20 };
+  doc.body.appendChild(container);
+
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 1000 });
+  const layout = computeTrayLayout({ outerPx: 500, width: 920, height: 780, gridSize: 4, dpr: 2 });
+  const projRects = projectCellRects25D(layout, 0);
+  const faces = ['Q', 'U', 'A', 'R', 'T', 'Z', 'S', 'P', 'R', 'I', 'N', 'G', 'V', 'E', 'I', 'N'];
+
+  const overlay = createAriaGridOverlay({ document: doc, container, layout, veiled: false });
+  overlay.syncState({ layout, cellRects: projRects, faces, veiled: false });
+
+  const gridEl = overlay.getElement();
+  assert.equal(gridEl.style.width, '920px');
+  assert.equal(gridEl.style.height, '780px');
+  const cells = gridEl.querySelectorAll('[role="gridcell"]');
+  assert.equal(cells.length, 16);
+
+  // Every projected ARIA cell overlays its exact angled 2.5D rect 1:1
+  for (let i = 0; i < 16; i++) {
+    const r = cells[i].getBoundingClientRect();
+    const exp = projRects[i];
+    assert.ok(Math.abs(r.left - (40 + exp.x)) < 1e-4, `cell ${i} left matches projected rect`);
+    assert.ok(Math.abs(r.top - (20 + exp.y)) < 1e-4, `cell ${i} top matches projected rect`);
+    assert.ok(Math.abs(r.width - exp.width) < 1e-4, `cell ${i} width matches projected rect`);
+    assert.ok(Math.abs(r.height - exp.height) < 1e-4, `cell ${i} height matches projected rect`);
+    const hitEl = doc.elementFromPoint(40 + exp.cx, 20 + exp.cy);
+    assert.equal(hitEl, cells[i], `elementFromPoint hits projected gridcell ${i}`);
+  }
+
+  let tumbling = true;
+  let skippedTumbleCount = 0;
+  const hovers = [];
+  const claims = [];
+
+  const ctrl = createInputController({
+    clock,
+    gridElement: gridEl,
+    keyTarget: doc.body,
+    ariaGrid: overlay,
+    layout,
+    faces,
+    veiled: true,
+    hitTestCell: (x, y) => hitTestCell25D(x, y, layout, 0),
+    getCellRects: () => projRects,
+    callbacks: {
+      isTumbling: () => tumbling,
+      onSkipTumble: () => { tumbling = false; skippedTumbleCount++; ctrl.onTumbleComplete(); },
+      onHoverCell: (idx) => hovers.push(idx),
+      onClaim: (p) => claims.push(p),
+    },
+  });
+
+  // Space during active tumble skips tumble cleanly
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: ' ', code: 'Space' }));
+  assert.equal(skippedTumbleCount, 1);
+  assert.equal(ctrl.getState().veiled, false);
+
+  // Mouse hover tracks hovered angled cube & clears on pointerleave
+  gridEl.dispatchEvent({ type: 'pointermove', pointerId: 1, pointerType: 'mouse', localX: projRects[5].cx, localY: projRects[5].cy });
+  assert.equal(hovers[hovers.length - 1], 5);
+  gridEl.dispatchEvent({ type: 'pointerleave' });
+  assert.equal(hovers[hovers.length - 1], -1);
+
+  // Swept diagonal drag over projected angled rects (0 -> 5 -> 10) claims accurately
+  gridEl.dispatchEvent({ type: 'pointerdown', pointerId: 2, pointerType: 'mouse', button: 0, localX: projRects[0].cx, localY: projRects[0].cy, timeStamp: 1100 });
+  gridEl.dispatchEvent({ type: 'pointermove', pointerId: 2, pointerType: 'mouse', localX: projRects[5].cx, localY: projRects[5].cy, timeStamp: 1160 });
+  gridEl.dispatchEvent({ type: 'pointermove', pointerId: 2, pointerType: 'mouse', localX: projRects[10].cx, localY: projRects[10].cy, timeStamp: 1220 });
+  gridEl.dispatchEvent({ type: 'pointerup', pointerId: 2, pointerType: 'mouse', localX: projRects[10].cx, localY: projRects[10].cy, timeStamp: 1250 });
+
+  assert.equal(claims.length, 1);
+  assert.deepEqual(claims[0].path, [0, 5, 10]);
 
   ctrl.destroy();
   overlay.destroy();

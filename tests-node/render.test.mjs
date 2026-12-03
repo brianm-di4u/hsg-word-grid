@@ -23,8 +23,17 @@ import {
 } from '../src/js/rig.js';
 import {
   GLYPH_FACES,
+  PERSPECTIVE_25D,
+  TUMBLE_25D_DURATION_MS,
   snapPx,
   computeTrayLayout,
+  compute25DStageMetrics,
+  project25DPoint,
+  unproject25DPoint,
+  projectCellRects25D,
+  hitTestCell25D,
+  create25DTumblePlan,
+  evaluate25DTumbleCube,
   getCellRects,
   computeAtlasPlan,
   assignCubeInclusions,
@@ -852,5 +861,168 @@ test('W6-S4-01: enforces exhaustive 7-signal ERR-02 dark on-quartz polarity, str
     'Specimen Assay Step pills use #7A3B34 Start Circle & Diamond End',
   );
   assert.equal(sharedLog.shadowBlurWrites, 0);
+  renderer.destroy();
+});
+
+// ── W5-OD-01C: Angled 2.5D Perspective Projection, 2.5D Cube Tumble & Orientation ──
+test('W5-OD-01C: angled 2.5D homography (~12% taper), exact inverse hitTestCell & full-bleed VRAM <= 8 MiB', () => {
+  assert.ok(PERSPECTIVE_25D.topTaper >= 0.86 && PERSPECTIVE_25D.topTaper <= 0.90, '10-14% top taper');
+
+  for (const cfg of [
+    { outerPx: 336, gridSize: 4, dpr: 2 },
+    { outerPx: 330, gridSize: 5, dpr: 2 },
+    { outerPx: 520, width: 932, height: 800, gridSize: 4, dpr: 2 },
+    { outerPx: 520, width: 2188, height: 1080, gridSize: 5, dpr: 2 },
+  ]) {
+    const lay = computeTrayLayout(cfg);
+    const m = compute25DStageMetrics(lay);
+    const plan = computeAtlasPlan(lay);
+    assert.ok(plan.atlasVramBytes <= RENDER_BUDGETS.maxAtlasVramBytes, `atlas <= 2 MiB for ${JSON.stringify(cfg)}`);
+    assert.ok(plan.totalCanvasVramBytes <= RENDER_BUDGETS.maxTotalCanvasVramBytes, `total VRAM <= 8 MiB for ${JSON.stringify(cfg)}`);
+
+    // Verify trapezoid taper (~12% narrower at top than bottom) & exact project/unproject round-trip
+    const topLeft = project25DPoint(0, 0, lay, 0, m);
+    const topRight = project25DPoint(lay.outerPx, 0, lay, 0, m);
+    const botLeft = project25DPoint(0, lay.outerPx, lay, 0, m);
+    const botRight = project25DPoint(lay.outerPx, lay.outerPx, lay, 0, m);
+    const taperRatio = (topRight.x - topLeft.x) / (botRight.x - botLeft.x);
+    assert.ok(Math.abs(taperRatio - PERSPECTIVE_25D.topTaper) < 1e-4, `top taper ratio ${taperRatio} matches ${PERSPECTIVE_25D.topTaper}`);
+
+    for (const zLift of [0, m.cubeTopZ]) {
+      const p = project25DPoint(lay.outerPx * 0.31, lay.outerPx * 0.73, lay, zLift, m);
+      const inv = unproject25DPoint(p.x, p.y, lay, zLift, m);
+      assert.ok(Math.abs(inv.x - lay.outerPx * 0.31) < 1e-6);
+      assert.ok(Math.abs(inv.y - lay.outerPx * 0.73) < 1e-6);
+    }
+
+    // Verify 100% projectCellRects25D <-> hitTestCell25D round-trip across all 4 tray rotations
+    for (const rot of [0, 1, 2, 3]) {
+      const rects = projectCellRects25D(lay, rot);
+      assert.equal(rects.length, lay.gridSize * lay.gridSize);
+      assert.ok(rects[0].width < rects[rects.length - 1].width, 'top-row cubes taper narrower than bottom-row cubes');
+      for (const r of rects) {
+        const hit = hitTestCell25D(r.cx, r.cy, lay, rot);
+        assert.ok(hit, `hitTestCell25D hits center of vIdx=${r.vIdx} rot=${rot}`);
+        assert.equal(hit.vIdx, r.vIdx);
+        assert.equal(hit.logicalIdx, r.logicalIdx);
+      }
+    }
+  }
+});
+
+test('W5-OD-01C: deterministic 2.5D pre-round tumble, sibling flips, skipTumble, reduced-motion & Random orientation underlines', () => {
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+  const sharedLog = { shadowBlurWrites: 0, highSmoothingWrites: 0, drawImages: 0, compositeOps: new Set(), texts: [] };
+  const { createCanvas } = makeMockCanvasFactory(sharedLog);
+  const mainCanvas = createCanvas(1, 1);
+
+  const faces = [
+    'M', 'W', 'N', 'Z',
+    'U', 'C', 'H', 'I',
+    'O', 'S', 'X', 'A',
+    'Qu', 'R', 'T', 'E',
+  ];
+  const cubeFaces = faces.map((f, i) => [f, 'B', 'D', 'F', 'G', 'K']);
+  const cubeOrientations = [0, 90, 180, 270, 90, 180, 270, 0, 180, 270, 0, 90, 270, 0, 90, 180];
+
+  const renderer = createTrayRenderer({
+    canvas: mainCanvas,
+    createCanvas,
+    clock,
+    outerPx: 480,
+    width: 900,
+    height: 760,
+    gridSize: 4,
+    dpr: 2,
+    faces,
+    cubeFaces,
+    cubeOrientations,
+    orientationMode: 'random',
+    veinIndices: [0, 10],
+    seed: 20261203,
+    startVeiled: true,
+  });
+
+  // 1. Initial veiled state: 0 cubes drawn, renderer === 'canvas25d'
+  renderer.renderFrame();
+  let st = renderer.getRenderStats();
+  assert.equal(st.renderer, 'canvas25d');
+  assert.equal(st.veiled, true);
+  assert.equal(st.lastFrameCubeDraws, 0);
+
+  // 2. Deterministic 2.5D tumble plan & sibling face mid-air motion
+  const planA = create25DTumblePlan({ gridSize: 4, seed: 20261203, veinIndices: [0, 10] });
+  const planB = create25DTumblePlan({ gridSize: 4, seed: 20261203, veinIndices: [0, 10] });
+  assert.deepEqual(planA.landingTimestampsMs, planB.landingTimestampsMs);
+  assert.ok(planA.landingTimestampsMs.length > 0 && planA.landingTimestampsMs.length <= 8);
+  const midPose = evaluate25DTumbleCube(planA, 0, 180, {
+    cubeSize: 88,
+    finalFace: 'M',
+    cubeFaces: cubeFaces[0],
+    targetAngleDeg: 90,
+  });
+  assert.equal(midPose.settled, false);
+  assert.ok(midPose.zLift > 1, 'cube hops airborne during 2.5D tumble');
+  const endPose = evaluate25DTumbleCube(planA, 0, TUMBLE_25D_DURATION_MS + 10, {
+    cubeSize: 88,
+    finalFace: 'M',
+    cubeFaces: cubeFaces[0],
+    targetAngleDeg: 90,
+  });
+  assert.equal(endPose.settled, true);
+  assert.equal(endPose.face, 'M');
+  assert.equal(endPose.angleDeg, 90);
+
+  // 3. Live startTumble -> mid-tumble -> complete fires onComplete and unlocks idle
+  let doneInfo = null;
+  const meta = renderer.startTumble({ seed: 20261203, onComplete: (info) => { doneInfo = info; } });
+  assert.equal(meta.durationMs, TUMBLE_25D_DURATION_MS);
+  assert.equal(renderer.isTumbling(), true);
+  assert.equal(renderer.isIdle(), false);
+  renderer.step(200);
+  renderer.renderFrame();
+  assert.equal(renderer.getRenderStats().lastFrameCubeDraws, 16);
+  renderer.step(200);
+  renderer.step(200);
+  assert.equal(renderer.isTumbling(), false);
+  assert.equal(renderer.isIdle(), true);
+  assert.ok(doneInfo && doneInfo.skipped === false);
+
+  // 4. Random orientation rotates glyphs & draws dark #2B2A27 engraved underlines on ambiguous letters
+  mainCanvas._ctx.ops.length = 0;
+  renderer.renderFrame();
+  const rotateOps = mainCanvas._ctx.ops.filter((o) => o.op === 'rotate');
+  const underlineRects = mainCanvas._ctx.ops.filter((o) => o.op === 'fillRect' && o.fillStyle === QUARTZ_STATES.idle.glyphInk);
+  assert.ok(rotateOps.length >= 10, `Random mode rotates non-0 deg cube glyphs (got ${rotateOps.length})`);
+  assert.equal(underlineRects.length, 11, 'Draws engraved base-line strictly on the 11 ambiguous letters (M,W,N,Z,U,C,H,I,O,S,X)');
+
+  // Switching to Aligned clears glyph rotation & underlines
+  renderer.setState({ orientationMode: 'aligned' });
+  mainCanvas._ctx.ops.length = 0;
+  renderer.renderFrame();
+  const alignedUnderlines = mainCanvas._ctx.ops.filter((o) => o.op === 'fillRect' && o.fillStyle === QUARTZ_STATES.idle.glyphInk);
+  assert.equal(alignedUnderlines.length, 0, 'Aligned mode draws 0 orientation underlines');
+
+  // 5. skipTumble & reduced-motion instant 0ms settle
+  let skippedInfo = null;
+  renderer.startTumble({ seed: 99, onComplete: (info) => { skippedInfo = info; } });
+  assert.equal(renderer.isTumbling(), true);
+  assert.equal(renderer.skipTumble(), true);
+  assert.equal(renderer.isTumbling(), false);
+  assert.ok(skippedInfo && skippedInfo.skipped === true);
+
+  let redInfo = null;
+  const redMeta = renderer.startTumble({ seed: 99, motionProfile: 'reduced', onComplete: (info) => { redInfo = info; } });
+  assert.equal(redMeta.durationMs, 0);
+  assert.equal(renderer.isTumbling(), false);
+  assert.ok(redInfo && redInfo.instant === true);
+
+  // 6. Pause Veil 0ms airtight snap
+  renderer.snapVeilClosed();
+  st = renderer.getRenderStats();
+  assert.equal(st.veiled, true);
+  assert.equal(st.lastFrameCubeDraws, 0);
+  assert.equal(sharedLog.shadowBlurWrites, 0);
+
   renderer.destroy();
 });

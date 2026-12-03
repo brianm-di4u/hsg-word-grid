@@ -1,9 +1,10 @@
-// Plan-Orthographic 2.5D Cedar Sluice & Procedural Octagonal Clear Quartz Renderer.
-// Authoritative spec: WF-2 §1-§4, WF-3 §1-§5, WF-4 §1/§3, WF-6 §3A & ERR-02/ERR-06,
+// Angled 2.5D Projected Cedar Sluice & Procedural Octagonal Clear Quartz Renderer (Fallback & ?gl=0).
+// Authoritative spec: OD-W4-01..03, W5-OD-01C, WF-2 §1-§4, WF-3 §1-§5, WF-4 §1/§3, WF-6 §3A & ERR-02/ERR-06,
 // CD-WF1-11/13, CD-WF2-01..06, CD-WF3-01..04/06/07/10.
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
 
 import {
+  CUBE_ORIENTATION,
   GRID_CONFIGS,
   KINEMATICS,
   MICRO_ANATOMY,
@@ -14,7 +15,6 @@ import {
   BRASS_DECORATIVE,
   CEDAR,
   CUBE_STATES,
-  LIGHTING,
   MATERIAL_PARAMS,
   ON_QUARTZ_SIGNALS,
   QUARTZ_STATES,
@@ -23,10 +23,18 @@ import {
   octagonVertices,
   rotationScale,
 } from './materials.js';
-import { logicalToVisualCoords, normalizeFace } from './board.js';
-import { createRng } from './rng.js';
+import {
+  effectiveCubeAngle,
+  logicalToVisualCoords,
+  needsOrientationUnderline,
+  normalizeFace,
+  normalizeOrientationAngle,
+  normalizeRotation,
+  visualToLogicalIndex,
+} from './board.js';
+import { createRng, deriveSeed, normalizeSeed } from './rng.js';
 import { gameClock } from './clock.js';
-import { RENDER_MODES } from './rig.js';
+import { EASING, RENDER_MODES, inverseGridPivotPoint } from './rig.js';
 
 export const GLYPH_FACES = Object.freeze([
   'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
@@ -41,17 +49,36 @@ export const CUBE_STATE_INDEX = Object.freeze(
   Object.fromEntries(CUBE_STATES.map((st, idx) => [st, idx])),
 );
 
+export const PERSPECTIVE_25D = Object.freeze({
+  topTaper: 0.88, // 12% top taper (within 10-14% angled tabletop spec)
+  wallFrontSquareRatio: 0.044,
+  wallFrontFullRatio: 0.056,
+  shadowDropSquareRatio: 0.014,
+  shadowDropFullRatio: 0.024,
+  recessDropRatio: 0.016,
+  cubeExtrudeRatio: 0.092,
+  hoverLiftPx: 2.4,
+});
+
+export const TUMBLE_25D_DURATION_MS = 540;
+
 const GLYPH_FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
 
 export function snapPx(v, dpr = 1) {
   const scale = dpr > 0 ? dpr : 1;
   return Math.round(v * scale) / scale;
 }
 
-// Plan-Orthographic 2.5D Tray Layout Geometry (0px visual cube inset: Sv = S)
+// Tray Layout Geometry (preserves exact 0px visual cube inset Sv = S + optional full-bleed stage width/height)
 export function computeTrayLayout(opts = {}) {
   const gridSize = opts.gridSize === 5 ? 5 : 4;
   const outerPx = Math.max(180, Number(opts.outerPx) || 336);
+  const width = Math.max(outerPx, Math.round(Number(opts.width) || outerPx));
+  const height = Math.max(outerPx, Math.round(Number(opts.height) || outerPx));
   const dpr = getEffectiveDpr(opts.dpr ?? 1);
   const dividerPx = Number.isFinite(opts.dividerPx)
     ? opts.dividerPx
@@ -76,8 +103,11 @@ export function computeTrayLayout(opts = {}) {
   const pivotY = outerPx * 0.5;
 
   return Object.freeze({
+    renderer: 'canvas25d',
     gridSize,
     outerPx,
+    width,
+    height,
     dpr,
     bezelPx,
     dividerPx,
@@ -91,7 +121,7 @@ export function computeTrayLayout(opts = {}) {
   });
 }
 
-// 1:1 physical CellSocket rects for ARIA Grid Overlay (ERR-04) & Phase-1 hit testing (T1)
+// Flat 1:1 CellSocket rects in logical [0, outerPx] space (retained for pure unit-test & geometric compatibility)
 export function getCellRects(layout) {
   const n = layout.gridSize;
   const rects = new Array(n * n);
@@ -116,12 +146,420 @@ export function getCellRects(layout) {
   return rects;
 }
 
+// ── Angled 2.5D Projective Homography & Stage Framing (W5-OD-01C) ────────────
+export function compute25DStageMetrics(layout) {
+  const outerPx = layout.outerPx;
+  const stageW = Math.max(outerPx, Number(layout.width) || outerPx);
+  const stageH = Math.max(outerPx, Number(layout.height) || outerPx);
+  const isFullStage = stageW > outerPx + 1 || stageH > outerPx + 1;
+  const topTaper = PERSPECTIVE_25D.topTaper; // 0.88 (12% taper)
+
+  let bottomW;
+  let topY;
+  let bottomY;
+  let wallFrontH;
+  let shadowDrop;
+  let recessDropPx;
+  let cubeExtrudeBasePx;
+
+  if (!isFullStage) {
+    bottomW = outerPx - 4;
+    wallFrontH = Math.max(8, Math.round(outerPx * PERSPECTIVE_25D.wallFrontSquareRatio));
+    shadowDrop = Math.max(3, Math.round(outerPx * PERSPECTIVE_25D.shadowDropSquareRatio));
+    const padTop = Math.max(2, Math.round(outerPx * 0.014));
+    topY = padTop;
+    bottomY = outerPx - wallFrontH - shadowDrop;
+    recessDropPx = Math.max(3.5, Math.round(outerPx * PERSPECTIVE_25D.recessDropRatio));
+    cubeExtrudeBasePx = Math.max(4, layout.cubeSize * PERSPECTIVE_25D.cubeExtrudeRatio);
+  } else {
+    const maxSpan = Math.min(stageW * 0.80, stageH * 0.86);
+    const desired = Math.min(620, Math.max(outerPx * 1.08, Math.min(stageW * 0.70, stageH * 0.80)));
+    const traySpan = Math.max(240, Math.min(maxSpan, desired));
+    bottomW = traySpan;
+    const planeH = traySpan * 0.875;
+    wallFrontH = Math.max(15, Math.round(traySpan * PERSPECTIVE_25D.wallFrontFullRatio));
+    shadowDrop = Math.max(8, Math.round(traySpan * PERSPECTIVE_25D.shadowDropFullRatio));
+    topY = Math.max(14, (stageH - (planeH + wallFrontH)) * 0.47);
+    bottomY = topY + planeH;
+    recessDropPx = Math.max(5.5, Math.round(traySpan * 0.019));
+    cubeExtrudeBasePx = Math.max(5.5, (traySpan / layout.gridSize) * PERSPECTIVE_25D.cubeExtrudeRatio);
+  }
+
+  const planeH = Math.max(80, bottomY - topY);
+  const topW = bottomW * topTaper;
+  const centerX = stageW * 0.5;
+  const cubeTopZ = Math.max(1.5, cubeExtrudeBasePx - recessDropPx);
+
+  return Object.freeze({
+    stageW,
+    stageH,
+    isFullStage,
+    topTaper,
+    centerX,
+    topY,
+    bottomY,
+    planeH,
+    bottomW,
+    topW,
+    wallFrontH,
+    shadowDrop,
+    recessDropPx,
+    cubeExtrudeBasePx,
+    cubeTopZ,
+    scaleSpan: bottomW / outerPx,
+  });
+}
+
+// Exact rational 1-point perspective projection: flat tray [0, outerPx]^2 -> angled screen coords
+export function project25DPoint(lx, ly, layout, zLift = 0, metrics = null) {
+  const m = metrics || compute25DStageMetrics(layout);
+  const taper = m.topTaper;
+  const nu = (lx / layout.outerPx) * 2 - 1;
+  const nv = ly / layout.outerPx;
+  const denom = Math.max(0.12, 1 - nv * (1 - taper));
+  const nvProj = (nv * taper) / denom;
+  const rowScale = taper + (1 - taper) * nvProj;
+  const x = m.centerX + nu * (m.bottomW * 0.5) * rowScale;
+  const y = m.topY + nvProj * m.planeH - zLift * rowScale;
+  const scaleX = (m.bottomW / layout.outerPx) * rowScale;
+  const scaleY = (m.planeH / layout.outerPx) * (taper / (denom * denom));
+  return { x, y, rowScale, scaleX, scaleY, nvProj };
+}
+
+// Exact closed-form inverse of project25DPoint (machine-precision round-trip for hitTestCell)
+export function unproject25DPoint(sx, sy, layout, zLift = 0, metrics = null) {
+  const m = metrics || compute25DStageMetrics(layout);
+  const taper = m.topTaper;
+  const denomY = m.planeH - zLift * (1 - taper);
+  if (Math.abs(denomY) < 1e-5) return null;
+  const nvProj = (sy - m.topY + zLift * taper) / denomY;
+  const rowScale = taper + (1 - taper) * nvProj;
+  if (rowScale <= 0.08) return null;
+  const nu = (sx - m.centerX) / (m.bottomW * 0.5 * rowScale);
+  const nv = nvProj / rowScale;
+  return {
+    x: (nu + 1) * 0.5 * layout.outerPx,
+    y: nv * layout.outerPx,
+    nu,
+    nv,
+    rowScale,
+  };
+}
+
+function projectSingleCell25D(vr, vc, layout, rotation, rotTransform, metrics) {
+  const m = metrics || compute25DStageMetrics(layout);
+  const n = layout.gridSize;
+  const vIdx = vr * n + vc;
+  const logicalIdx = visualToLogicalIndex(vIdx, n, rotation);
+
+  const lx0 = layout.bezelPx + vc * layout.cellStride;
+  const ly0 = layout.bezelPx + vr * layout.cellStride;
+  const lx1 = lx0 + layout.cubeSize;
+  const ly1 = ly0 + layout.cubeSize;
+  const lcx = (lx0 + lx1) * 0.5;
+  const lcy = (ly0 + ly1) * 0.5;
+
+  const hasRot = rotTransform && Math.abs(rotTransform.thetaRad) > 1e-5;
+  const theta = hasRot ? rotTransform.thetaRad : 0;
+  const gs = hasRot ? (rotTransform.gridScale || rotationScale(theta)) : 1;
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+
+  const mapPt = (px, py) => {
+    if (!hasRot) return project25DPoint(px, py, layout, m.cubeTopZ, m);
+    const dx = px - layout.pivotX;
+    const dy = py - layout.pivotY;
+    const rx = layout.pivotX + gs * (dx * cos - dy * sin);
+    const ry = layout.pivotY + gs * (dx * sin + dy * cos);
+    return project25DPoint(rx, ry, layout, m.cubeTopZ, m);
+  };
+
+  const cNW = mapPt(lx0, ly0);
+  const cNE = mapPt(lx1, ly0);
+  const cSE = mapPt(lx1, ly1);
+  const cSW = mapPt(lx0, ly1);
+  const center = mapPt(lcx, lcy);
+
+  const topSpanX = Math.hypot(cNE.x - cNW.x, cNE.y - cNW.y);
+  const botSpanX = Math.hypot(cSE.x - cSW.x, cSE.y - cSW.y);
+  const minY = Math.min(cNW.y, cNE.y, cSE.y, cSW.y);
+  const maxY = Math.max(cNW.y, cNE.y, cSE.y, cSW.y);
+  const width = Math.max(1, (topSpanX + botSpanX) * 0.5);
+  const rawHeight = Math.max(1, maxY - minY);
+  const height = Math.max(1, rawHeight * 0.945);
+  const x = center.x - width * 0.5;
+  const y = center.y - height * 0.5 - rawHeight * 0.025;
+
+  return {
+    vr,
+    vc,
+    vIdx,
+    logicalIdx,
+    x,
+    y,
+    width,
+    height,
+    size: Math.min(width, height),
+    cx: center.x,
+    cy: y + height * 0.5,
+    rowScale: center.rowScale,
+    corners: [
+      { x: cNW.x, y: cNW.y },
+      { x: cNE.x, y: cNE.y },
+      { x: cSE.x, y: cSE.y },
+      { x: cSW.x, y: cSW.y },
+    ],
+  };
+}
+
+// Unified projected CellSocket rects matching board3d.js projectCellRects() schema
+export function projectCellRects25D(layout, rotation = 0, rotTransform = null) {
+  const m = compute25DStageMetrics(layout);
+  const n = layout.gridSize;
+  const rot = normalizeRotation(rotation);
+  const rects = new Array(n * n);
+  for (let vr = 0; vr < n; vr++) {
+    for (let vc = 0; vc < n; vc++) {
+      rects[vr * n + vc] = projectSingleCell25D(vr, vc, layout, rot, rotTransform, m);
+    }
+  }
+  return rects;
+}
+
+// Exact inverse-homography cell picker matching board3d.js hitTestCell() schema
+export function hitTestCell25D(localX, localY, layout, rotation = 0, rotTransform = null) {
+  if (!layout) return null;
+  const m = compute25DStageMetrics(layout);
+  const unp = unproject25DPoint(localX, localY, layout, m.cubeTopZ, m);
+  if (!unp) return null;
+
+  let pt = { x: unp.x, y: unp.y };
+  if (rotTransform && Math.abs(rotTransform.thetaRad) > 1e-5) {
+    pt = inverseGridPivotPoint(
+      pt.x,
+      pt.y,
+      layout.pivotX,
+      layout.pivotY,
+      rotTransform.thetaRad,
+      rotTransform.gridScale,
+    );
+  }
+
+  const n = layout.gridSize;
+  const rot = normalizeRotation(rotation);
+  const relX = pt.x - layout.bezelPx;
+  const relY = pt.y - layout.bezelPx;
+  if (relX < -layout.dividerPx * 0.4 || relY < -layout.dividerPx * 0.4) return null;
+  if (relX > layout.innerSize + layout.dividerPx * 0.4 || relY > layout.innerSize + layout.dividerPx * 0.4) return null;
+
+  const vc = clamp(Math.floor(relX / layout.cellStride), 0, n - 1);
+  const vr = clamp(Math.floor(relY / layout.cellStride), 0, n - 1);
+  const cellX = layout.bezelPx + vc * layout.cellStride;
+  const cellY = layout.bezelPx + vr * layout.cellStride;
+  const pad = Math.min(2.5, layout.dividerPx * 0.35);
+  if (
+    pt.x < cellX - pad || pt.x > cellX + layout.cubeSize + pad ||
+    pt.y < cellY - pad || pt.y > cellY + layout.cubeSize + pad
+  ) {
+    return null;
+  }
+
+  const rect = projectSingleCell25D(vr, vc, layout, rot, rotTransform, m);
+  return {
+    vr: rect.vr,
+    vc: rect.vc,
+    vIdx: rect.vIdx,
+    logicalIdx: rect.logicalIdx,
+    cx: rect.cx,
+    cy: rect.cy,
+    x: rect.x,
+    y: rect.y,
+    width: rect.width,
+    height: rect.height,
+    size: rect.size,
+  };
+}
+
+// ── Deterministic 2.5D Pre-Round Cube Shake/Hop/Tumble-Flip Planner ──────────
+export function create25DTumblePlan(opts = {}) {
+  const gridSize = opts.gridSize === 5 ? 5 : 4;
+  const count = gridSize * gridSize;
+  const seed = normalizeSeed(opts.seed ?? 1);
+  const durationMs = Math.max(240, Number(opts.durationMs) || TUMBLE_25D_DURATION_MS);
+  const veinSet = new Set(opts.ruleset === 'classic' ? [] : (opts.veinIndices || []));
+  const rng = createRng(deriveSeed(seed, 'tumble25d', gridSize));
+
+  const lidOpenEndMs = Math.round(durationMs * 0.28);
+  const cubes = new Array(count);
+  const rawLandings = [];
+
+  for (let i = 0; i < count; i++) {
+    const r = Math.floor(i / gridSize);
+    const c = i % gridSize;
+    const diagFrac = (r + c) / Math.max(1, (gridSize - 1) * 2);
+    const delayMs = Math.round(28 + diagFrac * 74 + rng.float(0, 26) + (veinSet.has(i) ? 14 : 0));
+    const maxRem = Math.max(180, durationMs - delayMs);
+    const airMs = Math.round(maxRem * rng.float(0.62, 0.68));
+    const bounce1Ms = Math.round(maxRem * 0.21);
+    const bounce2Ms = Math.max(24, maxRem - airMs - bounce1Ms);
+    const landMs = delayMs + airMs;
+    rawLandings.push(landMs);
+
+    cubes[i] = Object.freeze({
+      delayMs,
+      airMs,
+      bounce1Ms,
+      bounce2Ms,
+      landMs,
+      settleMs: delayMs + airMs + bounce1Ms + bounce2Ms,
+      peakLiftRatio: rng.float(0.52, 0.72),
+      startOffsetX: rng.float(-0.22, 0.22),
+      startOffsetY: rng.float(-0.20, 0.16),
+      flipHalfTurns: rng.randInt(2) === 0 ? 2 : 3,
+      flipAxis: rng.randInt(2) === 0 ? 'x' : 'y',
+      spinStartDeg: (rng.randInt(2) === 0 ? 1 : -1) * rng.float(95, 220),
+      siblingStride: 1 + rng.randInt(4),
+    });
+  }
+
+  rawLandings.sort((a, b) => a - b);
+  const landingTimestampsMs = [];
+  const stride = Math.max(1, Math.floor(rawLandings.length / 8));
+  for (let k = 0; k < rawLandings.length && landingTimestampsMs.length < 8; k += stride) {
+    landingTimestampsMs.push(rawLandings[k]);
+  }
+
+  return Object.freeze({
+    gridSize,
+    seed,
+    durationMs,
+    lidOpenEndMs,
+    cubes,
+    landingTimestampsMs,
+  });
+}
+
+export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
+  const cube = plan.cubes[idx];
+  const targetAngleDeg = Number(opts.targetAngleDeg) || 0;
+  const cubeSize = Number(opts.cubeSize) || 58;
+  const siblingFaces = Array.isArray(opts.cubeFaces) && opts.cubeFaces.length > 0 ? opts.cubeFaces : null;
+  const finalFace = normalizeFace(opts.finalFace || (siblingFaces ? siblingFaces[0] : 'A'));
+
+  if (!cube || elapsedMs >= cube.settleMs) {
+    return {
+      offsetX: 0,
+      offsetY: 0,
+      zLift: 0,
+      scaleX: 1,
+      scaleY: 1,
+      angleDeg: targetAngleDeg,
+      face: finalFace,
+      shadowShift: 0,
+      shadowAlpha: 1,
+      settled: true,
+    };
+  }
+
+  if (elapsedMs <= cube.delayMs) {
+    return {
+      offsetX: cube.startOffsetX * cubeSize * 0.45,
+      offsetY: cube.startOffsetY * cubeSize * 0.45,
+      zLift: cubeSize * 0.08,
+      scaleX: 0.96,
+      scaleY: 0.96,
+      angleDeg: targetAngleDeg + cube.spinStartDeg * 0.6,
+      face: siblingFaces ? normalizeFace(siblingFaces[cube.siblingStride % siblingFaces.length]) : finalFace,
+      shadowShift: 2,
+      shadowAlpha: 0.9,
+      settled: false,
+    };
+  }
+
+  const local = elapsedMs - cube.delayMs;
+
+  if (local < cube.airMs) {
+    const u = clamp(local / cube.airMs, 0, 1);
+    const arc = 4 * u * (1 - u); // smooth gravity parabola
+    const zLift = arc * cube.peakLiftRatio * cubeSize;
+    const easePos = EASING.easeOutCubic(u);
+    const offsetX = cube.startOffsetX * cubeSize * (1 - easePos);
+    const offsetY = cube.startOffsetY * cubeSize * (1 - easePos);
+
+    // 2.5D tumbling foreshortening + authentic sibling-face swaps across zero crossings
+    const flipPhase = u * cube.flipHalfTurns * Math.PI;
+    const cosFlip = Math.cos(flipPhase);
+    const absCos = Math.max(0.24, Math.abs(cosFlip));
+    const scaleX = cube.flipAxis === 'x' ? absCos : 1 + 0.06 * arc;
+    const scaleY = cube.flipAxis === 'y' ? absCos : 1 + 0.06 * arc;
+
+    const halfTurnIdx = Math.floor((u * cube.flipHalfTurns) + 0.5);
+    let face = finalFace;
+    if (siblingFaces && halfTurnIdx < cube.flipHalfTurns) {
+      const sibIdx = 1 + ((halfTurnIdx + cube.siblingStride) % Math.max(1, siblingFaces.length - 1));
+      face = normalizeFace(siblingFaces[sibIdx] || finalFace);
+    }
+
+    const angleDeg = targetAngleDeg + cube.spinStartDeg * (1 - EASING.easeOutQuart(u));
+    return {
+      offsetX,
+      offsetY,
+      zLift,
+      scaleX,
+      scaleY,
+      angleDeg,
+      face,
+      shadowShift: zLift * 0.28,
+      shadowAlpha: clamp(1 - arc * 0.35, 0.55, 1),
+      settled: false,
+    };
+  }
+
+  const b1 = local - cube.airMs;
+  if (b1 < cube.bounce1Ms) {
+    const u = clamp(b1 / cube.bounce1Ms, 0, 1);
+    const hop = Math.sin(Math.PI * u);
+    const zLift = hop * 0.16 * cubeSize;
+    const squash = u < 0.25 ? (1 - u / 0.25) * 0.03 : 0;
+    return {
+      offsetX: 0,
+      offsetY: 0,
+      zLift,
+      scaleX: 1 + squash,
+      scaleY: 1 - squash,
+      angleDeg: targetAngleDeg + (1 - u) * 3.5,
+      face: finalFace,
+      shadowShift: zLift * 0.24,
+      shadowAlpha: 0.92,
+      settled: false,
+    };
+  }
+
+  const b2 = b1 - cube.bounce1Ms;
+  const u = clamp(b2 / Math.max(1, cube.bounce2Ms), 0, 1);
+  const hop = Math.sin(Math.PI * u);
+  const zLift = hop * 0.04 * cubeSize;
+  return {
+    offsetX: 0,
+    offsetY: 0,
+    zLift,
+    scaleX: 1,
+    scaleY: 1,
+    angleDeg: targetAngleDeg,
+    face: finalFace,
+    shadowShift: zLift * 0.2,
+    shadowAlpha: 0.98,
+    settled: false,
+  };
+}
+
 // Compute 2-tier DPR<=2 offscreen atlas dimensions strictly enforcing:
 //   atlasVramBytes <= 2.0 MiB AND totalCanvasVramBytes <= 8.0 MiB (CD-WF3-10).
 export function computeAtlasPlan(layout) {
   const dpr = getEffectiveDpr(layout.dpr);
-  const mainPx = Math.max(1, Math.round(layout.outerPx * dpr));
-  const mainVramBytes = mainPx * mainPx * 4;
+  const stageW = Math.max(layout.outerPx, Number(layout.width) || layout.outerPx);
+  const stageH = Math.max(layout.outerPx, Number(layout.height) || layout.outerPx);
+  const isFullStage = stageW > layout.outerPx + 1 || stageH > layout.outerPx + 1;
 
   // 7 cube states in cubeAtlasCanvas (1x7 strip), 27 glyphs in active & assay strips
   const cubeTilePx = Math.max(32, Math.min(Math.ceil(layout.cubeSize * dpr), 156));
@@ -144,24 +582,67 @@ export function computeAtlasPlan(layout) {
 
   const atlasVramBytes = cubeAtlasBytes + activeGlyphBytes + assayGlyphBytes;
 
-  // Size trayBaseCanvas to full dpr on mobile/standard, scaling cleanly on large Retina desktop
-  // so main + trayBase + atlases stay strictly <= 8.0 MiB (CD-WF3-10).
+  let mainW;
+  let mainH;
+  let mainScaleX;
+  let mainScaleY;
+  if (!isFullStage) {
+    mainW = Math.max(1, Math.round(layout.outerPx * dpr));
+    mainH = mainW;
+    mainScaleX = mainW / layout.outerPx;
+    mainScaleY = mainH / layout.outerPx;
+  } else {
+    const maxMainBytes = Math.max(
+      256 * 256 * 4,
+      RENDER_BUDGETS.maxTotalCanvasVramBytes - atlasVramBytes - 1600 * 1024,
+    );
+    const desiredBytes = Math.round(stageW * dpr) * Math.round(stageH * dpr) * 4;
+    const effScale = desiredBytes > maxMainBytes
+      ? Math.min(dpr, Math.sqrt(maxMainBytes / (stageW * stageH * 4)))
+      : dpr;
+    mainW = Math.max(1, Math.round(stageW * effScale));
+    mainH = Math.max(1, Math.round(stageH * effScale));
+    mainScaleX = mainW / stageW;
+    mainScaleY = mainH / stageH;
+  }
+  const mainPx = mainW;
+  const mainVramBytes = mainW * mainH * 4;
+
+  // Size trayBaseCanvas cleanly within remaining 8.0 MiB budget preserving aspect ratio
   const remainingForTray = Math.max(
     64 * 64 * 4,
     RENDER_BUDGETS.maxTotalCanvasVramBytes - mainVramBytes - atlasVramBytes,
   );
-  const maxTrayPx = Math.floor(Math.sqrt(remainingForTray / 4));
-  const trayBasePx = Math.max(64, Math.min(mainPx, maxTrayPx));
-  const trayBaseDpr = trayBasePx / layout.outerPx;
-  const trayBaseVramBytes = trayBasePx * trayBasePx * 4;
+  let trayBaseW;
+  let trayBaseH;
+  if (!isFullStage) {
+    const maxTrayPx = Math.floor(Math.sqrt(remainingForTray / 4));
+    trayBaseW = Math.max(64, Math.min(mainW, maxTrayPx));
+    trayBaseH = trayBaseW;
+  } else {
+    const trayScale = Math.min(mainScaleX, Math.sqrt(remainingForTray / (stageW * stageH * 4)));
+    trayBaseW = Math.max(64, Math.floor(stageW * trayScale));
+    trayBaseH = Math.max(64, Math.floor(stageH * trayScale));
+  }
+  const trayBasePx = trayBaseW;
+  const trayBaseDpr = trayBaseW / stageW;
+  const trayBaseDprY = trayBaseH / stageH;
+  const trayBaseVramBytes = trayBaseW * trayBaseH * 4;
 
   const totalCanvasVramBytes = mainVramBytes + trayBaseVramBytes + atlasVramBytes;
 
   return Object.freeze({
     dpr,
     mainPx,
+    mainW,
+    mainH,
+    mainScaleX,
+    mainScaleY,
     trayBasePx,
+    trayBaseW,
+    trayBaseH,
     trayBaseDpr,
+    trayBaseDprY,
     cubeTilePx,
     cubeAtlasW,
     cubeAtlasH,
@@ -184,7 +665,6 @@ export function computeAtlasPlan(layout) {
 }
 
 // Deterministic 4-neighbor-unique assignment of 32 outer-rim crystal inclusion variants
-// (4 patterns x 4 rotations x 2 flips, strictly outside central 72% glyph safe zone — WF-3 §4A).
 export function assignCubeInclusions(gridSize, seed = 1) {
   const n = gridSize === 5 ? 5 : 4;
   const rng = createRng(seed);
@@ -211,7 +691,7 @@ export function drawInclusionOverlay(ctx, cx, cy, size, thetaRad, variantId, isD
   const baseAngle = thetaRad + rotQ * (Math.PI * 0.5);
   const cos = Math.cos(baseAngle);
   const sin = Math.sin(baseAngle);
-  const rInner = size * 0.39; // strictly > 0.36 (= 72% safe zone radius)
+  const rInner = size * 0.39;
   const rOuter = size * 0.455;
 
   const segs =
@@ -272,7 +752,6 @@ export function verifyRotationNoOverlap(layout, thetaRad = Math.PI / 4) {
     }
   }
 
-  // Separating axis along rotated grid axes (cos, sin) and (-sin, cos)
   let minAdjacentGapPx = Infinity;
   for (let vr = 0; vr < n; vr++) {
     for (let vc = 0; vc < n; vc++) {
@@ -323,7 +802,6 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
   const dividerPx = Number.isFinite(opts.dividerPx) ? opts.dividerPx : S < 70 ? 4 : 6;
   const compactAssay = isAssay && S < MICRO_ANATOMY.compactAssayMaxCubePx;
 
-  // Glyph visual ink box inside local [0, S] x [0, S]
   let glyphW;
   let glyphH;
   let glyphCx = S * 0.5;
@@ -350,23 +828,18 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
     bottom: glyphCy + glyphH * 0.5,
   };
 
-  // Top-Right Vein pill (1px pocket straddle strictly on <56px Assay per ERR-06)
-  const pillStraddlePx = compactAssay ? MICRO_ANATOMY.assayCompactPillStraddlePx : 0; // 1px
+  const pillStraddlePx = compactAssay ? MICRO_ANATOMY.assayCompactPillStraddlePx : 0;
   let veinPill = null;
   if (hasVein) {
     if (compactAssay) {
       const vp = MICRO_ANATOMY.assayCompactVeinPill;
-      const x = S + pillStraddlePx - vp.width; // S - 21
-      const y = -pillStraddlePx; // -1
+      const x = S + pillStraddlePx - vp.width;
+      const y = -pillStraddlePx;
       veinPill = {
-        x,
-        y,
-        width: vp.width,
-        height: vp.height,
-        right: x + vp.width, // S + 1
-        bottom: y + vp.height, // 11
+        x, y, width: vp.width, height: vp.height,
+        right: x + vp.width, bottom: y + vp.height,
         straddlePx: pillStraddlePx,
-        label: SEMANTIC_CHANNELS.thermalTeal.symbol2xCompact, // ◇2
+        label: SEMANTIC_CHANNELS.thermalTeal.symbol2xCompact,
       };
     } else {
       const label = isBridge
@@ -380,57 +853,33 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
           ? Math.max(32, Math.round(S * 0.36))
           : MICRO_ANATOMY.activeVeinPillMinWidth;
       const h = S >= MICRO_ANATOMY.veinFullLabelMinCubePx ? 15 : MICRO_ANATOMY.activeVeinPillMinHeight;
-      veinPill = {
-        x: S - w,
-        y: 0,
-        width: w,
-        height: h,
-        right: S,
-        bottom: h,
-        straddlePx: 0,
-        label,
-      };
+      veinPill = { x: S - w, y: 0, width: w, height: h, right: S, bottom: h, straddlePx: 0, label };
     }
   }
 
-  // Bottom-Left Assay Step pill (1px pocket straddle strictly on <56px Assay per ERR-06)
   let stepPill = null;
   if (isAssay && stepNum != null) {
     if (compactAssay) {
       const sp = MICRO_ANATOMY.assayCompactStepPill;
-      const x = -pillStraddlePx; // -1
-      const y = S + pillStraddlePx - sp.height; // S - 12
+      const x = -pillStraddlePx;
+      const y = S + pillStraddlePx - sp.height;
       stepPill = {
-        x,
-        y,
-        width: sp.width,
-        height: sp.height,
-        right: x + sp.width, // 12
-        bottom: y + sp.height, // S + 1
-        straddlePx: pillStraddlePx,
-        label: String(stepNum),
+        x, y, width: sp.width, height: sp.height,
+        right: x + sp.width, bottom: y + sp.height,
+        straddlePx: pillStraddlePx, label: String(stepNum),
       };
     } else {
       const sp = MICRO_ANATOMY.assayLargeStepPill;
       stepPill = {
-        x: 0,
-        y: S - sp.height,
-        width: sp.width,
-        height: sp.height,
-        right: sp.width,
-        bottom: S,
-        straddlePx: 0,
-        label: String(stepNum),
+        x: 0, y: S - sp.height, width: sp.width, height: sp.height,
+        right: sp.width, bottom: S, straddlePx: 0, label: String(stepNum),
       };
     }
   }
 
-  // Diagonal neighbor pill clearance across dividerPx:
-  // Neighbor (r+1, c-1) TR pill top-right corner vs current (r, c) BL pill bottom-left corner
-  const axisGapPx = dividerPx - 2 * pillStraddlePx; // 4 - 2*1 = +2.0px at 44.8px
+  const axisGapPx = dividerPx - 2 * pillStraddlePx;
   const diagonalNeighborPillGapPx = axisGapPx >= 0 ? +(axisGapPx * Math.SQRT2).toFixed(3) : +axisGapPx.toFixed(3);
-  const focusRingGapPx = +(dividerPx - 2 - pillStraddlePx).toFixed(3); // 4 - 2 - 1 = +1.0px
-
+  const focusRingGapPx = +(dividerPx - 2 - pillStraddlePx).toFixed(3);
   const glyphVeinClearancePx = veinPill ? +boxSignedGap2D(glyphBox, veinPill).toFixed(3) : null;
   const glyphStepClearancePx = stepPill ? +boxSignedGap2D(glyphBox, stepPill).toFixed(3) : null;
   const glyphOverlap = Boolean(
@@ -456,7 +905,7 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
   };
 }
 
-// Pure 2D segment intersection for Assay Review halo-gapped X-crossings (WF-2 §1C, WF-4 §1D)
+// Pure 2D segment intersection for Assay Review halo-gapped X-crossings
 export function segmentsCross(a, b, c, d) {
   const rX = b.x - a.x;
   const rY = b.y - a.y;
@@ -474,7 +923,62 @@ export function segmentsCross(a, b, c, d) {
   return null;
 }
 
-// ── Z-Layer 2: Under-Face Conduits Strictly in Dark #231B15 Pockets (CD-WF2-04) ──
+// ── Polygon & Quad Drawing Helpers ───────────────────────────────────────────
+function fillQuad(ctx, p0, p1, p2, p3, fillStyle) {
+  ctx.fillStyle = fillStyle;
+  ctx.beginPath();
+  ctx.moveTo(p0.x, p0.y);
+  ctx.lineTo(p1.x, p1.y);
+  ctx.lineTo(p2.x, p2.y);
+  ctx.lineTo(p3.x, p3.y);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function makeLinearGrad(ctx, x0, y0, x1, y1, stops, fallback) {
+  if (typeof ctx.createLinearGradient !== 'function') return fallback;
+  const g = ctx.createLinearGradient(x0, y0, x1, y1);
+  for (let i = 0; i < stops.length; i++) g.addColorStop(stops[i][0], stops[i][1]);
+  return g;
+}
+
+function makeRadialGrad(ctx, x0, y0, r0, x1, y1, r1, stops, fallback) {
+  if (typeof ctx.createRadialGradient !== 'function') return fallback;
+  const g = ctx.createRadialGradient(x0, y0, r0, x1, y1, r1);
+  for (let i = 0; i < stops.length; i++) g.addColorStop(stops[i][0], stops[i][1]);
+  return g;
+}
+
+function traceEllipseSafe(ctx, cx, cy, rx, ry, rot = 0) {
+  if (typeof ctx.ellipse === 'function') {
+    ctx.ellipse(cx, cy, Math.max(0.5, rx), Math.max(0.5, ry), rot, 0, Math.PI * 2);
+  } else {
+    ctx.arc(cx, cy, Math.max(0.5, Math.min(rx, ry)), 0, Math.PI * 2);
+  }
+}
+
+function strokeQuad(ctx, p0, p1, p2, p3, strokeStyle, lineWidth = 1) {
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  ctx.moveTo(p0.x, p0.y);
+  ctx.lineTo(p1.x, p1.y);
+  ctx.lineTo(p2.x, p2.y);
+  ctx.lineTo(p3.x, p3.y);
+  ctx.closePath();
+  ctx.stroke();
+}
+
+function projectRectQuad(x0, y0, x1, y1, layout, zLift, m) {
+  return [
+    project25DPoint(x0, y0, layout, zLift, m),
+    project25DPoint(x1, y0, layout, zLift, m),
+    project25DPoint(x1, y1, layout, zLift, m),
+    project25DPoint(x0, y1, layout, zLift, m),
+  ];
+}
+
+// ── Z-Layer 2: Under-Face Conduits Strictly in Dark #231B15 Pockets ──────────
 function strokePolyline(ctx, pts, maxDistFrac = 1) {
   if (pts.length < 2) return;
   const totalSegs = pts.length - 1;
@@ -500,29 +1004,29 @@ function drawTwoPassTealSeam(ctx, pts, opts = {}) {
   const scale = opts.gridScale || 1;
   const alpha = opts.alpha != null ? opts.alpha : 1;
   const isBridge = Boolean(opts.isBridge);
-  const color = opts.color || SEMANTIC_CHANNELS.thermalTeal.seam; // #4CE3D0 (10.66:1 on #231B15)
+  const color = opts.color || SEMANTIC_CHANNELS.thermalTeal.seam;
   const frac = opts.progress != null ? opts.progress : 1;
 
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Pass 1: 10px 28% translucent halo (ZERO ctx.shadowBlur — CD-WF3-02)
+  // Pass 1: translucent halo (ZERO ctx.shadowBlur — CD-WF3-02)
   ctx.globalAlpha = SEMANTIC_CHANNELS.thermalTeal.seamHaloAlpha * alpha;
   ctx.strokeStyle = color;
   ctx.lineWidth = SEMANTIC_CHANNELS.thermalTeal.seamHaloWidthPx * scale;
   strokePolyline(ctx, pts, frac);
 
-  // Pass 2: 5px luminous core
+  // Pass 2: luminous core
   ctx.globalAlpha = alpha;
   ctx.strokeStyle = color;
   ctx.lineWidth = SEMANTIC_CHANNELS.thermalTeal.seamCoreWidthPx * scale;
   strokePolyline(ctx, pts, frac);
 
-  // Pass 3: 3x Twin-Vein Bridge adds crisp 2px #FFFFFF double-rail inner core (CD-WF2-04)
+  // Pass 3: 3x Twin-Vein Bridge adds crisp 2px #FFFFFF double-rail inner core
   if (isBridge) {
     ctx.globalAlpha = alpha;
-    ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.bridgeCore; // #FFFFFF
+    ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.bridgeCore;
     ctx.lineWidth = SEMANTIC_CHANNELS.thermalTeal.bridgeCoreWidthPx * scale;
     strokePolyline(ctx, pts, frac);
   }
@@ -536,8 +1040,8 @@ function drawAssayDirectionalPath(ctx, pts, opts = {}) {
   const isBridge = Boolean(opts.isBridge);
   const progress = opts.progress != null ? opts.progress : 1;
   const beamColor = isSpecimen
-    ? SEMANTIC_CHANNELS.novaculiteRose.darkSurfaceAccent // #C99A92 strictly for Specimens
-    : SEMANTIC_CHANNELS.thermalTeal.seam; // #4CE3D0
+    ? SEMANTIC_CHANNELS.novaculiteRose.darkSurfaceAccent
+    : SEMANTIC_CHANNELS.thermalTeal.seam;
   const totalSegs = pts.length - 1;
   const limit = Math.max(0, Math.min(totalSegs, progress * totalSegs));
   const segCount = Math.ceil(limit);
@@ -554,7 +1058,6 @@ function drawAssayDirectionalPath(ctx, pts, opts = {}) {
       y: p0.y + (pts[k + 1].y - p0.y) * frac,
     };
 
-    // Halo-gapped X-crossing check against all earlier non-adjacent segments
     for (let j = 0; j < k - 1; j++) {
       const hit = segmentsCross(pts[j], pts[j + 1], p0, p1);
       if (hit) {
@@ -563,7 +1066,7 @@ function drawAssayDirectionalPath(ctx, pts, opts = {}) {
         const len = Math.hypot(dx, dy) || 1;
         const ux = (dx / len) * 7 * scale;
         const uy = (dy / len) * 7 * scale;
-        ctx.strokeStyle = CEDAR.well; // #231B15 dark pocket halo gap
+        ctx.strokeStyle = CEDAR.well;
         ctx.lineWidth = 11 * scale;
         ctx.beginPath();
         ctx.moveTo(hit.x - ux, hit.y - uy);
@@ -572,8 +1075,7 @@ function drawAssayDirectionalPath(ctx, pts, opts = {}) {
       }
     }
 
-    const segPts = [p0, p1];
-    drawTwoPassTealSeam(ctx, segPts, {
+    drawTwoPassTealSeam(ctx, [p0, p1], {
       gridScale: scale,
       color: beamColor,
       isBridge: isBridge && !isSpecimen,
@@ -583,129 +1085,132 @@ function drawAssayDirectionalPath(ctx, pts, opts = {}) {
   ctx.restore();
 }
 
-// ERR-02 Signal #6: Relaxed [ ] Dashed Glint Bracket in dark #231B15 pocket groove (#3AD4C2 = 9.18:1)
-function drawRelaxedPocketGlintBracket(ctx, cx, cy, scaledS, gridScale) {
-  const half = scaledS * 0.5 + 1.5 * gridScale;
-  const arm = Math.max(5, scaledS * 0.2);
+// ERR-02 Signal #6: Relaxed [ ] Dashed Glint Bracket in dark #231B15 pocket groove
+function drawRelaxedPocketGlintBracket(ctx, cx, cy, halfW, halfH, gridScale) {
+  const hw = halfW + 1.5 * gridScale;
+  const hh = halfH + 1.5 * gridScale;
+  const arm = Math.max(5, Math.min(halfW, halfH) * 0.42);
   ctx.save();
-  ctx.strokeStyle = ON_QUARTZ_SIGNALS.relaxedGlintPocketBracket; // #3AD4C2 in dark #231B15 pocket
+  ctx.strokeStyle = ON_QUARTZ_SIGNALS.relaxedGlintPocketBracket;
   ctx.lineWidth = Math.max(1.5, 2 * gridScale);
   ctx.setLineDash([4 * gridScale, 3 * gridScale]);
   ctx.beginPath();
-  // Top-Left corner bracket
-  ctx.moveTo(cx - half, cy - half + arm);
-  ctx.lineTo(cx - half, cy - half);
-  ctx.lineTo(cx - half + arm, cy - half);
-  // Top-Right corner bracket
-  ctx.moveTo(cx + half - arm, cy - half);
-  ctx.lineTo(cx + half, cy - half);
-  ctx.lineTo(cx + half, cy - half + arm);
-  // Bottom-Right corner bracket
-  ctx.moveTo(cx + half, cy + half - arm);
-  ctx.lineTo(cx + half, cy + half);
-  ctx.lineTo(cx + half - arm, cy + half);
-  // Bottom-Left corner bracket
-  ctx.moveTo(cx - half + arm, cy + half);
-  ctx.lineTo(cx - half, cy + half);
-  ctx.lineTo(cx - half, cy + half - arm);
+  ctx.moveTo(cx - hw, cy - hh + arm);
+  ctx.lineTo(cx - hw, cy - hh);
+  ctx.lineTo(cx - hw + arm, cy - hh);
+  ctx.moveTo(cx + hw - arm, cy - hh);
+  ctx.lineTo(cx + hw, cy - hh);
+  ctx.lineTo(cx + hw, cy - hh + arm);
+  ctx.moveTo(cx + hw, cy + hh - arm);
+  ctx.lineTo(cx + hw, cy + hh);
+  ctx.lineTo(cx + hw - arm, cy + hh);
+  ctx.moveTo(cx - hw + arm, cy + hh);
+  ctx.lineTo(cx - hw, cy + hh);
+  ctx.lineTo(cx - hw, cy + hh - arm);
   ctx.stroke();
   ctx.restore();
 }
 
 // ── Z-Layer 3.5: Exhaustive 7-Signal Dark Mineral On-Quartz Overlays (ERR-02) ──
-function traceOctagon(ctx, cx, cy, size, thetaRad) {
-  const verts = octagonVertices(cx, cy, size, thetaRad, MICRO_ANATOMY.chamferRatio);
+function traceScaledOctagon(ctx, cx, cy, w, h, thetaRad) {
+  const s = Math.min(w, h);
+  const verts = octagonVertices(0, 0, s, thetaRad, MICRO_ANATOMY.chamferRatio);
+  const sx = s > 0 ? w / s : 1;
+  const sy = s > 0 ? h / s : 1;
   ctx.beginPath();
-  ctx.moveTo(verts[0].x, verts[0].y);
-  for (let i = 1; i < verts.length; i++) ctx.lineTo(verts[i].x, verts[i].y);
+  ctx.moveTo(cx + verts[0].x * sx, cy + verts[0].y * sy);
+  for (let i = 1; i < verts.length; i++) {
+    ctx.lineTo(cx + verts[i].x * sx, cy + verts[i].y * sy);
+  }
   ctx.closePath();
-  return verts;
+  return verts.map((v) => ({ x: cx + v.x * sx, y: cy + v.y * sy }));
 }
 
-function drawOnQuartzSignals(ctx, cx, cy, scaledS, thetaRad, opts, recordColor) {
-  const { pose, isPairedVeinFocus, isGlintCell } = opts;
+function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordColor) {
+  const { pose, isPairedVeinFocus, isGlintCell, isHovered } = opts;
+  const minS = Math.min(drawW, drawH);
 
   ctx.save();
-  // Signal #2 companion: sharpen paired distant Vein cube corner diamond in dark #1F5F6B (WF-2 §6)
-  if (isPairedVeinFocus) {
-    const col = ON_QUARTZ_SIGNALS.veinInnerPrismRingAlt; // #1F5F6B (6.13:1-6.65:1)
+  if (isHovered) {
+    const col = ON_QUARTZ_SIGNALS.veinInnerPrismRingAlt;
     ctx.strokeStyle = col;
-    ctx.lineWidth = Math.max(1.5, scaledS * 0.032);
-    traceOctagon(ctx, cx, cy, scaledS * 0.9, thetaRad);
+    ctx.lineWidth = Math.max(1.5, minS * 0.03);
+    traceScaledOctagon(ctx, cx, cy, drawW * 0.94, drawH * 0.94, thetaRad);
     ctx.stroke();
     recordColor(col);
   }
 
-  // Signal #6 on-quartz bevel complement in dark #174A54 (8.15:1)
-  if (isGlintCell) {
-    const col = ON_QUARTZ_SIGNALS.relaxedGlintBevelBracket; // #174A54
+  if (isPairedVeinFocus) {
+    const col = ON_QUARTZ_SIGNALS.veinInnerPrismRingAlt;
     ctx.strokeStyle = col;
-    ctx.lineWidth = Math.max(1.25, scaledS * 0.025);
+    ctx.lineWidth = Math.max(1.5, minS * 0.032);
+    traceScaledOctagon(ctx, cx, cy, drawW * 0.9, drawH * 0.9, thetaRad);
+    ctx.stroke();
+    recordColor(col);
+  }
+
+  if (isGlintCell) {
+    const col = ON_QUARTZ_SIGNALS.relaxedGlintBevelBracket;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = Math.max(1.25, minS * 0.025);
     ctx.setLineDash([4, 3]);
-    traceOctagon(ctx, cx, cy, scaledS * 0.94, thetaRad);
+    traceScaledOctagon(ctx, cx, cy, drawW * 0.94, drawH * 0.94, thetaRad);
     ctx.stroke();
     ctx.setLineDash([]);
     recordColor(col);
   }
 
-  // Pose-driven ERR-02 dark mineral rim signals (Signals #1, #3, #4, #5, plus Off-Dict)
   if (pose && pose.rimSignal) {
     const sig = pose.rimSignal;
     ctx.globalAlpha = sig.alpha != null ? sig.alpha : 1.0;
     if (sig.kind === 'already_claimed_double') {
-      // ERR-02 Signal #5: dark #2B2A27 inner double-outline on quartz (11.94:1-12.19:1)
-      const col = ON_QUARTZ_SIGNALS.alreadyClaimedInnerOutline; // #2B2A27
+      const col = ON_QUARTZ_SIGNALS.alreadyClaimedInnerOutline;
       ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(1.5, scaledS * 0.03);
-      traceOctagon(ctx, cx, cy, scaledS * 0.88, thetaRad);
+      ctx.lineWidth = Math.max(1.5, minS * 0.03);
+      traceScaledOctagon(ctx, cx, cy, drawW * 0.88, drawH * 0.88, thetaRad);
       ctx.stroke();
-      ctx.lineWidth = Math.max(1.0, scaledS * 0.02);
-      traceOctagon(ctx, cx, cy, scaledS * 0.78, thetaRad);
+      ctx.lineWidth = Math.max(1.0, minS * 0.02);
+      traceScaledOctagon(ctx, cx, cy, drawW * 0.78, drawH * 0.78, thetaRad);
       ctx.stroke();
       recordColor(col);
     } else if (sig.kind === 'specimen_rim') {
-      // ERR-02 Signal #3: dark Novaculite Rose #7A3B34 outer-bevel rim pulse (6.98:1-7.73:1)
-      const col = ON_QUARTZ_SIGNALS.specimenOuterBevelPulse; // #7A3B34
+      const col = ON_QUARTZ_SIGNALS.specimenOuterBevelPulse;
       ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(2.0, scaledS * 0.042);
-      traceOctagon(ctx, cx, cy, scaledS * 0.93, thetaRad);
+      ctx.lineWidth = Math.max(2.0, minS * 0.042);
+      traceScaledOctagon(ctx, cx, cy, drawW * 0.93, drawH * 0.93, thetaRad);
       ctx.stroke();
       recordColor(col);
     } else if (sig.kind === 'too_short_rim') {
-      // ERR-02 Signal #4: dark cedar #574332 reduced-motion rim (7.75:1)
-      const col = ON_QUARTZ_SIGNALS.tooShortReducedMotionRim; // #574332
+      const col = ON_QUARTZ_SIGNALS.tooShortReducedMotionRim;
       ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(2.0, scaledS * 0.04);
-      traceOctagon(ctx, cx, cy, scaledS * 0.92, thetaRad);
+      ctx.lineWidth = Math.max(2.0, minS * 0.04);
+      traceScaledOctagon(ctx, cx, cy, drawW * 0.92, drawH * 0.92, thetaRad);
       ctx.stroke();
       recordColor(col);
     } else if (sig.kind === 'reduced_claim_inner') {
-      // ERR-02 Signal #1: dark thermal-teal #174A54 reduced-motion inner-bevel flash (8.15:1-9.02:1)
-      const col = ON_QUARTZ_SIGNALS.reducedMotionClaimInnerBevel; // #174A54
+      const col = ON_QUARTZ_SIGNALS.reducedMotionClaimInnerBevel;
       ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(2.0, scaledS * 0.042);
-      traceOctagon(ctx, cx, cy, scaledS * 0.84, thetaRad);
+      ctx.lineWidth = Math.max(2.0, minS * 0.042);
+      traceScaledOctagon(ctx, cx, cy, drawW * 0.84, drawH * 0.84, thetaRad);
       ctx.stroke();
       recordColor(col);
     } else if (sig.kind === 'off_dict_rim') {
-      const col = SEMANTIC_CHANNELS.offDictShale.seamColor; // #6E726B
+      const col = SEMANTIC_CHANNELS.offDictShale.seamColor;
       ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(1.75, scaledS * 0.036);
-      traceOctagon(ctx, cx, cy, scaledS * 0.92, thetaRad);
+      ctx.lineWidth = Math.max(1.75, minS * 0.036);
+      traceScaledOctagon(ctx, cx, cy, drawW * 0.92, drawH * 0.92, thetaRad);
       ctx.stroke();
       recordColor(col);
     }
   }
 
-  // Z-Layer 5 Rim-Locked Specular Vein Gleam Tick (<= 0.12*S strictly on outer 12% NW chamfer)
   if (pose && pose.veinGleamProgress >= 0 && pose.veinGleamProgress < 1) {
     const u = pose.veinGleamProgress;
     const gleamAlpha = Math.sin(Math.PI * u) * 0.85;
-    const verts = octagonVertices(cx, cy, scaledS * 0.96, thetaRad, MICRO_ANATOMY.chamferRatio);
-    // NW chamfer edge is vertices 7 -> 0
+    const verts = traceScaledOctagon(ctx, cx, cy, drawW * 0.96, drawH * 0.96, thetaRad);
     ctx.globalAlpha = gleamAlpha;
-    ctx.strokeStyle = ON_QUARTZ_SIGNALS.veinInnerPrismRing; // #174A54 crisp mineral gleam edge
-    ctx.lineWidth = Math.max(1.5, scaledS * 0.035);
+    ctx.strokeStyle = ON_QUARTZ_SIGNALS.veinInnerPrismRing;
+    ctx.lineWidth = Math.max(1.5, minS * 0.035);
     ctx.beginPath();
     ctx.moveTo(verts[7].x, verts[7].y);
     ctx.lineTo(verts[0].x, verts[0].y);
@@ -715,67 +1220,60 @@ function drawOnQuartzSignals(ctx, cx, cy, scaledS, thetaRad, opts, recordColor) 
   ctx.restore();
 }
 
-// ── Z-Layer 5: Screen-Pinned CornerRig Pills (RC-04 s(t)-scaled, ERR-06 1px Straddle) ──
-function drawCornerRigPills(ctx, cx, cy, cubeSize, gridScale, cornerAlpha, opts) {
+// ── Z-Layer 5: Screen-Pinned Upright CornerRig Pills ─────────────────────────
+function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale, cornerAlpha, opts) {
   const { isAssay, isQu, hasVein, isBridge, stepNum, stepTotal, isSpecimenPath, dividerPx } = opts;
   if (!hasVein && stepNum == null) return;
 
-  const micro = computeCubeMicroAnatomy(cubeSize, {
-    isAssay,
-    isQu,
-    hasVein,
-    isBridge,
-    stepNum,
-    dividerPx,
+  const micro = computeCubeMicroAnatomy(layoutCubeSize, {
+    isAssay, isQu, hasVein, isBridge, stepNum, dividerPx,
   });
 
   const s = gridScale || 1;
-  const originX = cx - (cubeSize * s) * 0.5;
-  const originY = cy - (cubeSize * s) * 0.5;
+  const rx = cx - drawW * 0.5;
+  const ry = cy - drawH * 0.5;
+  const scaleX = drawW / Math.max(1, layoutCubeSize);
+  const scaleY = drawH / Math.max(1, layoutCubeSize);
 
   ctx.save();
   ctx.globalAlpha = cornerAlpha != null ? cornerAlpha : 1;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // Top-Right Vein Pill (#174A54 / #F4F6F5 = 9.02:1 AAA)
   if (micro.veinPill) {
     const vp = micro.veinPill;
-    const px = originX + vp.x * s;
-    const py = originY + vp.y * s;
-    const pw = vp.width * s;
-    const ph = vp.height * s;
-    ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillBg; // #174A54
+    const pw = Math.max(16, vp.width * Math.min(1.15, scaleX) * s);
+    const ph = Math.max(11, vp.height * Math.min(1.15, scaleY) * s);
+    const strad = vp.straddlePx * s;
+    const px = rx + drawW + strad - pw;
+    const py = ry - strad;
+    ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillBg;
     ctx.fillRect(px, py, pw, ph);
-    ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
-    const fontPx = isBridge
-      ? Math.max(7, Math.min(9.5, ph * 0.62))
-      : Math.max(7, Math.min(11, ph * 0.72));
+    ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+    const fontPx = isBridge ? Math.max(7, Math.min(10, ph * 0.62)) : Math.max(7, Math.min(11, ph * 0.72));
     ctx.font = `700 ${fontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
     ctx.fillText(vp.label, px + pw * 0.5, py + ph * 0.5 + 0.5);
   }
 
-  // Bottom-Left Assay Step Pill (#174A54 or #7A3B34 Specimen / #F4F6F5 >= 7.73:1 AAA)
   if (micro.stepPill) {
     const sp = micro.stepPill;
-    const px = originX + sp.x * s;
-    const py = originY + sp.y * s;
-    const pw = sp.width * s;
-    const ph = sp.height * s;
+    const pw = Math.max(12, sp.width * Math.min(1.15, scaleX) * s);
+    const ph = Math.max(12, sp.height * Math.min(1.15, scaleY) * s);
+    const strad = sp.straddlePx * s;
+    const px = rx - strad;
+    const py = ry + drawH + strad - ph;
     const pcx = px + pw * 0.5;
     const pcy = py + ph * 0.5;
     const bg = isSpecimenPath
-      ? SEMANTIC_CHANNELS.novaculiteRose.pillBg // #7A3B34
-      : SEMANTIC_CHANNELS.thermalTeal.pillBg; // #174A54
+      ? SEMANTIC_CHANNELS.novaculiteRose.pillBg
+      : SEMANTIC_CHANNELS.thermalTeal.pillBg;
 
     ctx.fillStyle = bg;
     if (stepNum === 1) {
-      // Start Circle marker strictly inscribed inside [px, py, pw, ph] (WF-2 §1C, WF-4 §1D)
       ctx.beginPath();
       ctx.arc(pcx, pcy, Math.min(pw, ph) * 0.5, 0, Math.PI * 2);
       ctx.fill();
     } else if (stepTotal > 1 && stepNum === stepTotal) {
-      // Chamfered Diamond End badge strictly inscribed inside [px, py, pw, ph] (zero extra straddle)
       const hw = pw * 0.5;
       const hh = ph * 0.5;
       const cut = Math.min(hw, hh) * 0.55;
@@ -794,9 +1292,9 @@ function drawCornerRigPills(ctx, cx, cy, cubeSize, gridScale, cornerAlpha, opts)
       ctx.fillRect(px, py, pw, ph);
     }
 
-    ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
+    ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
     const twoDigits = sp.label.length >= 2;
-    const fontPx = Math.max(6.5, Math.min(10, ph * (twoDigits ? 0.56 : 0.68)));
+    const fontPx = Math.max(6.5, Math.min(10.5, ph * (twoDigits ? 0.56 : 0.68)));
     ctx.font = `800 ${fontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
     ctx.fillText(sp.label, pcx, pcy + 0.5);
   }
@@ -804,204 +1302,487 @@ function drawCornerRigPills(ctx, cx, cy, cubeSize, gridScale, cornerAlpha, opts)
   ctx.restore();
 }
 
-// ── Z-Layer 5: Stationary CellSocket Concentric Dual-Ring Focus (RC-02, WF-2 §3) ──
-function drawStationaryFocusRing(ctx, layout, focusedVisualIndex) {
-  if (!Number.isInteger(focusedVisualIndex)) return;
-  const n = layout.gridSize;
-  if (focusedVisualIndex < 0 || focusedVisualIndex >= n * n) return;
-  const vr = Math.floor(focusedVisualIndex / n);
-  const vc = focusedVisualIndex % n;
-  const x = layout.bezelPx + vc * layout.cellStride;
-  const y = layout.bezelPx + vr * layout.cellStride;
-  const s = layout.cubeSize;
+// ── Z-Layer 5: Stationary CellSocket Concentric Dual-Ring Focus (RC-02) ──────
+function drawStationaryFocusRing(ctx, rect) {
+  if (!rect) return;
+  const { x, y, width, height } = rect;
   const w = SEMANTIC_CHANNELS.neutralFocus.ringWidthPx; // 2px
 
   ctx.save();
-  // Outer 2px #FFFFFF straddling outer 2px of 4px cedar divider ([-2, 0] and [S, S+2])
   ctx.strokeStyle = SEMANTIC_CHANNELS.neutralFocus.outer; // #FFFFFF
   ctx.lineWidth = w;
-  ctx.strokeRect(x - 1, y - 1, s + 2, s + 2);
-  // Inner 2px #2B2A27 hugging outer 2px of cube chamfer rim ([0, 2] and [S-2, S])
+  ctx.strokeRect(x - 1, y - 1, width + 2, height + 2);
   ctx.strokeStyle = SEMANTIC_CHANNELS.neutralFocus.inner; // #2B2A27
   ctx.lineWidth = w;
-  ctx.strokeRect(x + 1, y + 1, s - 2, s - 2);
+  ctx.strokeRect(x + 1, y + 1, Math.max(2, width - 2), Math.max(2, height - 2));
   ctx.restore();
 }
 
-// ── Tier-1 Offscreen Cedar Sluice Tray Baker (KIT-02, CD-WF2-02, CD-WF3-07) ──
+// ── Sunlit / Lamp-Lit Full-Bleed Ouachita Cedar Workbench Backdrop ───────────
+function drawWorkbenchBackdrop25D(ctx, layout, m, opts = {}) {
+  const { stageW, stageH, isFullStage } = m;
+  const rng = createRng(opts.seed ?? `bench:${stageW}x${stageH}`);
+
+  if (isFullStage) {
+    const img = opts.tableArtImage;
+    if (img && (img.naturalWidth || img.width) > 0) {
+      // Cover-crop cedar tabletop art seamlessly
+      const iw = img.naturalWidth || img.width;
+      const ih = img.naturalHeight || img.height;
+      const sc = Math.max(stageW / iw, stageH / ih);
+      const dw = iw * sc;
+      const dh = ih * sc;
+      ctx.drawImage(img, (stageW - dw) * 0.5, (stageH - dh) * 0.5, dw, dh);
+    } else {
+      // Warm procedural Arkansas cedar workbench planks (untainted on file:// & ?art=0!)
+      const plankCount = 8;
+      const plankH = stageH / plankCount;
+      const plankTones = ['#31241B', '#2C2018', '#35271D', '#2E2219', '#33261C', '#2B1F17', '#32251B', '#2A1E16'];
+      for (let p = 0; p < plankCount; p++) {
+        const py = p * plankH;
+        ctx.fillStyle = plankTones[p % plankTones.length];
+        ctx.fillRect(0, py, stageW, plankH + 1);
+        ctx.fillStyle = '#1B130E';
+        ctx.fillRect(0, py + plankH - 2, stageW, 2);
+        ctx.fillStyle = 'rgba(145, 116, 82, 0.08)';
+        ctx.fillRect(0, py + 1, stageW, 1.5);
+      }
+      for (let k = 0; k < 220; k++) {
+        const gx = rng.float(0, stageW);
+        const gy = rng.float(0, stageH);
+        const gw = rng.float(36, 170);
+        ctx.fillStyle = rng.next() < 0.62 ? 'rgba(18, 12, 7, 0.16)' : 'rgba(155, 124, 90, 0.06)';
+        ctx.fillRect(gx, gy, gw, 1.5);
+      }
+    }
+
+    // Warm NW desk-lamp radial light pool + Ouachita pine-shadow vignette framing edges
+    ctx.fillStyle = makeRadialGrad(
+      ctx,
+      m.centerX - m.bottomW * 0.12,
+      m.topY + m.planeH * 0.35,
+      m.bottomW * 0.08,
+      m.centerX,
+      stageH * 0.5,
+      Math.max(stageW, stageH) * 0.68,
+      [
+        [0.0, 'rgba(255, 224, 172, 0.14)'],
+        [0.45, 'rgba(255, 206, 148, 0.04)'],
+        [0.78, 'rgba(18, 28, 20, 0.30)'],
+        [1.0, 'rgba(13, 22, 16, 0.62)'],
+      ],
+      'rgba(18, 28, 20, 0.18)',
+    );
+    ctx.fillRect(0, 0, stageW, stageH);
+
+    // Subtle tabletop ambient workbench accents on wide margins (left clear Mount Ida quartz point + right brass loupe)
+    const leftMargin = (m.centerX - m.bottomW * 0.5);
+    if (leftMargin >= 108) {
+      draw25DAmbientQuartzCluster(ctx, leftMargin * 0.48, m.topY + m.planeH * 0.52, Math.min(54, leftMargin * 0.34));
+    }
+    const rightMargin = stageW - (m.centerX + m.bottomW * 0.5);
+    if (rightMargin >= 108) {
+      draw25DAmbientBrassLoupe(ctx, stageW - rightMargin * 0.48, m.topY + m.planeH * 0.30, Math.min(34, rightMargin * 0.24));
+      draw25DAmbientFieldNotebook(ctx, stageW - rightMargin * 0.46, m.topY + m.planeH * 0.72, Math.min(62, rightMargin * 0.42));
+    }
+  } else {
+    // Square fallback stage: warm deep cedar shadow backdrop behind angled trapezoid
+    ctx.fillStyle = '#221913';
+    ctx.fillRect(0, 0, stageW, stageH);
+    ctx.fillStyle = makeRadialGrad(
+      ctx,
+      m.centerX, m.topY + m.planeH * 0.4, stageW * 0.08,
+      m.centerX, stageH * 0.5, stageW * 0.75,
+      [
+        [0, 'rgba(92, 70, 50, 0.26)'],
+        [1, 'rgba(20, 14, 10, 0.72)'],
+      ],
+      'rgba(20, 14, 10, 0.2)',
+    );
+    ctx.fillRect(0, 0, stageW, stageH);
+  }
+}
+
+// Clear Mount Ida quartz crystal cluster accent on left bench margin (strictly clear quartz — 0% amethyst!)
+function draw25DAmbientQuartzCluster(ctx, cx, cy, scale) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  // Soft tabletop shadow
+  ctx.fillStyle = 'rgba(12, 8, 5, 0.38)';
+  ctx.beginPath();
+  traceEllipseSafe(ctx, scale * 0.18, scale * 0.36, scale * 0.82, scale * 0.36, 0.12);
+  ctx.fill();
+  // Dark Ouachita shale matrix base
+  ctx.fillStyle = '#333632';
+  ctx.beginPath();
+  ctx.moveTo(-scale * 0.65, scale * 0.24);
+  ctx.lineTo(-scale * 0.42, -scale * 0.04);
+  ctx.lineTo(scale * 0.48, -scale * 0.02);
+  ctx.lineTo(scale * 0.66, scale * 0.28);
+  ctx.lineTo(0, scale * 0.42);
+  ctx.closePath();
+  ctx.fill();
+  // Three clear faceted hexagonal quartz crystal points
+  const drawPoint = (ox, oy, w, h, ang) => {
+    ctx.save();
+    ctx.translate(ox, oy);
+    ctx.rotate(ang);
+    ctx.fillStyle = '#E6E3DA';
+    ctx.beginPath();
+    ctx.moveTo(0, -h);
+    ctx.lineTo(w * 0.55, -h * 0.62);
+    ctx.lineTo(w * 0.46, 0);
+    ctx.lineTo(-w * 0.46, 0);
+    ctx.lineTo(-w * 0.55, -h * 0.62);
+    ctx.closePath();
+    ctx.fill();
+    // Sunlit NW facet
+    ctx.fillStyle = '#F7F8F5';
+    ctx.beginPath();
+    ctx.moveTo(0, -h);
+    ctx.lineTo(0, 0);
+    ctx.lineTo(-w * 0.46, 0);
+    ctx.lineTo(-w * 0.55, -h * 0.62);
+    ctx.closePath();
+    ctx.fill();
+    // Shaded SE facet
+    ctx.fillStyle = '#C9C6BC';
+    ctx.beginPath();
+    ctx.moveTo(0, -h);
+    ctx.lineTo(w * 0.55, -h * 0.62);
+    ctx.lineTo(w * 0.46, 0);
+    ctx.lineTo(0, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  };
+  drawPoint(-scale * 0.26, scale * 0.18, scale * 0.36, scale * 0.72, -0.34);
+  drawPoint(scale * 0.26, scale * 0.20, scale * 0.32, scale * 0.66, 0.32);
+  drawPoint(0, scale * 0.14, scale * 0.46, scale * 1.05, -0.04);
+  ctx.restore();
+}
+
+function draw25DAmbientBrassLoupe(ctx, cx, cy, r) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = 'rgba(12, 8, 5, 0.42)';
+  ctx.beginPath();
+  traceEllipseSafe(ctx, 4, 6, r * 1.08, r * 0.92, -0.25);
+  ctx.fill();
+  // Folded matte-brass shroud teardrop
+  ctx.fillStyle = BRASS_DECORATIVE.base;
+  ctx.beginPath();
+  traceEllipseSafe(ctx, r * 0.28, r * 0.18, r * 0.9, r * 0.64, 0.45);
+  ctx.fill();
+  // Brass ring & clear glass lens
+  ctx.fillStyle = BRASS_DECORATIVE.highlight;
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.78, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#243430';
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.58, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(235, 246, 244, 0.24)';
+  ctx.beginPath();
+  traceEllipseSafe(ctx, -r * 0.18, -r * 0.18, r * 0.24, r * 0.12, -0.6);
+  ctx.fill();
+  ctx.restore();
+}
+
+function draw25DAmbientFieldNotebook(ctx, cx, cy, s) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(0.11);
+  ctx.fillStyle = 'rgba(12, 8, 5, 0.44)';
+  ctx.fillRect(-s * 0.52 + 5, -s * 0.68 + 7, s * 1.04, s * 1.36);
+  ctx.fillStyle = '#2B2118';
+  ctx.fillRect(-s * 0.52, -s * 0.68, s * 1.04, s * 1.36);
+  ctx.strokeStyle = BRASS_DECORATIVE.base;
+  ctx.lineWidth = 1.25;
+  ctx.strokeRect(-s * 0.44, -s * 0.60, s * 0.88, s * 1.20);
+  // Brass clasp tab
+  ctx.fillStyle = BRASS_DECORATIVE.highlight;
+  ctx.fillRect(s * 0.44, -s * 0.12, s * 0.12, s * 0.24);
+  ctx.restore();
+}
+
+// ── Tier-1 Offscreen Angled 2.5D Cedar Sluice Tray Baker ──────────────────────
 export function drawCedarTrayBase(ctx, layout, opts = {}) {
   const { outerPx, bezelPx, gridSize, cubeSize, cellStride, dividerPx } = layout;
   const ruleset = opts.ruleset === 'classic' ? 'classic' : 'quartz';
+  const m = compute25DStageMetrics(layout);
   const rng = createRng(opts.seed ?? `cedar:${gridSize}:${outerPx}`);
 
   ctx.save();
-  // 1. Outer weathered Ouachita cedar frame (#3A2C21)
-  ctx.fillStyle = CEDAR.frame;
-  ctx.fillRect(0, 0, outerPx, outerPx);
 
-  // Subtle NW bevel lip & SE shadow lip on frame perimeter (<= 1.35:1 patina)
-  ctx.fillStyle = CEDAR.bevelLip;
-  ctx.fillRect(0, 0, outerPx, 2);
-  ctx.fillRect(0, 0, 2, outerPx);
-  ctx.fillStyle = CEDAR.well;
-  ctx.fillRect(0, outerPx - 2, outerPx, 2);
-  ctx.fillRect(outerPx - 2, 0, 2, outerPx);
+  // 1. Sunlit / lamp-lit Ouachita cedar workbench tabletop background
+  drawWorkbenchBackdrop25D(ctx, layout, m, opts);
 
-  // 2. Deterministic low-contrast cedar wood grain (<= 1.35:1 local contrast)
+  const pNW = project25DPoint(0, 0, layout, 0, m);
+  const pNE = project25DPoint(outerPx, 0, layout, 0, m);
+  const pSE = project25DPoint(outerPx, outerPx, layout, 0, m);
+  const pSW = project25DPoint(0, outerPx, layout, 0, m);
+
+  const wf = m.wallFrontH;
+  const sideDropNW = wf * m.topTaper * 0.52;
+  const sideDropNE = wf * m.topTaper * 0.52;
+  const bSW = { x: pSW.x, y: pSW.y + wf };
+  const bSE = { x: pSE.x, y: pSE.y + wf };
+  const bNW = { x: pNW.x, y: pNW.y + sideDropNW };
+  const bNE = { x: pNE.x, y: pNE.y + sideDropNE };
+
+  // 2. Grounded SE Tabletop Cast Shadow (layered soft/crisp polygons — ZERO ctx.shadowBlur!)
+  const shX = m.shadowDrop * 0.9;
+  const shY = m.shadowDrop * 1.05;
+  ctx.save();
+  ctx.fillStyle = 'rgba(10, 7, 4, 0.30)';
+  ctx.beginPath();
+  ctx.moveTo(bNW.x + shX * 0.5, bNW.y + shY * 0.6);
+  ctx.lineTo(bNE.x + shX * 1.4, bNE.y + shY * 0.9);
+  ctx.lineTo(bSE.x + shX * 1.5, bSE.y + shY * 1.3);
+  ctx.lineTo(bSW.x + shX * 0.3, bSW.y + shY * 1.3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = 'rgba(12, 8, 5, 0.52)';
+  ctx.beginPath();
+  ctx.moveTo(bSW.x - 1, bSW.y);
+  ctx.lineTo(bSE.x + shX * 0.75, bSE.y + shY * 0.65);
+  ctx.lineTo(bNE.x + shX * 0.65, bNE.y + shY * 0.45);
+  ctx.lineTo(bNE.x, bNE.y);
+  ctx.lineTo(bSE.x, bSE.y);
+  ctx.lineTo(bSW.x, bSW.y + shY * 0.55);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 3. Visible 3D Extruded Outer Side & Front Cedar Container Walls
+  // Left angled outer wall (catches warm NW studio lamp)
+  const leftGrad = makeLinearGrad(ctx, pNW.x, pNW.y, bSW.x, bSW.y, [[0, '#54402F'], [1, '#36281D']], '#443326');
+  fillQuad(ctx, pNW, pSW, bSW, bNW, leftGrad);
+
+  // Right angled outer wall (cool shaded SE wood)
+  const rightGrad = makeLinearGrad(ctx, pNE.x, pNE.y, bSE.x, bSE.y, [[0, '#33251B'], [1, '#211711']], '#2A1F17');
+  fillQuad(ctx, pNE, bNE, bSE, pSE, rightGrad);
+
+  // Thick extruded front outer cedar wall
+  const frontGrad = makeLinearGrad(
+    ctx, 0, pSW.y, 0, bSW.y,
+    [[0, '#4F3C2C'], [0.18, '#413124'], [0.75, '#33251B'], [1, '#221811']],
+    '#382A1F',
+  );
+  fillQuad(ctx, pSW, pSE, bSE, bSW, frontGrad);
+
+  // Horizontal cedar grain lines along front extruded wall
+  ctx.save();
+  ctx.strokeStyle = 'rgba(20, 14, 9, 0.30)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let g = 1; g <= 3; g++) {
+    const gy = pSW.y + (wf * g) / 4;
+    ctx.moveTo(pSW.x + 2, gy);
+    ctx.lineTo(pSE.x - 2, gy);
+  }
+  ctx.stroke();
+  // Crisp lower miter catch-edge
+  ctx.strokeStyle = '#1B130D';
+  ctx.beginPath();
+  ctx.moveTo(bSW.x, bSW.y - 0.5);
+  ctx.lineTo(bSE.x, bSE.y - 0.5);
+  ctx.stroke();
+  ctx.restore();
+
+  // Matte aged-brass wraparound front L-corner brackets on SW & SE outer walls
+  const brW = Math.max(10, m.bottomW * 0.065);
+  fillQuad(ctx, pSW, { x: pSW.x + brW, y: pSW.y }, { x: bSW.x + brW, y: bSW.y }, bSW, BRASS_DECORATIVE.base);
+  fillQuad(ctx, { x: pSW.x + 1, y: pSW.y + 1 }, { x: pSW.x + brW - 1, y: pSW.y + 1 }, { x: bSW.x + brW - 1, y: pSW.y + wf * 0.35 }, { x: bSW.x + 1, y: pSW.y + wf * 0.35 }, BRASS_DECORATIVE.highlight);
+  fillQuad(ctx, { x: pSE.x - brW, y: pSE.y }, pSE, bSE, { x: bSE.x - brW, y: bSE.y }, '#5C4C33');
+
+  // NK-06 Pure Classic brass-framed nameplate mounted on the 3D front cedar wall
+  if (ruleset === 'classic') {
+    const plateW = Math.min(138, m.bottomW * 0.34);
+    const plateH = Math.max(8, Math.min(wf - 3, 16));
+    const plateX = m.centerX - plateW * 0.5;
+    const plateY = pSW.y + (wf - plateH) * 0.5;
+    ctx.fillStyle = ON_QUARTZ_SIGNALS.nk06CedarPlate.bg;
+    ctx.fillRect(plateX, plateY, plateW, plateH);
+    ctx.strokeStyle = ON_QUARTZ_SIGNALS.nk06CedarPlate.brassBevel;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(plateX + 0.5, plateY + 0.5, plateW - 1, plateH - 1);
+    if (plateH >= 8) {
+      ctx.fillStyle = ON_QUARTZ_SIGNALS.nk06CedarPlate.ink;
+      ctx.font = `700 ${Math.max(7, Math.min(9.5, Math.floor(plateH - 2)))}px ${GLYPH_FONT_STACK}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('CLEAR QUARTZ', m.centerX, plateY + plateH * 0.5 + 0.5);
+    }
+  }
+
+  // 4. Trapezoidal Top Rim of Weathered Ouachita Cedar Frame (#3A2C21)
+  const rimGrad = makeLinearGrad(
+    ctx, pNW.x, pNW.y, pSE.x, pSE.y,
+    [[0, '#4B3A2B'], [0.5, CEDAR.frame], [1, '#31241B']],
+    CEDAR.frame,
+  );
+  fillQuad(ctx, pNW, pNE, pSE, pSW, rimGrad);
+
+  // Subtle NW bevel catch-light & SE shadow lip along top rim perimeter
+  ctx.save();
+  ctx.strokeStyle = CEDAR.bevelLip;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(pSW.x, pSW.y);
+  ctx.lineTo(pNW.x, pNW.y);
+  ctx.lineTo(pNE.x, pNE.y);
+  ctx.stroke();
+  ctx.strokeStyle = '#241A13';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(pNE.x, pNE.y);
+  ctx.lineTo(pSE.x, pSE.y);
+  ctx.lineTo(pSW.x, pSW.y);
+  ctx.stroke();
+  ctx.restore();
+
+  // Deterministic low-contrast cedar grain along top rim (projected!)
+  ctx.save();
   ctx.strokeStyle = CEDAR.grain;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  const grainCount = Math.max(12, Math.floor(outerPx / 18));
+  const grainCount = Math.max(10, Math.floor(outerPx / 22));
   for (let i = 0; i < grainCount; i++) {
-    const gy = (i + 0.5) * (outerPx / grainCount) + rng.float(-2, 2);
-    ctx.moveTo(2, gy);
-    ctx.lineTo(outerPx - 2, gy + rng.float(-1.2, 1.2));
+    const gy = (i + 0.5) * (outerPx / grainCount) + rng.float(-1.5, 1.5);
+    const a = project25DPoint(2, gy, layout, 0, m);
+    const b = project25DPoint(outerPx - 2, gy + rng.float(-1, 1), layout, 0, m);
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
   }
   ctx.stroke();
-
-  // Subtle warm accent fiber & thumb-burnished lower rail touchpoint patina (<= 1.35:1)
-  ctx.save();
-  ctx.globalAlpha = 0.08; // strictly <= 0.15 CEDAR.grainAccentMaxAlpha
-  ctx.fillStyle = CEDAR.grainAccent;
-  ctx.fillRect(bezelPx, outerPx - bezelPx + 1, outerPx - 2 * bezelPx, Math.max(2, bezelPx - 3));
   ctx.restore();
 
-  // 3. Recessed circular dark-iron corner pins (<= 4px diameter, <= 1.8:1 vs cedar; never bright square rivets)
-  const pinOff = Math.max(3.5, Math.min(6, bezelPx * 0.45));
-  const pinR = Math.min(2.0, Math.max(1.2, bezelPx * 0.16));
-  const pinCorners = [
+  // Recessed circular dark-iron corner pins on top bezel corners
+  const pinOff = Math.max(3.5, Math.min(7, bezelPx * 0.48));
+  const pinR = Math.min(2.2, Math.max(1.3, bezelPx * 0.16));
+  ctx.fillStyle = '#2A2018';
+  for (const [lx, ly] of [
     [pinOff, pinOff],
     [outerPx - pinOff, pinOff],
     [pinOff, outerPx - pinOff],
     [outerPx - pinOff, outerPx - pinOff],
-  ];
-  ctx.fillStyle = '#2A2018';
-  for (let i = 0; i < 4; i++) {
+  ]) {
+    const pt = project25DPoint(lx, ly, layout, 0, m);
     ctx.beginPath();
-    ctx.arc(pinCorners[i][0], pinCorners[i][1], pinR, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, pinR * pt.rowScale, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // 4. Elongated low-glare matte aged-brass side-rail lid tracks (<= 3.5:1 vs cedar)
-  const trackW = Math.max(2, Math.min(3.5, bezelPx * 0.25));
+  // Elongated low-glare matte aged-brass side-rail lid tracks along left & right bezels
+  const trackW = Math.max(2, Math.min(3.5, bezelPx * 0.28));
   const trackTop = bezelPx + 4;
-  const trackH = outerPx - 2 * (bezelPx + 4);
-  const leftTrackX = Math.max(2, bezelPx * 0.35);
+  const trackBot = outerPx - bezelPx - 4;
+  const leftTrackX = Math.max(2, bezelPx * 0.34);
   const rightTrackX = outerPx - leftTrackX - trackW;
   for (const tx of [leftTrackX, rightTrackX]) {
-    ctx.fillStyle = BRASS_DECORATIVE.crevice;
-    ctx.fillRect(tx - 0.5, trackTop, trackW + 1, trackH);
-    ctx.fillStyle = BRASS_DECORATIVE.base;
-    ctx.fillRect(tx, trackTop + 0.5, trackW, trackH - 1);
-    ctx.fillStyle = BRASS_DECORATIVE.highlight;
-    ctx.fillRect(tx, trackTop + 0.5, Math.max(0.8, trackW * 0.35), trackH - 1);
+    const q = projectRectQuad(tx, trackTop, tx + trackW, trackBot, layout, 0, m);
+    fillQuad(ctx, q[0], q[1], q[2], q[3], BRASS_DECORATIVE.base);
+    const qHi = projectRectQuad(tx, trackTop, tx + trackW * 0.4, trackBot, layout, 0, m);
+    fillQuad(ctx, qHi[0], qHi[1], qHi[2], qHi[3], BRASS_DECORATIVE.highlight);
   }
 
-  // 5. Strictly METRIC engraved rail scale ticks (10mm minor / 28mm or 24mm cube-center major — CD-WF3-07)
-  const physMm = GRID_CONFIGS[gridSize].physicalCubeMm; // 28mm (4x4) or 24mm (5x5)
+  // Strictly METRIC engraved top-rail scale ticks (10mm minor / cube-center major — CD-WF3-07)
+  const physMm = GRID_CONFIGS[gridSize].physicalCubeMm;
   const pxPerMm = cubeSize / physMm;
   const minorStepPx = 10 * pxPerMm;
+  ctx.save();
   ctx.strokeStyle = BRASS_DECORATIVE.base;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  // Top rail major cube-center ticks
   for (let c = 0; c < gridSize; c++) {
     const cx = bezelPx + c * cellStride + cubeSize * 0.5;
-    ctx.moveTo(cx, 2);
-    ctx.lineTo(cx, Math.min(bezelPx - 2, 5.5));
+    const p0 = project25DPoint(cx, 2, layout, 0, m);
+    const p1 = project25DPoint(cx, Math.min(bezelPx - 2, 6), layout, 0, m);
+    ctx.moveTo(p0.x, p0.y);
+    ctx.lineTo(p1.x, p1.y);
   }
-  // Top rail 10mm minor ticks
   for (let x = bezelPx; x <= outerPx - bezelPx; x += minorStepPx) {
-    ctx.moveTo(x, 2);
-    ctx.lineTo(x, Math.min(bezelPx - 3, 4));
+    const p0 = project25DPoint(x, 2, layout, 0, m);
+    const p1 = project25DPoint(x, Math.min(bezelPx - 3, 4.2), layout, 0, m);
+    ctx.moveTo(p0.x, p0.y);
+    ctx.lineTo(p1.x, p1.y);
   }
   ctx.stroke();
+  ctx.restore();
 
-  // 6. NK-06 Pure Classic inlaid nameplate (ERR-02 verified #EDEAE2 on #3A2C21 = 11.18:1 + 1px #8C7652 bevel)
-  if (ruleset === 'classic' && bezelPx >= 8) {
-    const plateW = Math.min(110, outerPx * 0.38);
-    const plateH = Math.max(7, bezelPx - 2);
-    const plateX = (outerPx - plateW) * 0.5;
-    const plateY = outerPx - plateH - 1;
-    ctx.fillStyle = ON_QUARTZ_SIGNALS.nk06CedarPlate.bg; // #3A2C21
-    ctx.fillRect(plateX, plateY, plateW, plateH);
-    ctx.strokeStyle = ON_QUARTZ_SIGNALS.nk06CedarPlate.brassBevel; // #8C7652
-    ctx.lineWidth = 1;
-    ctx.strokeRect(plateX + 0.5, plateY + 0.5, plateW - 1, plateH - 1);
-    if (plateH >= 10) {
-      ctx.fillStyle = ON_QUARTZ_SIGNALS.nk06CedarPlate.ink; // #EDEAE2
-      ctx.font = `700 ${Math.min(9, Math.floor(plateH - 2))}px ${GLYPH_FONT_STACK}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('CLEAR QUARTZ', outerPx * 0.5, plateY + plateH * 0.5 + 0.5);
-    }
-  }
+  // 5. Recessed 3D Inner Cavity Depth & N*N Cedar Riffle Pockets (#231B15)
+  const inMin = bezelPx - 1;
+  const inMax = outerPx - bezelPx + 1;
+  const rimIn = projectRectQuad(inMin, inMin, inMax, inMax, layout, 0, m);
+  const floorIn = projectRectQuad(inMin, inMin, inMax, inMax, layout, -m.recessDropPx, m);
 
-  // 7. Recessed inner cavity & N*N cedar riffle pockets (#231B15)
-  ctx.fillStyle = CEDAR.well;
-  ctx.fillRect(bezelPx - 1, bezelPx - 1, layout.innerSize + 2, layout.innerSize + 2);
+  // Dark recessed pocket floor
+  fillQuad(ctx, floorIn[0], floorIn[1], floorIn[2], floorIn[3], CEDAR.well);
+  // Visible recessed inner NORTH (far) wall, WEST (shaded) wall, and EAST (warm catch-lit) wall!
+  fillQuad(ctx, rimIn[0], rimIn[1], floorIn[1], floorIn[0], '#2B1F16'); // North recessed inner wall
+  fillQuad(ctx, rimIn[0], floorIn[0], floorIn[3], rimIn[3], '#1D150F'); // West shaded inner wall
+  fillQuad(ctx, rimIn[1], rimIn[2], floorIn[2], floorIn[1], '#463526'); // East warm catch-lit inner wall
 
-  // Cedar riffle dividers between pockets (±1.5% seeded micro-variation)
-  ctx.fillStyle = CEDAR.frame;
+  // Projected 3D cedar riffle pocket dividers (raised top ridge + visible south vertical face!)
+  const divZTop = -m.recessDropPx * 0.25;
+  const divZBot = -m.recessDropPx;
   for (let r = 1; r < gridSize; r++) {
-    const dy = bezelPx + r * cellStride - dividerPx + rng.float(-0.15, 0.15);
-    ctx.fillRect(bezelPx, dy, layout.innerSize, dividerPx);
+    const dy = bezelPx + r * cellStride - dividerPx + rng.float(-0.12, 0.12);
+    const qTop = projectRectQuad(bezelPx, dy, outerPx - bezelPx, dy + dividerPx, layout, divZTop, m);
+    const qBot = projectRectQuad(bezelPx, dy, outerPx - bezelPx, dy + dividerPx, layout, divZBot, m);
+    fillQuad(ctx, qTop[3], qTop[2], qBot[2], qBot[3], '#2A1F17'); // front extruded divider thickness
+    fillQuad(ctx, qTop[0], qTop[1], qTop[2], qTop[3], CEDAR.frame);
   }
   for (let c = 1; c < gridSize; c++) {
-    const dx = bezelPx + c * cellStride - dividerPx + rng.float(-0.15, 0.15);
-    ctx.fillRect(dx, bezelPx, dividerPx, layout.innerSize);
+    const dx = bezelPx + c * cellStride - dividerPx + rng.float(-0.12, 0.12);
+    const qTop = projectRectQuad(dx, bezelPx, dx + dividerPx, outerPx - bezelPx, layout, divZTop, m);
+    const qBot = projectRectQuad(dx, bezelPx, dx + dividerPx, outerPx - bezelPx, layout, divZBot, m);
+    fillQuad(ctx, qTop[1], qTop[2], qBot[2], qBot[1], '#493829'); // east catch edge
+    fillQuad(ctx, qTop[0], qTop[1], qTop[2], qTop[3], CEDAR.frame);
   }
 
-  // Individual pocket NW recessed shadows, SE catch-lights, and 4%-8% outer-corner quartz settling dust
+  // Subtle pocket NW shadows + 4%-8% corner quartz settling dust inside each recessed pocket
   const dustAlpha = CEDAR.pocketDustMinAlpha + rng.float(0, CEDAR.pocketDustMaxAlpha - CEDAR.pocketDustMinAlpha);
   for (let r = 0; r < gridSize; r++) {
     for (let c = 0; c < gridSize; c++) {
       const px = bezelPx + c * cellStride;
       const py = bezelPx + r * cellStride;
+      const pq = projectRectQuad(px, py, px + cubeSize, py + cubeSize, layout, divZBot, m);
 
-      // 2-3px NW recessed pocket shadow (#140F0B 70% alpha)
       ctx.save();
-      ctx.globalAlpha = CEDAR.pocketShadowAlpha;
-      ctx.fillStyle = CEDAR.pocketShadow;
-      ctx.fillRect(px, py, cubeSize, 2.5);
-      ctx.fillRect(px, py, 2.5, cubeSize);
+      ctx.globalAlpha = CEDAR.pocketShadowAlpha * 0.7;
+      ctx.strokeStyle = CEDAR.pocketShadow;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(pq[3].x, pq[3].y);
+      ctx.lineTo(pq[0].x, pq[0].y);
+      ctx.lineTo(pq[1].x, pq[1].y);
+      ctx.stroke();
       ctx.restore();
 
-      // 1px SE recessed pocket catch-light (#6B5642 30% alpha)
-      ctx.save();
-      ctx.globalAlpha = CEDAR.pocketCatchLightAlpha;
-      ctx.fillStyle = CEDAR.pocketCatchLight;
-      ctx.fillRect(px, py + cubeSize - 1, cubeSize, 1);
-      ctx.fillRect(px + cubeSize - 1, py, 1, cubeSize);
-      ctx.restore();
-
-      // 4%-8% alpha quartz settling dust tucked strictly in 4 outer corners (0% in central seam channel)
+      // Corner quartz settling dust strictly tucked in 4 pocket corners
       const dustLeg = cubeSize * 0.12;
       ctx.save();
       ctx.globalAlpha = dustAlpha;
       ctx.fillStyle = CEDAR.pocketDustColor;
-      ctx.beginPath();
-      // NW corner triangle
-      ctx.moveTo(px, py);
-      ctx.lineTo(px + dustLeg, py);
-      ctx.lineTo(px, py + dustLeg);
-      ctx.closePath();
-      // NE corner triangle
-      ctx.moveTo(px + cubeSize, py);
-      ctx.lineTo(px + cubeSize - dustLeg, py);
-      ctx.lineTo(px + cubeSize, py + dustLeg);
-      ctx.closePath();
-      // SE corner triangle
-      ctx.moveTo(px + cubeSize, py + cubeSize);
-      ctx.lineTo(px + cubeSize - dustLeg, py + cubeSize);
-      ctx.lineTo(px + cubeSize, py + cubeSize - dustLeg);
-      ctx.closePath();
-      // SW corner triangle
-      ctx.moveTo(px, py + cubeSize);
-      ctx.lineTo(px + dustLeg, py + cubeSize);
-      ctx.lineTo(px, py + cubeSize - dustLeg);
-      ctx.closePath();
-      ctx.fill();
+      const drawTri = (ax, ay, bx, by, cx2, cy2) => {
+        const a = project25DPoint(ax, ay, layout, divZBot, m);
+        const b = project25DPoint(bx, by, layout, divZBot, m);
+        const cc = project25DPoint(cx2, cy2, layout, divZBot, m);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineTo(cc.x, cc.y);
+        ctx.closePath();
+        ctx.fill();
+      };
+      drawTri(px, py, px + dustLeg, py, px, py + dustLeg);
+      drawTri(px + cubeSize, py, px + cubeSize - dustLeg, py, px + cubeSize, py + dustLeg);
+      drawTri(px + cubeSize, py + cubeSize, px + cubeSize - dustLeg, py + cubeSize, px + cubeSize, py + cubeSize - dustLeg);
+      drawTri(px, py + cubeSize, px + dustLeg, py + cubeSize, px, py + cubeSize - dustLeg);
       ctx.restore();
     }
   }
@@ -1009,113 +1790,153 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
   ctx.restore();
 }
 
-// Low-glare matte aged-brass rim compass-pip stepping 90° at t=145ms (CD-WF2-10, WF-4 §1D)
+// Low-glare matte aged-brass rim compass-pip projected cleanly onto the angled cedar rim
 export function drawBrassCompassPip(ctx, layout, compassOrientation = 0) {
   const { outerPx, bezelPx } = layout;
+  const m = compute25DStageMetrics(layout);
   const orient = ((Math.trunc(compassOrientation) % 4) + 4) % 4;
-  const r = Math.max(2.5, Math.min(4.2, bezelPx * 0.32));
-  let cx = outerPx * 0.5;
-  let cy = bezelPx * 0.5;
+  let lx = outerPx * 0.5;
+  let ly = bezelPx * 0.5;
   if (orient === 1) {
-    cx = outerPx - bezelPx * 0.5;
-    cy = outerPx * 0.5;
+    lx = outerPx - bezelPx * 0.5;
+    ly = outerPx * 0.5;
   } else if (orient === 2) {
-    cx = outerPx * 0.5;
-    cy = outerPx - bezelPx * 0.5;
+    lx = outerPx * 0.5;
+    ly = outerPx - bezelPx * 0.5;
   } else if (orient === 3) {
-    cx = bezelPx * 0.5;
-    cy = outerPx * 0.5;
+    lx = bezelPx * 0.5;
+    ly = outerPx * 0.5;
   }
+
+  const pt = project25DPoint(lx, ly, layout, 0.5, m);
+  const r = Math.max(2.6, Math.min(4.8, bezelPx * 0.34)) * pt.rowScale;
 
   ctx.save();
   ctx.fillStyle = BRASS_DECORATIVE.crevice;
   ctx.beginPath();
-  ctx.moveTo(cx, cy - r - 0.8);
-  ctx.lineTo(cx + r + 0.8, cy);
-  ctx.lineTo(cx, cy + r + 0.8);
-  ctx.lineTo(cx - r - 0.8, cy);
+  ctx.moveTo(pt.x, pt.y - r - 0.8);
+  ctx.lineTo(pt.x + r + 0.8, pt.y);
+  ctx.lineTo(pt.x, pt.y + r + 0.8);
+  ctx.lineTo(pt.x - r - 0.8, pt.y);
   ctx.closePath();
   ctx.fill();
 
-  ctx.fillStyle = BRASS_DECORATIVE.highlight; // #8C7652 (3.09:1 <= 3.5:1)
+  ctx.fillStyle = BRASS_DECORATIVE.highlight;
   ctx.beginPath();
-  ctx.moveTo(cx, cy - r);
-  ctx.lineTo(cx + r, cy);
-  ctx.lineTo(cx, cy + r);
-  ctx.lineTo(cx - r, cy);
+  ctx.moveTo(pt.x, pt.y - r);
+  ctx.lineTo(pt.x + r, pt.y);
+  ctx.lineTo(pt.x, pt.y + r);
+  ctx.lineTo(pt.x - r, pt.y);
   ctx.closePath();
   ctx.fill();
   ctx.restore();
 }
 
-// 100%-Opaque Slatted Cedar Sluice Veil (T5 Zero-Leak Gate — CD-WF1-13, NK-02)
+// 100%-Opaque Angled 2.5D Slatted Cedar Sluice Veil (T5 Zero-Leak Gate — CD-WF1-13, NK-02)
 export function drawVeilShutter(ctx, layout, opts = {}) {
   const { outerPx, bezelPx } = layout;
+  const m = compute25DStageMetrics(layout);
   const openProgress = Math.max(0, Math.min(1, Number(opts.openProgress) || 0));
   if (openProgress >= 0.999) return;
   const latchOffsetY = Number(opts.latchOffsetY) || 0;
   const dailyDateStr = opts.dailyDateStr || '';
-  const slideY = -openProgress * outerPx;
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 0, outerPx, outerPx);
-  ctx.clip();
-  ctx.translate(0, slideY);
-
-  // 100%-opaque base backing (0 cube pixels can ever bleed through)
-  ctx.globalAlpha = 1.0;
-  ctx.fillStyle = CEDAR.frame;
-  ctx.fillRect(0, 0, outerPx, outerPx);
-
-  // Horizontal cedar slats with subtle seeded luminance jitter (±2%)
-  const slatCount = 7;
-  const slatH = outerPx / slatCount;
-  const slatColors = ['#3A2C21', '#3E3024', '#37291E', '#3D2E23', '#392B20', '#3F3025', '#382A1F'];
-  for (let i = 0; i < slatCount; i++) {
-    const sy = i * slatH;
-    ctx.fillStyle = slatColors[i % slatColors.length];
-    ctx.fillRect(bezelPx * 0.5, sy, outerPx - bezelPx, slatH);
-    ctx.fillStyle = CEDAR.well;
-    ctx.fillRect(bezelPx * 0.5, sy + slatH - 1.5, outerPx - bezelPx, 1.5);
+  // When fully closed (openProgress === 0), paint the cedar workbench & extruded tray walls behind the flush lid
+  if (openProgress <= 0.001 && !opts.skipBackdrop) {
+    drawCedarTrayBase(ctx, layout, {
+      ruleset: opts.ruleset || 'quartz',
+      seed: opts.seed,
+      tableArtImage: opts.tableArtImage,
+    });
   }
 
-  // Matte aged-brass side-rail tracks (<= 3.5:1 vs cedar)
-  const trackW = Math.max(3, bezelPx * 0.35);
-  ctx.fillStyle = BRASS_DECORATIVE.base;
-  ctx.fillRect(Math.max(2, bezelPx * 0.25), 4, trackW, outerPx - 8);
-  ctx.fillRect(outerPx - Math.max(2, bezelPx * 0.25) - trackW, 4, trackW, outerPx - 8);
+  const slideLift = openProgress * (m.planeH * 0.95);
+  const lidZ = 2.0 + openProgress * 22;
+  const pad = Math.max(2, bezelPx * 0.25);
+  const qTop = projectRectQuad(pad, pad, outerPx - pad, outerPx - pad, layout, lidZ, m);
+  const shifted = qTop.map((p) => ({ x: p.x, y: p.y - slideLift }));
+  const lidThick = Math.max(5, m.wallFrontH * 0.36);
+
+  ctx.save();
+  ctx.globalAlpha = 1.0;
+
+  // Extruded front lip of sliding cedar shaker lid
+  fillQuad(
+    ctx,
+    shifted[3],
+    shifted[2],
+    { x: shifted[2].x, y: shifted[2].y + lidThick },
+    { x: shifted[3].x, y: shifted[3].y + lidThick },
+    '#281D15',
+  );
+
+  // 100%-opaque trapezoidal cedar lid body clipped cleanly so slats follow perspective
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(shifted[0].x, shifted[0].y);
+  ctx.lineTo(shifted[1].x, shifted[1].y);
+  ctx.lineTo(shifted[2].x, shifted[2].y);
+  ctx.lineTo(shifted[3].x, shifted[3].y);
+  ctx.closePath();
+  ctx.fillStyle = CEDAR.frame;
+  ctx.fill();
+  ctx.clip();
+
+  // Horizontal angled cedar slats
+  const slatCount = 7;
+  const slatColors = ['#3A2C21', '#3E3024', '#37291E', '#3D2E23', '#392B20', '#3F3025', '#382A1F'];
+  const span = outerPx - 2 * pad;
+  for (let i = 0; i < slatCount; i++) {
+    const ly0 = pad + (i * span) / slatCount;
+    const ly1 = pad + ((i + 1) * span) / slatCount;
+    const sq = projectRectQuad(pad, ly0, outerPx - pad, ly1, layout, lidZ, m).map((p) => ({ x: p.x, y: p.y - slideLift }));
+    fillQuad(ctx, sq[0], sq[1], sq[2], sq[3], slatColors[i % slatColors.length]);
+    ctx.strokeStyle = CEDAR.well;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(sq[3].x, sq[3].y);
+    ctx.lineTo(sq[2].x, sq[2].y);
+    ctx.stroke();
+  }
+
+  // Matte aged-brass side-rail tracks on lid
+  const trackW = Math.max(3, bezelPx * 0.38);
+  for (const tx of [pad + 2, outerPx - pad - 2 - trackW]) {
+    const tq = projectRectQuad(tx, pad + 3, tx + trackW, outerPx - pad - 3, layout, lidZ, m).map((p) => ({ x: p.x, y: p.y - slideLift }));
+    fillQuad(ctx, tq[0], tq[1], tq[2], tq[3], BRASS_DECORATIVE.base);
+  }
 
   // Engraved matte-brass Ouachita compass rose emblem (NK-02)
-  const cx = outerPx * 0.5;
-  const cy = outerPx * 0.44;
-  const compassR = Math.min(34, outerPx * 0.11);
+  const cp = project25DPoint(outerPx * 0.5, outerPx * 0.43, layout, lidZ, m);
+  const cx = cp.x;
+  const cy = cp.y - slideLift;
+  const compassR = Math.min(36, m.bottomW * 0.105) * cp.rowScale;
   ctx.strokeStyle = BRASS_DECORATIVE.highlight;
-  ctx.lineWidth = 1.25;
+  ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.arc(cx, cy, compassR, 0, Math.PI * 2);
+  traceEllipseSafe(ctx, cx, cy, compassR, compassR * 0.88, 0);
   ctx.stroke();
   ctx.beginPath();
-  ctx.moveTo(cx, cy - compassR * 1.15);
-  ctx.lineTo(cx, cy + compassR * 1.15);
-  ctx.moveTo(cx - compassR * 1.15, cy);
-  ctx.lineTo(cx + compassR * 1.15, cy);
+  ctx.moveTo(cx, cy - compassR * 1.12);
+  ctx.lineTo(cx, cy + compassR * 1.12);
+  ctx.moveTo(cx - compassR * 1.18, cy);
+  ctx.lineTo(cx + compassR * 1.18, cy);
   ctx.stroke();
 
-  // Optional Daily Dig YYYY-MM-DD archival stamp (NK-02)
   if (dailyDateStr) {
     ctx.fillStyle = '#EDEAE2';
-    ctx.font = `700 ${Math.max(11, Math.round(outerPx * 0.038))}px ui-monospace, monospace`;
+    ctx.font = `700 ${Math.max(11, Math.round(m.bottomW * 0.035))}px ui-monospace, monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(`DAILY · ${dailyDateStr}`, cx, cy + compassR + 18);
   }
 
-  // Centered matte-brass pull latch (38x14mm human-thumb proportion, rides latchOffsetY)
-  const latchW = Math.max(44, outerPx * 0.24);
-  const latchH = Math.max(14, outerPx * 0.065);
-  const latchX = cx - latchW * 0.5;
-  const latchY = outerPx - bezelPx - latchH - 12 + latchOffsetY;
+  // Centered matte-brass pull latch riding latchOffsetY
+  const lp = project25DPoint(outerPx * 0.5, outerPx - bezelPx - 14, layout, lidZ, m);
+  const latchW = Math.max(46, m.bottomW * 0.24);
+  const latchH = Math.max(13, m.bottomW * 0.056);
+  const latchX = lp.x - latchW * 0.5;
+  const latchY = lp.y - slideLift - latchH * 0.5 + latchOffsetY;
   ctx.fillStyle = BRASS_DECORATIVE.crevice;
   ctx.fillRect(latchX - 2, latchY - 2, latchW + 4, latchH + 4);
   ctx.fillStyle = BRASS_DECORATIVE.base;
@@ -1123,6 +1944,8 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
   ctx.fillStyle = BRASS_DECORATIVE.highlight;
   ctx.fillRect(latchX + 1, latchY + 1, latchW - 2, Math.max(2, latchH * 0.32));
 
+  ctx.restore();
+  strokeQuad(ctx, shifted[0], shifted[1], shifted[2], shifted[3], BRASS_DECORATIVE.base, 1.25);
   ctx.restore();
 }
 
@@ -1135,7 +1958,6 @@ export function bakeCubeAtlas(ctx, plan, layout) {
     const state = CUBE_STATES[i];
     const cx = i * tile + tile * 0.5;
     const cy = tile * 0.5;
-    // CRITICAL (CD-WF3-03): Identical pure drawOctagonBevel() at theta=0 as mid-rotation frames
     drawOctagonBevel(ctx, cx, cy, tile, 0, state, MATERIAL_PARAMS);
   }
   ctx.restore();
@@ -1146,9 +1968,8 @@ function drawSingleGlyph(ctx, face, cx, cy, boxPx, opts) {
   const isAssay = Boolean(opts.isAssay);
   const isCompactAssay = Boolean(opts.isCompactAssay);
   const microDeboss = Boolean(opts.microDeboss);
-  const ink = QUARTZ_STATES.idle.glyphInk; // #2B2A27
+  const ink = QUARTZ_STATES.idle.glyphInk;
 
-  // Convert cube-relative scale ratios to glyph box coordinates (glyph box spans 0.72*S active / 0.56*S assay)
   const cubeSpanRatio = isAssay ? 0.56 : 0.72;
   const equivCubePx = boxPx / cubeSpanRatio;
   const debossShift = opts.cubeSize > 0 ? 0.5 * (equivCubePx / opts.cubeSize) : 0.5;
@@ -1197,7 +2018,7 @@ function drawSingleGlyph(ctx, face, cx, cy, boxPx, opts) {
 }
 
 export function bakeGlyphAtlases(activeCtx, assayCtx, plan, layout) {
-  const microDeboss = layout.microDebossEnabled; // strictly >= 68px (CD-WF3-04)
+  const microDeboss = layout.microDebossEnabled;
 
   activeCtx.save();
   activeCtx.clearRect(0, 0, plan.activeGlyphAtlasW, plan.activeGlyphAtlasH);
@@ -1207,10 +2028,7 @@ export function bakeGlyphAtlases(activeCtx, assayCtx, plan, layout) {
     const cx = col * plan.activeGlyphPx + plan.activeGlyphPx * 0.5;
     const cy = row * plan.activeGlyphPx + plan.activeGlyphPx * 0.5;
     drawSingleGlyph(activeCtx, GLYPH_FACES[i], cx, cy, plan.activeGlyphPx, {
-      isAssay: false,
-      isCompactAssay: false,
-      microDeboss,
-      cubeSize: layout.cubeSize,
+      isAssay: false, isCompactAssay: false, microDeboss, cubeSize: layout.cubeSize,
     });
   }
   activeCtx.restore();
@@ -1223,15 +2041,101 @@ export function bakeGlyphAtlases(activeCtx, assayCtx, plan, layout) {
     const cx = col * plan.assayGlyphPx + plan.assayGlyphPx * 0.5;
     const cy = row * plan.assayGlyphPx + plan.assayGlyphPx * 0.5;
     drawSingleGlyph(assayCtx, GLYPH_FACES[i], cx, cy, plan.assayGlyphPx, {
-      isAssay: true,
-      isCompactAssay: layout.compactAssay,
-      microDeboss,
-      cubeSize: layout.cubeSize,
+      isAssay: true, isCompactAssay: layout.compactAssay, microDeboss, cubeSize: layout.cubeSize,
     });
   }
   assayCtx.restore();
 
   return { glyphsBaked: GLYPH_FACES.length, microDeboss };
+}
+
+// Extruded 3D quartz cube side walls + grounded SE pocket cast shadow (zero shadowBlur!)
+function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, opts = {}) {
+  const chamferX = drawW * MICRO_ANATOMY.chamferRatio;
+  const chamferY = drawH * MICRO_ANATOMY.chamferRatio;
+  const hw = drawW * 0.5;
+  const hh = drawH * 0.5;
+  const liftOffset = Number(opts.shadowShift) || 0;
+  const shAlpha = opts.shadowAlpha != null ? opts.shadowAlpha : 1;
+
+  // 1. Soft grounded SE drop shadow in pocket well (ZERO ctx.shadowBlur)
+  const shDx = Math.max(2, extrudeH * 0.34) + liftOffset * 0.9;
+  const shDy = extrudeH + Math.max(1.5, extrudeH * 0.28) + liftOffset * 1.1;
+  ctx.save();
+  ctx.globalAlpha = 0.40 * shAlpha;
+  ctx.fillStyle = CEDAR.pocketShadow;
+  ctx.beginPath();
+  ctx.moveTo(cx - hw + chamferX + shDx, cy - hh + shDy);
+  ctx.lineTo(cx + hw - chamferX + shDx, cy - hh + shDy);
+  ctx.lineTo(cx + hw + shDx, cy - hh + chamferY + shDy);
+  ctx.lineTo(cx + hw + shDx, cy + hh - chamferY + shDy);
+  ctx.lineTo(cx + hw - chamferX + shDx, cy + hh + shDy);
+  ctx.lineTo(cx - hw + chamferX + shDx, cy + hh + shDy);
+  ctx.lineTo(cx - hw + shDx, cy + hh - chamferY + shDy);
+  ctx.lineTo(cx - hw + shDx, cy - hh + chamferY + shDy);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  if (extrudeH <= 0.5) return;
+
+  // Side palette tuned per clear-quartz / teal-vein / matte-assay-dim state
+  let frontTop = '#D7D3C7';
+  let frontBot = '#B7B2A5';
+  let leftBevel = '#E3DFD5';
+  let rightBevel = '#ACA79A';
+  let rimEdge = '#959084';
+
+  if (state === 'assay_dim') {
+    frontTop = '#7E837B';
+    frontBot = '#686D66';
+    leftBevel = '#878C84';
+    rightBevel = '#6E736C';
+    rimEdge = '#5B605A';
+  } else if (state === 'vein_2x' || state === 'active_body' || state === 'active_head' || state === 'bridge_3x') {
+    frontTop = '#C5E0DB';
+    frontBot = '#96BCB6';
+    leftBevel = '#D9ECE8';
+    rightBevel = '#7CA6A0';
+    rimEdge = '#174A54';
+  } else if (state === 'assay_path_lit') {
+    frontTop = '#E0ECE9';
+    frontBot = '#B9CDC8';
+    leftBevel = '#EFF6F4';
+    rightBevel = '#9FB7B1';
+    rimEdge = '#576B67';
+  }
+
+  // Lower 3 beveled segments of the octagon extruded downward by extrudeH
+  const pSWTop = { x: cx - hw, y: cy + hh - chamferY };
+  const pBotLeftTop = { x: cx - hw + chamferX, y: cy + hh };
+  const pBotRightTop = { x: cx + hw - chamferX, y: cy + hh };
+  const pSETop = { x: cx + hw, y: cy + hh - chamferY };
+
+  const pSWBot = { x: pSWTop.x, y: pSWTop.y + extrudeH };
+  const pBotLeftBot = { x: pBotLeftTop.x, y: pBotLeftTop.y + extrudeH };
+  const pBotRightBot = { x: pBotRightTop.x, y: pBotRightTop.y + extrudeH };
+  const pSEBot = { x: pSETop.x, y: pSETop.y + extrudeH };
+
+  // Left-front chamfer facet (catches NW lamp light)
+  fillQuad(ctx, pSWTop, pBotLeftTop, pBotLeftBot, pSWBot, leftBevel);
+  // Center front quartz body wall with subtle vertical crystal gradient
+  const fg = makeLinearGrad(ctx, 0, pBotLeftTop.y, 0, pBotLeftBot.y, [[0, frontTop], [1, frontBot]], frontTop);
+  fillQuad(ctx, pBotLeftTop, pBotRightTop, pBotRightBot, pBotLeftBot, fg);
+  // Right-front chamfer facet (shaded SE crystal depth)
+  fillQuad(ctx, pBotRightTop, pSETop, pSEBot, pBotRightBot, rightBevel);
+
+  // Subtle lower quartz rim outline separating crystal base from dark cedar pocket
+  ctx.save();
+  ctx.strokeStyle = rimEdge;
+  ctx.lineWidth = 0.85;
+  ctx.beginPath();
+  ctx.moveTo(pSWBot.x, pSWBot.y);
+  ctx.lineTo(pBotLeftBot.x, pBotLeftBot.y);
+  ctx.lineTo(pBotRightBot.x, pBotRightBot.y);
+  ctx.lineTo(pSEBot.x, pSEBot.y);
+  ctx.stroke();
+  ctx.restore();
 }
 
 function defaultCreateCanvas(w, h) {
@@ -1250,7 +2154,7 @@ function disposeCanvas(c) {
   c.height = 0;
 }
 
-// ── Main Plan-Orthographic 2.5D Tray Renderer (Sleeping 0 Hz rAF, Zero shadowBlur) ──
+// ── Main Angled 2.5D Tray Renderer (Sleeping 0 Hz rAF, Zero shadowBlur) ──────
 export function createTrayRenderer(options = {}) {
   const clock = options.clock || gameClock;
   const createCanvas = typeof options.createCanvas === 'function' ? options.createCanvas : defaultCreateCanvas;
@@ -1272,21 +2176,32 @@ export function createTrayRenderer(options = {}) {
 
   let layout = computeTrayLayout({
     outerPx: options.outerPx || 336,
+    width: options.width,
+    height: options.height,
     gridSize: options.gridSize || 4,
     dpr: options.dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1),
     bezelPx: options.bezelPx,
     dividerPx: options.dividerPx,
   });
+  let stageMetrics = compute25DStageMetrics(layout);
   let plan = computeAtlasPlan(layout);
   let bakedPlan = plan;
   let bakedLayout = layout;
+  let tableArtImage = options.tableArtImage || null;
 
+  const initCount = layout.gridSize * layout.gridSize;
   let board = {
-    faces: Array.isArray(options.faces) ? options.faces.map(normalizeFace) : new Array(layout.gridSize * layout.gridSize).fill('A'),
+    faces: Array.isArray(options.faces) ? options.faces.map(normalizeFace) : new Array(initCount).fill('A'),
+    cubeFaces: Array.isArray(options.cubeFaces) ? options.cubeFaces.map((f) => f.map(normalizeFace)) : [],
+    cubeOrientations: Array.isArray(options.cubeOrientations)
+      ? options.cubeOrientations.map(normalizeOrientationAngle)
+      : new Array(initCount).fill(0),
+    orientationMode: options.orientationMode === 'aligned' ? 'aligned' : (options.orientationMode === 'random' ? 'random' : 'aligned'),
     veinIndices: Array.isArray(options.veinIndices) ? [...options.veinIndices] : [],
     ruleset: options.ruleset === 'classic' ? 'classic' : 'quartz',
     dailyDateStr: options.dailyDateStr || '',
-    seed: options.seed ?? 1,
+    seed: normalizeSeed(options.seed ?? 1),
+    rotation: normalizeRotation(options.rotation || 0),
   };
   let inclusions = assignCubeInclusions(layout.gridSize, board.seed);
 
@@ -1296,7 +2211,22 @@ export function createTrayRenderer(options = {}) {
     assayPathIsSpecimen: false,
     focusedVisualIndex: -1,
     glintCellIndex: -1,
+    hoverLogicalIndex: -1,
     highContrast: false,
+    motionProfile: options.motionProfile === 'reduced' ? 'reduced' : 'full',
+    isAssay: false,
+  };
+
+  let forceVeiled = Boolean(options.startVeiled);
+
+  // Independent 2.5D Pre-Round Shake/Hop/Tumble-Flip Animation State
+  const tumble = {
+    active: false,
+    elapsedMs: 0,
+    durationMs: TUMBLE_25D_DURATION_MS,
+    plan: null,
+    onComplete: null,
+    completeFired: false,
   };
 
   let trayBaseCanvas = null;
@@ -1316,8 +2246,8 @@ export function createTrayRenderer(options = {}) {
     totalCanvasVramBytes: 0,
     mainVramBytes: 0,
     trayBaseVramBytes: 0,
-    shadowBlurCalls: 0, // strictly 0 (CD-WF3-02)
-    rafTicks: 0, // strictly 0 when idle
+    shadowBlurCalls: 0,
+    rafTicks: 0,
     renderFrames: 0,
     atlasRebuilds: 0,
     lastFrameCubeDraws: 0,
@@ -1326,12 +2256,24 @@ export function createTrayRenderer(options = {}) {
     lastFrameOnQuartzColors: [],
   };
 
+  function getCurrentRotation() {
+    return rig ? normalizeRotation(rig.getRotation()) : board.rotation;
+  }
+
+  function getActiveRotTransform() {
+    if (rig && rig.isRotating && rig.isRotating()) {
+      const f = rig.getFrameState();
+      return { thetaRad: f.thetaRad || 0, gridScale: f.gridScale || 1 };
+    }
+    return null;
+  }
+
   function syncMainCanvasSize() {
-    mainCanvas.width = plan.mainPx;
-    mainCanvas.height = plan.mainPx;
+    mainCanvas.width = plan.mainW;
+    mainCanvas.height = plan.mainH;
     if (mainCanvas.style) {
-      mainCanvas.style.width = `${layout.outerPx}px`;
-      mainCanvas.style.height = `${layout.outerPx}px`;
+      mainCanvas.style.width = `${layout.width}px`;
+      mainCanvas.style.height = `${layout.height}px`;
     }
   }
 
@@ -1346,16 +2288,21 @@ export function createTrayRenderer(options = {}) {
     disposeCanvas(activeGlyphCanvas);
     disposeCanvas(assayGlyphCanvas);
 
+    stageMetrics = compute25DStageMetrics(layout);
     plan = computeAtlasPlan(layout);
     bakedPlan = plan;
     bakedLayout = layout;
     syncMainCanvasSize();
 
-    trayBaseCanvas = createCanvas(plan.trayBasePx, plan.trayBasePx);
+    trayBaseCanvas = createCanvas(plan.trayBaseW, plan.trayBaseH);
     const tbCtx = trayBaseCanvas.getContext('2d');
     tbCtx.save();
-    tbCtx.scale(plan.trayBaseDpr, plan.trayBaseDpr);
-    drawCedarTrayBase(tbCtx, layout, { ruleset: board.ruleset, seed: board.seed });
+    tbCtx.scale(plan.trayBaseDpr, plan.trayBaseDprY);
+    drawCedarTrayBase(tbCtx, layout, {
+      ruleset: board.ruleset,
+      seed: board.seed,
+      tableArtImage,
+    });
     tbCtx.restore();
 
     cubeAtlasCanvas = createCanvas(plan.cubeAtlasW, plan.cubeAtlasH);
@@ -1378,7 +2325,7 @@ export function createTrayRenderer(options = {}) {
   }
 
   function resolveCubeState(logicalIdx, frame, veinSet, traceSet, assaySet) {
-    if (frame.renderMode === RENDER_MODES.ASSAY_REVIEW) {
+    if (frame.renderMode === RENDER_MODES.ASSAY_REVIEW || viewState.isAssay) {
       return assaySet.has(logicalIdx) ? 'assay_path_lit' : 'assay_dim';
     }
     if (traceSet.has(logicalIdx)) {
@@ -1396,88 +2343,120 @@ export function createTrayRenderer(options = {}) {
     return 'idle';
   }
 
-  function drawCubeAndGlyph(ctx, logicalIdx, cx, cy, scaledS, thetaRad, state, pose, isAssay) {
-    const face = normalizeFace(board.faces[logicalIdx] || 'A');
+  function drawCubeAndGlyph25D(ctx, logicalIdx, cellProj, thetaRad, state, pose, tumblePose, isAssay, isHovered, trayRot) {
+    const face = tumblePose ? tumblePose.face : normalizeFace(board.faces[logicalIdx] || 'A');
     const glyphIdx = GLYPH_INDEX[face] ?? 0;
     const isDimmed = state === 'assay_dim';
-    const cubeDrawX = snapPx(cx + pose.offsetX, layout.dpr);
-    const cubeDrawY = snapPx(cy + pose.offsetY - pose.zLift, layout.dpr);
 
-    // Contact shadow for lifted/tumbling cubes (315° NW light -> SE shadow)
-    if (pose.zLift > 0.05 || pose.shadowOffsetX > 0.05) {
-      const shVerts = octagonVertices(
-        cubeDrawX + pose.shadowOffsetX,
-        cubeDrawY + pose.shadowOffsetY,
-        scaledS,
-        thetaRad,
-        MICRO_ANATOMY.chamferRatio,
-      );
-      ctx.save();
-      ctx.globalAlpha = 0.32 * pose.shadowAlpha;
-      ctx.fillStyle = CEDAR.pocketShadow;
-      ctx.beginPath();
-      ctx.moveTo(shVerts[0].x, shVerts[0].y);
-      for (let k = 1; k < shVerts.length; k++) ctx.lineTo(shVerts[k].x, shVerts[k].y);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
+    const hoverLift = isHovered && !isDimmed && !tumblePose ? PERSPECTIVE_25D.hoverLiftPx : 0;
+    const extraLift = (pose.zLift || 0) + (tumblePose ? tumblePose.zLift : 0) + hoverLift;
+    const rowScale = cellProj.rowScale || 1;
+    const drawW = cellProj.width * (tumblePose ? tumblePose.scaleX : 1);
+    const drawH = cellProj.height * (tumblePose ? tumblePose.scaleY : 1);
 
-    // Dual-Path Cube Body (CD-WF3-03):
-    //   theta === 0 & un-compressed -> blit pre-baked cubeAtlas tile
-    //   theta !== 0 OR bevel-only compression -> invoke shared pure drawOctagonBevel()
+    const cubeDrawX = snapPx(
+      cellProj.cx + (pose.offsetX || 0) * rowScale + (tumblePose ? tumblePose.offsetX * rowScale : 0),
+      layout.dpr,
+    );
+    const cubeDrawY = snapPx(
+      cellProj.cy + (pose.offsetY || 0) * rowScale + (tumblePose ? tumblePose.offsetY * rowScale : 0) - extraLift * rowScale,
+      layout.dpr,
+    );
+
+    const extrudeH = stageMetrics.cubeExtrudeBasePx * rowScale * (isDimmed ? 0.65 : 1.0);
+    const shadowShift = (pose.shadowOffsetX || 0) + (tumblePose ? tumblePose.shadowShift : extraLift * 0.25);
+    const shadowAlpha = tumblePose ? tumblePose.shadowAlpha : (pose.shadowAlpha ?? 1);
+
+    // 1. Extruded 3D beveled quartz front/side walls + grounded SE pocket cast shadow
+    drawCubeExtrusionAndShadow(ctx, cubeDrawX, cubeDrawY, drawW, drawH, extrudeH, state, {
+      shadowShift,
+      shadowAlpha,
+    });
+
+    // 2. Frosted octagonal top crown (cubeAtlasCanvas blit at rest -> preserves drawImage Z-order!)
     const isCompressed = Math.abs(pose.bevelScaleX - 1) > 1e-4 || Math.abs(pose.bevelScaleY - 1) > 1e-4;
-    if (Math.abs(thetaRad) < 1e-5 && !isCompressed && cubeAtlasCanvas) {
+    if (Math.abs(thetaRad) < 1e-5 && !isCompressed && !tumblePose && cubeAtlasCanvas) {
       const stIdx = CUBE_STATE_INDEX[state] ?? 0;
       const sx = stIdx * bakedPlan.cubeTilePx;
-      const half = scaledS * 0.5;
       ctx.drawImage(
         cubeAtlasCanvas,
         sx, 0, bakedPlan.cubeTilePx, bakedPlan.cubeTilePx,
-        snapPx(cubeDrawX - half, layout.dpr),
-        snapPx(cubeDrawY - half, layout.dpr),
-        scaledS,
-        scaledS,
+        snapPx(cubeDrawX - drawW * 0.5, layout.dpr),
+        snapPx(cubeDrawY - drawH * 0.5, layout.dpr),
+        drawW,
+        drawH,
       );
     } else {
       ctx.save();
-      if (isCompressed) {
-        ctx.translate(cubeDrawX, cubeDrawY);
-        ctx.scale(pose.bevelScaleX, pose.bevelScaleY);
-        drawOctagonBevel(ctx, 0, 0, scaledS, thetaRad, state, MATERIAL_PARAMS);
-      } else {
-        drawOctagonBevel(ctx, cubeDrawX, cubeDrawY, scaledS, thetaRad, state, MATERIAL_PARAMS);
-      }
+      ctx.translate(cubeDrawX, cubeDrawY);
+      const scaleX = (isCompressed ? pose.bevelScaleX : 1) * (drawW / Math.max(1, Math.min(drawW, drawH)));
+      const scaleY = (isCompressed ? pose.bevelScaleY : 1) * (drawH / Math.max(1, Math.min(drawW, drawH)));
+      ctx.scale(scaleX, scaleY);
+      drawOctagonBevel(ctx, 0, 0, Math.min(drawW, drawH), thetaRad, state, MATERIAL_PARAMS);
       ctx.restore();
     }
 
-    // Outer-rim crystal inclusion overlay rotated WITH cube polygon (0% in central 72% safe zone)
-    drawInclusionOverlay(ctx, cubeDrawX, cubeDrawY, scaledS, thetaRad, inclusions[logicalIdx] || 0, isDimmed);
+    drawInclusionOverlay(ctx, cubeDrawX, cubeDrawY, Math.min(drawW, drawH), thetaRad, inclusions[logicalIdx] || 0, isDimmed);
     stats.lastFrameCubeDraws++;
 
-    // Z-Layer 4: Upright un-distorted GlyphMount (0% squash/skew, uniform s(t) scaling, integer DPR snapped)
+    // 3. Z-Layer 4: GlyphMount honoring Aligned vs Random (0/90/180/270 deg) + engraved underlines
     const gCanvas = isAssay ? assayGlyphCanvas : activeGlyphCanvas;
     const gCellPx = isAssay ? bakedPlan.assayGlyphPx : bakedPlan.activeGlyphPx;
     const gSpanRatio = isAssay ? 0.56 : 0.72;
-    const gDrawSize = scaledS * gSpanRatio;
-    const gHalf = gDrawSize * 0.5;
+    const gDrawW = drawW * gSpanRatio;
+    const gDrawH = drawH * gSpanRatio;
     const col = glyphIdx % bakedPlan.glyphCols;
     const row = Math.floor(glyphIdx / bakedPlan.glyphCols);
 
+    const glyphDeg = tumblePose
+      ? tumblePose.angleDeg
+      : effectiveCubeAngle(logicalIdx, trayRot, board.orientationMode, board.cubeOrientations);
+    const glyphRad = (glyphDeg * Math.PI) / 180;
+    const showUnderline = needsOrientationUnderline(face, board.orientationMode);
+
     if (gCanvas) {
-      ctx.drawImage(
-        gCanvas,
-        col * gCellPx,
-        row * gCellPx,
-        gCellPx,
-        gCellPx,
-        snapPx(cubeDrawX - gHalf, layout.dpr),
-        snapPx(cubeDrawY - gHalf, layout.dpr),
-        gDrawSize,
-        gDrawSize,
-      );
+      if (Math.abs(glyphRad) < 1e-5 && !showUnderline) {
+        ctx.drawImage(
+          gCanvas,
+          col * gCellPx,
+          row * gCellPx,
+          gCellPx,
+          gCellPx,
+          snapPx(cubeDrawX - gDrawW * 0.5, layout.dpr),
+          snapPx(cubeDrawY - gDrawH * 0.5, layout.dpr),
+          gDrawW,
+          gDrawH,
+        );
+      } else {
+        ctx.save();
+        ctx.translate(cubeDrawX, cubeDrawY);
+        if (Math.abs(glyphRad) >= 1e-5) ctx.rotate(glyphRad);
+        const gSize = Math.min(gDrawW, gDrawH);
+        ctx.drawImage(
+          gCanvas,
+          col * gCellPx,
+          row * gCellPx,
+          gCellPx,
+          gCellPx,
+          -gSize * 0.5,
+          -gSize * 0.5,
+          gSize,
+          gSize,
+        );
+        // Engraved mineral orientation base-line strictly under ambiguous letters in Random mode
+        if (showUnderline) {
+          const lineW = Math.min(drawW, drawH) * 0.34;
+          const lineH = Math.max(1.5, Math.min(drawW, drawH) * 0.042);
+          const lineY = Math.min(drawW, drawH) * 0.345;
+          ctx.fillStyle = QUARTZ_STATES.idle.glyphInk;
+          ctx.fillRect(-lineW * 0.5, lineY - lineH * 0.5, lineW, lineH);
+        }
+        ctx.restore();
+      }
     }
     stats.lastFrameGlyphDraws++;
+
+    return { cubeDrawX, cubeDrawY, drawW, drawH };
   }
 
   function renderFrame() {
@@ -1485,13 +2464,17 @@ export function createTrayRenderer(options = {}) {
     const frame = rig
       ? rig.getFrameState()
       : {
-          renderMode: board.ruleset === 'classic' ? RENDER_MODES.PURE_CLASSIC : RENDER_MODES.ACTIVE,
-          motionProfile: 'full',
-          veiled: false,
-          veilOpenProgress: 1,
+          renderMode: viewState.isAssay
+            ? RENDER_MODES.ASSAY_REVIEW
+            : board.ruleset === 'classic'
+              ? RENDER_MODES.PURE_CLASSIC
+              : RENDER_MODES.ACTIVE,
+          motionProfile: viewState.motionProfile,
+          veiled: forceVeiled,
+          veilOpenProgress: forceVeiled ? 0 : 1,
           latchOffsetY: 0,
-          rotation: 0,
-          compassOrientation: 0,
+          rotation: board.rotation,
+          compassOrientation: board.rotation,
           thetaRad: 0,
           gridScale: 1,
           cornerRigAlpha: 1,
@@ -1503,10 +2486,11 @@ export function createTrayRenderer(options = {}) {
           assayCascadeIsSpecimen: viewState.assayPathIsSpecimen,
         };
 
+    const isVeiled = forceVeiled || Boolean(frame.veiled);
     stats.renderFrames++;
     stats.lastFrameCubeDraws = 0;
     stats.lastFrameGlyphDraws = 0;
-    stats.lastFrameVeiled = Boolean(frame.veiled);
+    stats.lastFrameVeiled = isVeiled;
     const onQuartzColorSet = new Set();
     const recordOnQuartzColor = (hex) => {
       if (hex) onQuartzColorSet.add(String(hex).toUpperCase());
@@ -1514,46 +2498,52 @@ export function createTrayRenderer(options = {}) {
 
     const ctx = mainCtx;
     ctx.save();
-    ctx.setTransform(layout.dpr, 0, 0, layout.dpr, 0, 0);
-    ctx.clearRect(0, 0, layout.outerPx, layout.outerPx);
+    ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
+    ctx.clearRect(0, 0, layout.width, layout.height);
 
-    // Hard Zero-Leak Veil Render Gate (CD-WF1-13, T5):
-    // Skips GridPivot, CubeBody, GlyphMount, CornerRig, and Particles -> 0 cube pixels painted!
-    if (frame.veiled) {
+    // Hard Zero-Leak Veil Render Gate (CD-WF1-13, T5): 0 cube pixels painted!
+    if (isVeiled) {
       drawVeilShutter(ctx, layout, {
         openProgress: 0,
         latchOffsetY: frame.latchOffsetY,
         dailyDateStr: board.dailyDateStr,
+        ruleset: board.ruleset,
+        seed: board.seed,
+        tableArtImage,
       });
       stats.lastFrameOnQuartzColors = [];
       ctx.restore();
       return;
     }
 
-    // Z-Layer 1: Stationary weathered cedar tray base + compass pip + off-cube Last-Light rim
+    // Z-Layer 1: Pre-baked angled 2.5D cedar workbench & extruded cedar sluice tray base
     if (trayBaseCanvas) {
-      ctx.drawImage(trayBaseCanvas, 0, 0, bakedPlan.trayBasePx, bakedPlan.trayBasePx, 0, 0, layout.outerPx, layout.outerPx);
+      ctx.drawImage(
+        trayBaseCanvas,
+        0, 0, bakedPlan.trayBaseW, bakedPlan.trayBaseH,
+        0, 0, layout.width, layout.height,
+      );
     }
     drawBrassCompassPip(ctx, layout, frame.compassOrientation);
 
+    // Off-cube Last-Light ochre rim around outer angled cedar top frame (0% quartz tint)
     if (frame.lastLightEnabled && frame.lastLightRimAlpha > 0) {
+      const m = stageMetrics;
+      const q = projectRectQuad(1.5, 1.5, layout.outerPx - 1.5, layout.outerPx - 1.5, layout, 0.5, m);
       ctx.save();
       ctx.globalAlpha = frame.lastLightRimAlpha;
-      ctx.strokeStyle = SEMANTIC_CHANNELS.duskOchre.accent; // #F0B24A strictly off cube faces
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(1.5, 1.5, layout.outerPx - 3, layout.outerPx - 3);
+      strokeQuad(ctx, q[0], q[1], q[2], q[3], SEMANTIC_CHANNELS.duskOchre.accent, 2.5);
       if (frame.motionProfile === 'reduced') {
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(5.5, 5.5, layout.outerPx - 11, layout.outerPx - 11);
+        const q2 = projectRectQuad(5.5, 5.5, layout.outerPx - 5.5, layout.outerPx - 5.5, layout, 0.5, m);
+        strokeQuad(ctx, q2[0], q2[1], q2[2], q2[3], SEMANTIC_CHANNELS.duskOchre.accent, 1.5);
       }
       ctx.restore();
     }
 
-    // Enter GridPivot Transform Space (0px active shake — CD-WF4-03)
     const thetaRad = frame.thetaRad || 0;
     const gridScale = frame.gridScale || 1;
-    const cos = Math.cos(thetaRad);
-    const sin = Math.sin(thetaRad);
+    const rotTransform = Math.abs(thetaRad) > 1e-5 ? { thetaRad, gridScale } : null;
+    const trayRot = normalizeRotation(frame.rotation ?? board.rotation);
     const n = layout.gridSize;
     const cellCount = n * n;
     const activePath = frame.tracePath && frame.tracePath.length ? frame.tracePath : viewState.tracePath;
@@ -1566,22 +2556,31 @@ export function createTrayRenderer(options = {}) {
     const assaySet = new Set(assayPath);
     const assayStepMap = new Map();
     for (let k = 0; k < assayPath.length; k++) assayStepMap.set(assayPath[k], k + 1);
-    const isAssay = frame.renderMode === RENDER_MODES.ASSAY_REVIEW;
-    const scaledS = layout.cubeSize * gridScale;
+    const isAssay = frame.renderMode === RENDER_MODES.ASSAY_REVIEW || viewState.isAssay;
 
-    // Precompute screen-space centers & poses for all N*N cubes
-    const centers = new Array(cellCount);
+    // Precompute projected pocket floor centers (Z2) & projected cube top-face rects (Z3..Z5)
+    const projRects = projectCellRects25D(layout, trayRot, rotTransform);
+    const byLogical = new Array(cellCount);
+    const floorCenters = new Array(cellCount);
     const poses = new Array(cellCount);
+    const cos = Math.cos(thetaRad);
+    const sin = Math.sin(thetaRad);
+    const m = stageMetrics;
+
+    for (let vIdx = 0; vIdx < cellCount; vIdx++) {
+      const pr = projRects[vIdx];
+      byLogical[pr.logicalIdx] = pr;
+    }
+
     for (let i = 0; i < cellCount; i++) {
       const r = Math.floor(i / n);
       const c = i % n;
-      const vis = logicalToVisualCoords(r, c, n, frame.rotation || 0);
+      const vis = logicalToVisualCoords(r, c, n, trayRot);
       const bx = layout.bezelPx + vis.c * layout.cellStride + layout.cubeSize * 0.5 - layout.pivotX;
       const by = layout.bezelPx + vis.r * layout.cellStride + layout.cubeSize * 0.5 - layout.pivotY;
-      centers[i] = {
-        x: layout.pivotX + gridScale * (bx * cos - by * sin),
-        y: layout.pivotY + gridScale * (bx * sin + by * cos),
-      };
+      const lx = layout.pivotX + gridScale * (bx * cos - by * sin);
+      const ly = layout.pivotY + gridScale * (bx * sin + by * cos);
+      floorCenters[i] = project25DPoint(lx, ly, layout, -m.recessDropPx * 0.35, m);
       poses[i] = rig
         ? rig.getCubePose(i)
         : { offsetX: 0, offsetY: 0, zLift: 0, bevelScaleX: 1, bevelScaleY: 1, shadowOffsetX: 0, shadowOffsetY: 0, shadowAlpha: 1 };
@@ -1596,97 +2595,88 @@ export function createTrayRenderer(options = {}) {
         ? 0
         : assayPath.reduce((acc, idx) => acc + (veinSet.has(idx) ? 1 : 0), 0);
 
-    // Z-Layer 2: Under-Face Conduits & Dark-Pocket Cues (strictly BELOW cube faces — CD-WF2-04)
-    if (!isAssay) {
-      // Relaxed [ ] dashed glint bracket in dark #231B15 pocket groove (#3AD4C2 = 9.18:1, ERR-02 #6)
+    // Z-Layer 2: Under-Face Conduits & Dark-Pocket Cues (strictly BELOW cube faces)
+    const seamScale = gridScale * m.scaleSpan;
+    if (!isAssay && !tumble.active) {
       if (viewState.glintCellIndex >= 0 && viewState.glintCellIndex < cellCount) {
-        const gc = centers[viewState.glintCellIndex];
-        drawRelaxedPocketGlintBracket(ctx, gc.x, gc.y, scaledS, gridScale);
+        const gp = byLogical[viewState.glintCellIndex];
+        const fc = floorCenters[viewState.glintCellIndex];
+        drawRelaxedPocketGlintBracket(ctx, fc.x, fc.y, gp.width * 0.52, gp.height * 0.52, seamScale);
       }
 
-      // Visit-1 idle ghost-trace (Solo/Relaxed only; excluded from isIdle)
       if (frame.ghostTraceActive && frame.ghostTracePath && frame.ghostTracePath.length >= 2) {
-        const gPts = frame.ghostTracePath.map((idx) => centers[idx]).filter(Boolean);
+        const gPts = frame.ghostTracePath.map((idx) => floorCenters[idx]).filter(Boolean);
         ctx.save();
         ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.seam;
         ctx.globalAlpha = 0.55;
-        ctx.lineWidth = 4 * gridScale;
-        ctx.setLineDash([6 * gridScale, 4 * gridScale]);
+        ctx.lineWidth = 4 * seamScale;
+        ctx.setLineDash([6 * seamScale, 4 * seamScale]);
         strokePolyline(ctx, gPts, 1);
         ctx.restore();
       }
 
-      // Claim confirm seam brilliance hold (keeps Vein seam strictly Teal/White even w/ Specimen)
       if (frame.seamClaimFx && frame.seamClaimFx.path.length >= 2) {
-        const cPts = frame.seamClaimFx.path.map((idx) => centers[idx]).filter(Boolean);
+        const cPts = frame.seamClaimFx.path.map((idx) => floorCenters[idx]).filter(Boolean);
         const cfAlpha = Math.max(0, 1 - frame.seamClaimFx.elapsedMs / Math.max(1, frame.seamClaimFx.durationMs));
-        drawTwoPassTealSeam(ctx, cPts, {
-          gridScale,
-          isBridge: frame.seamClaimFx.isBridge,
-          alpha: cfAlpha,
-        });
+        drawTwoPassTealSeam(ctx, cPts, { gridScale: seamScale, isBridge: frame.seamClaimFx.isBridge, alpha: cfAlpha });
       }
 
-      // Rejection under-face seams: Off-Dict broken shale dash OR Already-Claimed #EDEAE2 pocket echo (ERR-02 #5)
       if (frame.seamRejectionFx && frame.seamRejectionFx.path.length > 0) {
         const rPath = frame.seamRejectionFx.path;
         if (frame.seamRejectionFx.kind === 'not_in_dict' && rPath.length >= 2) {
-          const rPts = rPath.map((idx) => centers[idx]).filter(Boolean);
+          const rPts = rPath.map((idx) => floorCenters[idx]).filter(Boolean);
           ctx.save();
           ctx.strokeStyle = SEMANTIC_CHANNELS.offDictShale.seamColor;
-          ctx.lineWidth = 4 * gridScale;
-          ctx.setLineDash([5 * gridScale, 4 * gridScale]);
+          ctx.lineWidth = 4 * seamScale;
+          ctx.setLineDash([5 * seamScale, 4 * seamScale]);
           strokePolyline(ctx, rPts, 1);
           ctx.restore();
         } else if (frame.seamRejectionFx.kind === 'already_claimed') {
           ctx.save();
-          ctx.strokeStyle = ON_QUARTZ_SIGNALS.alreadyClaimedPocketEcho; // #EDEAE2 strictly in #231B15 pocket (14.10:1)
-          ctx.lineWidth = Math.max(1.5, 2 * gridScale);
+          ctx.strokeStyle = ON_QUARTZ_SIGNALS.alreadyClaimedPocketEcho;
+          ctx.lineWidth = Math.max(1.5, 2 * seamScale);
           for (let k = 0; k < rPath.length; k++) {
-            const cPt = centers[rPath[k]];
-            if (!cPt) continue;
-            traceOctagon(ctx, cPt.x, cPt.y, scaledS + 3 * gridScale, thetaRad);
+            const cPt = floorCenters[rPath[k]];
+            const pr = byLogical[rPath[k]];
+            if (!cPt || !pr) continue;
+            traceScaledOctagon(ctx, cPt.x, cPt.y, pr.width + 3 * seamScale, pr.height + 3 * seamScale, thetaRad);
             ctx.stroke();
           }
           ctx.restore();
         }
       }
 
-      // Active trace seam (#4CE3D0 2-pass + #FFFFFF 3x Twin-Vein double rail) + elastic lead-stub
       if (activePath.length >= 2) {
-        const tPts = activePath.map((idx) => centers[idx]).filter(Boolean);
-        drawTwoPassTealSeam(ctx, tPts, {
-          gridScale,
-          isBridge: activeVeinHits >= 2,
-          alpha: 1,
-        });
+        const tPts = activePath.map((idx) => floorCenters[idx]).filter(Boolean);
+        drawTwoPassTealSeam(ctx, tPts, { gridScale: seamScale, isBridge: activeVeinHits >= 2, alpha: 1 });
       }
       if (frame.leadStub && activePath.length >= 1) {
-        const headPt = centers[activePath[activePath.length - 1]];
+        const headPt = floorCenters[activePath[activePath.length - 1]];
         if (headPt) {
           drawTwoPassTealSeam(
             ctx,
-            [headPt, { x: headPt.x + frame.leadStub.dx * gridScale, y: headPt.y + frame.leadStub.dy * gridScale }],
-            { gridScale, alpha: 0.72 },
+            [headPt, { x: headPt.x + frame.leadStub.dx * seamScale, y: headPt.y + frame.leadStub.dy * seamScale }],
+            { gridScale: seamScale, alpha: 0.72 },
           );
         }
       }
-    } else if (assayPath.length >= 2) {
-      // Assay Review Z-Layer 2 directional path beam with halo-gapped X-crossings
-      const aPts = assayPath.map((idx) => centers[idx]).filter(Boolean);
+    } else if (isAssay && assayPath.length >= 2) {
+      const aPts = assayPath.map((idx) => floorCenters[idx]).filter(Boolean);
       const prog = frame.assayCascadePath && frame.assayCascadePath.length ? (frame.assayCascadeProgress || 1) : 1;
       drawAssayDirectionalPath(ctx, aPts, {
-        gridScale,
+        gridScale: seamScale,
         isSpecimen: assayIsSpecimen,
         isBridge: assayVeinHits >= 2,
         progress: prog,
       });
     }
 
-    // Z-Layer 2.5: Pocket-confined burst shards in GridPivot space (0% neighbor-glyph occlusion)
-    if (particles && particles.getActiveCount() > 0) {
+    // Z-Layer 2.5: Pocket-confined burst shards mapped onto angled tray plane (strictly BEFORE cubes)
+    if (particles && particles.getActiveCount() > 0 && !tumble.active) {
+      const midProj = project25DPoint(layout.pivotX, layout.pivotY, layout, -m.recessDropPx * 0.2, m);
       ctx.save();
-      ctx.translate(layout.pivotX, layout.pivotY);
+      ctx.translate(midProj.x, midProj.y);
+      ctx.scale(midProj.scaleX, midProj.scaleY);
       if (Math.abs(thetaRad) > 1e-5) {
         ctx.rotate(thetaRad);
         ctx.scale(gridScale, gridScale);
@@ -1695,76 +2685,97 @@ export function createTrayRenderer(options = {}) {
       ctx.restore();
     }
 
-    // Z-Layer 3, 3.5 & 4: Chamfered Octagonal Quartz Cubes + ERR-02 Dark Signals + Upright Glyphs
+    // Z-Layer 3, 3.5 & 4: Painter-ordered back-to-front 3D Beveled Quartz Cubes + Dark Signals + Oriented Glyphs
+    const drawOrder = Array.from({ length: cellCount }, (_, i) => i).sort(
+      (a, b) => (byLogical[a]?.cy || 0) - (byLogical[b]?.cy || 0),
+    );
     const cubeStatesFrame = new Array(cellCount);
-    for (let i = 0; i < cellCount; i++) {
+    const drawnPos = new Array(cellCount);
+
+    for (let k = 0; k < drawOrder.length; k++) {
+      const i = drawOrder[k];
       const st = resolveCubeState(i, frame, veinSet, traceSet, assaySet);
       cubeStatesFrame[i] = st;
-      if (st === 'vein_2x' || st === 'bridge_3x') {
-        recordOnQuartzColor(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
-      }
-      if (st === 'active_head') {
-        recordOnQuartzColor(ON_QUARTZ_SIGNALS.activeHeadCollar);
-      }
-      const pt = centers[i];
-      const pose = poses[i];
-      drawCubeAndGlyph(ctx, i, pt.x, pt.y, scaledS, thetaRad, st, pose, isAssay);
+      if (st === 'vein_2x' || st === 'bridge_3x') recordOnQuartzColor(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
+      if (st === 'active_head') recordOnQuartzColor(ON_QUARTZ_SIGNALS.activeHeadCollar);
 
-      const cubeDrawX = snapPx(pt.x + pose.offsetX, layout.dpr);
-      const cubeDrawY = snapPx(pt.y + pose.offsetY - pose.zLift, layout.dpr);
-      const isPairedVeinFocus =
-        !isAssay &&
-        board.ruleset !== 'classic' &&
-        activeVeinHits === 1 &&
-        veinSet.has(i) &&
-        !traceSet.has(i);
-      const isGlintCell = !isAssay && viewState.glintCellIndex === i;
-      drawOnQuartzSignals(
-        ctx,
-        cubeDrawX,
-        cubeDrawY,
-        scaledS,
-        thetaRad,
-        { pose, isPairedVeinFocus, isGlintCell },
-        recordOnQuartzColor,
-      );
+      const cellProj = byLogical[i];
+      const pose = poses[i];
+      const tumblePose = tumble.active && tumble.plan
+        ? evaluate25DTumbleCube(tumble.plan, i, tumble.elapsedMs, {
+            cubeSize: layout.cubeSize,
+            finalFace: board.faces[i],
+            cubeFaces: board.cubeFaces[i],
+            targetAngleDeg: effectiveCubeAngle(i, trayRot, board.orientationMode, board.cubeOrientations),
+          })
+        : null;
+      const isHovered = !isAssay && !tumble.active && viewState.hoverLogicalIndex === i;
+
+      const drawn = drawCubeAndGlyph25D(ctx, i, cellProj, thetaRad, st, pose, tumblePose, isAssay, isHovered, trayRot);
+      drawnPos[i] = drawn;
+
+      if (!tumblePose) {
+        const isPairedVeinFocus =
+          !isAssay && board.ruleset !== 'classic' && activeVeinHits === 1 && veinSet.has(i) && !traceSet.has(i);
+        const isGlintCell = !isAssay && viewState.glintCellIndex === i;
+        drawOnQuartzSignals(
+          ctx,
+          drawn.cubeDrawX,
+          drawn.cubeDrawY,
+          drawn.drawW,
+          drawn.drawH,
+          thetaRad,
+          { pose, isPairedVeinFocus, isGlintCell, isHovered },
+          recordOnQuartzColor,
+        );
+      }
     }
 
-    // Z-Layer 5: Screen-pinned CornerRig pills (s(t)-scaled, 0.65 mid-spin alpha per RC-04)
-    const cornerAlpha = frame.cornerRigAlpha != null ? frame.cornerRigAlpha : 1;
-    for (let i = 0; i < cellCount; i++) {
-      const hasVein = board.ruleset !== 'classic' && veinSet.has(i);
-      const stepNum = isAssay && assayStepMap.has(i) ? assayStepMap.get(i) : null;
-      if (!hasVein && stepNum == null) continue;
-      const pt = centers[i];
-      const pose = poses[i];
-      const cubeDrawX = snapPx(pt.x + pose.offsetX, layout.dpr);
-      const cubeDrawY = snapPx(pt.y + pose.offsetY - pose.zLift, layout.dpr);
-      const isBridgeCube =
-        (cubeStatesFrame[i] === 'bridge_3x' || (isAssay && assayVeinHits >= 2 && assaySet.has(i))) && hasVein;
-      drawCornerRigPills(ctx, cubeDrawX, cubeDrawY, layout.cubeSize, gridScale, cornerAlpha, {
-        isAssay,
-        isQu: normalizeFace(board.faces[i] || 'A') === 'Qu',
-        hasVein,
-        isBridge: isBridgeCube,
-        stepNum,
-        stepTotal: assayPath.length,
-        isSpecimenPath: assayIsSpecimen,
-        dividerPx: layout.dividerPx,
-      });
+    // Z-Layer 5: Screen-pinned upright CornerRig pills (s(t)-scaled, 0.65 mid-spin alpha)
+    const cornerAlpha = tumble.active
+      ? clamp((tumble.elapsedMs - tumble.durationMs * 0.72) / (tumble.durationMs * 0.25), 0, 1)
+      : (frame.cornerRigAlpha != null ? frame.cornerRigAlpha : 1);
+    if (cornerAlpha > 0.02) {
+      for (let k = 0; k < drawOrder.length; k++) {
+        const i = drawOrder[k];
+        const hasVein = board.ruleset !== 'classic' && veinSet.has(i);
+        const stepNum = isAssay && assayStepMap.has(i) ? assayStepMap.get(i) : null;
+        if (!hasVein && stepNum == null) continue;
+        const drawn = drawnPos[i];
+        const isBridgeCube =
+          (cubeStatesFrame[i] === 'bridge_3x' || (isAssay && assayVeinHits >= 2 && assaySet.has(i))) && hasVein;
+        drawCornerRigPills(ctx, drawn.cubeDrawX, drawn.cubeDrawY, drawn.drawW, drawn.drawH, layout.cubeSize, gridScale, cornerAlpha, {
+          isAssay,
+          isQu: normalizeFace(board.faces[i] || 'A') === 'Qu',
+          hasVein,
+          isBridge: isBridgeCube,
+          stepNum,
+          stepTotal: assayPath.length,
+          isSpecimenPath: assayIsSpecimen,
+          dividerPx: layout.dividerPx,
+        });
+      }
     }
 
     // Z-Layer 5: Stationary CellSocket Concentric Dual-Ring Keyboard Focus (RC-02)
-    if (viewState.focusedVisualIndex >= 0 && Math.abs(thetaRad) < 1e-5) {
-      drawStationaryFocusRing(ctx, layout, viewState.focusedVisualIndex);
+    if (!tumble.active && viewState.focusedVisualIndex >= 0 && viewState.focusedVisualIndex < cellCount && Math.abs(thetaRad) < 1e-5) {
+      drawStationaryFocusRing(ctx, projRects[viewState.focusedVisualIndex]);
     }
 
-    // Sliding Veil overlay during 24..160ms of VEIL_OPEN_AND_TUMBLE
-    if (frame.veilOpenProgress < 0.999) {
+    // Sliding Cedar Sluice Veil during 2.5D pre-round tumble opening OR rig VEIL_OPEN_AND_TUMBLE
+    let veilOpen = frame.veilOpenProgress;
+    if (tumble.active && tumble.plan) {
+      const lidU = clamp(tumble.elapsedMs / Math.max(1, tumble.plan.lidOpenEndMs), 0, 1);
+      veilOpen = Math.min(veilOpen, EASING.easeOutCubic(lidU));
+    }
+    if (veilOpen < 0.999) {
       drawVeilShutter(ctx, layout, {
-        openProgress: frame.veilOpenProgress,
+        openProgress: veilOpen,
         latchOffsetY: frame.latchOffsetY,
         dailyDateStr: board.dailyDateStr,
+        ruleset: board.ruleset,
+        seed: board.seed,
+        skipBackdrop: true,
       });
     }
 
@@ -1772,8 +2783,28 @@ export function createTrayRenderer(options = {}) {
     ctx.restore();
   }
 
+  function step(dtMs) {
+    const dt = Math.max(0, Math.min(Number(dtMs) || 0, 200));
+    if (dt <= 0) return;
+
+    if (tumble.active && tumble.plan) {
+      tumble.elapsedMs += dt;
+      if (tumble.elapsedMs >= tumble.durationMs) {
+        tumble.elapsedMs = tumble.durationMs;
+        tumble.active = false;
+        const cb = tumble.onComplete;
+        tumble.onComplete = null;
+        if (!tumble.completeFired) {
+          tumble.completeFired = true;
+          if (cb) cb({ skipped: false, landingTimestampsMs: [...tumble.plan.landingTimestampsMs] });
+        }
+      }
+    }
+  }
+
   function needsAnimation() {
     if (destroyed) return false;
+    if (tumble.active) return true;
     if (rig && !rig.isIdle()) return true;
     if (particles && particles.getActiveCount() > 0) return true;
     return false;
@@ -1788,7 +2819,6 @@ export function createTrayRenderer(options = {}) {
     rafId = requestRaf(onRafFrame);
   }
 
-  // Re-entry-guarded sleeping 0 Hz rAF loop (shared/LESSONS.md:154, CD-WF3-02)
   function onRafFrame(ts) {
     rafId = null;
     if (destroyed) return;
@@ -1800,10 +2830,10 @@ export function createTrayRenderer(options = {}) {
     lastRafTs = ts;
     const frameDt = clock.clampFrameDt(rawDt);
 
-    if (rig && frameDt > 0) {
-      rig.step(frameDt);
-    } else if (particles && frameDt > 0) {
-      particles.step(frameDt);
+    if (frameDt > 0) {
+      step(frameDt);
+      if (rig) rig.step(frameDt);
+      else if (particles) particles.step(frameDt);
     }
 
     renderFrame();
@@ -1813,7 +2843,7 @@ export function createTrayRenderer(options = {}) {
       needsNextFrame = false;
       rafId = requestRaf(onRafFrame);
     } else {
-      lastRafTs = null; // sleep cleanly at 0 Hz!
+      lastRafTs = null;
     }
   }
 
@@ -1824,23 +2854,109 @@ export function createTrayRenderer(options = {}) {
       return;
     }
     if (!needsAnimation()) {
-      // Render once synchronously without arming a continuous rAF loop (0 Hz idle)
       renderFrame();
       return;
     }
     scheduleRaf();
   }
 
+  function startTumble(opts = {}) {
+    forceVeiled = false;
+    const tumblePlan = create25DTumblePlan({
+      gridSize: layout.gridSize,
+      seed: opts.seed !== undefined ? opts.seed : board.seed,
+      veinIndices: board.veinIndices,
+      ruleset: board.ruleset,
+      durationMs: opts.durationMs || TUMBLE_25D_DURATION_MS,
+    });
+    tumble.plan = tumblePlan;
+    tumble.durationMs = tumblePlan.durationMs;
+    tumble.completeFired = false;
+
+    const reduced = (opts.motionProfile || viewState.motionProfile) === 'reduced' || Boolean(opts.instant);
+    if (reduced) {
+      tumble.active = false;
+      tumble.elapsedMs = tumblePlan.durationMs;
+      tumble.onComplete = null;
+      tumble.completeFired = true;
+      renderFrame();
+      if (typeof opts.onComplete === 'function') {
+        opts.onComplete({ skipped: false, instant: true, landingTimestampsMs: [...tumblePlan.landingTimestampsMs] });
+      }
+      return { durationMs: 0, landingTimestampsMs: [...tumblePlan.landingTimestampsMs] };
+    }
+
+    tumble.active = true;
+    tumble.elapsedMs = 0;
+    tumble.onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
+    requestRender();
+    return {
+      durationMs: tumblePlan.durationMs,
+      landingTimestampsMs: [...tumblePlan.landingTimestampsMs],
+    };
+  }
+
+  function skipTumble() {
+    if (!tumble.active) return false;
+    tumble.elapsedMs = tumble.durationMs;
+    tumble.active = false;
+    const cb = tumble.onComplete;
+    tumble.onComplete = null;
+    renderFrame();
+    if (!tumble.completeFired) {
+      tumble.completeFired = true;
+      if (cb) cb({ skipped: true, landingTimestampsMs: tumble.plan ? [...tumble.plan.landingTimestampsMs] : [] });
+    }
+    return true;
+  }
+
+  function snapVeilClosed() {
+    tumble.active = false;
+    tumble.onComplete = null;
+    forceVeiled = true;
+    renderFrame();
+  }
+
+  function openFromPause() {
+    tumble.active = false;
+    forceVeiled = false;
+    renderFrame();
+  }
+
+  function rotate(dir = 1, opts = {}) {
+    const stepDir = dir < 0 ? -1 : 1;
+    board.rotation = normalizeRotation(getCurrentRotation() + stepDir);
+    if (rig && typeof rig.rotate === 'function') {
+      rig.rotate(stepDir, opts);
+    }
+    requestRender();
+    return board.rotation;
+  }
+
+  function setTableArtImage(img) {
+    if (destroyed) return;
+    tableArtImage = img || null;
+    rebuildAtlases();
+    requestRender();
+  }
+
   function resize(next = {}) {
     if (destroyed) return layout;
     const prevGrid = layout.gridSize;
+    const nextOuter = next.outerPx ?? layout.outerPx;
+    const nextWidth = next.width !== undefined ? next.width : (next.outerPx !== undefined ? next.outerPx : layout.width);
+    const nextHeight = next.height !== undefined ? next.height : (next.outerPx !== undefined ? next.outerPx : layout.height);
+
     layout = computeTrayLayout({
-      outerPx: next.outerPx ?? layout.outerPx,
+      outerPx: nextOuter,
+      width: nextWidth,
+      height: nextHeight,
       gridSize: next.gridSize ?? layout.gridSize,
       dpr: next.dpr ?? layout.dpr,
       bezelPx: next.bezelPx,
       dividerPx: next.dividerPx,
     });
+    stageMetrics = compute25DStageMetrics(layout);
     if (rig) rig.configure({ gridSize: layout.gridSize, cubeSize: layout.cubeSize });
     plan = computeAtlasPlan(layout);
     syncMainCanvasSize();
@@ -1849,6 +2965,8 @@ export function createTrayRenderer(options = {}) {
       !bakedLayout ||
       layout.gridSize !== bakedLayout.gridSize ||
       layout.outerPx !== bakedLayout.outerPx ||
+      layout.width !== bakedLayout.width ||
+      layout.height !== bakedLayout.height ||
       layout.dpr !== bakedLayout.dpr ||
       layout.bezelPx !== bakedLayout.bezelPx ||
       layout.dividerPx !== bakedLayout.dividerPx;
@@ -1865,7 +2983,6 @@ export function createTrayRenderer(options = {}) {
       return layout;
     }
 
-    // Immediate redraw preserving veiled=true (0 leaked pixels), debounce atlas rebuild 100ms (WF-6 §3C)
     renderFrame();
     if (resizeTimerId !== null) {
       clock.clearTimeout(resizeTimerId);
@@ -1883,19 +3000,34 @@ export function createTrayRenderer(options = {}) {
     const prevGrid = layout.gridSize;
     const prevRuleset = board.ruleset;
     if (Array.isArray(next.faces)) board.faces = next.faces.map(normalizeFace);
+    if (Array.isArray(next.cubeFaces)) board.cubeFaces = next.cubeFaces.map((f) => f.map(normalizeFace));
+    else if (Array.isArray(next.faces)) board.cubeFaces = [];
+    if (Array.isArray(next.cubeOrientations)) {
+      board.cubeOrientations = next.cubeOrientations.map(normalizeOrientationAngle);
+    } else if (next.seed !== undefined && next.seed !== board.seed) {
+      const cnt = (next.gridSize === 5 ? 5 : next.gridSize === 4 ? 4 : layout.gridSize) ** 2;
+      board.cubeOrientations = new Array(cnt).fill(0);
+    }
+    if (next.orientationMode === 'aligned' || next.orientationMode === 'random') {
+      board.orientationMode = next.orientationMode;
+    }
     if (Array.isArray(next.veinIndices)) board.veinIndices = [...next.veinIndices];
     if (next.ruleset === 'classic' || next.ruleset === 'quartz') board.ruleset = next.ruleset;
     if (typeof next.dailyDateStr === 'string') board.dailyDateStr = next.dailyDateStr;
-    if (next.seed !== undefined) board.seed = next.seed;
+    if (next.seed !== undefined) board.seed = normalizeSeed(next.seed);
+    if (Number.isInteger(next.rotation)) board.rotation = normalizeRotation(next.rotation);
     const nextGrid = next.gridSize === 5 ? 5 : next.gridSize === 4 ? 4 : layout.gridSize;
     inclusions = assignCubeInclusions(nextGrid, board.seed);
 
     if (nextGrid !== prevGrid || board.ruleset !== prevRuleset || !bakedLayout || bakedLayout.gridSize !== nextGrid) {
       layout = computeTrayLayout({
         outerPx: layout.outerPx,
+        width: layout.width,
+        height: layout.height,
         gridSize: nextGrid,
         dpr: layout.dpr,
       });
+      stageMetrics = compute25DStageMetrics(layout);
       if (rig) {
         rig.configure({
           gridSize: nextGrid,
@@ -1917,13 +3049,39 @@ export function createTrayRenderer(options = {}) {
     if (typeof next.assayPathIsSpecimen === 'boolean') viewState.assayPathIsSpecimen = next.assayPathIsSpecimen;
     if (Number.isInteger(next.focusedVisualIndex)) viewState.focusedVisualIndex = next.focusedVisualIndex;
     if (Number.isInteger(next.glintCellIndex)) viewState.glintCellIndex = next.glintCellIndex;
+    if (Number.isInteger(next.hoverLogicalIndex)) viewState.hoverLogicalIndex = next.hoverLogicalIndex;
     if (typeof next.highContrast === 'boolean') viewState.highContrast = next.highContrast;
+    if (typeof next.isAssay === 'boolean') viewState.isAssay = next.isAssay;
+    if (typeof next.veiled === 'boolean') forceVeiled = next.veiled;
+    if (next.motionProfile === 'reduced' || next.motionProfile === 'full') viewState.motionProfile = next.motionProfile;
+    if (next.orientationMode === 'aligned' || next.orientationMode === 'random') {
+      board.orientationMode = next.orientationMode;
+    }
     requestRender();
+  }
+
+  function projectCellRects() {
+    return projectCellRects25D(layout, getCurrentRotation(), getActiveRotTransform());
+  }
+
+  function hitTestCell(localX, localY) {
+    return hitTestCell25D(localX, localY, layout, getCurrentRotation(), getActiveRotTransform());
+  }
+
+  function raycastCell(clientX, clientY) {
+    if (!mainCanvas || typeof mainCanvas.getBoundingClientRect !== 'function') {
+      return hitTestCell(clientX, clientY);
+    }
+    const r = mainCanvas.getBoundingClientRect();
+    return hitTestCell(clientX - r.left, clientY - r.top);
   }
 
   function getRenderStats() {
     return {
+      renderer: 'canvas25d',
       dpr: plan.dpr,
+      width: layout.width,
+      height: layout.height,
       atlasVramBytes: stats.atlasVramBytes,
       totalCanvasVramBytes: stats.totalCanvasVramBytes,
       mainVramBytes: stats.mainVramBytes,
@@ -1937,6 +3095,13 @@ export function createTrayRenderer(options = {}) {
       lastFrameCubeDraws: stats.lastFrameCubeDraws,
       lastFrameGlyphDraws: stats.lastFrameGlyphDraws,
       lastFrameVeiled: stats.lastFrameVeiled,
+      veiled: forceVeiled || Boolean(rig && rig.isVeiled()),
+      tumbleActive: tumble.active,
+      tumbleElapsedMs: Math.round(tumble.elapsedMs),
+      tumbleDurationMs: tumble.durationMs,
+      orientationMode: board.orientationMode,
+      topTaper: stageMetrics.topTaper,
+      tableArtLoaded: Boolean(tableArtImage),
       lastFrameOnQuartzColors: [...stats.lastFrameOnQuartzColors],
       microDebossEnabled: layout.microDebossEnabled,
     };
@@ -1944,6 +3109,8 @@ export function createTrayRenderer(options = {}) {
 
   function destroy() {
     destroyed = true;
+    tumble.active = false;
+    tumble.onComplete = null;
     if (rafId !== null) {
       cancelRaf(rafId);
       rafId = null;
@@ -1966,15 +3133,30 @@ export function createTrayRenderer(options = {}) {
   rebuildAtlases();
 
   return {
+    ok: true,
+    rendererType: 'canvas25d',
     renderFrame,
     requestRender,
+    step,
     resize,
     rebuildAtlases,
     setBoard,
     setState,
+    setTableArtImage,
+    startTumble,
+    skipTumble,
+    snapVeilClosed,
+    openFromPause,
+    rotate,
+    projectCellRects,
+    getCellRects: projectCellRects,
+    hitTestCell,
+    raycastCell,
+    isTumbling: () => tumble.active,
+    isIdle: () => !tumble.active && (!rig || rig.isIdle()) && (!particles || particles.getActiveCount() === 0),
     getLayout: () => layout,
+    getStageMetrics: () => stageMetrics,
     getAtlasPlan: () => plan,
-    getCellRects: () => getCellRects(layout),
     getRenderStats,
     destroy,
   };

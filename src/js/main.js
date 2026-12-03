@@ -270,10 +270,19 @@ export function createGameController(opts = {}) {
 
   const input = createInputController({
     clock: clk, gridElement: ariaGrid.getElement(), keyTarget: doc, ariaGrid, rig,
+    hitTestCell: (x, y) => renderer.hitTestCell(x, y),
+    getCellRects: () => renderer.projectCellRects(),
     layout: initLay.activeTrayLayout, faces: [...DEFAULT_FACES_4], veinIndices: [],
     ruleset: 'quartz', rotation: 0, minLen: 3, veiled: true, isAssay: false,
     tapOnly: Boolean(initSt.tapOnly), controls: initSt.controls,
     callbacks: {
+      isTumbling: () => Boolean(renderer.isTumbling && renderer.isTumbling()),
+      onSkipTumble: () => skipActiveTumble(),
+      onHoverCell: (idx) => {
+        if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && !rig.isVeiled()) {
+          renderer.setState({ hoverLogicalIndex: idx });
+        }
+      },
       onAnyUserInput: (m) => {
         if (m?.type === 'pointerdown') { R.primaryInput = m.pointerType === 'touch' ? 'touch' : 'hybrid'; clrFoc(); }
         else if (m?.type === 'keydown') { R.primaryInput = 'keyboard'; supFoc = false; }
@@ -361,7 +370,7 @@ export function createGameController(opts = {}) {
     }
     input.setTapOnly(Boolean(st.tapOnly));
     R.orientationMode = resolveCubeOrientationMode(st.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: R.mode, rivalId: R.rivalId });
-    renderer.setState({ highContrast: st.contrast === 'high', orientationMode: R.orientationMode });
+    renderer.setState({ highContrast: st.contrast === 'high', orientationMode: R.orientationMode, motionProfile: getMotion() });
     syncLayoutAll({ immediate: true });
     syncSettingsUi();
   }
@@ -411,7 +420,7 @@ export function createGameController(opts = {}) {
     input.setLayout(tl);
     if (rig.isVeiled()) ariaGrid.stripForVeil();
     else if (R.board) syncAria();
-    else ariaGrid.syncLayout(tl);
+    else ariaGrid.syncLayout(tl, renderer.projectCellRects());
     if (assay) syncAssayBar();
     return lay;
   }
@@ -422,7 +431,8 @@ export function createGameController(opts = {}) {
     const assay = inAssayScreen();
     const sel = assay && R.assayWord ? R.assayEntries.find((e) => e.word === R.assayWord) : null;
     ariaGrid.syncState({
-      layout: renderer.getLayout(), faces: R.board.faces, veinIndices: R.board.veinIndices,
+      layout: renderer.getLayout(), cellRects: renderer.projectCellRects(),
+      faces: R.board.faces, veinIndices: R.board.veinIndices,
       ruleset: R.ruleset, rotation: R.rotation, tracePath: assay ? [] : input.getState().chain,
       assayPath: sel ? sel.path : [], glintCellIndex: R.mode === 'relaxed' ? R.glintCube : -1, isAssay: assay,
     });
@@ -679,17 +689,25 @@ export function createGameController(opts = {}) {
     renderer.resize({ outerPx: lay.activeTrayPx, gridSize: R.gridSize, dpr: lay.dpr, immediate: true });
     renderer.setBoard({
       faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset,
-      dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed,
+      dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed, rotation: 0,
       cubeOrientations: R.board.cubeOrientations, cubeFaces: R.board.cubeFaces, orientationMode: R.orientationMode,
     });
     gFoc = false;
-    renderer.setState({ tracePath: [], assayPath: [], glintCellIndex: -1, focusedVisualIndex: -1 });
+    renderer.setState({ tracePath: [], assayPath: [], glintCellIndex: -1, focusedVisualIndex: -1, hoverLogicalIndex: -1, isAssay: false, motionProfile: getMotion() });
     rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: 0 });
-    rig.setRenderMode(RENDER_MODES.VEILED); rig.snapVeilClosed();
+    rig.setRenderMode(RENDER_MODES.VEILED); rig.snapVeilClosed(); renderer.snapVeilClosed();
     input.setLayout(renderer.getLayout());
     input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: 0 });
     input.setAssayMode(false); input.setVeiled(true);
     ariaGrid.stripForVeil(); renderLedger();
+  }
+
+  function skipActiveTumble() {
+    if (renderer.isTumbling && renderer.isTumbling()) {
+      renderer.skipTumble();
+      return true;
+    }
+    return false;
   }
 
   function beginActivePlay(opt = {}) {
@@ -706,13 +724,6 @@ export function createGameController(opts = {}) {
     audio.setAmbience(rel ? 'relaxed_creek_bed' : 'active_sluice');
     audio.clearPauseState();
     audio.playCue('sluice_veil_open', { mode: R.mode, gridSize: R.gridSize });
-    if (opt.skipVeil) {
-      rig.openFromPause(); input.onTumbleComplete();
-    } else {
-      const tRes = rig.openSluiceAndTumble({ ruleset: R.ruleset, onComplete: () => { if (R.active) { input.onTumbleComplete(); syncAria(); renderer.requestRender(); } } });
-      if (tRes.durationMs === 0) input.onTumbleComplete();
-      else audio.playCue('tray_tumble', { landingTimestampsMs: tRes.landingTimestampsMs, ruleset: R.ruleset });
-    }
     scheduler.start({
       untimed: rel, durationMs: fullMs, initialElapsedMs: initEl,
       rivalTimestampsMs: R.rivalPlan ? R.rivalPlan.claims.map((c) => c.foundAtMs) : [],
@@ -762,6 +773,28 @@ export function createGameController(opts = {}) {
       },
       onExpire: () => expireRound(),
     });
+    if (opt.skipVeil) {
+      rig.openFromPause(); renderer.openFromPause(); input.onTumbleComplete();
+    } else {
+      rig.openFromPause();
+      const onSettled = () => {
+        if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY) {
+          scheduler.resume();
+          input.onTumbleComplete();
+          syncAria();
+          renderer.requestRender();
+        }
+      };
+      const tRes = renderer.startTumble({
+        seed: R.board.baseSeed,
+        motionProfile: getMotion(),
+        onComplete: onSettled,
+      });
+      if (tRes.durationMs > 0) {
+        scheduler.pause();
+        audio.playCue('tray_tumble', { landingTimestampsMs: tRes.landingTimestampsMs, ruleset: R.ruleset });
+      }
+    }
     if (R.mode === 'daily' && !R.isPracticeDaily && Number.isFinite(opt.remainingMs)) {
       storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: false });
     }
@@ -828,7 +861,7 @@ export function createGameController(opts = {}) {
   function pauseRound(reason = 'manual') {
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return false;
     clearGhost(); clrFoc(); input.abortActiveDrag('pause'); input.setVeiled(true);
-    rig.snapVeilClosed(); ariaGrid.stripForVeil(); scheduler.pause(); renderer.renderFrame();
+    rig.snapVeilClosed(); renderer.snapVeilClosed(); ariaGrid.stripForVeil(); scheduler.pause();
     if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: true });
     ui.openPauseVeil({ mode: R.mode, remainingMs: R.mode === 'relaxed' ? 0 : scheduler.getRemainingMs() });
     syncSettingsUi(); audio.suspendForPause(reason);
@@ -838,7 +871,7 @@ export function createGameController(opts = {}) {
 
   function resumeRound(reason = 'manual') {
     if (!R.active || ui.getScreen() !== S.S08_PAUSED_VEILED) return false;
-    ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); input.setVeiled(false); scheduler.resume();
+    ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); renderer.openFromPause(); input.setVeiled(false); scheduler.resume();
     syncLayoutAll({ immediate: true }); syncHud(); syncAria(); renderer.renderFrame();
     if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: false });
     audio.resumeFromPause(reason);
@@ -968,9 +1001,10 @@ export function createGameController(opts = {}) {
     audio.setMusicState('STATE_ASSAY_RESOLUTION', { rivalId: null, ruleset: R.ruleset });
     audio.clearPauseState();
     rig.openFromPause();
+    renderer.openFromPause();
     rig.startAssayReview({ isRival: R.mode === 'rival', contestedCount: R.rivalSettlement?.contestedCount || 0 });
-    if (autoW) { rig.startAssayPathCascade(autoW.path, { isSpecimen: autoW.isSpecimen }); renderer.setState({ assayPath: autoW.path, assayPathIsSpecimen: autoW.isSpecimen, tracePath: [] }); }
-    else renderer.setState({ assayPath: [], assayPathIsSpecimen: false, tracePath: [] });
+    if (autoW) { rig.startAssayPathCascade(autoW.path, { isSpecimen: autoW.isSpecimen }); renderer.setState({ assayPath: autoW.path, assayPathIsSpecimen: autoW.isSpecimen, tracePath: [], isAssay: true, hoverLogicalIndex: -1 }); }
+    else renderer.setState({ assayPath: [], assayPathIsSpecimen: false, tracePath: [], isAssay: true, hoverLogicalIndex: -1 });
 
     const rLbl = R.ruleset === 'classic' ? 'Classic' : 'Quartz';
     const badge = R.mode === 'daily' ? `${R.dailyDate} · ${R.ruleset === 'classic' ? 'Pure Classic' : 'Quartz'}${R.isPracticeDaily ? ' · Practice' : ''}`
@@ -1108,7 +1142,7 @@ export function createGameController(opts = {}) {
   function returnToTitle() {
     cancelAll(); scheduler.stop(); R.active = false; hideRelaxedConfirm(); clrFoc();
     input.abortActiveDrag('return_title'); input.setAssayMode(false); input.setVeiled(true);
-    rig.snapVeilClosed(); ariaGrid.stripForVeil(); ui.focus.closeLayer('replaced');
+    rig.snapVeilClosed(); renderer.snapVeilClosed(); ariaGrid.stripForVeil(); ui.focus.closeLayer('replaced');
     ui.setScreen(S.S02_TITLE_BENCH); refreshTitle(); renderer.renderFrame();
     audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
     audio.setAmbience('title_bench');
@@ -1242,7 +1276,7 @@ export function createGameController(opts = {}) {
   }
 
   function isIdle() {
-    return dictReady && art.isIdle() && !queuedStart && expiryTimerId === null && rig.isIdle() && particles.getActiveCount() === 0 && ui.isIdle();
+    return dictReady && art.isIdle() && !queuedStart && expiryTimerId === null && rig.isIdle() && (!renderer.isIdle || renderer.isIdle()) && particles.getActiveCount() === 0 && ui.isIdle();
   }
 
   function getState() {
@@ -1312,7 +1346,10 @@ export function createGameController(opts = {}) {
   function step(ms) {
     if (!clk.isDeterministic()) { clk.freeze(); rig.setClockMode('frozen_deterministic'); }
     const res = clk.step(ms);
-    if (res.dt > 0) rig.step(res.dt);
+    if (res.dt > 0) {
+      if (renderer.step) renderer.step(res.dt);
+      rig.step(res.dt);
+    }
     renderer.renderFrame();
     if (R.active) syncHud();
     return getState();
@@ -1327,13 +1364,16 @@ export function createGameController(opts = {}) {
       case 'startRelaxed': return startMode({ mode: 'relaxed', gridSize: p.gridSize ?? 4, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil });
       case 'openSluice': return openSluiceFromS06(p);
       case 'rotate': return rotateBoard(typeof payload === 'number' ? payload : (p.dir ?? 1));
+      case 'skipTumble': return skipActiveTumble();
       case 'tracePath': {
+        skipActiveTumble();
         const path = Array.isArray(payload) ? payload : (p.path || []);
         input.clearChain('hook');
         for (let i = 0; i < path.length; i++) input.tapCube(path[i], { ts: clk.now() + i * 300, source: 'tap' });
         return p.submit || p.claim ? input.claimActiveChain('hook') : input.getState();
       }
       case 'typeWord': {
+        skipActiveTumble();
         const w = typeof payload === 'string' ? payload : String(p.word || '');
         input.clearChain('hook'); let last = null;
         for (const ch of w) last = input.handleTypeLetter(ch);
@@ -1353,7 +1393,7 @@ export function createGameController(opts = {}) {
       case 'toggleAssayView': return ui.toggleAssayView(typeof payload === 'string' ? payload : (p.screen || null));
       case 'setSeed': explicitSeed = normalizeSeed(typeof payload === 'number' || typeof payload === 'string' ? payload : p.seed); return explicitSeed;
       case 'setForcedBoard': return setForcedBoard(p);
-      case 'animAt': { const f = rig.animAt(p.sequence || 'VEIL_OPEN_AND_TUMBLE', Number(p.tMs) || 0, p); renderer.renderFrame(); return f; }
+      case 'animAt': { const f = rig.animAt(p.sequence || 'VEIL_OPEN_AND_TUMBLE', Number(p.tMs) || 0, p); renderer.setState({ veiled: Boolean(f.veiled) }); renderer.renderFrame(); return f; }
       case 'freezeFx': {
         const on = typeof payload === 'boolean' ? payload : Boolean(p.frozen ?? true);
         if (on) { clk.freeze(); rig.setClockMode('frozen_deterministic'); } else { clk.unfreeze(); rig.setClockMode('realtime'); }
