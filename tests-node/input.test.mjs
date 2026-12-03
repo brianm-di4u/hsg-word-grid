@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { INPUT_GUARDS, LAYOUT } from '../src/js/config.js';
 import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
 import { computeTrayLayout, getCellRects } from '../src/js/render.js';
+import { createTrayRig, ANIM_SEQUENCES } from '../src/js/rig.js';
+import { rotationScale } from '../src/js/materials.js';
 import {
   ARIA_GRID_STYLES,
   formatCellAriaLabel,
@@ -11,6 +13,15 @@ import {
   findForbiddenSoftKeyboardInputs,
   createAriaGridOverlay,
 } from '../src/js/aria-grid.js';
+import {
+  L3_INPUT_STATES,
+  getCoalescedPointerEvents,
+  computeDragDeadzonePx,
+  hitTestPhase1Cell,
+  evaluateSweptDragStep,
+  bindTouchDedupButton,
+  createInputController,
+} from '../src/js/input.js';
 
 // ── Minimal Deterministic Mock DOM for Headless Node Tests ───────────────────
 function createMockDom() {
@@ -394,4 +405,417 @@ test('W6-P-N02: 3-tier aria-live announcer suppresses drag spam, coalesces >=400
   assert.equal(/\b(?:SCOWL|ENABLE|Chebyshev|DAWG|C_common|Trie|Mulberry32|localStorage)\b/i.test(sampleLabel), false);
 
   announcer.destroy();
+});
+
+// ── W4-S2-02: Dual-Phase Swept Diagonals, Inverse-GridPivot, Tap-Only, Dedup & Expiry ──
+function makePointerEvt(type, opts = {}) {
+  const evt = {
+    type,
+    pointerId: opts.pointerId ?? 1,
+    pointerType: opts.pointerType ?? 'touch',
+    button: opts.button ?? 0,
+    clientX: opts.clientX ?? 0,
+    clientY: opts.clientY ?? 0,
+    timeStamp: opts.timeStamp ?? 0,
+    target: opts.target ?? null,
+    bubbles: opts.bubbles ?? true,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+  };
+  if (Array.isArray(opts.coalesced)) {
+    evt.getCoalescedEvents = () => opts.coalesced;
+  }
+  return evt;
+}
+
+test('W4-S2-02: Dual-Phase 100% Phase-1 hit, coalesced 8-way diagonal corridor, 45°/90° pivots & 45ms timeStamp peel hysteresis', () => {
+  const { doc } = createMockDom();
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 1000 });
+  const layout = computeTrayLayout({ outerPx: 330, gridSize: 5, dpr: 2 }); // 58px cubes, 12px bezel, 4px divider
+  const rects = getCellRects(layout);
+  const faces = [
+    'Qu', 'A', 'R', 'T', 'Z',
+    'S',  'E', 'L', 'U', 'I',
+    'C',  'V', 'I', 'N', 'D',
+    'O',  'P', 'E', 'A', 'K',
+    'M',  'N', 'R', 'S', 'T',
+  ];
+
+  // Phase-1: 100% of cell bounds (including 0.5px inside corner edge!) registers cleanly
+  const edgeHit = hitTestPhase1Cell(rects[0].x + 0.5, rects[0].y + 0.5, layout, 0);
+  assert.equal(edgeHit.logicalIdx, 0, 'Phase-1 hits 100% of cell bounds with 0px dead margin');
+  assert.equal(computeDragDeadzonePx(58), 9.28);
+
+  // Feature-guarded getCoalescedEvents fallback when absent
+  const plainEvt = { clientX: 10, clientY: 20 };
+  assert.deepEqual(getCoalescedPointerEvents(plainEvt), [plainEvt]);
+
+  // Swept diagonal drag (0,0) -> (1,1) grazing high near (0,1) corner MUST NOT mis-snag orthogonal (0,1)
+  const c00 = rects[0];
+  const c01 = rects[1];
+  const c11 = rects[6];
+  const diagStep = evaluateSweptDragStep({
+    prevPos: { x: c00.cx + 10, y: c00.cy + 4 },
+    currPos: { x: c11.cx - 8, y: c11.cy - 12 }, // drifts slightly toward c01, still heading toward c11 within ±20 deg
+    chain: [0],
+    layout,
+    rotation: 0,
+    sampleTs: 200,
+    lastChainChangeTs: 100,
+  });
+  assert.equal(diagStep.action, 'append');
+  assert.equal(diagStep.logicalIdx, 6, 'diagonal corridor captures (1,1) cleanly without orthogonal snag on (0,1)');
+  assert.equal(diagStep.isDiagonal, true);
+
+  // Crisp 90° pivot right after diagonal (no cos>=0.78 smoothed-velocity rejection!)
+  const pivotStep = evaluateSweptDragStep({
+    prevPos: { x: c11.cx, y: c11.cy },
+    currPos: { x: c01.cx, y: c01.cy + 4 }, // crisp 90-deg turn up into (0,1) core
+    chain: [0, 6],
+    layout,
+    rotation: 0,
+    sampleTs: 216,
+    lastChainChangeTs: 200,
+  });
+  assert.equal(pivotStep.action, 'append');
+  assert.equal(pivotStep.logicalIdx, 1, 'crisp 90° pivot into core disk captures on first sample');
+
+  // Full pointer coalesced drag + 45ms PointerEvent.timeStamp peel hysteresis + 0ms lockout claim
+  const overlay = createAriaGridOverlay({ document: doc, container, layout, veiled: false });
+  overlay.syncState({ layout, faces, veinIndices: [0, 12], veiled: false });
+  const rig = createTrayRig({ clock, gridSize: 5, cubeSize: layout.cubeSize, veinIndices: [0, 12] });
+  const claims = [];
+  const peels = [];
+  const ctrl = createInputController({
+    gridElement: overlay.getElement(),
+    ariaGrid: overlay,
+    rig,
+    clock,
+    layout,
+    faces,
+    veinIndices: [0, 12],
+    callbacks: {
+      onClaim: (c) => claims.push(c),
+      onPeel: (p) => peels.push(p),
+    },
+  });
+
+  const gridEl = overlay.getElement();
+  // pointerdown on (0,0) = 'Qu'
+  gridEl.dispatchEvent(makePointerEvt('pointerdown', { pointerId: 7, clientX: c00.cx, clientY: c00.cy, timeStamp: 100 }));
+  assert.equal(gridEl.hasPointerCapture(7), true, 'setPointerCapture invoked on grid wrapper');
+
+  // Coalesced diagonal sweep (0,0) -> (1,1) -> (2,2) in one move event!
+  const c22 = rects[12];
+  gridEl.dispatchEvent(makePointerEvt('pointermove', {
+    pointerId: 7,
+    clientX: c22.cx,
+    clientY: c22.cy,
+    timeStamp: 140,
+    coalesced: [
+      { clientX: c00.cx + 12, clientY: c00.cy + 12, timeStamp: 110 },
+      { clientX: c11.cx, clientY: c11.cy, timeStamp: 125 },
+      { clientX: c22.cx, clientY: c22.cy, timeStamp: 140 },
+    ],
+  }));
+  assert.deepEqual(ctrl.getState().chain, [0, 6, 12]);
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.DRAG_TRACE_ACTIVE);
+  assert.equal(ctrl.getState().expandedLength, 4, 'Qu + E + I = 4 expanded letters');
+
+  // Reverse toward penultimate (1,1) at t=170ms (30ms < 45ms hysteresis) -> DEBOUNCED!
+  gridEl.dispatchEvent(makePointerEvt('pointermove', { pointerId: 7, clientX: c11.cx, clientY: c11.cy, timeStamp: 170 }));
+  assert.deepEqual(ctrl.getState().chain, [0, 6, 12], 'peel debounced before 45ms PointerEvent.timeStamp hysteresis');
+  assert.equal(peels.length, 0);
+
+  // Reverse toward penultimate (1,1) at t=190ms (50ms >= 45ms) -> PEELS 1 step!
+  gridEl.dispatchEvent(makePointerEvt('pointermove', { pointerId: 7, clientX: c11.cx, clientY: c11.cy, timeStamp: 190 }));
+  assert.deepEqual(ctrl.getState().chain, [0, 6], 'peels back 1 step cleanly once >= 45ms elapsed');
+  assert.equal(peels.length, 1);
+
+  // Extend to (0,1) = 'A' and release over outer cedar bezel (Edge Coyote) -> claims immediately, 0ms lockout!
+  gridEl.dispatchEvent(makePointerEvt('pointermove', { pointerId: 7, clientX: c01.cx, clientY: c01.cy, timeStamp: 240 }));
+  assert.deepEqual(ctrl.getState().chain, [0, 6, 1]);
+  gridEl.dispatchEvent(makePointerEvt('pointerup', { pointerId: 7, clientX: 2, clientY: 2, timeStamp: 260 }));
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].word, 'QUEA');
+  assert.equal(claims[0].expandedLength, 4);
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.INPUT_IDLE, '0ms lockout back to INPUT_IDLE');
+
+  // Immediately start a second drag 0ms later -> works cleanly!
+  gridEl.dispatchEvent(makePointerEvt('pointerdown', { pointerId: 8, clientX: c01.cx, clientY: c01.cy, timeStamp: 260 }));
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.POINTER_DOWN_PENDING);
+  gridEl.dispatchEvent(makePointerEvt('pointercancel', { pointerId: 8, timeStamp: 270 }));
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.INPUT_IDLE, 'pointercancel aborts without banking');
+  assert.equal(claims.length, 1);
+
+  ctrl.destroy();
+  overlay.destroy();
+});
+
+test('W4-S2-02: inverse-GridPivot hit-testing during [0..100ms] rotation & [100..160ms] buffer snap', () => {
+  const { doc } = createMockDom();
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+  const layout = computeTrayLayout({ outerPx: 336, gridSize: 4, dpr: 2 });
+  const rects = getCellRects(layout);
+  const faces = Array.from({ length: 16 }, (_, i) => String.fromCharCode(65 + i));
+
+  const overlay = createAriaGridOverlay({ document: doc, container, layout, veiled: false });
+  overlay.syncState({ layout, faces, veiled: false });
+  const rig = createTrayRig({ clock, gridSize: 4, cubeSize: layout.cubeSize });
+  const ctrl = createInputController({
+    gridElement: overlay.getElement(),
+    ariaGrid: overlay,
+    rig,
+    clock,
+    layout,
+    faces,
+  });
+
+  // Start 90° CW rotation and freeze at theta = 45° (t=50ms < 100ms)
+  rig.animAt(ANIM_SEQUENCES.TRAY_ROTATE_90, 0, { dir: 1, thetaRad: Math.PI / 4 });
+  ctrl.onRotationStart();
+  clock.step(50);
+
+  // Forward-project visual cell (0,0) center through GridPivot(45 deg) to get its exact screen coords
+  const c0 = rects[0];
+  const s45 = rotationScale(Math.PI / 4);
+  const bx = c0.cx - layout.pivotX;
+  const by = c0.cy - layout.pivotY;
+  const screenX = layout.pivotX + s45 * (bx * Math.cos(Math.PI / 4) - by * Math.sin(Math.PI / 4));
+  const screenY = layout.pivotY + s45 * (bx * Math.sin(Math.PI / 4) + by * Math.cos(Math.PI / 4));
+
+  // Tap at rotated screen position -> inverse-GridPivot resolves logical cell 0 with ZERO drop!
+  const gridEl = overlay.getElement();
+  gridEl.dispatchEvent(makePointerEvt('pointerdown', { pointerId: 1, clientX: screenX, clientY: screenY, timeStamp: 50 }));
+  gridEl.dispatchEvent(makePointerEvt('pointerup', { pointerId: 1, clientX: screenX, clientY: screenY, timeStamp: 55 }));
+  assert.deepEqual(ctrl.getState().chain, [0], 'inverse-GridPivot hits rotated cell 0 during [0..100ms]');
+
+  // Advance past 100ms (t=120ms in [100..160ms]) -> pointerdown buffers and snaps on rotation completion
+  ctrl.clearChain();
+  clock.step(70); // t=120ms >= 100ms
+  // Tap at destination visual slot (0,3) where logical cell 0 lands after 90° CW rotation!
+  const destRect = rects[3];
+  gridEl.dispatchEvent(makePointerEvt('pointerdown', { pointerId: 2, clientX: destRect.cx, clientY: destRect.cy, timeStamp: 120 }));
+  gridEl.dispatchEvent(makePointerEvt('pointerup', { pointerId: 2, clientX: destRect.cx, clientY: destRect.cy, timeStamp: 125 }));
+  assert.deepEqual(ctrl.getState().chain, [], 'buffered until rotation lands');
+
+  ctrl.onRotationComplete(1);
+  assert.deepEqual(ctrl.getState().chain, [0], 'buffered [100..160ms] tap snaps cleanly onto destination logical cell 0');
+
+  ctrl.destroy();
+  overlay.destroy();
+});
+
+test('W4-S2-02: 350ms click-only touch dedup preserves instant 180° double-tap Rotate & supports AT gridcell click', () => {
+  const { doc } = createMockDom();
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 1000 });
+
+  // 1. DOM Rotate button: rapid touch pointerup taps 55ms apart fire TWICE (instant 180° spin!)
+  const rotBtn = doc.createElement('button');
+  let rotates = 0;
+  const unbind = bindTouchDedupButton(rotBtn, () => { rotates++; }, { clock });
+
+  rotBtn.dispatchEvent(makePointerEvt('pointerdown', { pointerType: 'touch' }));
+  rotBtn.dispatchEvent(makePointerEvt('pointerup', { pointerType: 'touch' }));
+  assert.equal(rotates, 1, 'first touch tap fires immediately on pointerup');
+
+  // Browser synthesized follow-up click 20ms later -> SUPPRESSED!
+  clock.step(20);
+  const synthClick1 = makePointerEvt('click', { pointerType: 'touch' });
+  rotBtn.dispatchEvent(synthClick1);
+  assert.equal(rotates, 1, 'synthesized click within 350ms suppressed');
+  assert.equal(synthClick1.defaultPrevented, true);
+
+  // Genuine second touch pointerup 35ms later (55ms total) -> FIRES IMMEDIATELY (180° spin!)
+  clock.step(35);
+  rotBtn.dispatchEvent(makePointerEvt('pointerdown', { pointerType: 'touch' }));
+  rotBtn.dispatchEvent(makePointerEvt('pointerup', { pointerType: 'touch' }));
+  assert.equal(rotates, 2, 'second rapid touch pointerup NEVER throttled (instant 180° Rotate)');
+
+  // Synthesized click 20ms later -> SUPPRESSED!
+  clock.step(20);
+  rotBtn.dispatchEvent(makePointerEvt('click', { pointerType: 'touch' }));
+  assert.equal(rotates, 2);
+
+  // After 350ms, standard mouse/keyboard/AT click fires normally
+  clock.advance(INPUT_GUARDS.touchClickDedupMs);
+  rotBtn.dispatchEvent(makePointerEvt('click', { pointerType: 'mouse' }));
+  assert.equal(rotates, 3, 'click fires normally once >= 350ms past touch pointerup');
+  unbind();
+
+  // 2. ARIA gridcell AT synthetic click (VoiceOver/TalkBack) works when not preceded by wrapper pointerup < 350ms
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const layout = computeTrayLayout({ outerPx: 336, gridSize: 4, dpr: 2 });
+  const faces = Array.from({ length: 16 }, (_, i) => String.fromCharCode(65 + i));
+  const overlay = createAriaGridOverlay({ document: doc, container, layout, veiled: false });
+  overlay.syncState({ layout, faces, veiled: false });
+  const ctrl = createInputController({ gridElement: overlay.getElement(), ariaGrid: overlay, clock, layout, faces });
+
+  const cell0 = overlay.getCellButton(0);
+  cell0.dispatchEvent(makePointerEvt('click', { pointerType: '' }));
+  assert.deepEqual(ctrl.getState().chain, [0], 'AT synthetic gridcell click invokes tapCube cleanly');
+
+  // If preceded by wrapper pointerup within 350ms, duplicate click is suppressed
+  const rects = getCellRects(layout);
+  overlay.getElement().dispatchEvent(makePointerEvt('pointerdown', { pointerId: 1, clientX: rects[1].cx, clientY: rects[1].cy, timeStamp: 2000 }));
+  overlay.getElement().dispatchEvent(makePointerEvt('pointerup', { pointerId: 1, clientX: rects[1].cx, clientY: rects[1].cy, timeStamp: 2010 }));
+  assert.deepEqual(ctrl.getState().chain, [0, 1]);
+  clock.step(20);
+  overlay.getCellButton(1).dispatchEvent(makePointerEvt('click', { pointerType: 'touch' }));
+  assert.deepEqual(ctrl.getState().chain, [0, 1], 'gridcell click within 350ms of wrapper pointerup ignored');
+
+  ctrl.destroy();
+  overlay.destroy();
+});
+
+test('W4-S2-02: Tap-Only 160ms bounce dedup, 220ms head-claim settle, Qu=2 length & 0ms Trace Preview claim', () => {
+  const { doc } = createMockDom();
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 1000 });
+  const layout = computeTrayLayout({ outerPx: 336, gridSize: 4, dpr: 2 });
+  const rects = getCellRects(layout);
+  const faces = ['Qu', 'A', 'R', 'T', 'E', 'S', 'T', 'N', 'I', 'O', 'L', 'C', 'D', 'M', 'P', 'H'];
+
+  const overlay = createAriaGridOverlay({ document: doc, container, layout, veiled: false });
+  overlay.syncState({ layout, faces, veiled: false });
+  const claims = [];
+  const ctrl = createInputController({
+    gridElement: overlay.getElement(),
+    ariaGrid: overlay,
+    clock,
+    layout,
+    faces,
+    tapOnly: true,
+    callbacks: { onClaim: (c) => claims.push(c) },
+  });
+
+  // In Tap-Only, pointermove drag extension is completely disabled
+  const gridEl = overlay.getElement();
+  gridEl.dispatchEvent(makePointerEvt('pointerdown', { pointerId: 1, clientX: rects[0].cx, clientY: rects[0].cy, timeStamp: 1000 }));
+  gridEl.dispatchEvent(makePointerEvt('pointermove', { pointerId: 1, clientX: rects[1].cx, clientY: rects[1].cy, timeStamp: 1030 }));
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.POINTER_DOWN_PENDING, 'Tap-Only disables drag extension');
+  gridEl.dispatchEvent(makePointerEvt('pointerup', { pointerId: 1, clientX: rects[0].cx, clientY: rects[0].cy, timeStamp: 1040 }));
+  assert.deepEqual(ctrl.getState().chain, [0]);
+
+  // Same-cell tremor bounce at +100ms (< 160ms dedup) -> IGNORED!
+  clock.step(100);
+  const bounceRes = ctrl.tapCube(0, { ts: clock.now() });
+  assert.equal(bounceRes.action, 'tap_only_bounce_dedup');
+  assert.deepEqual(ctrl.getState().chain, [0]);
+
+  // Tap adjacent cell 1 ('A') -> Qu + A has expandedLength = 3 >= minLen(3)!
+  clock.step(100);
+  ctrl.tapCube(1, { ts: clock.now() });
+  assert.deepEqual(ctrl.getState().chain, [0, 1]);
+  assert.equal(ctrl.getState().expandedLength, 3, 'Qu counts as 2 letters (ERR-08)');
+
+  // Head tap at +180ms (>= 160ms bounce dedup, but < 220ms head-claim settle!) -> WAITS!
+  clock.step(180);
+  const earlyHead = ctrl.tapCube(1, { ts: clock.now() });
+  assert.equal(earlyHead.action, 'tap_only_head_settle_wait');
+  assert.equal(claims.length, 0);
+
+  // Primary Claim via >= 44px Trace Preview pill works IMMEDIATELY (0ms settle!)
+  const tpClaim = ctrl.claimFromTracePreview();
+  assert.equal(tpClaim.word, 'QUA');
+  assert.equal(tpClaim.validLength, true);
+  assert.equal(claims.length, 1);
+
+  // Second chain: waiting >= 220ms lets head tap claim cleanly
+  clock.advance(250);
+  ctrl.tapCube(0, { ts: clock.now() });
+  clock.advance(50);
+  ctrl.tapCube(1, { ts: clock.now() });
+  clock.advance(INPUT_GUARDS.tapOnlyHeadClaimSettleMs); // 220ms
+  const settledHead = ctrl.tapCube(1, { ts: clock.now() });
+  assert.equal(settledHead.action, 'claim');
+  assert.equal(claims.length, 2);
+
+  ctrl.destroy();
+  overlay.destroy();
+});
+
+test('W4-S2-02: synchronous 0:00.0 expiry releases pointer capture, auto-commits chain, guards pre-expiry pointerup/click & gates NK-08 >=44px', () => {
+  const { doc } = createMockDom();
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 5000 });
+  const layout = computeTrayLayout({ outerPx: 330, gridSize: 5, dpr: 2 });
+  const rects = getCellRects(layout);
+  const faces = Array.from({ length: 25 }, (_, i) => (i === 0 ? 'Qu' : String.fromCharCode(65 + (i % 26))));
+
+  const overlay = createAriaGridOverlay({ document: doc, container, layout, veiled: false });
+  overlay.syncState({ layout, faces, veiled: false });
+  const rig = createTrayRig({ clock, gridSize: 5, cubeSize: layout.cubeSize });
+  const filterCalls = [];
+  const ctrl = createInputController({
+    gridElement: overlay.getElement(),
+    ariaGrid: overlay,
+    rig,
+    clock,
+    layout,
+    faces,
+    callbacks: { onAssayCubeFilter: (idx) => filterCalls.push(idx) },
+  });
+
+  const gridEl = overlay.getElement();
+  // Active drag across 3 cubes (Qu + B + C = 4 letters >= minLen 4 on 5x5)
+  gridEl.dispatchEvent(makePointerEvt('pointerdown', { pointerId: 42, clientX: rects[0].cx, clientY: rects[0].cy, timeStamp: 5000 }));
+  gridEl.dispatchEvent(makePointerEvt('pointermove', {
+    pointerId: 42,
+    clientX: rects[2].cx,
+    clientY: rects[2].cy,
+    timeStamp: 5040,
+    coalesced: [
+      { clientX: rects[1].cx, clientY: rects[1].cy, timeStamp: 5020 },
+      { clientX: rects[2].cx, clientY: rects[2].cy, timeStamp: 5040 },
+    ],
+  }));
+  assert.equal(gridEl.hasPointerCapture(42), true);
+  assert.deepEqual(ctrl.getState().chain, [0, 1, 2]);
+
+  // 0:00.0 Expiry fires mid-drag!
+  const exp = ctrl.onRoundExpire();
+  assert.equal(exp.releasedPointerId, 42);
+  assert.equal(gridEl.hasPointerCapture(42), false, 'pointer capture released synchronously at 0:00.0 (ERR-10)');
+  assert.deepEqual(exp.autoCommitPath, [0, 1, 2], 'highlighted chain preserved for Zero-Extension Auto-Commit');
+  assert.equal(exp.autoCommitWord, 'QUBC');
+  assert.equal(exp.validLength, true);
+  assert.deepEqual(ctrl.getState().expiryHeldPointerIds, [42]);
+  assert.equal(ctrl.isPostExpiryGuarded(), true);
+
+  // Pre-expiry held pointer releases at +500ms (even after 300ms window!) -> STILL ignored!
+  clock.advance(500);
+  const heldUp = makePointerEvt('pointerup', { pointerId: 42, clientX: rects[2].cx, clientY: rects[2].cy, timeStamp: 5500 });
+  gridEl.dispatchEvent(heldUp);
+  assert.equal(heldUp.defaultPrevented, true, 'pre-expiry pointerup ignored cleanly');
+  assert.equal(filterCalls.length, 0);
+
+  // Follow-up click from that pre-expiry pointer 20ms later -> STILL blocked!
+  clock.step(20);
+  assert.equal(ctrl.shouldBlockPostExpiryEvent(makePointerEvt('click', { pointerId: 42 })), true);
+
+  // Fresh deliberate tap after expiry guard & dedup window on 44.8px Assay tray triggers NK-08 filter
+  clock.advance(400);
+  ctrl.setLayout(computeTrayLayout({ outerPx: 256, gridSize: 5, dpr: 2 })); // 44.8px >= 44px
+  const okAssay = ctrl.tapCube(3);
+  assert.equal(okAssay.action, 'assay_filter');
+  assert.deepEqual(filterCalls, [3]);
+
+  // Compact sub-44px Assay tray MUST block NK-08 dimmed-cube tap (CD-WF2-08)
+  ctrl.setLayout(computeTrayLayout({ outerPx: 220, gridSize: 5, dpr: 2 })); // 37.6px < 44px
+  const blockedAssay = ctrl.tapCube(4);
+  assert.equal(blockedAssay.action, 'assay_filter_below_44px');
+  assert.deepEqual(filterCalls, [3]);
+
+  ctrl.destroy();
+  overlay.destroy();
 });
