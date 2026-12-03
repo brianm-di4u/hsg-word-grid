@@ -1,0 +1,648 @@
+// Permanent pointer-events: auto 1:1 Physical-Rect ARIA Grid Overlay & 3-Tier aria-live Announcer.
+// Authoritative spec: WF-5 §5B, WF-6 ERR-04, CD-WF1-13, CD-WF5-02, CD-WF5-12, CD-WF6-03.
+// Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
+
+import { INPUT_GUARDS, LAYOUT } from './config.js';
+import { gameClock } from './clock.js';
+import { normalizeFace, normalizeRotation, visualToLogicalIndex } from './board.js';
+import { getCellRects } from './render.js';
+
+export const ARIA_GRID_STYLES = Object.freeze({
+  pointerEvents: 'auto', // permanent pointer-events: auto (CD-WF6-03, supersedes WF-5 §5B)
+  touchAction: 'none',
+  opacity: '0.001',
+});
+
+const SR_ONLY_STYLE =
+  'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;pointer-events:none;';
+
+// ── Label Builders (Zero Pipeline Jargon — CD-WF5-02) ────────────────────────
+export function formatCellAriaLabel(opts = {}) {
+  const face = normalizeFace(opts.face || 'A');
+  const vr = Math.max(0, Math.trunc(Number(opts.vr) || 0));
+  const vc = Math.max(0, Math.trunc(Number(opts.vc) || 0));
+  const rowNum = vr + 1;
+  const colNum = vc + 1;
+  const isAssay = Boolean(opts.isAssay);
+  const isVein = Boolean(opts.isVein) && opts.ruleset !== 'classic';
+
+  const parts = [face];
+
+  if (isAssay) {
+    const stepNum = Number.isInteger(opts.assayStep) && opts.assayStep > 0 ? opts.assayStep : 0;
+    const stepTotal = Number.isInteger(opts.assayStepTotal) && opts.assayStepTotal > 0 ? opts.assayStepTotal : 0;
+    if (stepNum > 0) {
+      parts.push(stepTotal > 0 ? `Step ${stepNum} of ${stepTotal}` : `Step ${stepNum}`);
+    } else {
+      parts.push('dimmed');
+    }
+    if (isVein) parts.push('2x Quartz Vein');
+    if (stepNum === 0 && Boolean(opts.canAssayFilter)) {
+      parts.push('filter missed words');
+    }
+  } else {
+    if (isVein) parts.push('2x Quartz Vein');
+    const selectedStep = Number.isInteger(opts.selectedStep) && opts.selectedStep > 0 ? opts.selectedStep : 0;
+    if (selectedStep > 0) parts.push(`selected step ${selectedStep}`);
+    if (Boolean(opts.isGlint)) parts.push('Glint starting letter');
+  }
+
+  parts.push(`row ${rowNum} col ${colNum}`);
+  return parts.join(', ');
+}
+
+// ── 3-Tier Debounced aria-live Announcer (WF-5 §5B, CD-WF5-12) ───────────────
+// Tier 1 (Silent): per-cube mouse/touch drag steps & 1s timer ticks -> NEVER announced.
+// Tier 2 (Polite): debounced >= 400ms coalescing queue; rival claims throttled >= 10s.
+// Tier 3 (Assertive): immediate Last-Light milestones (30s/15s/5s), 0:00.0 expiry, Pause Veil, OD1 warning.
+export function createLiveAnnouncer(options = {}) {
+  const clock = options.clock || gameClock;
+  const doc = options.document || (typeof document !== 'undefined' ? document : null);
+  const politeDebounceMs =
+    Number.isFinite(options.politeDebounceMs) && options.politeDebounceMs >= 0
+      ? options.politeDebounceMs
+      : INPUT_GUARDS.ariaLivePoliteDebounceMs; // 400ms
+  const rivalThrottleMs =
+    Number.isFinite(options.rivalThrottleMs) && options.rivalThrottleMs >= 0
+      ? options.rivalThrottleMs
+      : INPUT_GUARDS.ariaLiveRivalThrottleMs; // 10000ms
+
+  let politeEl = options.politeEl || null;
+  let assertiveEl = options.assertiveEl || null;
+  let ownsPoliteEl = false;
+  let ownsAssertiveEl = false;
+
+  if (!politeEl && doc) {
+    politeEl = doc.getElementById ? doc.getElementById('sr-live-polite') : null;
+    if (!politeEl && doc.createElement) {
+      politeEl = doc.createElement('div');
+      politeEl.id = 'sr-live-polite';
+      politeEl.setAttribute('aria-live', 'polite');
+      politeEl.setAttribute('aria-atomic', 'true');
+      politeEl.setAttribute('style', SR_ONLY_STYLE);
+      if (options.container && options.container.appendChild) {
+        options.container.appendChild(politeEl);
+      } else if (doc.body && doc.body.appendChild) {
+        doc.body.appendChild(politeEl);
+      }
+      ownsPoliteEl = true;
+    }
+  }
+
+  if (!assertiveEl && doc) {
+    assertiveEl = doc.getElementById ? doc.getElementById('sr-live-assertive') : null;
+    if (!assertiveEl && doc.createElement) {
+      assertiveEl = doc.createElement('div');
+      assertiveEl.id = 'sr-live-assertive';
+      assertiveEl.setAttribute('aria-live', 'assertive');
+      assertiveEl.setAttribute('aria-atomic', 'true');
+      assertiveEl.setAttribute('style', SR_ONLY_STYLE);
+      if (options.container && options.container.appendChild) {
+        options.container.appendChild(assertiveEl);
+      } else if (doc.body && doc.body.appendChild) {
+        doc.body.appendChild(assertiveEl);
+      }
+      ownsAssertiveEl = true;
+    }
+  }
+
+  let pendingPoliteText = null;
+  let politeTimerId = null;
+  let lastRivalAnnounceMs = -Infinity;
+  const log = [];
+
+  function writeRegion(el, text) {
+    if (!el) return;
+    // Clear then assign so identical back-to-back assertive notices still trigger AT speech
+    if (el.textContent === text) el.textContent = '';
+    el.textContent = text;
+  }
+
+  function flushPolite() {
+    if (politeTimerId !== null) {
+      clock.clearTimeout(politeTimerId);
+      politeTimerId = null;
+    }
+    if (pendingPoliteText === null) return null;
+    const msg = pendingPoliteText;
+    pendingPoliteText = null;
+    writeRegion(politeEl, msg);
+    log.push({ tier: 'polite', text: msg, tMs: clock.now() });
+    return msg;
+  }
+
+  function announcePolite(message, opts = {}) {
+    const clean = String(message || '').trim();
+    if (!clean) return false;
+
+    if (opts.kind === 'rival') {
+      const now = clock.now();
+      if (now - lastRivalAnnounceMs < rivalThrottleMs) {
+        return false;
+      }
+      lastRivalAnnounceMs = now;
+    }
+
+    // Coalesce/replace any stale queued polite message within the 400ms debounce window
+    pendingPoliteText = clean;
+    if (politeTimerId !== null) {
+      clock.clearTimeout(politeTimerId);
+      politeTimerId = null;
+    }
+    if (opts.immediate || politeDebounceMs === 0) {
+      flushPolite();
+      return true;
+    }
+    politeTimerId = clock.setTimeout(() => {
+      politeTimerId = null;
+      flushPolite();
+    }, politeDebounceMs);
+    return true;
+  }
+
+  function announceAssertive(message) {
+    const clean = String(message || '').trim();
+    if (!clean) return false;
+    writeRegion(assertiveEl, clean);
+    log.push({ tier: 'assertive', text: clean, tMs: clock.now() });
+    return true;
+  }
+
+  // Tier 1 Silent Drag / 1s Tick guard: explicit no-op so callers cannot spam AT
+  function announceDragStep() {
+    return false;
+  }
+
+  function announceTimerMilestone(remainingSec) {
+    if (remainingSec === 30) return announceAssertive('30 seconds remaining. Last light.');
+    if (remainingSec === 15) return announceAssertive('15 seconds remaining.');
+    if (remainingSec === 5) return announceAssertive('5 seconds remaining.');
+    return false;
+  }
+
+  function announceRivalClaims(rivalName, claimCount) {
+    const count = Math.max(0, Math.floor(Number(claimCount) || 0));
+    const label = `${rivalName || 'Rival'} claims filed: ${count}`;
+    return announcePolite(label, { kind: 'rival' });
+  }
+
+  function announceRotation(dir) {
+    return announcePolite(dir < 0 ? 'Tray rotated 90 degrees counter-clockwise.' : 'Tray rotated 90 degrees clockwise.');
+  }
+
+  function announcePathCycle(index, total) {
+    if (total <= 1) return false;
+    return announcePolite(`Alternate path ${index + 1} of ${total}.`);
+  }
+
+  function clearAll() {
+    if (politeTimerId !== null) {
+      clock.clearTimeout(politeTimerId);
+      politeTimerId = null;
+    }
+    pendingPoliteText = null;
+    if (politeEl) politeEl.textContent = '';
+    if (assertiveEl) assertiveEl.textContent = '';
+  }
+
+  function destroy() {
+    clearAll();
+    if (ownsPoliteEl && politeEl && politeEl.parentNode) {
+      politeEl.parentNode.removeChild(politeEl);
+    }
+    if (ownsAssertiveEl && assertiveEl && assertiveEl.parentNode) {
+      assertiveEl.parentNode.removeChild(assertiveEl);
+    }
+    politeEl = null;
+    assertiveEl = null;
+  }
+
+  return {
+    announcePolite,
+    announceAssertive,
+    announceDragStep,
+    announceTimerMilestone,
+    announceRivalClaims,
+    announceRotation,
+    announcePathCycle,
+    flushPolite,
+    clearAll,
+    getPoliteElement: () => politeEl,
+    getAssertiveElement: () => assertiveEl,
+    getPendingPolite: () => pendingPoliteText,
+    getLog: () => [...log],
+    resetRivalThrottle: () => { lastRivalAnnounceMs = -Infinity; },
+    destroy,
+  };
+}
+
+// ── Soft-Keyboard Ban Audit Helper (CD-WF5-12) ───────────────────────────────
+// Verifies zero hidden <input>, <textarea>, or [contenteditable] exist inside the tray subtree.
+export function findForbiddenSoftKeyboardInputs(rootEl) {
+  if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return [];
+  return Array.from(rootEl.querySelectorAll('input, textarea, [contenteditable]')).filter((el) => {
+    const tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'INPUT' && String(el.type || '').toLowerCase() === 'range') return false;
+    const ce = el.getAttribute ? el.getAttribute('contenteditable') : null;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && ce === 'false') return false;
+    return true;
+  });
+}
+
+// ── Permanent 1:1 Physical-Rect ARIA Grid Overlay (ERR-04, CD-WF6-03) ────────
+function applyWrapperStyles(el, outerPx) {
+  if (!el || !el.style) return;
+  el.style.position = 'absolute';
+  el.style.left = '0px';
+  el.style.top = '0px';
+  el.style.width = `${outerPx}px`;
+  el.style.height = `${outerPx}px`;
+  el.style.margin = '0';
+  el.style.padding = '0';
+  el.style.border = '0';
+  el.style.boxSizing = 'border-box';
+  el.style.pointerEvents = ARIA_GRID_STYLES.pointerEvents; // 'auto' permanently!
+  el.style.touchAction = ARIA_GRID_STYLES.touchAction; // 'none'
+  el.style.opacity = ARIA_GRID_STYLES.opacity; // '0.001'
+  el.style.userSelect = 'none';
+  el.style.webkitUserSelect = 'none';
+  el.style.zIndex = '2';
+}
+
+function applyRowStyles(rowEl, layout, vr) {
+  if (!rowEl || !rowEl.style) return;
+  const topPx = layout.bezelPx + vr * layout.cellStride;
+  rowEl.style.position = 'absolute';
+  rowEl.style.left = `${layout.bezelPx}px`;
+  rowEl.style.top = `${topPx}px`;
+  rowEl.style.width = `${layout.innerSize}px`;
+  rowEl.style.height = `${layout.cubeSize}px`;
+  rowEl.style.margin = '0';
+  rowEl.style.padding = '0';
+  rowEl.style.border = '0';
+  rowEl.style.boxSizing = 'border-box';
+  rowEl.style.pointerEvents = ARIA_GRID_STYLES.pointerEvents;
+  rowEl.style.touchAction = ARIA_GRID_STYLES.touchAction;
+}
+
+function applyCellStyles(btn, layout, vc) {
+  if (!btn || !btn.style) return;
+  const leftPx = vc * layout.cellStride;
+  btn.style.position = 'absolute';
+  btn.style.left = `${leftPx}px`;
+  btn.style.top = '0px';
+  btn.style.width = `${layout.cubeSize}px`;
+  btn.style.height = `${layout.cubeSize}px`;
+  btn.style.margin = '0';
+  btn.style.padding = '0';
+  btn.style.border = '0';
+  btn.style.boxSizing = 'border-box';
+  btn.style.background = 'transparent';
+  btn.style.color = 'transparent';
+  btn.style.fontSize = '1px';
+  btn.style.lineHeight = '1';
+  btn.style.cursor = 'pointer';
+  btn.style.appearance = 'none';
+  btn.style.webkitAppearance = 'none';
+  // Permanent pointer-events: auto + touch-action: none + opacity: 0.001 (CD-WF6-03)
+  // NEVER apply clip-path to interactive gridcell buttons (CD-WF5-06)
+  btn.style.pointerEvents = ARIA_GRID_STYLES.pointerEvents;
+  btn.style.touchAction = ARIA_GRID_STYLES.touchAction;
+  btn.style.opacity = ARIA_GRID_STYLES.opacity;
+  btn.style.userSelect = 'none';
+  btn.style.webkitUserSelect = 'none';
+}
+
+export function createAriaGridOverlay(options = {}) {
+  const doc = options.document || (typeof document !== 'undefined' ? document : null);
+  const clock = options.clock || gameClock;
+  const announcer = options.announcer || createLiveAnnouncer({
+    document: doc,
+    clock,
+    container: options.liveRegionContainer || options.container || null,
+    politeEl: options.politeEl,
+    assertiveEl: options.assertiveEl,
+  });
+  const ownsAnnouncer = !options.announcer;
+
+  let gridEl = options.gridEl || null;
+  let ownsGridEl = false;
+  if (!gridEl && doc && doc.createElement) {
+    gridEl = doc.createElement('div');
+    gridEl.className = 'tray-aria-grid';
+    if (options.container && options.container.appendChild) {
+      options.container.appendChild(gridEl);
+    }
+    ownsGridEl = true;
+  }
+
+  let layout = options.layout || {
+    gridSize: 4,
+    outerPx: 336,
+    bezelPx: 20,
+    dividerPx: 4,
+    innerSize: 296,
+    cubeSize: 71,
+    cellStride: 75,
+  };
+  let veiled = Boolean(options.veiled);
+  let mountedGridSize = 0;
+  let focusedVisualIndex = 0;
+  let isAssayMode = false;
+  let rowEls = [];
+  let cellButtons = [];
+  let cellRectCache = [];
+  let lastState = {
+    faces: [],
+    veinIndices: [],
+    ruleset: 'quartz',
+    rotation: 0,
+    tracePath: [],
+    assayPath: [],
+    glintCellIndex: -1,
+    isAssay: false,
+  };
+
+  if (gridEl) {
+    gridEl.setAttribute('role', 'grid');
+    gridEl.setAttribute('aria-label', 'Quartz Sluice Tray');
+    gridEl.setAttribute('data-pointer-mode', 'permanent-auto');
+    applyWrapperStyles(gridEl, layout.outerPx);
+  }
+
+  function clearNodeChildren(el) {
+    if (!el) return;
+    if (typeof el.replaceChildren === 'function') {
+      el.replaceChildren();
+    } else {
+      while (el.firstChild) el.removeChild(el.firstChild);
+    }
+  }
+
+  // Hard 0ms Veil Strip Law (CD-WF1-13, WF-5 §5B):
+  // Synchronously strips all cached button labels AND empties gridEl in 0ms -> 0 leaked letters.
+  function stripForVeil() {
+    veiled = true;
+    for (let i = 0; i < cellButtons.length; i++) {
+      const btn = cellButtons[i];
+      if (!btn) continue;
+      btn.setAttribute('aria-label', 'Covered sluice cell');
+      btn.setAttribute('aria-hidden', 'true');
+      btn.setAttribute('aria-selected', 'false');
+      btn.setAttribute('tabindex', '-1');
+      if (btn.removeAttribute) {
+        btn.removeAttribute('data-logical-index');
+        btn.removeAttribute('data-face');
+      }
+      if (btn.dataset) {
+        delete btn.dataset.logicalIndex;
+        delete btn.dataset.face;
+      }
+      btn.textContent = '';
+    }
+    rowEls = [];
+    cellButtons = [];
+    mountedGridSize = 0;
+    if (gridEl) {
+      clearNodeChildren(gridEl);
+      gridEl.setAttribute('aria-hidden', 'true');
+      gridEl.setAttribute('data-veiled', 'true');
+      gridEl.setAttribute('aria-label', 'Sluice tray covered');
+      // Keep wrapper pointer-events: auto / touch-action: none / opacity: 0.001 intact
+      applyWrapperStyles(gridEl, layout.outerPx);
+    }
+  }
+
+  function mountCells(nextLayout) {
+    if (!gridEl || !doc || !doc.createElement) return;
+    const n = nextLayout.gridSize === 5 ? 5 : 4;
+    clearNodeChildren(gridEl);
+    rowEls = [];
+    cellButtons = new Array(n * n);
+
+    for (let vr = 0; vr < n; vr++) {
+      const rowEl = doc.createElement('div');
+      rowEl.setAttribute('role', 'row');
+      rowEl.setAttribute('aria-rowindex', String(vr + 1));
+      applyRowStyles(rowEl, nextLayout, vr);
+
+      for (let vc = 0; vc < n; vc++) {
+        const vIdx = vr * n + vc;
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tray-aria-cell';
+        btn.setAttribute('role', 'gridcell');
+        btn.setAttribute('aria-colindex', String(vc + 1));
+        btn.setAttribute('aria-selected', 'false');
+        btn.setAttribute('tabindex', vIdx === focusedVisualIndex ? '0' : '-1');
+        btn.setAttribute('data-vr', String(vr));
+        btn.setAttribute('data-vc', String(vc));
+        btn.setAttribute('data-vidx', String(vIdx));
+        btn.textContent = '';
+        applyCellStyles(btn, nextLayout, vc);
+        rowEl.appendChild(btn);
+        cellButtons[vIdx] = btn;
+      }
+
+      gridEl.appendChild(rowEl);
+      rowEls.push(rowEl);
+    }
+
+    mountedGridSize = n;
+    gridEl.removeAttribute('aria-hidden');
+    gridEl.setAttribute('data-veiled', 'false');
+    gridEl.setAttribute('aria-rowcount', String(n));
+    gridEl.setAttribute('aria-colcount', String(n));
+    gridEl.setAttribute('aria-label', isAssayMode ? 'Assay Review Quartz Tray' : 'Quartz Sluice Tray');
+  }
+
+  function syncLayout(nextLayout) {
+    if (!nextLayout) return cellRectCache;
+    layout = nextLayout;
+    cellRectCache = getCellRects(layout);
+    const n = layout.gridSize === 5 ? 5 : 4;
+    if (focusedVisualIndex >= n * n) focusedVisualIndex = 0;
+
+    if (gridEl) {
+      applyWrapperStyles(gridEl, layout.outerPx);
+    }
+
+    if (veiled) {
+      // Preserve 0-leak veiled state across resize/orientationchange (WF-6 §3C.4)
+      stripForVeil();
+      return cellRectCache;
+    }
+
+    if (mountedGridSize !== n || cellButtons.length !== n * n) {
+      mountCells(layout);
+    } else {
+      for (let vr = 0; vr < n; vr++) {
+        applyRowStyles(rowEls[vr], layout, vr);
+        for (let vc = 0; vc < n; vc++) {
+          applyCellStyles(cellButtons[vr * n + vc], layout, vc);
+        }
+      }
+    }
+    return cellRectCache;
+  }
+
+  function syncState(state = {}) {
+    if (state.layout) {
+      layout = state.layout;
+      cellRectCache = getCellRects(layout);
+    }
+    const nextVeiled = Boolean(state.veiled);
+    if (nextVeiled) {
+      stripForVeil();
+      return;
+    }
+
+    veiled = false;
+    const n = layout.gridSize === 5 ? 5 : 4;
+    isAssayMode = Boolean(state.isAssay);
+    const faces = Array.isArray(state.faces) ? state.faces : lastState.faces;
+    const veinIndices = Array.isArray(state.veinIndices) ? state.veinIndices : lastState.veinIndices;
+    const ruleset = state.ruleset === 'classic' ? 'classic' : (state.ruleset || lastState.ruleset || 'quartz');
+    const rotation = normalizeRotation(state.rotation !== undefined ? state.rotation : lastState.rotation);
+    const tracePath = Array.isArray(state.tracePath) ? state.tracePath : lastState.tracePath;
+    const assayPath = Array.isArray(state.assayPath) ? state.assayPath : lastState.assayPath;
+    const glintCellIndex =
+      state.glintCellIndex !== undefined ? state.glintCellIndex : lastState.glintCellIndex;
+
+    if (Number.isInteger(state.focusedVisualIndex) && state.focusedVisualIndex >= 0 && state.focusedVisualIndex < n * n) {
+      focusedVisualIndex = state.focusedVisualIndex;
+    } else if (focusedVisualIndex >= n * n) {
+      focusedVisualIndex = 0;
+    }
+
+    lastState = {
+      faces,
+      veinIndices,
+      ruleset,
+      rotation,
+      tracePath,
+      assayPath,
+      glintCellIndex,
+      isAssay: isAssayMode,
+    };
+
+    syncLayout(layout);
+
+    if (gridEl) {
+      gridEl.removeAttribute('aria-hidden');
+      gridEl.setAttribute('data-veiled', 'false');
+      gridEl.setAttribute('aria-label', isAssayMode ? 'Assay Review Quartz Tray' : 'Quartz Sluice Tray');
+      if (isAssayMode) {
+        gridEl.setAttribute('aria-readonly', 'true');
+      } else {
+        gridEl.removeAttribute('aria-readonly');
+      }
+    }
+
+    const veinSet = new Set(ruleset === 'classic' ? [] : veinIndices);
+    const tracePosMap = new Map();
+    for (let i = 0; i < tracePath.length; i++) tracePosMap.set(tracePath[i], i + 1);
+    const assayPosMap = new Map();
+    for (let i = 0; i < assayPath.length; i++) assayPosMap.set(assayPath[i], i + 1);
+    const canAssayFilter = isAssayMode && layout.cubeSize >= LAYOUT.minAssayInteractiveCubePx;
+
+    for (let vr = 0; vr < n; vr++) {
+      for (let vc = 0; vc < n; vc++) {
+        const vIdx = vr * n + vc;
+        const btn = cellButtons[vIdx];
+        if (!btn) continue;
+        const logicalIdx = visualToLogicalIndex(vIdx, n, rotation);
+        const face = normalizeFace(faces[logicalIdx] || 'A');
+        const selectedStep = isAssayMode ? 0 : (tracePosMap.get(logicalIdx) || 0);
+        const assayStep = isAssayMode ? (assayPosMap.get(logicalIdx) || 0) : 0;
+        const isSelected = isAssayMode ? assayStep > 0 : selectedStep > 0;
+
+        btn.setAttribute('data-logical-index', String(logicalIdx));
+        btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+        btn.setAttribute('tabindex', vIdx === focusedVisualIndex ? '0' : '-1');
+        btn.setAttribute(
+          'aria-label',
+          formatCellAriaLabel({
+            face,
+            vr,
+            vc,
+            isAssay: isAssayMode,
+            isVein: veinSet.has(logicalIdx),
+            ruleset,
+            selectedStep,
+            assayStep,
+            assayStepTotal: assayPath.length,
+            isGlint: !isAssayMode && glintCellIndex === logicalIdx,
+            canAssayFilter,
+          }),
+        );
+      }
+    }
+  }
+
+  function setFocusedVisualIndex(nextVIdx, opts = {}) {
+    const n = layout.gridSize === 5 ? 5 : 4;
+    if (!Number.isInteger(nextVIdx) || nextVIdx < 0 || nextVIdx >= n * n) return focusedVisualIndex;
+    focusedVisualIndex = nextVIdx;
+    if (veiled) return focusedVisualIndex;
+
+    for (let i = 0; i < cellButtons.length; i++) {
+      const btn = cellButtons[i];
+      if (!btn) continue;
+      btn.setAttribute('tabindex', i === focusedVisualIndex ? '0' : '-1');
+    }
+    if (opts.focusDom && cellButtons[focusedVisualIndex] && typeof cellButtons[focusedVisualIndex].focus === 'function') {
+      cellButtons[focusedVisualIndex].focus({ preventScroll: true });
+    }
+    return focusedVisualIndex;
+  }
+
+  function getCellButton(vIdx) {
+    return cellButtons[vIdx] || null;
+  }
+
+  function getCellButtonByLogical(logicalIdx) {
+    for (let i = 0; i < cellButtons.length; i++) {
+      const btn = cellButtons[i];
+      if (btn && Number(btn.getAttribute('data-logical-index')) === logicalIdx) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  function destroy() {
+    stripForVeil();
+    if (ownsGridEl && gridEl && gridEl.parentNode) {
+      gridEl.parentNode.removeChild(gridEl);
+    }
+    if (ownsAnnouncer) {
+      announcer.destroy();
+    }
+    gridEl = null;
+  }
+
+  // Initialize synchronously
+  if (veiled) {
+    stripForVeil();
+  } else {
+    syncLayout(layout);
+  }
+
+  return {
+    getElement: () => gridEl,
+    getAnnouncer: () => announcer,
+    getLayout: () => layout,
+    getCellRects: () => cellRectCache,
+    getCellButtons: () => [...cellButtons],
+    getCellButton,
+    getCellButtonByLogical,
+    getFocusedVisualIndex: () => focusedVisualIndex,
+    isVeiled: () => veiled,
+    syncLayout,
+    syncState,
+    stripForVeil,
+    setFocusedVisualIndex,
+    destroy,
+  };
+}
