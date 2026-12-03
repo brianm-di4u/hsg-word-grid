@@ -155,6 +155,8 @@ export function computeTitleModel(o = {}) {
   const od1Message = nw ? 'Newer save detected — won’t overwrite it.' : !av ? 'Browser storage blocked — playing unsaved.' : '';
   return Object.freeze({
     isVisit1: v1, visitAttr: v1 ? '1' : '2', dailyStatus: ds, dailyCoHero: !v1 && ds !== 'completed',
+    quickDig4: Object.freeze({ gridSize: 4, label: 'Quick Dig 4×4', meta: '3+ letters · 3m' }),
+    quickDig5: Object.freeze({ gridSize: 5, label: 'Quick Dig 5×5', meta: '4+ letters · 3m' }),
     dailyMainLabel, dailyCueText, showDailyCue: dailyCueText.length > 0, showSpecimenPeek: !v1,
     specimenPeekText: `${col}/${tot} Specimens`, isReadOnly: ro, od1Message,
     showOd1Banner: ro && !dis, showOd1Chip: ro && dis,

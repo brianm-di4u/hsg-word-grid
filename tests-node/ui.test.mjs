@@ -718,3 +718,26 @@ test('W6-S2-01: FocusManager inert traps, single-layer replacement, lazy-safe re
   setInert(fallbackEl, false);
   assert.equal(fallbackEl.attrs['aria-hidden'], undefined);
 });
+
+test('W5-OD-02: Title Bench exposes 1-click Quick Dig 4x4 & 5x5 row and S03 desktop drawer avatar is 44x44 without ellipsis', () => {
+  const rowIdx = HTML.indexOf('class="title-quick-row"');
+  const q4Idx = HTML.indexOf('id="btn-quick-dig"');
+  const q5Idx = HTML.indexOf('id="btn-quick-dig-5"');
+  const dailyIdx = HTML.indexOf('id="btn-daily-dig"');
+  assert.ok(rowIdx > 0 && q4Idx > rowIdx && q5Idx > q4Idx && dailyIdx > q5Idx, 'Quick Dig 4x4 and 5x5 sit together in .title-quick-row above Daily Dig');
+  assert.match(HTML, /id="btn-quick-dig"[^>]*class="[^"]*btn--primary[^"]*btn--hero/);
+  assert.match(HTML, /id="btn-quick-dig-5"[^>]*class="[^"]*btn--primary[^"]*btn--hero/);
+  assert.ok(HTML.includes('Quick Dig 4×4') && HTML.includes('3+ letters · 3m'), 'Quick Dig 4x4 label & meta present');
+  assert.ok(HTML.includes('Quick Dig 5×5') && HTML.includes('4+ letters · 3m'), 'Quick Dig 5x5 label & meta present');
+
+  const v1 = computeTitleModel({ roundsCompleted: 0, dailyStatus: 'unplayed' });
+  assert.equal(v1.quickDig4.gridSize, 4);
+  assert.equal(v1.quickDig5.gridSize, 5);
+  assert.equal(v1.dailyCoHero, false, 'Visit-1 weighting kept intact');
+
+  assert.match(CSS, /\.title-quick-row\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(CSS, /@media \(max-height: 500px\)[\s\S]*\.btn--hero\{min-height:48px\}/);
+  assert.equal(/\.rival-card \.rival-pip__avatar\{width:52px/.test(CSS), false, 'Desktop S03 rival avatar must not be 52px');
+  assert.match(CSS, /@media \(min-width: 960px\)[\s\S]*\.rival-card \.rival-pip__avatar\{width:44px;height:44px\}/);
+  assert.equal(/\.rival-card__name\{[^}]*text-overflow:\s*ellipsis/.test(CSS), false, 'Rival card name does not ellipsis-truncate');
+});

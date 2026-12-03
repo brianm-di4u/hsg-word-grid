@@ -71,7 +71,8 @@ html[data-contrast="high"] .bench-art-img{opacity:.38}
 .title-lockup{text-align:center}
 .title-lockup__h1{margin:0;font-family:var(--f-hd);font-size:clamp(1.375rem,5.8vw,2.15rem);font-weight:700;line-height:1.1;color:var(--ink0)}
 .title-lockup__sub{margin:2px 0 0;font-size:calc(12px * var(--ui-scale));color:var(--ink2)}
-.title-ctas{display:flex;flex-direction:column;gap:8px}.title-footer{display:flex;align-items:stretch;gap:8px}
+.title-ctas{display:flex;flex-direction:column;gap:8px}.title-quick-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.title-footer{display:flex;align-items:stretch;gap:8px}
+.btn--quick{min-width:0}.btn--quick .btn__surface{flex-direction:column;gap:2px;padding:6px 8px;text-align:center}.btn--quick .btn__main{font-size:calc(14.5px * var(--ui-scale));line-height:1.15;white-space:nowrap}.btn--quick .btn__meta{font-size:calc(11.5px * var(--ui-scale));line-height:1.15;white-space:nowrap}
 .view--workbench{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto auto 1fr;grid-template-areas:"hudtop" "trace" "tray" "deck" "rail";justify-items:center;align-content:start;height:100dvh;padding:max(6px,var(--st)) max(12px,var(--sr)) max(6px,var(--sb)) max(12px,var(--sl-i));gap:4px;width:100%;max-width:920px;margin:0 auto}
 .assay-s11-bar{grid-area:s11bar;width:100%;max-width:520px;display:flex;align-items:center;gap:6px;height:44px;flex:none}
 .hud-top{grid-area:hudtop;width:100%;max-width:520px;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:52px;flex:none}
@@ -227,7 +228,7 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 10px 22px rgba(8,12,9,.62)}
 .rival-card .rival-pip__avatar{width:44px;height:44px}
 .rival-card[aria-checked="true"]{background:var(--cta);color:var(--ink0);border-color:var(--bd1)}
 .rival-card__info{min-width:0;display:flex;flex-direction:column;gap:2px}
-.rival-card__name{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rival-card__name{font-size:13px;font-weight:700;line-height:1.2}
 .rival-card__meta{font-size:12px;color:var(--ink2)}.rival-card[aria-checked="true"] .rival-card__meta{color:var(--ink0)}
 .rival-field-tag{padding:6px 10px;border-radius:6px;background:var(--scrim);border:1px solid var(--br2);font-size:12px;color:var(--ink)}
 .rival-boast{margin:0;font-size:13px;font-style:italic;color:var(--ink2)}
@@ -313,7 +314,7 @@ html[data-scale="1.15"] .hud-top,html[data-scale="1.3"] .hud-top{min-height:56px
 .title-layout{flex-direction:row;align-items:stretch;max-width:780px;gap:10px}
 .title-hero,.view--title.has-od1-banner .title-hero{flex:0 0 44%;max-height:none;height:auto}
 .title-panel{flex:1;justify-content:center;padding:8px 10px;gap:6px}
-.title-lockup__h1{font-size:1.3rem}.title-lockup__sub{display:none}.title-ctas{gap:6px}.btn--hero{min-height:46px}.btn--daily{min-height:44px}
+.title-lockup__h1{font-size:1.3rem}.title-lockup__sub{display:none}.title-ctas{gap:6px}.title-quick-row{gap:6px}.btn--hero{min-height:48px}.btn--daily{min-height:44px}
 .view--workbench{padding:6px max(12px,var(--sr)) 6px max(12px,var(--sl-i));grid-template-columns:auto minmax(220px,1fr);grid-template-rows:auto auto 1fr;grid-template-areas:"tray hudtop" "tray trace" "tray deck";column-gap:12px;row-gap:6px;align-items:center;justify-items:stretch}
 html[data-hand="left"] .view--workbench{grid-template-columns:minmax(220px,1fr) auto;grid-template-areas:"hudtop tray" "trace tray" "deck tray"}
 .hud-top{flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px;min-height:0}.hud-slot--left{flex:none}.hud-slot--right{flex:1 1 160px}
@@ -356,7 +357,7 @@ html[data-hand="left"] .bench-root:is([data-screen^="S10"],[data-screen^="S11"])
 .bench-root:is([data-screen^="S10"],[data-screen^="S11"]) .tray-wrap{width:var(--assay-tray-size,440px);height:var(--assay-tray-size,440px)}
 .workbench-rail{max-height:580px}
 .sheet--drawer{top:0;left:auto;width:420px;max-height:100dvh;border-top:0;border-left:2px solid var(--bd);border-radius:0}
-.rival-card .rival-pip__avatar{width:52px;height:52px}
+.rival-card .rival-pip__avatar{width:44px;height:44px}
 .tray-banner__vignette{width:160px}
 .sheet--folio,.sheet--cabinet{max-width:920px;left:50%;right:auto;width:100%;transform:translate3d(-50%,0,0);border-left:1.5px solid var(--bd);border-right:1.5px solid var(--bd)}
 .howto-grid,.specimen-grid{grid-template-columns:repeat(2,minmax(0,1fr))}

@@ -1046,3 +1046,52 @@ test('W2-S5-03 hotfix: Z-Layer 2.5 finite particles & off-dict motes, Daily relo
   assert.equal(c2.hooks.getState().wordCount, 1);
   c2.destroy();
 });
+
+test('W5-OD-02: clicking #btn-quick-dig and #btn-quick-dig-5 launch 1-click 4x4 and 5x5 Solo Timed rounds directly', async () => {
+  const dict = await getDict();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC });
+  const doc = makeWorkbenchMockDoc();
+  for (const id of ['btn-quick-dig', 'btn-quick-dig-5']) {
+    const el = doc.createElement('button');
+    el.id = id;
+    doc.body.appendChild(el);
+  }
+  const ctrl = createGameController({
+    document: doc,
+    window: makeMockWindow(360, 560),
+    clock: clk,
+    dict,
+    cubesData: CUBES_JSON,
+    specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(),
+    canvas: makeMockCanvas(),
+    createCanvas: makeMockCanvas,
+  });
+
+  // 1-click Quick Dig 5x5 from Title Bench
+  assert.equal(ctrl.hooks.getState().screen, 'S02_TITLE_BENCH');
+  doc.getElementById('btn-quick-dig-5').click();
+  ctrl.hooks.step(300);
+  const st5 = ctrl.hooks.getState();
+  assert.equal(st5.screen, 'S07_ACTIVE_PLAY');
+  assert.equal(st5.mode, 'solo');
+  assert.equal(st5.gridSize, 5);
+  assert.equal(st5.durationSec, 180);
+  assert.equal(st5.ruleset, 'quartz');
+  assert.equal(st5.faces.length, 25);
+
+  // Return to Title -> 1-click Quick Dig 4x4
+  ctrl.hooks.act('returnToTitle');
+  assert.equal(ctrl.hooks.getState().screen, 'S02_TITLE_BENCH');
+  doc.getElementById('btn-quick-dig').click();
+  ctrl.hooks.step(300);
+  const st4 = ctrl.hooks.getState();
+  assert.equal(st4.screen, 'S07_ACTIVE_PLAY');
+  assert.equal(st4.mode, 'solo');
+  assert.equal(st4.gridSize, 4);
+  assert.equal(st4.durationSec, 180);
+  assert.equal(st4.ruleset, 'quartz');
+  assert.equal(st4.faces.length, 16);
+
+  ctrl.destroy();
+});

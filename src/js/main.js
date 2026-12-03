@@ -1133,6 +1133,7 @@ export function createGameController(opts = {}) {
     const click = (id, fn) => on($(id), 'click', fn);
 
     click('btn-quick-dig', () => startMode({ mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz' }));
+    click('btn-quick-dig-5', () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: 'quartz' }));
     click('btn-daily-dig', () => openDailyFlow({}));
     click('btn-more-modes', () => ui.openModeDrawer({ defaultTab: 'rival', rivalRecords: storage.getState().rivals }));
     for (const id of ['btn-nav-specimens', 'title-specimen-peek', 'btn-assay-open-case']) {
