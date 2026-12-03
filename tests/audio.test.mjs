@@ -396,4 +396,194 @@ export const tests = [
       for (const issue of fvAudit.issues) t.fail(issue);
     },
   },
+  {
+    name: 'audio: non-resume Pause exits (Quit, Restart, Daily Save/Finish) clear pause & Reset Save syncs live audio (W4-S4-01, W6-S6-02)',
+    viewports: ['desktop'],
+    async run(t) {
+      await waitBootReady(t);
+
+      // Helper: confirm Pause inline dialog if shown (e.g. elapsed >= soloQuitConfirmElapsedMs)
+      async function confirmPauseIfPrompted() {
+        const prompted = await t.page.evaluate(() => !document.getElementById('pause-inline-confirm').hasAttribute('hidden'));
+        if (prompted) await t.page.click('#btn-pause-confirm-yes');
+      }
+
+      // 1. Launch Quick Dig to unlock live WebAudio, then Pause -> Quit to Title -> Quick Dig
+      await t.page.click('#btn-quick-dig');
+      await t.page.waitForFunction(
+        () => window.__game.getState().screen === 'S07_ACTIVE_PLAY' && window.__game.getState().audioState.unlocked,
+        null,
+        { timeout: 5000 },
+      );
+      await t.waitForStable();
+
+      await t.page.click('#btn-pause');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S08_PAUSED_VEILED', null, { timeout: 3000 });
+      const pausedBeforeQuit = await t.state();
+      t.equal(pausedBeforeQuit.audioState.paused, true, 'Pause sets audioState.paused === true');
+      t.equal(pausedBeforeQuit.audioState.schedulerActive, false, 'Pause halts music scheduler');
+      t.equal(pausedBeforeQuit.audioState.activeAmbienceNodeCount, 0, 'Pause disconnects ambience');
+
+      await t.game('clearAudioLog');
+      await t.page.click('#btn-pause-quit');
+      await confirmPauseIfPrompted();
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S02_TITLE_BENCH', null, { timeout: 3000 });
+
+      const titleAfterQuit = await t.state();
+      const quitLog = await t.game('getAudioLog');
+      t.equal(titleAfterQuit.audioState.paused, false, 'Pause -> Quit clears audioState.paused');
+      t.equal(titleAfterQuit.audioState.schedulerActive, true, 'Pause -> Quit restarts Title music scheduler');
+      t.expect(titleAfterQuit.audioState.activeAmbienceNodeCount > 0, 'Pause -> Quit restores Title ambience');
+      t.equal(titleAfterQuit.audioState.musicState, 'STATE_TITLE_PORCH', 'Pause -> Quit restores STATE_TITLE_PORCH');
+      t.equal(titleAfterQuit.audioState.ambienceState, 'title_bench', 'Pause -> Quit restores title_bench ambience');
+      t.equal(quitLog.some((e) => e.cue === 'veil_resume_open'), false, 'Pause -> Quit does NOT play veil_resume_open');
+
+      await t.game('clearAudioLog');
+      await t.page.click('#btn-quick-dig');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY', null, { timeout: 3000 });
+      await t.waitForStable();
+
+      const activeAfterQuit = await t.state();
+      const relaunchLog = await t.game('getAudioLog');
+      const relaunchOpen = relaunchLog.find((e) => e.cue === 'sluice_veil_open');
+      const relaunchTumble = relaunchLog.find((e) => e.cue === 'tray_tumble');
+      t.equal(activeAfterQuit.audioState.paused, false, 'Quick Dig after Pause -> Quit stays unpaused');
+      t.equal(activeAfterQuit.audioState.schedulerActive, true, 'Quick Dig after Pause -> Quit runs scheduler');
+      t.expect(activeAfterQuit.audioState.activeAmbienceNodeCount > 0, 'Quick Dig after Pause -> Quit runs ambience');
+      t.expect(Boolean(relaunchOpen && relaunchOpen.gain > 0 && !relaunchOpen.meta?.skipped), 'Quick Dig after Pause -> Quit plays sluice_veil_open (gain > 0)');
+      t.expect(Boolean(relaunchTumble && relaunchTumble.gain > 0 && !relaunchTumble.meta?.skipped), 'Quick Dig after Pause -> Quit plays tray_tumble (gain > 0)');
+
+      // 2. Pause -> Restart
+      await t.page.click('#btn-pause');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S08_PAUSED_VEILED', null, { timeout: 3000 });
+      await t.game('clearAudioLog');
+      await t.page.click('#btn-pause-restart');
+      await confirmPauseIfPrompted();
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY', null, { timeout: 3000 });
+      await t.waitForStable();
+
+      const afterRestart = await t.state();
+      const restartLog = await t.game('getAudioLog');
+      const restartOpen = restartLog.find((e) => e.cue === 'sluice_veil_open');
+      const restartTumble = restartLog.find((e) => e.cue === 'tray_tumble');
+      t.equal(afterRestart.audioState.paused, false, 'Pause -> Restart clears audioState.paused');
+      t.equal(afterRestart.audioState.schedulerActive, true, 'Pause -> Restart restores active music scheduler');
+      t.expect(afterRestart.audioState.activeAmbienceNodeCount > 0, 'Pause -> Restart restores active ambience');
+      t.equal(restartLog.some((e) => e.cue === 'veil_resume_open'), false, 'Pause -> Restart does NOT play veil_resume_open');
+      t.expect(Boolean(restartOpen && restartOpen.gain > 0 && !restartOpen.meta?.skipped), 'Pause -> Restart plays sluice_veil_open (gain > 0)');
+      t.expect(Boolean(restartTumble && restartTumble.gain > 0 && !restartTumble.meta?.skipped), 'Pause -> Restart plays tray_tumble (gain > 0)');
+
+      // 3. Daily Dig: Pause -> Daily Save & Exit, then Resume -> Pause -> Daily Finish Early
+      await t.game('act', 'returnToTitle');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S02_TITLE_BENCH', null, { timeout: 3000 });
+      await t.page.click('#btn-daily-dig');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S06_PRE_START_VEILED', null, { timeout: 3000 });
+      await t.page.click('#btn-s06-latch');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY', null, { timeout: 3000 });
+      await t.waitForStable();
+
+      await t.page.click('#btn-pause');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S08_PAUSED_VEILED', null, { timeout: 3000 });
+      await t.game('clearAudioLog');
+      await t.page.click('#btn-pause-daily-save');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S02_TITLE_BENCH', null, { timeout: 3000 });
+
+      const afterDailySave = await t.state();
+      const dailySaveLog = await t.game('getAudioLog');
+      t.equal(afterDailySave.audioState.paused, false, 'Pause -> Daily Save & Exit clears audioState.paused');
+      t.equal(afterDailySave.audioState.schedulerActive, true, 'Pause -> Daily Save & Exit restarts Title scheduler');
+      t.expect(afterDailySave.audioState.activeAmbienceNodeCount > 0, 'Pause -> Daily Save & Exit restores Title ambience');
+      t.equal(dailySaveLog.some((e) => e.cue === 'veil_resume_open'), false, 'Daily Save & Exit does NOT play veil_resume_open');
+
+      // Re-open Daily Dig from Title and test Pause -> Daily Finish Early
+      await t.page.click('#btn-daily-dig');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S06_PRE_START_VEILED', null, { timeout: 3000 });
+      await t.game('clearAudioLog');
+      await t.page.click('#btn-s06-latch');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY', null, { timeout: 3000 });
+      await t.waitForStable();
+      const dailyResumeOpen = (await t.game('getAudioLog')).find((e) => e.cue === 'sluice_veil_open');
+      t.expect(Boolean(dailyResumeOpen && dailyResumeOpen.gain > 0 && !dailyResumeOpen.meta?.skipped), 'Daily resume after Save & Exit plays sluice_veil_open (gain > 0)');
+
+      await t.page.click('#btn-pause');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S08_PAUSED_VEILED', null, { timeout: 3000 });
+      await t.game('clearAudioLog');
+      await t.page.click('#btn-pause-daily-finish');
+      await t.page.waitForFunction(() => !document.getElementById('pause-inline-confirm').hasAttribute('hidden'), null, { timeout: 3000 });
+      await t.page.click('#btn-pause-confirm-yes');
+      await t.page.waitForFunction(
+        () => window.__game.getState().screen === 'S10_ASSAY_BEAT1_2_SUMMARY' || window.__game.getState().screen === 'S11_ASSAY_BEAT3_FORENSICS',
+        null,
+        { timeout: 3000 },
+      );
+      await t.waitForStable();
+
+      const afterDailyFinish = await t.state();
+      const finishLog = await t.game('getAudioLog');
+      const resolveEv = finishLog.find((e) => e.cue === 'round_end_resolve');
+      t.equal(afterDailyFinish.audioState.paused, false, 'Pause -> Daily Finish Early clears audioState.paused');
+      t.equal(afterDailyFinish.audioState.schedulerActive, true, 'Pause -> Daily Finish Early starts Assay music scheduler');
+      t.expect(afterDailyFinish.audioState.activeAmbienceNodeCount > 0, 'Pause -> Daily Finish Early starts assay_porch ambience');
+      t.equal(afterDailyFinish.audioState.musicState, 'STATE_ASSAY_RESOLUTION', 'Daily Finish Early enters STATE_ASSAY_RESOLUTION');
+      t.equal(afterDailyFinish.audioState.ambienceState, 'assay_porch', 'Daily Finish Early enters assay_porch ambience');
+      t.equal(finishLog.some((e) => e.cue === 'veil_resume_open'), false, 'Daily Finish Early does NOT play veil_resume_open');
+      t.expect(Boolean(resolveEv && resolveEv.gain > 0 && !resolveEv.meta?.skipped), 'Daily Finish Early plays round_end_resolve (gain > 0)');
+
+      // 4. Mute + Custom Volumes -> Settings -> Reset Save restores live audio engine state
+      await t.page.click('#btn-assay-title');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S02_TITLE_BENCH', null, { timeout: 3000 });
+      await t.game('act', 'setMute', true);
+      await t.page.click('#btn-nav-settings');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S05_RULES_AND_SETTINGS', null, { timeout: 3000 });
+      await t.page.evaluate(() => {
+        const sfx = document.getElementById('set-sfx-range');
+        sfx.value = '30';
+        sfx.dispatchEvent(new Event('change', { bubbles: true }));
+        const mus = document.getElementById('set-music-range');
+        mus.value = '20';
+        mus.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await t.waitFrames(1);
+
+      const beforeReset = await t.state();
+      t.equal(beforeReset.muted, true, 'Pre-reset state muted === true');
+      t.equal(beforeReset.audioState.muted, true, 'Pre-reset live audioState.muted === true');
+      t.equal(beforeReset.audioState.sfxVolume, 0.3, 'Pre-reset live sfxVolume === 0.30');
+      t.equal(beforeReset.audioState.musicVolume, 0.2, 'Pre-reset live musicVolume === 0.20');
+      t.equal(beforeReset.audioState.schedulerActive, false, 'Pre-reset muted scheduler halted');
+
+      await t.page.click('#btn-reset-save');
+      await t.page.waitForFunction(() => !document.getElementById('reset-inline-confirm').hasAttribute('hidden'), null, { timeout: 3000 });
+      await t.page.click('#btn-reset-confirm-yes');
+      await t.page.waitForFunction(() => document.getElementById('reset-inline-confirm').hasAttribute('hidden'), null, { timeout: 3000 });
+      await t.waitFrames(1);
+
+      const afterReset = await t.state();
+      t.equal(afterReset.muted, false, 'Reset Save restores state.muted === false');
+      t.equal(afterReset.audioState.muted, false, 'Reset Save syncs live audioState.muted === false');
+      t.equal(afterReset.sfxVolume, 0.85, 'Reset Save restores state.sfxVolume === 0.85');
+      t.equal(afterReset.audioState.sfxVolume, 0.85, 'Reset Save syncs live audioState.sfxVolume === 0.85');
+      t.equal(afterReset.musicVolume, 0.55, 'Reset Save restores state.musicVolume === 0.55');
+      t.equal(afterReset.audioState.musicVolume, 0.55, 'Reset Save syncs live audioState.musicVolume === 0.55');
+      t.equal(afterReset.audioState.schedulerActive, true, 'Reset Save restarts live music scheduler');
+      t.expect(afterReset.audioState.activeAmbienceNodeCount > 0, 'Reset Save reconnects live ambience');
+
+      // Also verify unmuted musicVolume === 0 -> Reset Save restores 0.55 & restarts scheduler
+      await t.page.evaluate(() => {
+        const mus = document.getElementById('set-music-range');
+        mus.value = '0';
+        mus.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await t.waitFrames(1);
+      t.equal((await t.state()).audioState.schedulerActive, false, 'musicVolume=0 halts scheduler before second Reset Save');
+      await t.page.click('#btn-reset-save');
+      await t.page.waitForFunction(() => !document.getElementById('reset-inline-confirm').hasAttribute('hidden'), null, { timeout: 3000 });
+      await t.page.click('#btn-reset-confirm-yes');
+      await t.page.waitForFunction(() => document.getElementById('reset-inline-confirm').hasAttribute('hidden'), null, { timeout: 3000 });
+      await t.waitFrames(1);
+      const afterZeroReset = await t.state();
+      t.equal(afterZeroReset.audioState.musicVolume, 0.55, 'Second Reset Save restores live musicVolume === 0.55');
+      t.equal(afterZeroReset.audioState.schedulerActive, true, 'Second Reset Save restarts music scheduler from 0%');
+    },
+  },
 ];

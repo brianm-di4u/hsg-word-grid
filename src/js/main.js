@@ -346,6 +346,14 @@ export function createGameController(opts = {}) {
     ui.applyPreferences(st);
     rig.setMotionProfile(getMotion());
     audio.setMotionProfile(getMotion());
+    if (partial && partial.audio) {
+      const cur = audio.getDebugState();
+      const sfx = st.audio.sfxVolume ?? AUDIO.defaultSfxVolume;
+      const mus = st.audio.musicVolume ?? AUDIO.defaultMusicVolume;
+      const muted = Boolean(st.audio.muted);
+      audio.setVolumes({ sfxVolume: sfx, musicVolume: mus, immediate: true });
+      if (cur.muted !== muted) audio.setMuted(muted);
+    }
     input.setTapOnly(Boolean(st.tapOnly));
     renderer.setState({ highContrast: st.contrast === 'high' });
     syncLayoutAll();
@@ -685,6 +693,7 @@ export function createGameController(opts = {}) {
     const allowGhost = storage.getState().onboarding.roundsCompleted === 0 && (R.mode === 'solo' || R.mode === 'relaxed');
     audio.setMusicState(rel ? 'STATE_RELAXED_CREEK' : 'STATE_SURFACE_PANNING', currentMusicMeta());
     audio.setAmbience(rel ? 'relaxed_creek_bed' : 'active_sluice');
+    audio.clearPauseState();
     audio.playCue('sluice_veil_open', { mode: R.mode, gridSize: R.gridSize });
     if (opt.skipVeil) {
       rig.openFromPause(); input.onTumbleComplete();
@@ -876,6 +885,7 @@ export function createGameController(opts = {}) {
       if (cm.accepted && cm.claim) R.autoBanked = cm.claim.totalPoints;
     }
     const expAt = clk.now();
+    audio.clearPauseState({ sync: false });
     audio.playCue('round_end_resolve', { mode: R.mode, autoBanked: R.autoBanked > 0, autoBankedPoints: R.autoBanked });
     ariaGrid.getAnnouncer().announceAssertive(R.autoBanked > 0 ? `Time is up. Auto-banked ${R.autoBanked} points.` : 'Time is up. Assaying sluice.');
     if (opt.immediateAssay || R.mode === 'relaxed' || getMotion() === 'reduced') {
@@ -943,8 +953,9 @@ export function createGameController(opts = {}) {
     ui.cancelAllCeremonies();
     rig.cancelAllCeremonies();
     audio.resetBeat1BWave();
-    audio.setMusicState('STATE_ASSAY_RESOLUTION', { rivalId: null, ruleset: R.ruleset });
     audio.setAmbience('assay_porch');
+    audio.setMusicState('STATE_ASSAY_RESOLUTION', { rivalId: null, ruleset: R.ruleset });
+    audio.clearPauseState();
     rig.openFromPause();
     rig.startAssayReview({ isRival: R.mode === 'rival', contestedCount: R.rivalSettlement?.contestedCount || 0 });
     if (autoW) { rig.startAssayPathCascade(autoW.path, { isSpecimen: autoW.isSpecimen }); renderer.setState({ assayPath: autoW.path, assayPathIsSpecimen: autoW.isSpecimen, tracePath: [] }); }
@@ -1090,6 +1101,7 @@ export function createGameController(opts = {}) {
     ui.setScreen(S.S02_TITLE_BENCH); refreshTitle(); renderer.renderFrame();
     audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
     audio.setAmbience('title_bench');
+    audio.clearPauseState();
     return getState();
   }
 

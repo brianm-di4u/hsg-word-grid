@@ -811,3 +811,204 @@ test('W6-S6-02: main.js wires live audio engine across gameplay cues, music stat
     safeDestroy();
   }
 });
+
+test('W6-S6-02 hotfix: Pause -> Quit/Restart/Daily exits clear audio pause and Reset Save syncs live audio engine', async (t) => {
+  const dictB64 = fs.readFileSync(path.join(ROOT, 'data/dict.b64.txt'), 'utf8').trim();
+  const cubesData = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/cubes.json'), 'utf8'));
+  const specimensData = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/specimens.json'), 'utf8'));
+  const dict = await loadDict(dictB64);
+
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 20000 });
+  const map = new Map();
+  const storageBackend = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+    clear: () => map.clear(),
+  };
+  const noop = () => {};
+  const grad = { addColorStop: noop };
+  const c2d = {
+    save: noop, restore: noop, translate: noop, scale: noop, rotate: noop, transform: noop, setTransform: noop,
+    beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop, arc: noop, arcTo: noop, quadraticCurveTo: noop,
+    rect: noop, fill: noop, stroke: noop, clip: noop, clearRect: noop, fillRect: noop, strokeRect: noop,
+    drawImage: noop, fillText: noop, strokeText: noop, setLineDash: noop,
+    measureText: (txt) => ({ width: String(txt || '').length * 10 }),
+    createLinearGradient: () => grad, createRadialGradient: () => grad,
+    globalAlpha: 1, globalCompositeOperation: 'source-over', fillStyle: '#000', strokeStyle: '#000',
+    lineWidth: 1, lineJoin: 'miter', lineCap: 'butt', font: '16px sans-serif', textAlign: 'center', textBaseline: 'middle',
+    imageSmoothingEnabled: true, imageSmoothingQuality: 'medium', shadowBlur: 0,
+  };
+  const mockCanvas = { width: 336, height: 336, style: {}, getContext: () => c2d };
+  const els = new Map();
+  const makeEl = (id, initVal = '85') => {
+    const l = new Map();
+    const attrs = new Map();
+    const el = {
+      id,
+      value: initVal,
+      disabled: false,
+      textContent: '',
+      style: { setProperty: noop },
+      classList: { add: noop, remove: noop, toggle: noop },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      addEventListener(type, fn) { if (!l.has(type)) l.set(type, new Set()); l.get(type).add(fn); },
+      removeEventListener(type, fn) { l.get(type)?.delete(fn); },
+      dispatchEvent(ev) { for (const fn of [...(l.get(ev.type) || [])]) fn(ev); },
+      click() { this.dispatchEvent({ type: 'click', target: this, preventDefault: noop, stopPropagation: noop }); },
+    };
+    els.set(id, el);
+    return el;
+  };
+  for (const id of [
+    'btn-pause-quit', 'btn-pause-restart', 'btn-pause-daily-save', 'btn-pause-daily-finish',
+    'btn-pause-confirm-yes', 'btn-reset-confirm-yes', 'set-sfx-range', 'set-music-range',
+  ]) {
+    makeEl(id, id === 'set-music-range' ? '55' : '85');
+  }
+
+  const docListeners = new Map();
+  const doc = {
+    hidden: false,
+    documentElement: { setAttribute: noop, removeAttribute: noop, style: { setProperty: noop }, scrollWidth: 1280, scrollHeight: 800 },
+    body: { classList: { add: noop, remove: noop, toggle: noop } },
+    getElementById: (id) => els.get(id) || null,
+    querySelectorAll: () => [],
+    addEventListener(type, fn) { if (!docListeners.has(type)) docListeners.set(type, new Set()); docListeners.get(type).add(fn); },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); },
+    dispatchEvent(ev) { for (const fn of [...(docListeners.get(ev.type) || [])]) fn(ev); },
+  };
+  const win = {
+    innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, __TEST__: true,
+    location: { search: '?art=0' },
+    matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
+    addEventListener: noop,
+    removeEventListener: noop,
+  };
+
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk, dict, cubesData, specimensData,
+    storageBackend, canvas: mockCanvas, createCanvas: () => ({ ...mockCanvas }),
+    createAudioContext: () => makeMockAudioContext({ currentTime: 1.0 }),
+  });
+  let destroyed = false;
+  const safeDestroy = () => { if (!destroyed) { destroyed = true; ctrl.destroy(); } };
+  t.after(safeDestroy);
+  try {
+    ctrl.audio.unlock();
+
+    // 1. Pause -> Quit to Title -> Quick Dig
+    ctrl.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 101 });
+    ctrl.hooks.act('pause');
+    assert.equal(ctrl.audio.getDebugState().paused, true);
+    assert.equal(ctrl.audio.getDebugState().schedulerActive, false);
+    assert.equal(ctrl.audio.getDebugState().activeAmbienceNodeCount, 0);
+
+    ctrl.hooks.clearAudioLog();
+    els.get('btn-pause-quit').click();
+    assert.equal(ctrl.hooks.getState().screen, 'S02_TITLE_BENCH');
+    assert.equal(ctrl.audio.getDebugState().paused, false, 'Pause -> Quit clears audio paused state');
+    assert.equal(ctrl.audio.getDebugState().schedulerActive, true, 'Pause -> Quit restarts Title music scheduler');
+    assert.ok(ctrl.audio.getDebugState().activeAmbienceNodeCount > 0, 'Pause -> Quit restores Title ambience');
+    assert.equal(ctrl.audio.getDebugState().musicState, 'STATE_TITLE_PORCH');
+    assert.equal(ctrl.audio.getDebugState().ambienceState, 'title_bench');
+    assert.equal(ctrl.hooks.getAudioLog().some((e) => e.cue === 'veil_resume_open'), false, 'Quit does not emit veil_resume_open');
+
+    ctrl.hooks.clearAudioLog();
+    ctrl.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 102 });
+    const postQuitLog = ctrl.hooks.getAudioLog();
+    const postQuitOpen = postQuitLog.find((e) => e.cue === 'sluice_veil_open');
+    const postQuitTumble = postQuitLog.find((e) => e.cue === 'tray_tumble');
+    assert.ok(postQuitOpen && postQuitOpen.gain > 0 && !postQuitOpen.meta?.skipped, 'Post-Quit Quick Dig plays sluice_veil_open with gain > 0');
+    assert.ok(postQuitTumble && postQuitTumble.gain > 0 && !postQuitTumble.meta?.skipped, 'Post-Quit Quick Dig plays tray_tumble with gain > 0');
+
+    // 2. Pause -> Restart
+    ctrl.hooks.act('pause');
+    assert.equal(ctrl.audio.getDebugState().paused, true);
+    ctrl.hooks.clearAudioLog();
+    els.get('btn-pause-restart').click();
+    assert.equal(ctrl.hooks.getState().screen, 'S07_ACTIVE_PLAY');
+    assert.equal(ctrl.audio.getDebugState().paused, false, 'Pause -> Restart clears audio paused state');
+    assert.equal(ctrl.audio.getDebugState().schedulerActive, true, 'Pause -> Restart restarts active music scheduler');
+    assert.ok(ctrl.audio.getDebugState().activeAmbienceNodeCount > 0, 'Pause -> Restart restores active ambience');
+    const restartLog = ctrl.hooks.getAudioLog();
+    assert.equal(restartLog.some((e) => e.cue === 'veil_resume_open'), false, 'Restart does not emit veil_resume_open');
+    const restartOpen = restartLog.find((e) => e.cue === 'sluice_veil_open');
+    const restartTumble = restartLog.find((e) => e.cue === 'tray_tumble');
+    assert.ok(restartOpen && restartOpen.gain > 0 && !restartOpen.meta?.skipped, 'Pause -> Restart plays sluice_veil_open with gain > 0');
+    assert.ok(restartTumble && restartTumble.gain > 0 && !restartTumble.meta?.skipped, 'Pause -> Restart plays tray_tumble with gain > 0');
+
+    // 3. Pause -> Daily Save & Exit + Pause -> Daily Finish Early
+    ctrl.hooks.act('startDaily', { dateStr: '2026-12-03', openSluice: true });
+    ctrl.hooks.act('pause');
+    ctrl.hooks.clearAudioLog();
+    els.get('btn-pause-daily-save').click();
+    assert.equal(ctrl.hooks.getState().screen, 'S02_TITLE_BENCH');
+    assert.equal(ctrl.audio.getDebugState().paused, false, 'Pause -> Daily Save & Exit clears audio paused state');
+    assert.equal(ctrl.audio.getDebugState().schedulerActive, true, 'Pause -> Daily Save & Exit restores Title scheduler');
+    assert.ok(ctrl.audio.getDebugState().activeAmbienceNodeCount > 0);
+    assert.equal(ctrl.hooks.getAudioLog().some((e) => e.cue === 'veil_resume_open'), false);
+
+    ctrl.hooks.act('startDaily', { dateStr: '2026-12-03', openSluice: true });
+    ctrl.hooks.act('pause');
+    ctrl.hooks.clearAudioLog();
+    els.get('btn-pause-daily-finish').click();
+    els.get('btn-pause-confirm-yes').click();
+    assert.equal(ctrl.audio.getDebugState().paused, false, 'Pause -> Daily Finish Early clears audio paused state');
+    assert.equal(ctrl.audio.getDebugState().schedulerActive, true, 'Pause -> Daily Finish Early starts Assay scheduler');
+    assert.ok(ctrl.audio.getDebugState().activeAmbienceNodeCount > 0, 'Pause -> Daily Finish Early starts assay_porch ambience');
+    assert.equal(ctrl.audio.getDebugState().musicState, 'STATE_ASSAY_RESOLUTION');
+    assert.equal(ctrl.audio.getDebugState().ambienceState, 'assay_porch');
+    const finishLog = ctrl.hooks.getAudioLog();
+    assert.equal(finishLog.some((e) => e.cue === 'veil_resume_open'), false);
+    const resolveEv = finishLog.find((e) => e.cue === 'round_end_resolve');
+    assert.ok(resolveEv && resolveEv.gain > 0 && !resolveEv.meta?.skipped, 'Pause -> Daily Finish Early plays round_end_resolve with gain > 0');
+
+    // 4. Mute + custom volumes -> Settings Reset Save syncs live audio engine
+    ctrl.hooks.act('returnToTitle');
+    ctrl.hooks.act('setMute', true);
+    els.get('set-sfx-range').value = '30';
+    els.get('set-sfx-range').dispatchEvent({ type: 'change' });
+    els.get('set-music-range').value = '20';
+    els.get('set-music-range').dispatchEvent({ type: 'change' });
+    assert.equal(ctrl.audio.getDebugState().muted, true);
+    assert.equal(ctrl.audio.getDebugState().sfxVolume, 0.3);
+    assert.equal(ctrl.audio.getDebugState().musicVolume, 0.2);
+    assert.equal(ctrl.audio.getDebugState().schedulerActive, false);
+
+    els.get('btn-reset-confirm-yes').click();
+    const postReset = ctrl.hooks.getState();
+    assert.equal(postReset.muted, false);
+    assert.equal(postReset.audioState.muted, false, 'Reset Save unmutes live audio engine');
+    assert.equal(postReset.audioState.sfxVolume, AUDIO.defaultSfxVolume, 'Reset Save restores live sfxVolume === 0.85');
+    assert.equal(postReset.audioState.musicVolume, AUDIO.defaultMusicVolume, 'Reset Save restores live musicVolume === 0.55');
+    assert.equal(postReset.audioState.schedulerActive, true, 'Reset Save restarts music scheduler when unlocked');
+    assert.ok(postReset.audioState.activeAmbienceNodeCount > 0, 'Reset Save restores ambience nodes');
+
+    // Unrelated setting toggle must NOT emit spurious mute logs
+    ctrl.hooks.clearAudioLog();
+    ctrl.hooks.act('setContrast', 'high');
+    assert.equal(
+      ctrl.hooks.getAudioLog().some((e) => e.cue === 'audio_muted' || e.cue === 'audio_unmuted'),
+      false,
+      'Unrelated applySettings toggle does not emit redundant mute logs',
+    );
+
+    // Unmuted musicVolume=0 -> Reset Save restores 0.55 and restarts continuous loop
+    els.get('set-music-range').value = '0';
+    els.get('set-music-range').dispatchEvent({ type: 'change' });
+    assert.equal(ctrl.audio.getDebugState().schedulerActive, false);
+    els.get('btn-reset-confirm-yes').click();
+    assert.equal(ctrl.audio.getDebugState().musicVolume, AUDIO.defaultMusicVolume);
+    assert.equal(ctrl.audio.getDebugState().schedulerActive, true);
+
+    safeDestroy();
+  } finally {
+    safeDestroy();
+  }
+});
