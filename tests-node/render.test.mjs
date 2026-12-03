@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { KINEMATICS, MICRO_ANATOMY, PARTICLES, RIVAL_IDS } from '../src/js/config.js';
-import { LIGHTING, ON_QUARTZ_SIGNALS, SEMANTIC_CHANNELS, rotationScale } from '../src/js/materials.js';
+import { KINEMATICS, MICRO_ANATOMY, PARTICLES, RENDER_BUDGETS, RIVAL_IDS } from '../src/js/config.js';
+import { BRASS_DECORATIVE, LIGHTING, ON_QUARTZ_SIGNALS, QUARTZ_STATES, SEMANTIC_CHANNELS, rotationScale } from '../src/js/materials.js';
 import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
 import {
   POOL_SIZE,
@@ -21,6 +21,16 @@ import {
   enforceRc01Pose,
   createTrayRig,
 } from '../src/js/rig.js';
+import {
+  GLYPH_FACES,
+  snapPx,
+  computeTrayLayout,
+  getCellRects,
+  computeAtlasPlan,
+  assignCubeInclusions,
+  verifyRotationNoOverlap,
+  createTrayRenderer,
+} from '../src/js/render.js';
 
 function makeRecordingCtx() {
   const ops = [];
@@ -407,4 +417,258 @@ test('W4-S1-01: rig.js 160ms TRAY_ROTATE_90, 145ms compass detent, s(t) scaling,
   rig3.setGhostTrace([0, 1, 2]);
   assert.equal(rig3.isIdle(), true, 'ambient ghostTrace must not stall isIdle()');
   assert.equal(RENDER_MODES.ASSAY_REVIEW, 'assay_review');
+});
+
+function makeMockCanvasFactory(sharedLog) {
+  const canvases = [];
+  const createCanvas = (w = 1, h = 1) => {
+    const ops = [];
+    let alpha = 1;
+    let comp = 'source-over';
+    let smoothingQuality = 'low';
+    const ctx = {
+      fillStyle: '#000000',
+      strokeStyle: '#000000',
+      lineWidth: 1,
+      font: '16px sans-serif',
+      textAlign: 'center',
+      textBaseline: 'middle',
+      imageSmoothingEnabled: true,
+      get imageSmoothingQuality() { return smoothingQuality; },
+      set imageSmoothingQuality(v) {
+        smoothingQuality = v;
+        if (v === 'high') sharedLog.highSmoothingWrites++;
+      },
+      get globalAlpha() { return alpha; },
+      set globalAlpha(v) { alpha = v; },
+      get globalCompositeOperation() { return comp; },
+      set globalCompositeOperation(v) { comp = v; sharedLog.compositeOps.add(v); },
+      get shadowBlur() { return 0; },
+      set shadowBlur(v) { sharedLog.shadowBlurWrites++; ops.push({ op: 'shadowBlur', v }); },
+      save() { ops.push({ op: 'save' }); },
+      restore() { ops.push({ op: 'restore' }); },
+      setTransform(...a) { ops.push({ op: 'setTransform', a }); },
+      clearRect(...a) { ops.push({ op: 'clearRect', a }); },
+      fillRect(...a) { ops.push({ op: 'fillRect', fillStyle: ctx.fillStyle, a }); },
+      strokeRect(...a) { ops.push({ op: 'strokeRect', strokeStyle: ctx.strokeStyle, a }); },
+      rect(...a) { ops.push({ op: 'rect', a }); },
+      clip() { ops.push({ op: 'clip' }); },
+      translate(x, y) { ops.push({ op: 'translate', x, y }); },
+      rotate(a) { ops.push({ op: 'rotate', a }); },
+      scale(x, y) { ops.push({ op: 'scale', x, y }); },
+      beginPath() { ops.push({ op: 'beginPath' }); },
+      moveTo(x, y) { ops.push({ op: 'moveTo', x, y }); },
+      lineTo(x, y) { ops.push({ op: 'lineTo', x, y }); },
+      arc(...a) { ops.push({ op: 'arc', a }); },
+      closePath() { ops.push({ op: 'closePath' }); },
+      fill() { ops.push({ op: 'fill', fillStyle: ctx.fillStyle, alpha }); },
+      stroke() { ops.push({ op: 'stroke', strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth }); },
+      setLineDash(d) { ops.push({ op: 'setLineDash', d: [...d] }); },
+      fillText(text, x, y) {
+        sharedLog.texts.push({ text, fillStyle: ctx.fillStyle, font: ctx.font, x, y });
+        ops.push({ op: 'fillText', text, fillStyle: ctx.fillStyle, x, y });
+      },
+      drawImage(img, ...a) {
+        sharedLog.drawImages++;
+        ops.push({ op: 'drawImage', img, a });
+      },
+      ops,
+    };
+    const canvas = {
+      width: w,
+      height: h,
+      style: {},
+      getContext() { return ctx; },
+      _ctx: ctx,
+    };
+    canvases.push(canvas);
+    return canvas;
+  };
+  return { createCanvas, canvases };
+}
+
+// ── W3-S2-01: Dual-Path DPR<=2 Quartz Atlas, Rotation Re-Shader & 0 Hz rAF ───
+test('W3-S2-01: layout math, DPR<=2 VRAM budgets (<=2 MiB atlas / <=8 MiB total) & >=68px micro-deboss gate', () => {
+  assert.equal(GLYPH_FACES.length, 27);
+  assert.equal(snapPx(10.33, 2), 10.5);
+
+  // Verify exact WF-2 / WF-3 locked viewport cell sizes
+  const lAssay = computeTrayLayout({ outerPx: 256, gridSize: 5, dpr: 3 });
+  assert.equal(lAssay.dpr, 2, 'DPR=3 clamped uniformly to <=2 (CD-WF3-10)');
+  assert.ok(Math.abs(lAssay.cubeSize - 44.8) < 1e-6, `256px 5x5 yields 44.8px (got ${lAssay.cubeSize})`);
+  assert.equal(lAssay.compactAssay, true);
+  assert.equal(lAssay.microDebossEnabled, false, 'micro-deboss disabled below 68px');
+
+  const lLand = computeTrayLayout({ outerPx: 304, gridSize: 5, dpr: 2 });
+  assert.ok(Math.abs(lLand.cubeSize - 54.4) < 1e-6 && lLand.cubeSize >= 52);
+
+  const lPort5 = computeTrayLayout({ outerPx: 330, gridSize: 5, dpr: 2 });
+  assert.ok(Math.abs(lPort5.cubeSize - 58.0) < 1e-6);
+  assert.equal(lPort5.microDebossEnabled, false);
+
+  const lPort4 = computeTrayLayout({ outerPx: 336, gridSize: 4, dpr: 2 });
+  assert.ok(Math.abs(lPort4.cubeSize - 71.0) < 1e-6);
+  assert.equal(lPort4.microDebossEnabled, true, 'micro-deboss enabled at >=68px');
+
+  const lDesk5 = computeTrayLayout({ outerPx: 500, gridSize: 5, dpr: 2 });
+  assert.ok(Math.abs(lDesk5.cubeSize - 88.0) < 1e-6);
+
+  // Verify VRAM budgets across EVERY viewport including worst-case 520px @ DPR=3 (clamped to 2)
+  for (const cfg of [
+    { outerPx: 256, gridSize: 5, dpr: 3 },
+    { outerPx: 304, gridSize: 5, dpr: 2 },
+    { outerPx: 336, gridSize: 4, dpr: 3 },
+    { outerPx: 390, gridSize: 4, dpr: 3 },
+    { outerPx: 500, gridSize: 5, dpr: 2 },
+    { outerPx: 520, gridSize: 4, dpr: 3 },
+  ]) {
+    const lay = computeTrayLayout(cfg);
+    const plan = computeAtlasPlan(lay);
+    assert.equal(plan.dpr, 2);
+    assert.ok(
+      plan.atlasVramBytes <= RENDER_BUDGETS.maxAtlasVramBytes,
+      `atlasVramBytes ${plan.atlasVramBytes} <= 2 MiB for ${JSON.stringify(cfg)}`,
+    );
+    assert.ok(
+      plan.totalCanvasVramBytes <= RENDER_BUDGETS.maxTotalCanvasVramBytes,
+      `totalCanvasVramBytes ${plan.totalCanvasVramBytes} <= 8 MiB for ${JSON.stringify(cfg)}`,
+    );
+  }
+
+  // Verify 1:1 physical CellSocket rects match layout
+  const rects = getCellRects(lAssay);
+  assert.equal(rects.length, 25);
+  assert.equal(rects[0].width, lAssay.cubeSize);
+  assert.equal(rects[0].x, lAssay.bezelPx);
+
+  // Verify 4-neighbor-unique deterministic inclusions
+  const inc = assignCubeInclusions(5, 123);
+  for (let r = 0; r < 5; r++) {
+    for (let c = 0; c < 5; c++) {
+      const v = inc[r * 5 + c];
+      assert.ok(v >= 0 && v < 32);
+      if (r > 0) assert.notEqual(v, inc[(r - 1) * 5 + c]);
+      if (c > 0) assert.notEqual(v, inc[r * 5 + (c - 1)]);
+    }
+  }
+});
+
+test('W3-S2-01: verifyRotationNoOverlap proves 0px clip & 0px overlap across all angles including 45 deg', () => {
+  const angles = [0, Math.PI / 12, Math.PI / 6, Math.PI / 4, Math.PI / 3, (5 * Math.PI) / 12, Math.PI / 2];
+  for (const outerPx of [256, 304, 330, 500, 520]) {
+    for (const gridSize of [4, 5]) {
+      const lay = computeTrayLayout({ outerPx, gridSize, dpr: 2 });
+      for (const theta of angles) {
+        const res = verifyRotationNoOverlap(lay, theta);
+        assert.equal(res.ok, true, `0px clip & 0px overlap at outer=${outerPx} grid=${gridSize} theta=${theta}`);
+        assert.equal(res.overlapPx, 0);
+        assert.ok(res.maxOuterClipPx <= 0.01);
+        assert.ok(res.minAdjacentGapPx > 0);
+      }
+    }
+  }
+});
+
+test('W3-S2-01: renderer enforces 0 shadowBlur, 0 high smoothing, 0-leak Veil, dual-path rotation & sleeping 0 Hz rAF', () => {
+  const clock = createVirtualClock({ mode: CLOCK_MODES.REALTIME });
+  const pool = createParticlePool({ clock, seed: 5 });
+  const rig = createTrayRig({ clock, particles: pool, gridSize: 5, cubeSize: 58, veinIndices: [0, 12] });
+
+  const sharedLog = { shadowBlurWrites: 0, highSmoothingWrites: 0, drawImages: 0, compositeOps: new Set(), texts: [] };
+  const { createCanvas } = makeMockCanvasFactory(sharedLog);
+  const mainCanvas = createCanvas(1, 1);
+
+  const rafQueue = [];
+  let nextRafId = 1;
+  const renderer = createTrayRenderer({
+    canvas: mainCanvas,
+    createCanvas,
+    rig,
+    particles: pool,
+    clock,
+    raf: (cb) => {
+      const id = nextRafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    },
+    cancelRaf: (id) => {
+      const idx = rafQueue.findIndex((x) => x.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    },
+    outerPx: 330,
+    gridSize: 5,
+    dpr: 3, // clamped to 2
+    veinIndices: [0, 12],
+    faces: Array.from({ length: 25 }, (_, i) => (i === 0 ? 'Qu' : String.fromCharCode(65 + (i % 26)))),
+  });
+
+  // Idle requestRender draws synchronously without arming rAF (0 Hz idle!)
+  renderer.requestRender();
+  let st = renderer.getRenderStats();
+  assert.equal(st.dpr, 2);
+  assert.equal(st.shadowBlurCalls, 0);
+  assert.equal(sharedLog.shadowBlurWrites, 0);
+  assert.equal(sharedLog.highSmoothingWrites, 0);
+  assert.equal(st.rafTicks, 0, 'idle render does not spin rAF (0 Hz)');
+  assert.equal(st.rafArmed, false);
+  assert.ok(st.atlasVramBytes <= RENDER_BUDGETS.maxAtlasVramBytes);
+  assert.ok(st.totalCanvasVramBytes <= RENDER_BUDGETS.maxTotalCanvasVramBytes);
+  assert.equal(st.lastFrameCubeDraws, 25);
+  assert.equal(st.lastFrameGlyphDraws, 25);
+
+  // Trigger 160ms rotation -> rAF wakes, steps to completion using drawOctagonBevel, then sleeps at 0 Hz
+  rig.rotate(1);
+  renderer.requestRender();
+  assert.equal(renderer.getRenderStats().rafArmed, true, 'rAF wakes during rotation');
+  let ts = 1000;
+  let guard = 0;
+  while (rafQueue.length > 0 && guard < 30) {
+    const item = rafQueue.shift();
+    ts += 16;
+    item.cb(ts);
+    guard++;
+  }
+  st = renderer.getRenderStats();
+  assert.ok(st.rafTicks >= 10 && st.rafTicks <= 15, `rotation completes cleanly in ~10 frames (got ${st.rafTicks})`);
+  assert.equal(st.rafArmed, false, 'rAF sleeps back to 0 Hz once rotation finishes');
+  assert.equal(rig.getRotation(), 1);
+
+  // Hard Zero-Leak Veil Gate: 0 cube draws & 0 glyph draws when veiled (including across resize!)
+  rig.snapVeilClosed();
+  renderer.renderFrame();
+  st = renderer.getRenderStats();
+  assert.equal(st.lastFrameVeiled, true);
+  assert.equal(st.lastFrameCubeDraws, 0, '0 cube pixels drawn when veiled (CD-WF1-13)');
+  assert.equal(st.lastFrameGlyphDraws, 0, '0 glyph pixels drawn when veiled (CD-WF1-13)');
+
+  // Debounced 100ms resize atlas rebuild (using deterministic clock)
+  const detClock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+  const rigDet = createTrayRig({ clock: detClock, gridSize: 4, cubeSize: 71, startVeiled: true });
+  const r2 = createTrayRenderer({
+    canvas: createCanvas(1, 1),
+    createCanvas,
+    rig: rigDet,
+    clock: detClock,
+    outerPx: 336,
+    gridSize: 4,
+    dpr: 2,
+    ruleset: 'classic',
+  });
+  const initialRebuilds = r2.getRenderStats().atlasRebuilds;
+  r2.resize({ outerPx: 500 });
+  assert.equal(r2.getRenderStats().lastFrameVeiled, true, 'resize preserves veiled=true');
+  assert.equal(r2.getRenderStats().lastFrameCubeDraws, 0, '0 leaked cubes during veiled resize');
+  assert.equal(r2.getRenderStats().atlasRebuilds, initialRebuilds, 'atlas rebuild debounced for 100ms');
+  detClock.step(100);
+  assert.equal(r2.getRenderStats().atlasRebuilds, initialRebuilds + 1, 'atlas rebuilt after 100ms debounce');
+
+  // Verify Pure Classic NK-06 CLEAR QUARTZ plate was baked & zero shadowBlur occurred
+  assert.ok(sharedLog.texts.some((t) => t.text === 'CLEAR QUARTZ'), 'NK-06 Pure Classic nameplate rendered');
+  assert.equal(sharedLog.shadowBlurWrites, 0);
+  assert.equal(sharedLog.highSmoothingWrites, 0);
+  assert.equal(BRASS_DECORATIVE.highlight, '#8C7652');
+  assert.equal(QUARTZ_STATES.assay_dim.face, '#969B93');
+
+  renderer.destroy();
+  r2.destroy();
 });
