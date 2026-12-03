@@ -899,3 +899,150 @@ test('W2-S5-03: Lifecycle guards (visibilitychange/window.blur/resize 0-leak Vei
 
   ctrl.destroy();
 });
+
+test('W2-S5-03 hotfix: Z-Layer 2.5 finite particles & off-dict motes, Daily reload checkpoint integrity, canvas focus ring, S03 OD1 gear, Vance badge, reduced-motion expiry guard & Last-Light untouched veins', async () => {
+  const dict = await getDict();
+  const baseEpoch = Date.UTC(2026, 11, 2, 18, 0, 0);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: baseEpoch });
+  const doc = makeWorkbenchMockDoc();
+  for (const id of ['btn-mode-settings', 'btn-more-modes', 'mtab-rival', 's03-rival-list', 'btn-s03-launch-label', 'rtab-settings', 'rtab-howto', 'rpanel-settings', 'rpanel-howto', 's05-tabs', 'reset-inline-confirm']) {
+    if (!doc.getElementById(id)) {
+      const el = doc.createElement(id.startsWith('btn-') ? 'button' : 'div');
+      el.id = id;
+      doc.body.appendChild(el);
+    }
+  }
+  const win = makeMockWindow(360, 560);
+  const store = makeMemoryStorage();
+
+  // Track #FFFFFF strokeRect calls on main canvas to prove drawStationaryFocusRing paints visibly
+  const whiteStrokes = [];
+  const mainCanvas = makeMockCanvas(336, 336);
+  const origCtx = mainCanvas.getContext();
+  origCtx.strokeRect = function (x, y, w, h) {
+    if (String(this.strokeStyle).toUpperCase() === '#FFFFFF') whiteStrokes.push({ x, y, w, h });
+  };
+
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk, dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: store, canvas: mainCanvas, createCanvas: makeMockCanvas,
+  });
+
+  // 1. Finite GridPivot-centered Z-Layer 2.5 claim particles + >0 off-dict rejection shale motes
+  const faces = [
+    'Qu', 'A', 'R', 'T',
+    'S',  'E', 'Z', 'O',
+    'P',  'I', 'N', 'E',
+    'C',  'L', 'A', 'S',
+  ];
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true }); // QUARTZ (Vein 1 + Specimen)
+  const lay = ctrl.renderer.getLayout();
+  const claimMotes = ctrl.particles.getActiveMotesSnapshot();
+  assert.ok(claimMotes.length > 0, 'Word claim spawns Z-Layer 2.5 motes');
+  for (const m of claimMotes) {
+    assert.ok(Number.isFinite(m.x) && Number.isFinite(m.y), `Claim mote coords must be finite (got ${m.x},${m.y})`);
+    assert.ok(Math.abs(m.x) <= lay.pivotX && Math.abs(m.y) <= lay.pivotY, 'Claim mote coords stay within GridPivot bounds');
+    assert.ok(m.cellIndex >= 0, 'Claim mote preserves valid cellIndex');
+  }
+  ctrl.hooks.step(300);
+  ctrl.hooks.step(300);
+  assert.equal(ctrl.particles.getActiveCount(), 0);
+
+  // Off-dict rejection spawns > 0 matte shale motes with finite coordinates
+  ctrl.hooks.act('tracePath', { path: [0, 1, 6], submit: true }); // QUAZ (not in dict)
+  const rejMotes = ctrl.particles.getActiveMotesSnapshot();
+  assert.ok(rejMotes.length > 0, 'Off-dict rejection must spawn > 0 matte shale motes');
+  for (const m of rejMotes) {
+    assert.ok(Number.isFinite(m.x) && Number.isFinite(m.y), `Off-dict mote coords must be finite (got ${m.x},${m.y})`);
+    assert.ok(m.cellIndex >= 0);
+  }
+  ctrl.hooks.step(200);
+
+  // 2. Last-Light untouched veins: Vein 1 was touched by QUARTZ, Vein 10 was untouched -> only Vein 10 gets gleam
+  ctrl.hooks.act('setTimeRemaining', 29000);
+  ctrl.hooks.step(100);
+  assert.equal(ctrl.rig.getCubePose(1).veinGleamProgress, -1, 'Already-claimed Vein 1 does not glint at Last-Light');
+  assert.ok(ctrl.rig.getCubePose(10).veinGleamProgress > 0, 'Untouched Vein 10 receives one-shot Last-Light glint');
+
+  // 3. Visible Canvas Keyboard Focus Ring wired from onCursorMove & cleared on focusout/pointerdown
+  whiteStrokes.length = 0;
+  ctrl.input.moveGridCursor('ArrowRight');
+  assert.ok(whiteStrokes.length > 0, 'ArrowRight inside tray paints #FFFFFF concentric focus ring on canvas');
+  whiteStrokes.length = 0;
+  ctrl.ariaGrid.getElement().dispatchEvent({ type: 'focusout', relatedTarget: null });
+  assert.equal(whiteStrokes.length, 0, 'focusout clears canvas focus ring');
+
+  // 4. Reduced-motion expiry still arms ui.focus.armExpiryGuard (ERR-10)
+  ctrl.hooks.act('setMotion', 'reduced');
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [1, 10], mode: 'rival', rivalId: 'vance', durationSec: 180 });
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  assert.equal(ctrl.ui.focus.shouldBlockExpiryKey({ key: 'Enter', repeat: false }), true, 'Reduced-motion expiry arms 300ms keyboard expiry guard');
+  assert.equal(doc.getElementById('assay-mode-badge').textContent, '4×4 · 3m · vs Dr. Vance', 'Dr. Evelyn Vance Assay badge prints Dr. Vance (never Dr.)');
+
+  // 5. Portrait S10 -> S11 toggle synchronously unveils input (CD-WF2-08 / CD-WF3-12)
+  assert.equal(ctrl.hooks.getState().screen, 'S10_ASSAY_BEAT1_2_SUMMARY');
+  assert.equal(ctrl.input.getState().veiled, true);
+  ctrl.ui.toggleAssayView('S11_ASSAY_BEAT3_FORENSICS');
+  assert.equal(ctrl.input.getState().veiled, false, 'toggleAssayView(S11) synchronously unveils input on portrait');
+
+  // 6. 5x5 Solo never self-recommends "Try 5×5"
+  ctrl.hooks.act('setMotion', 'full');
+  ctrl.hooks.act('startSolo', { gridSize: 5, durationSec: 180, ruleset: 'quartz', seed: 42, skipVeil: true });
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  assert.notEqual(doc.getElementById('btn-next-dig-label').textContent, 'Try 5×5', '5x5 round must not recommend Try 5x5');
+
+  // 7. S03 gear icon under schemaVersion 99 preserves OD1 read-only state
+  ctrl.hooks.act('mockStorageVersion', 99);
+  ctrl.hooks.act('openModeDrawer', { tab: 'rival' });
+  doc.getElementById('btn-mode-settings').click();
+  assert.equal(doc.getElementById('s05-od1-badge').hasAttribute('hidden'), false, 'S03 gear icon keeps #s05-od1-badge visible under OD1');
+  assert.equal(doc.getElementById('btn-reset-save').disabled, true, 'S03 gear icon keeps #btn-reset-save disabled under OD1');
+  ctrl.destroy();
+
+  // 8. CRITICAL CD-WF1-13: Daily Dig pause + reload + S06 + Back + S06 preserves remainingMs, paused:true, career & specimen counts
+  const dailyStore = makeMemoryStorage();
+  const clkD1 = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: baseEpoch });
+  const c1 = createGameController({
+    document: makeWorkbenchMockDoc(), window: makeMockWindow(1280, 800), clock: clkD1, dict,
+    cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON, storageBackend: dailyStore, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  c1.hooks.act('startDaily', { dateStr: '2026-12-02', ruleset: 'quartz', openSluice: true, skipVeil: true });
+  const specWord = c1.hooks.getState().traySpecimens[0];
+  assert.ok(specWord, 'Daily Dig board guarantees >= 1 Specimen word');
+  c1.hooks.act('typeWord', { word: specWord, submit: true });
+  // Also claim one other word from solved board
+  const anyOther = Array.from(c1.getState().foundWords).length;
+  assert.equal(anyOther, 1);
+  c1.hooks.act('setTimeRemaining', 90000);
+  c1.hooks.act('pause');
+  const beforeReload = JSON.parse(dailyStore.getItem('hsg_word_grid_save_v1'));
+  assert.equal(beforeReload.dailyInProgress.remainingMs, 90000);
+  assert.equal(beforeReload.dailyInProgress.paused, true);
+  assert.equal(beforeReload.career.totalWords, 1);
+  const specId = Object.keys(beforeReload.specimens)[0];
+  assert.equal(beforeReload.specimens[specId].count, 1);
+  c1.destroy();
+
+  // Simulate full browser reload 30s later -> open S06 -> return to Title -> open S06 again
+  const clkD2 = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: baseEpoch + 30000 });
+  const c2 = createGameController({
+    document: makeWorkbenchMockDoc(), window: makeMockWindow(1280, 800), clock: clkD2, dict,
+    cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON, storageBackend: dailyStore, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  c2.hooks.act('startDaily', { dateStr: '2026-12-02' });
+  const afterOpenS06 = JSON.parse(dailyStore.getItem('hsg_word_grid_save_v1'));
+  assert.equal(afterOpenS06.dailyInProgress.remainingMs, 90000, 'Opening S06 on reload must NOT overwrite remainingMs to 0');
+  assert.equal(afterOpenS06.dailyInProgress.paused, true, 'Opening S06 on reload must keep paused === true');
+  assert.equal(afterOpenS06.career.totalWords, 1, 'Reload resume must NOT double-count career.totalWords');
+  assert.equal(afterOpenS06.specimens[specId].count, 1, 'Reload resume must NOT double-count specimen count');
+
+  c2.hooks.act('returnToTitle');
+  c2.hooks.act('startDaily', { dateStr: '2026-12-02' });
+  assert.equal(c2.hooks.getState().screen, 'S06_PRE_START_VEILED', 'Re-opening S06 must NOT forfeit Daily Dig');
+  c2.hooks.act('openSluice', { skipVeil: true });
+  assert.equal(c2.hooks.getState().screen, 'S07_ACTIVE_PLAY');
+  assert.equal(c2.hooks.getState().remainingMs, 90000);
+  assert.equal(c2.hooks.getState().wordCount, 1);
+  c2.destroy();
+});

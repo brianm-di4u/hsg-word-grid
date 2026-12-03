@@ -24,7 +24,7 @@ import { RENDER_MODES, createTrayRig } from './rig.js';
 import { createTrayRenderer, getCellRects } from './render.js';
 import { createAriaGridOverlay } from './aria-grid.js';
 import { createInputController } from './input.js';
-import { SCREENS, createUiController } from './ui.js';
+import { SCREENS, createUiController, formatRivalShortName } from './ui.js';
 import { computeSpecimenCounts, createSpecimenCaseController } from './specimen-ui.js';
 import { createGameHooks } from './hooks.js';
 
@@ -147,6 +147,8 @@ export function createGameController(opts = {}) {
   let explicitSeed = opts.initialSeed !== undefined ? normalizeSeed(opts.initialSeed) : null;
   let zeroSpecStreak = 0;
   let expiryTimerId = null;
+  let gFoc = false;
+  let supFoc = false;
   let destroyed = false;
   const unbinds = [];
 
@@ -178,6 +180,14 @@ export function createGameController(opts = {}) {
     const s = seedSeq; seedSeq = normalizeSeed(seedSeq + 1); return s;
   };
   const cancelExpTimer = () => { if (expiryTimerId !== null) { clk.clearTimeout(expiryTimerId); expiryTimerId = null; } };
+  const clrFoc = () => { gFoc = false; renderer.setState({ focusedVisualIndex: -1 }); };
+  const untVeins = () => {
+    if (R.ruleset === 'classic' || !R.board) return [];
+    const u = new Set();
+    for (const c of R.claims) for (const i of c.path) u.add(i);
+    return R.board.veinIndices.filter((v) => !u.has(v));
+  };
+  const openSet = (p = {}) => { syncSettingsUi(); const st = storage.getStatus(); ui.openSettings({ ...p, newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable }); };
   const cancelAll = () => { cancelExpTimer(); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); hooks.logAudio('cancel_all_ceremonies', {}); };
 
   const scheduler = new RoundClockScheduler(clk);
@@ -199,6 +209,8 @@ export function createGameController(opts = {}) {
       onResetSave: () => handleResetSave(),
       onNk07Seal: () => hooks.logAudio('nk07_crystal_chime', { year: 1967 }),
       onEscapeAction: (a) => (a === 'clear_chain' ? input.clearChain('escape') : a === 'pause' ? pauseRound('escape') : a === 'resume' && resumeRound('escape')),
+      onOpenSettingsFromDrawer: (p) => openSet(p),
+      onAssayViewToggle: (nxt) => { input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll(); },
       onRestoreAssaySnapshot: (snap) => restoreAfterCase(snap),
       onBeat1BAudioTick: (ev) => hooks.logAudio('beat1b_strike_tick', ev),
       onCancelAudio: (fadeMs) => hooks.logAudio('beat1b_cancel_fade', { fadeMs }),
@@ -241,18 +253,20 @@ export function createGameController(opts = {}) {
     tapOnly: Boolean(initSt.tapOnly), controls: initSt.controls,
     callbacks: {
       onAnyUserInput: (m) => {
-        if (m?.type === 'pointerdown') R.primaryInput = m.pointerType === 'touch' ? 'touch' : 'hybrid';
-        else if (m?.type === 'keydown') R.primaryInput = 'keyboard';
+        if (m?.type === 'pointerdown') { R.primaryInput = m.pointerType === 'touch' ? 'touch' : 'hybrid'; clrFoc(); }
+        else if (m?.type === 'keydown') { R.primaryInput = 'keyboard'; supFoc = false; }
         clearGhost();
       },
       onChainChange: (ev) => onChainChange(ev),
       onClaim: (p) => (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY ? (clearGhost(), commitWord(p.path, p.source || 'tap')) : null),
       onPeel: () => hooks.logAudio('trace_peel', {}),
+      onCursorMove: ({ vIdx }) => { supFoc = false; gFoc = true; renderer.setState({ focusedVisualIndex: vIdx }); },
       onRotate: (res) => {
         R.rotation = res.nextRotation;
         storage.updateOnboarding({ hasUsedRotate: true });
         hooks.logAudio('tray_rotate_detent', { dir: res.dir, rotation: res.nextRotation });
-        renderer.requestRender();
+        if (gFoc) renderer.setState({ focusedVisualIndex: res.focusedVisualIndex });
+        else renderer.requestRender();
         syncAria();
         if (inAssayScreen()) ui.setAssayForensicsMeta({ rotation: R.rotation });
       },
@@ -412,6 +426,7 @@ export function createGameController(opts = {}) {
 
   function onChainChange(ev) {
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return;
+    if (ev.action === 'drag_start') clrFoc();
     const p = ev.path || [];
     renderer.setState({ tracePath: p });
     syncAria();
@@ -442,7 +457,8 @@ export function createGameController(opts = {}) {
       const r = Math.floor(idx / n), c = idx % n;
       const vr = rot === 1 ? c : rot === 2 ? n - 1 - r : rot === 3 ? n - 1 - c : r;
       const vc = rot === 1 ? n - 1 - r : rot === 2 ? n - 1 - c : rot === 3 ? r : c;
-      if (rects[vr * n + vc]) out.push({ cx: rects[vr * n + vc].cx, cy: rects[vr * n + vc].cy });
+      const rc = rects[vr * n + vc];
+      if (rc) out.push({ x: rc.cx - lay.pivotX, y: rc.cy - lay.pivotY, cellIndex: idx });
     }
     return out;
   }
@@ -469,7 +485,7 @@ export function createGameController(opts = {}) {
     }
     if (!R.board.solved?.words?.has(word) && !(dict && dictHas(dict, word))) {
       if (!opt.silentReject) {
-        rig.triggerRejection('not_in_list', path, { cubes: centersForPath(path), nowMs: clk.now() });
+        rig.triggerRejection('not_in_dict', path, centersForPath(path));
         renderer.requestRender();
         ui.updateTracePreview({ phase: 'reject', reason: 'not_in_list', gridSize: R.gridSize, ruleset: R.ruleset });
         hooks.logAudio('reject_not_in_list', { word });
@@ -487,11 +503,14 @@ export function createGameController(opts = {}) {
     R.claims.push(claim);
     R.score += sc.totalPoints;
 
-    if (R.claims.length === 1) storage.updateOnboarding({ round1CueDismissed: true });
-    storage.recordCareerWord({ word: sc.word, bridgeScore: sc.isBridge ? sc.totalPoints : 0 });
+    const isRes = Boolean(opt.isResume || source === 'resume');
+    if (!isRes) {
+      if (R.claims.length === 1) storage.updateOnboarding({ round1CueDismissed: true });
+      storage.recordCareerWord({ word: sc.word, bridgeScore: sc.isBridge ? sc.totalPoints : 0 });
+    }
 
     if (sc.specimenCardId) {
-      const disc = storage.recordSpecimenDiscovery({ cardId: sc.specimenCardId, rootWord: sc.word, isRelaxed: R.mode === 'relaxed' });
+      const disc = isRes ? { isNewCard: false, upgradedSeal: false } : storage.recordSpecimenDiscovery({ cardId: sc.specimenCardId, rootWord: sc.word, isRelaxed: R.mode === 'relaxed' });
       if (!R.unlockedSpecs.some((s) => s.cardId === sc.specimenCardId)) {
         const card = cardById.get(sc.specimenCardId);
         R.unlockedSpecs.push({
@@ -505,7 +524,7 @@ export function createGameController(opts = {}) {
     }
     R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, R.durationSec || SCORING.defaultDurationSec);
     if (R.mode === 'relaxed') R.harvestInfo = computeRelaxedHarvest(R.claims, R.board.solved);
-    if (R.mode === 'daily' && !R.isPracticeDaily) {
+    if (!isRes && R.mode === 'daily' && !R.isPracticeDaily) {
       storage.flushDailyCheckpoint({ foundWords: [sc.word], remainingMs: scheduler.getRemainingMs(), paused: false });
     }
     if (!opt.skipVisuals) {
@@ -564,12 +583,13 @@ export function createGameController(opts = {}) {
     }
     for (const w of opt.resumeWords || []) {
       const best = findBestPathForWord(R.board.faces, w, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: 0 });
-      if (best) commitWord(best.path, 'resume', { skipVisuals: true, silentReject: true });
+      if (best) commitWord(best.path, 'resume', { isResume: true, skipVisuals: true, silentReject: true });
     }
     const lay = ui.applyViewportLayout({ gridSize: R.gridSize, uiScale: storage.getState().settings.uiScale, handedness: storage.getState().settings.handedness });
     renderer.resize({ outerPx: lay.activeTrayPx, gridSize: R.gridSize, dpr: lay.dpr });
     renderer.setBoard({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed });
-    renderer.setState({ tracePath: [], assayPath: [], glintCellIndex: -1 });
+    gFoc = false;
+    renderer.setState({ tracePath: [], assayPath: [], glintCellIndex: -1, focusedVisualIndex: -1 });
     rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices });
     rig.setRenderMode(RENDER_MODES.VEILED); rig.snapVeilClosed();
     input.setLayout(renderer.getLayout());
@@ -616,7 +636,7 @@ export function createGameController(opts = {}) {
         if (!R.active) return;
         if (id === 'midway') { R.midwayFired = true; hooks.logAudio('act_midway', { mode: R.mode }); }
         else if (id === 'last_light') {
-          R.isLastLight = true; rig.triggerLastLightEntry(); renderer.requestRender(); syncHud();
+          R.isLastLight = true; rig.triggerLastLightEntry(untVeins()); renderer.requestRender(); syncHud();
           hooks.logAudio('last_light_entry', { sec: getLastLightSec(R.durationSec) });
           ariaGrid.getAnnouncer().announceTimerMilestone(30);
         } else if (id === 'final_15s') {
@@ -630,8 +650,11 @@ export function createGameController(opts = {}) {
       },
       onExpire: () => expireRound(),
     });
+    if (R.mode === 'daily' && !R.isPracticeDaily && Number.isFinite(opt.remainingMs)) {
+      storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: false });
+    }
     if (!rel && scheduler.getRemainingMs() <= getLastLightSec(R.durationSec) * 1000) {
-      R.isLastLight = true; rig.triggerLastLightEntry();
+      R.isLastLight = true; rig.triggerLastLightEntry(untVeins());
     }
     syncHud(); showEmptyPreview(); syncAria(); renderer.requestRender();
   }
@@ -691,7 +714,7 @@ export function createGameController(opts = {}) {
 
   function pauseRound(reason = 'manual') {
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return false;
-    clearGhost(); input.abortActiveDrag('pause'); input.setVeiled(true);
+    clearGhost(); clrFoc(); input.abortActiveDrag('pause'); input.setVeiled(true);
     rig.snapVeilClosed(); ariaGrid.stripForVeil(); scheduler.pause(); renderer.renderFrame();
     if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: true });
     ui.openPauseVeil({ mode: R.mode, remainingMs: R.mode === 'relaxed' ? 0 : scheduler.getRemainingMs() });
@@ -762,7 +785,11 @@ export function createGameController(opts = {}) {
     const expAt = clk.now();
     hooks.logAudio('expiry_gong', { mode: R.mode, autoBankedPoints: R.autoBanked });
     ariaGrid.getAnnouncer().announceAssertive(R.autoBanked > 0 ? `Time is up. Auto-banked ${R.autoBanked} points.` : 'Time is up. Assaying sluice.');
-    if (opt.immediateAssay || R.mode === 'relaxed' || getMotion() === 'reduced') { enterAssay(expAt); return; }
+    if (opt.immediateAssay || R.mode === 'relaxed' || getMotion() === 'reduced') {
+      enterAssay(expAt);
+      ui.focus.armExpiryGuard(exp.heldKeysAtExpiry, $('assay-heading'));
+      return;
+    }
     ui.openExpiryTransition({ autoBankedPoints: R.autoBanked, heldKeys: exp.heldKeysAtExpiry });
     renderer.requestRender(); cancelExpTimer();
     expiryTimerId = clk.setTimeout(() => { expiryTimerId = null; enterAssay(expAt); }, KINEMATICS.EXPIRY_TRANSITION_MS);
@@ -830,7 +857,7 @@ export function createGameController(opts = {}) {
     const rLbl = R.ruleset === 'classic' ? 'Classic' : 'Quartz';
     const badge = R.mode === 'daily' ? `${R.dailyDate} · ${R.ruleset === 'classic' ? 'Pure Classic' : 'Quartz'}${R.isPracticeDaily ? ' · Practice' : ''}`
       : R.mode === 'relaxed' ? `${R.gridSize}×${R.gridSize} · Relaxed · ${rLbl}`
-      : R.mode === 'rival' ? `${R.gridSize}×${R.gridSize} · ${Math.round(R.durationSec / 60)}m · vs ${RIVALS[R.rivalId]?.name.split(' ')[0]}`
+      : R.mode === 'rival' ? `${R.gridSize}×${R.gridSize} · ${Math.round(R.durationSec / 60)}m · vs ${formatRivalShortName(R.rivalId)}`
       : `${R.gridSize}×${R.gridSize} · ${Math.round(R.durationSec / 60)}m · ${rLbl}`;
     const res = ui.openAssay({
       mode: R.mode, rank: R.rankInfo.currentRank || { id: 'unranked', label: 'Prospector', shortLabel: 'Prospector' },
@@ -849,9 +876,11 @@ export function createGameController(opts = {}) {
     const nIdx = RIVAL_IDS.indexOf(R.rivalId), nextRid = nIdx >= 0 && nIdx + 1 < RIVAL_IDS.length ? RIVAL_IDS[nIdx + 1] : null;
     R.nextDig = R.mode === 'rival' && nextRid && R.rivalSettlement?.outcome === 'win'
       ? { text: `Ready for Tier ${RIVALS[nextRid].tier}: ${RIVALS[nextRid].name}?`, label: 'Next Rival', action: () => startMode({ mode: 'rival', rivalId: nextRid, gridSize: R.gridSize, durationSec: R.durationSec, ruleset: R.ruleset, openPreStartVeil: true }) }
-      : R.mode === 'solo' && R.gridSize === 4
+      : R.mode !== 'rival' && (R.gridSize === 5 || R.mode === 'solo')
         ? { text: 'Ready to face Caleb "Creekside" Boone in AI Rivals?', label: 'Try Rivals', action: () => startMode({ mode: 'rival', rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: R.ruleset }) }
-        : { text: 'Explore 5×5 Big Vein (4+ letters) for deeper bridges.', label: 'Try 5×5', action: () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: R.ruleset }) };
+        : R.gridSize === 5
+          ? { text: 'Try today’s 4×4 Daily Dig for one official shot.', label: 'Daily Dig', action: () => openDailyFlow({ ruleset: R.ruleset }) }
+          : { text: 'Explore 5×5 Big Vein (4+ letters) for deeper bridges.', label: 'Try 5×5', action: () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: R.ruleset }) };
     if (nextDigCard) {
       nextDigCard.removeAttribute('hidden');
       if ($('next-dig-text')) $('next-dig-text').textContent = R.nextDig.text;
@@ -957,7 +986,7 @@ export function createGameController(opts = {}) {
   }
 
   function returnToTitle() {
-    cancelAll(); scheduler.stop(); R.active = false; hideRelaxedConfirm();
+    cancelAll(); scheduler.stop(); R.active = false; hideRelaxedConfirm(); clrFoc();
     input.abortActiveDrag('return_title'); input.setAssayMode(false); input.setVeiled(true);
     rig.snapVeilClosed(); ariaGrid.stripForVeil(); ui.focus.closeLayer('replaced');
     ui.setScreen(S.S02_TITLE_BENCH); refreshTitle(); renderer.renderFrame();
@@ -997,7 +1026,7 @@ export function createGameController(opts = {}) {
     for (const id of ['btn-nav-specimens', 'title-specimen-peek', 'btn-assay-open-case']) {
       click(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id }); });
     }
-    click('btn-nav-settings', () => { syncSettingsUi(); ui.openSettings({ tab: 'settings', newerVersionBlocked: storage.getStatus().newerVersionBlocked }); });
+    click('btn-nav-settings', () => openSet({ tab: 'settings' }));
     click('btn-nav-about', () => ui.openAbout({}));
     click('btn-s06-latch', () => openSluiceFromS06());
     click('btn-s06-back', () => returnToTitle());
@@ -1013,12 +1042,20 @@ export function createGameController(opts = {}) {
     click('btn-pause-quit', () => ui.requestPauseAction('quit', { mode: R.mode, claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
     click('btn-assay-title', () => returnToTitle());
     click('btn-copy-daily', () => { if (R.lastDailySummary) { specimenUi.copyDailySummary(R.lastDailySummary); ariaGrid.getAnnouncer().announcePolite('Daily Dig summary copied.'); } });
-    click('btn-heartbreaker', () => { const w = $('btn-heartbreaker')?.getAttribute('data-word'); if (w) { ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); input.setVeiled(false); selectAssayWord(w); } });
+    click('btn-heartbreaker', () => { const w = $('btn-heartbreaker')?.getAttribute('data-word'); if (w) { ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); selectAssayWord(w); } });
     click('btn-nk08-clear', () => clearCubeFilter());
     click('btn-next-dig', () => R.nextDig?.action?.());
     for (const b of $('assay-tabs')?.querySelectorAll?.('[data-tab]') || []) on(b, 'click', () => selectAssayTab(b.getAttribute('data-tab')));
-    for (const id of ['btn-assay-toggle', 'btn-s10-inspect']) {
-      click(id, () => { input.setVeiled(!(ui.getScreen() === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll(); });
+    const ge = ariaGrid.getElement();
+    if (ge) {
+      on(ge, 'pointerdown', () => { supFoc = true; clrFoc(); });
+      on(ge, 'focusin', (ev) => {
+        if (supFoc) { supFoc = false; return; }
+        const v = Number(ev.target?.getAttribute?.('data-vidx'));
+        if (!rig.isVeiled() && Number.isInteger(v) && v >= 0) { gFoc = true; renderer.setState({ focusedVisualIndex: v }); }
+      });
+      on(ge, 'focusout', (ev) => { if (!ge.contains?.(ev.relatedTarget)) clrFoc(); });
+      on(doc, 'keydown', () => { supFoc = false; });
     }
     for (const [id, ch] of [['set-sfx-range', 'sfx'], ['pause-sfx-range', 'sfx'], ['set-music-range', 'music'], ['pause-music-range', 'music']]) {
       const el = $(id);
@@ -1162,10 +1199,7 @@ export function createGameController(opts = {}) {
       case 'tapAssayCube': return toggleCubeFilter(typeof payload === 'number' ? payload : p.logicalIdx);
       case 'clearAssayFilter': return clearCubeFilter();
       case 'selectAssayTab': return selectAssayTab(typeof payload === 'string' ? payload : p.tab);
-      case 'toggleAssayView': {
-        const r = ui.toggleAssayView(typeof payload === 'string' ? payload : (p.screen || null));
-        input.setVeiled(!(r.screen === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll(); return r;
-      }
+      case 'toggleAssayView': return ui.toggleAssayView(typeof payload === 'string' ? payload : (p.screen || null));
       case 'setSeed': explicitSeed = normalizeSeed(typeof payload === 'number' || typeof payload === 'string' ? payload : p.seed); return explicitSeed;
       case 'setForcedBoard': return setForcedBoard(p);
       case 'animAt': { const f = rig.animAt(p.sequence || 'VEIL_OPEN_AND_TUMBLE', Number(p.tMs) || 0, p); renderer.renderFrame(); return f; }
@@ -1178,7 +1212,7 @@ export function createGameController(opts = {}) {
         const ms = typeof payload === 'number' ? payload : Number(p.ms);
         scheduler.setRemainingMs(ms);
         if (R.active && R.mode !== 'relaxed') {
-          if (ms <= getLastLightSec(R.durationSec) * 1000 && !R.isLastLight) { R.isLastLight = true; rig.triggerLastLightEntry(); }
+          if (ms <= getLastLightSec(R.durationSec) * 1000 && !R.isLastLight) { R.isLastLight = true; rig.triggerLastLightEntry(untVeins()); }
           if (R.mode === 'rival' && R.rivalPlan) R.rivalClaims = getRivalClaimsUpTo(R.rivalPlan, Math.max(0, R.durationSec * 1000 - ms)).claimsFiled;
           syncHud(); renderer.requestRender();
         }
@@ -1202,7 +1236,7 @@ export function createGameController(opts = {}) {
       case 'openSpecimenCase': specimenUi.render({ trayId: p.trayId }); return ui.openSpecimenCase({});
       case 'selectSpecimenTray': return specimenUi.selectTray(typeof payload === 'string' ? payload : p.trayId);
       case 'toggleFieldRecord': return specimenUi.toggleFieldRecord(typeof payload === 'boolean' ? payload : p.expanded);
-      case 'openSettings': syncSettingsUi(); ui.openSettings({ tab: p.tab || 'settings', newerVersionBlocked: storage.getStatus().newerVersionBlocked }); return getState();
+      case 'openSettings': openSet({ tab: p.tab || 'settings' }); return getState();
       case 'openAbout': ui.openAbout({}); return getState();
       case 'closeSheet': ui.focus.closeLayer('hook'); return getState();
       case 'returnToTitle': return returnToTitle();
