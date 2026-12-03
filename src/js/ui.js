@@ -1,629 +1,769 @@
-// Ouachita Field-Assay Ledger UI Controller, 4-Class Responsive Layout Solver & Non-Oracle Trace Preview.
-// Authoritative spec: WF-2 §4-§6, WF-5 §1-§5, WF-6 ERR-01..ERR-10, OQ-WF6-05, CD-WF5-01..12, CD-WF6-04/07.
-// Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
-
+// Ouachita Field-Assay Ledger UI Controller, 4-Class Layout Solver, Non-Oracle Trace Preview,
+// Beat 1/2/3 Ceremonies & Reversible S10<->S11 Assay (WF-2/5/6 ERR-01/03/09/10, CD-WF5-01..12).
 import {
-  ASSAY_RANKS,
-  GRID_CONFIGS,
-  KINEMATICS,
-  LAYOUT,
-  RELAXED_CONFIG,
-  getEffectiveDpr,
-  getRivalPanForLayout,
-  computePortraitTrayOuterPx,
+  ASSAY_RANKS, AUDIO, GRID_CONFIGS, INPUT_GUARDS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
+  RIVAL_IDS, RIVALS, SPECIMEN_CONFIG,
+  computeBeat1BStrideMs, computePortraitTrayOuterPx, getEffectiveDpr, getRivalPanForLayout,
 } from './config.js';
 import { gameClock } from './clock.js';
 import { computeTrayLayout } from './render.js';
+import { RIVAL_META, SHARED_CLAIM_TIE_LABEL } from './rivals.js';
+import { bindTouchDedupButton } from './input.js';
+import { bindRovingGroup, createFocusManager, safeFocus } from './focus.js';
 
 export const SCREENS = Object.freeze({
-  S01_BOOT_LOADING: 'S01_BOOT_LOADING',
-  S02_TITLE_BENCH: 'S02_TITLE_BENCH',
-  S03_MODE_RIVAL_DRAWER: 'S03_MODE_RIVAL_DRAWER',
-  S04_SPECIMEN_CASE: 'S04_SPECIMEN_CASE',
-  S05_RULES_AND_SETTINGS: 'S05_RULES_AND_SETTINGS',
-  S06_PRE_START_VEILED: 'S06_PRE_START_VEILED',
-  S07_ACTIVE_PLAY: 'S07_ACTIVE_PLAY',
-  S08_PAUSED_VEILED: 'S08_PAUSED_VEILED',
-  S09_EXPIRY_AUTO_COMMIT: 'S09_EXPIRY_AUTO_COMMIT',
-  S10_ASSAY_BEAT1_2_SUMMARY: 'S10_ASSAY_BEAT1_2_SUMMARY',
-  S11_ASSAY_BEAT3_FORENSICS: 'S11_ASSAY_BEAT3_FORENSICS',
-  S12_ABOUT_PROVENANCE: 'S12_ABOUT_PROVENANCE',
+  S01_BOOT_LOADING: 'S01_BOOT_LOADING', S02_TITLE_BENCH: 'S02_TITLE_BENCH',
+  S03_MODE_RIVAL_DRAWER: 'S03_MODE_RIVAL_DRAWER', S04_SPECIMEN_CASE: 'S04_SPECIMEN_CASE',
+  S05_RULES_AND_SETTINGS: 'S05_RULES_AND_SETTINGS', S06_PRE_START_VEILED: 'S06_PRE_START_VEILED',
+  S07_ACTIVE_PLAY: 'S07_ACTIVE_PLAY', S08_PAUSED_VEILED: 'S08_PAUSED_VEILED',
+  S09_EXPIRY_AUTO_COMMIT: 'S09_EXPIRY_AUTO_COMMIT', S10_ASSAY_BEAT1_2_SUMMARY: 'S10_ASSAY_BEAT1_2_SUMMARY',
+  S11_ASSAY_BEAT3_FORENSICS: 'S11_ASSAY_BEAT3_FORENSICS', S12_ABOUT_PROVENANCE: 'S12_ABOUT_PROVENANCE',
 });
+const S = SCREENS;
+export const SHEET_SCREENS = Object.freeze([S.S03_MODE_RIVAL_DRAWER, S.S04_SPECIMEN_CASE, S.S05_RULES_AND_SETTINGS, S.S12_ABOUT_PROVENANCE]);
+export const WORKBENCH_SCREENS = Object.freeze([S.S06_PRE_START_VEILED, S.S07_ACTIVE_PLAY, S.S08_PAUSED_VEILED, S.S09_EXPIRY_AUTO_COMMIT, S.S10_ASSAY_BEAT1_2_SUMMARY, S.S11_ASSAY_BEAT3_FORENSICS]);
+const MONO = Object.freeze({ boone: 'CB', holloway: 'NH', vance: 'EV', mercer: 'AM' });
 
-export const SHEET_SCREENS = Object.freeze([
-  SCREENS.S03_MODE_RIVAL_DRAWER,
-  SCREENS.S04_SPECIMEN_CASE,
-  SCREENS.S05_RULES_AND_SETTINGS,
-  SCREENS.S12_ABOUT_PROVENANCE,
-]);
-
-export const WORKBENCH_SCREENS = Object.freeze([
-  SCREENS.S06_PRE_START_VEILED,
-  SCREENS.S07_ACTIVE_PLAY,
-  SCREENS.S08_PAUSED_VEILED,
-  SCREENS.S09_EXPIRY_AUTO_COMMIT,
-  SCREENS.S10_ASSAY_BEAT1_2_SUMMARY,
-  SCREENS.S11_ASSAY_BEAT3_FORENSICS,
-]);
-
-// ── 4-Class Viewport Classifier & Tray Sizing Solver (ERR-03, WF-2 §4, WF-5 §3B) ──
 export function classifyViewport(vw, dvh) {
-  const w = Math.max(1, Number(vw) || 360);
-  const h = Math.max(1, Number(dvh) || 560);
+  const w = Math.max(1, Number(vw) || 360), h = Math.max(1, Number(dvh) || 560);
   if (h <= LAYOUT.landscapeCompactMaxDvh && w / h >= 1.15) return 'B';
   if (w >= 960 && h >= 600) return 'D';
   if (w >= 600 && w <= 959 && h > LAYOUT.landscapeCompactMaxDvh) return 'C';
   return 'A';
 }
 
-export function computeViewportLayout(opts = {}) {
-  const vw = Math.max(320, Math.round(Number(opts.vw) || 360));
-  const dvh = Math.max(280, Math.round(Number(opts.dvh) || 560));
-  const gridSize = opts.gridSize === 5 ? 5 : 4;
-  const uiScale = Number(opts.uiScale) >= 1.3 ? 1.3 : Number(opts.uiScale) >= 1.15 ? 1.15 : 1.0;
-  const dpr = getEffectiveDpr(opts.dpr ?? 1);
-  const safeLeft = Math.max(0, Number(opts.safeLeft) || 0);
-  const safeRight = Math.max(0, Number(opts.safeRight) || 0);
-  const safeBottom = Math.max(0, Number(opts.safeBottom) || 0);
-  const handedness = opts.handedness === 'left' ? 'left' : 'right';
-  const vpClass = classifyViewport(vw, dvh);
-
-  let activeTrayPx;
-  let assayTrayPx;
-  let compactSlot4 = false;
-  let rivalPanSlot = 'portrait';
-
+export function computeViewportLayout(o = {}) {
+  const vw = Math.max(320, Math.round(Number(o.vw) || 360)), dvh = Math.max(280, Math.round(Number(o.dvh) || 560));
+  const gridSize = o.gridSize === 5 ? 5 : 4;
+  const uiScale = Number(o.uiScale) >= 1.3 ? 1.3 : Number(o.uiScale) >= 1.15 ? 1.15 : 1.0;
+  const dpr = getEffectiveDpr(o.dpr ?? 1);
+  const sL = Math.max(0, Number(o.safeLeft) || 0), sR = Math.max(0, Number(o.safeRight) || 0), sB = Math.max(0, Number(o.safeBottom) || 0);
+  const handedness = o.handedness === 'left' ? 'left' : 'right', vpClass = classifyViewport(vw, dvh);
+  let activeTrayPx, assayTrayPx, compactSlot4 = false, rivalPanSlot = 'portrait';
   if (vpClass === 'A') {
-    const raw = computePortraitTrayOuterPx(vw - safeLeft - safeRight, dvh - safeBottom, uiScale);
+    const raw = computePortraitTrayOuterPx(vw - sL - sR, dvh - sB, uiScale);
     activeTrayPx = Math.max(240, Math.min(raw, gridSize === 5 && vw <= 370 ? 330 : 480));
-    const maxDocked = Math.min(vw - 24, 320);
-    assayTrayPx = Math.max(
-      LAYOUT.dockedPortrait5x5AssayTrayMinPx,
-      Math.min(maxDocked, Math.max(LAYOUT.dockedPortrait5x5AssayTrayMinPx, dvh - 304)),
-    );
+    assayTrayPx = Math.max(LAYOUT.dockedPortrait5x5AssayTrayMinPx, Math.min(Math.min(vw - 24, 320), Math.max(LAYOUT.dockedPortrait5x5AssayTrayMinPx, dvh - 304)));
     compactSlot4 = vw < LAYOUT.portraitSlot4CompactBreakpointPx;
-    rivalPanSlot = 'portrait';
   } else if (vpClass === 'B') {
-    activeTrayPx = Math.max(
-      240,
-      Math.floor(Math.min(dvh - 16 - safeBottom, vw - safeLeft - safeRight - 240, LAYOUT.landscapeTrayMaxPx)),
-    );
-    assayTrayPx = Math.max(240, Math.floor(Math.min(dvh - 20 - safeBottom, 284)));
-    compactSlot4 = false;
+    activeTrayPx = Math.max(240, Math.floor(Math.min(dvh - 16 - sB, vw - sL - sR - 240, LAYOUT.landscapeTrayMaxPx)));
+    assayTrayPx = Math.max(240, Math.floor(Math.min(dvh - 20 - sB, 284)));
     rivalPanSlot = handedness === 'left' ? 'landscape_left' : 'landscape_right';
   } else if (vpClass === 'C') {
-    activeTrayPx = Math.max(300, Math.min(vw - 64, dvh - 240, LAYOUT.tabletTrayMaxPx));
-    assayTrayPx = 360;
-    compactSlot4 = false;
-    rivalPanSlot = 'portrait';
+    activeTrayPx = Math.max(300, Math.min(vw - 64, dvh - 240, LAYOUT.tabletTrayMaxPx)); assayTrayPx = 360;
   } else {
     activeTrayPx = Math.max(LAYOUT.desktopTrayMinPx, Math.min(dvh - 160, LAYOUT.desktopTrayMaxPx));
     assayTrayPx = Math.max(380, Math.min(dvh - 180, 460));
-    compactSlot4 = false;
     rivalPanSlot = handedness === 'left' ? 'landscape_left' : 'landscape_right';
   }
-
   const activeTrayLayout = computeTrayLayout({ gridSize, outerPx: activeTrayPx, dpr });
   const assayTrayLayout = computeTrayLayout({ gridSize, outerPx: assayTrayPx, dpr });
-
   return Object.freeze({
-    vw,
-    dvh,
-    gridSize,
-    uiScale,
-    dpr,
-    vpClass,
-    handedness,
+    vw, dvh, gridSize, uiScale, dpr, vpClass, handedness,
     workbenchMaxWidthPx: LAYOUT.desktopWorkbenchMaxWidthPx,
-    activeTrayPx,
-    assayTrayPx,
-    activeTrayLayout,
-    assayTrayLayout,
-    activeCubePx: activeTrayLayout.cubeSize,
-    assayCubePx: assayTrayLayout.cubeSize,
+    activeTrayPx, assayTrayPx, activeTrayLayout, assayTrayLayout,
+    activeCubePx: activeTrayLayout.cubeSize, assayCubePx: assayTrayLayout.cubeSize,
     canAssayCubeFilter: assayTrayLayout.cubeSize >= LAYOUT.minAssayInteractiveCubePx,
-    compactSlot4,
-    useShortLabels: uiScale >= 1.15 || (vpClass === 'A' && vw < 380),
+    compactSlot4, useShortLabels: uiScale >= 1.15 || (vpClass === 'A' && vw < 380),
     compactOd1Assay: dvh <= LAYOUT.od1CompactAssayDvhMax,
     portraitAssaySplit: vpClass === 'A' && dvh <= LAYOUT.portraitAssayAutoCollapseMaxDvh,
-    rivalPanSlot,
-    rivalPanValue: getRivalPanForLayout(rivalPanSlot),
+    rivalPanSlot, rivalPanValue: getRivalPanForLayout(rivalPanSlot),
     titleHeroMaxPx: Math.min(Math.floor(dvh * LAYOUT.titleHeroMaxRatio), LAYOUT.titleHeroMax360Px),
     titleHeroOd1MaxPx: Math.min(Math.floor(dvh * 0.26), LAYOUT.titleHeroFlexOd1Px),
   });
 }
 
-// ── Non-Oracle Trace Preview Formatter (CD-WF5-02, ERR-03, ERR-09, ERR-10) ───
-export function formatAdaptiveOnboardingCue(gridSize = 4, primaryInput = 'hybrid') {
-  const minLen = (GRID_CONFIGS[gridSize] || GRID_CONFIGS[4]).minLen;
-  if (primaryInput === 'touch') return `Swipe or tap ${minLen}+ connected letters`;
-  if (primaryInput === 'keyboard') return `Arrow keys + Space, or type ${minLen}+ letters`;
-  return `Drag, tap, or type ${minLen}+ connected letters`;
+export function formatAdaptiveOnboardingCue(g = 4, inp = 'hybrid') {
+  const m = (GRID_CONFIGS[g] || GRID_CONFIGS[4]).minLen;
+  if (inp === 'touch') return `Swipe or tap ${m}+ connected letters`;
+  if (inp === 'keyboard') return `Arrow keys + Space, or type ${m}+ letters`;
+  return `Drag, tap, or type ${m}+ connected letters`;
 }
 
-export function formatRejectionCopy(reason, gridSize = 4) {
-  if (reason === 'too_short') {
-    return gridSize === 5 ? 'Need 4+ letters on 5×5' : 'Need 3+ letters';
-  }
-  if (reason === 'already_claimed') return 'Already claimed';
-  return 'Not in word list';
+export function formatRejectionCopy(r, g = 4) {
+  return r === 'too_short' ? (g === 5 ? 'Need 4+ letters on 5×5' : 'Need 3+ letters') : r === 'already_claimed' ? 'Already claimed' : 'Not in word list';
 }
 
-// Strictly enforces CD-WF5-02: pre-release tracing NEVER reveals dictionary validity,
-// point totals, or Specimen status — even if a caller passes those fields.
-export function formatTracePreviewModel(input = {}) {
-  const phase = input.phase || 'empty';
-  const gridSize = input.gridSize === 5 ? 5 : 4;
-  const ruleset = input.ruleset === 'classic' ? 'classic' : 'quartz';
-
-  if (phase === 'tracing') {
-    const word = String(input.word || '').toUpperCase();
-    const expandedLength = Number.isFinite(input.expandedLength) ? input.expandedLength : word.length;
-    const veinHits = ruleset === 'classic' ? 0 : Math.max(0, Math.floor(Number(input.veinHits) || 0));
-    const veinBadge = veinHits >= 2 ? '◇—◇ 3x' : veinHits === 1 ? '◇ 2x' : null;
-    const showTabChip = Boolean(input.isKeyboardTyping && Number(input.matchedPathCount) >= 2);
+export function formatTracePreviewModel(i = {}) {
+  const ph = i.phase || 'empty', g = i.gridSize === 5 ? 5 : 4, rs = i.ruleset === 'classic' ? 'classic' : 'quartz';
+  const vb = (h) => (rs === 'classic' ? null : h >= 2 ? '◇—◇ 3x' : h === 1 ? '◇ 2x' : null);
+  if (ph === 'tracing') {
+    const w = String(i.word || '').toUpperCase(), el = Number.isFinite(i.expandedLength) ? i.expandedLength : w.length;
     return Object.freeze({
-      phase: 'tracing',
-      text: word,
-      isLongWord: expandedLength >= 10,
-      veinBadge,
-      showTabChip,
-      resultBadge: null,
-      specimenFlash: false,
-      isOracleFree: true,
+      phase: 'tracing', text: w, isLongWord: el >= 10, veinBadge: vb(Math.max(0, Math.floor(Number(i.veinHits) || 0))),
+      showTabChip: Boolean(i.isKeyboardTyping && Number(i.matchedPathCount) >= 2),
+      resultBadge: null, specimenFlash: false, isOracleFree: true,
     });
   }
-
-  if (phase === 'claim') {
-    const word = String(input.word || '').toUpperCase();
-    const pts = Math.max(0, Math.floor(Number(input.points) || 0));
-    const veinHits = ruleset === 'classic' ? 0 : Math.max(0, Math.floor(Number(input.veinHits) || 0));
-    const veinBadge = veinHits >= 2 ? '◇—◇ 3x' : veinHits === 1 ? '◇ 2x' : null;
-    const isSpecimen = Boolean(input.isSpecimen);
+  if (ph === 'claim') {
+    const w = String(i.word || '').toUpperCase(), pts = Math.max(0, Math.floor(Number(i.points) || 0)), sp = Boolean(i.isSpecimen);
     return Object.freeze({
-      phase: isSpecimen && input.specimenFlashing ? 'specimen' : 'claim',
-      text: word,
-      isLongWord: word.length >= 10,
-      veinBadge,
-      showTabChip: false,
-      resultBadge: isSpecimen && input.specimenFlashing ? '✦ +5 Specimen!' : `+${pts}`,
-      specimenFlash: isSpecimen,
-      isOracleFree: true,
+      phase: sp && i.specimenFlashing ? 'specimen' : 'claim', text: w, isLongWord: w.length >= 10,
+      veinBadge: vb(Math.max(0, Math.floor(Number(i.veinHits) || 0))), showTabChip: false,
+      resultBadge: sp && i.specimenFlashing ? '✦ +5 Specimen!' : `+${pts}`, specimenFlash: sp, isOracleFree: true,
     });
   }
-
-  if (phase === 'reject') {
-    return Object.freeze({
-      phase: 'reject',
-      text: formatRejectionCopy(input.reason, gridSize),
-      isLongWord: false,
-      veinBadge: null,
-      showTabChip: false,
-      resultBadge: null,
-      specimenFlash: false,
-      isOracleFree: true,
-    });
+  if (ph === 'reject') {
+    return Object.freeze({ phase: 'reject', text: formatRejectionCopy(i.reason, g), isLongWord: false, veinBadge: null, showTabChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
   }
-
-  // Empty resting state: Glint status OR Round-1 adaptive cue OR quiet rest
-  let emptyText = '';
-  if (input.glintActive) {
-    emptyText = Number(input.glintWordLen) >= 5 ? 'Glint: 5+ letter word starts here' : 'Glint: word starts here';
-  } else if (input.showRound1Cue) {
-    emptyText = formatAdaptiveOnboardingCue(gridSize, input.primaryInput || 'hybrid');
-  }
-  return Object.freeze({
-    phase: 'empty',
-    text: emptyText,
-    isLongWord: false,
-    veinBadge: null,
-    showTabChip: false,
-    resultBadge: null,
-    specimenFlash: false,
-    isOracleFree: true,
-  });
+  const text = i.glintActive
+    ? (Number(i.glintWordLen) >= 5 ? 'Glint: 5+ letter word starts here' : 'Glint: word starts here')
+    : i.showRound1Cue ? formatAdaptiveOnboardingCue(g, i.primaryInput || 'hybrid') : '';
+  return Object.freeze({ phase: 'empty', text, isLongWord: false, veinBadge: null, showTabChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
 }
 
-// ── Slot 1, Slot 2, Slot 4 & S11 Text Formatters (ERR-03, ERR-09) ────────────
 export function formatClockMMSS(ms) {
-  const sec = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${m}:${String(s).padStart(2, '0')}`;
+  const s = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+export function formatSlot1RelaxedLabel(sc = 1.0) { return Number(sc) >= 1.15 ? 'Finish' : 'Finish & Assay'; }
+export function formatRankDeltaLabel(ri, o = {}) {
+  if (o.mode === 'relaxed') return `${Math.max(0, Math.min(100, Math.round(Number(o.harvestPct) || 0)))}% Harvest`;
+  if (!ri) return '+10 to Pebble';
+  if (ri.isCrown || ri.rank?.id === 'crown') return `Crown ★ · ${Math.max(0, Math.round((Number(ri.ratio) || 0.82) * 100))}%`;
+  const nx = ri.nextRank || ASSAY_RANKS[0];
+  return `+${Math.max(1, Math.ceil(Number(ri.pointsToNext) || 0))} to ${o.useShortLabels ? nx.shortLabel : nx.label}`;
 }
 
-export function formatSlot1RelaxedLabel(uiScale = 1.0) {
-  return Number(uiScale) >= 1.15 ? 'Finish' : 'Finish & Assay';
+export function formatSlot4Telemetry(o = {}) {
+  const m = o.mode || 'solo', rs = o.ruleset === 'classic' ? 'classic' : 'quartz', c = Boolean(o.compactSlot4);
+  if (m === 'rival') {
+    const n = Math.max(0, Math.floor(Number(o.rivalClaims) || 0));
+    return Object.freeze({ kind: 'rival', visible: true, compact: c, maxWidthPx: c ? LAYOUT.portraitSlot4RivalMaxPx : 160, ariaLabel: `Claims: ${n}`, countText: String(n), prefixText: 'Claims: ' });
+  }
+  if (m === 'relaxed') {
+    const rem = Math.max(0, Math.floor(Number(o.glintsRemaining ?? RELAXED_CONFIG.maxGlints))), done = rem <= 0 || Boolean(o.allCommonFound);
+    return Object.freeze({ kind: 'glint', visible: true, compact: c, maxWidthPx: c ? LAYOUT.portraitSlot4GlintMaxPx : 140, disabled: done, ariaLabel: done && o.allCommonFound ? 'All everyday words found!' : `Vein Glint, ${rem} remaining`, countText: c ? String(rem) : `(${rem})`, prefixText: 'Glint ' });
+  }
+  return Object.freeze({ kind: rs === 'classic' ? 'classic_plate' : 'empty', visible: rs === 'classic', compact: c, maxWidthPx: 120, ariaLabel: rs === 'classic' ? 'Clear Quartz Pure Classic' : '', countText: '', prefixText: '' });
 }
 
-export function formatRankDeltaLabel(rankInfo, opts = {}) {
-  if (opts.mode === 'relaxed') {
-    const pct = Math.max(0, Math.min(100, Math.round(Number(opts.harvestPct) || 0)));
-    return `${pct}% Harvest`;
-  }
-  const useShort = Boolean(opts.useShortLabels);
-  if (!rankInfo) return '+10 to Pebble';
-  if (rankInfo.isCrown || (rankInfo.rank && rankInfo.rank.id === 'crown')) {
-    const pct = Math.max(0, Math.round((Number(rankInfo.ratio) || 0.82) * 100));
-    return `Crown ★ · ${pct}%`;
-  }
-  const next = rankInfo.nextRank || ASSAY_RANKS[0];
-  const label = useShort ? next.shortLabel : next.label;
-  const delta = Math.max(1, Math.ceil(Number(rankInfo.pointsToNext) || 0));
-  return `+${delta} to ${label}`;
-}
+export function formatNk08FilterLabel(l, n) { return `Via ${String(l || '').trim() || '?'} (${Math.max(0, Math.floor(Number(n) || 0))}) · Clear`; }
+export function formatAssayHeaderLabel(rk, sc, sh = false) { return `ASSAY REVIEW · ${rk ? (sh ? rk.shortLabel || rk.label : rk.label || 'Assay') : 'Assay'} · ${Math.max(0, Math.floor(Number(sc) || 0))}`; }
 
-export function formatSlot4Telemetry(opts = {}) {
-  const mode = opts.mode || 'solo';
-  const ruleset = opts.ruleset === 'classic' ? 'classic' : 'quartz';
-  const compact = Boolean(opts.compactSlot4);
-  if (mode === 'rival') {
-    const claims = Math.max(0, Math.floor(Number(opts.rivalClaims) || 0));
-    return Object.freeze({
-      kind: 'rival',
-      visible: true,
-      compact,
-      maxWidthPx: compact ? LAYOUT.portraitSlot4RivalMaxPx : 160,
-      ariaLabel: `Claims: ${claims}`,
-      countText: String(claims),
-      prefixText: 'Claims: ',
-    });
-  }
-  if (mode === 'relaxed') {
-    const remaining = Math.max(0, Math.floor(Number(opts.glintsRemaining ?? RELAXED_CONFIG.maxGlints)));
-    const exhausted = remaining <= 0 || Boolean(opts.allCommonFound);
-    return Object.freeze({
-      kind: 'glint',
-      visible: true,
-      compact,
-      maxWidthPx: compact ? LAYOUT.portraitSlot4GlintMaxPx : 140,
-      disabled: exhausted,
-      ariaLabel: exhausted && opts.allCommonFound
-        ? 'All everyday words found!'
-        : `Vein Glint, ${remaining} remaining`,
-      countText: compact ? String(remaining) : `(${remaining})`,
-      prefixText: 'Glint ',
-    });
-  }
+export function computeTitleModel(o = {}) {
+  const rd = Math.max(0, Math.floor(Number(o.roundsCompleted) || 0)), v1 = rd === 0;
+  const ds = o.dailyStatus === 'in_progress' || o.dailyStatus === 'completed' ? o.dailyStatus : 'unplayed';
+  const col = Math.max(0, Math.floor(Number(o.specimenCollected) || 0)), tot = Math.max(1, Math.floor(Number(o.specimenTotal ?? SPECIMEN_CONFIG.totalCards)));
+  const nw = Boolean(o.newerVersionBlocked), av = o.storageAvailable !== false, ro = nw || !av, dis = Boolean(o.od1Dismissed);
+  const dailyMainLabel = ds === 'in_progress' ? `Resume Daily — ${formatClockMMSS(o.dailyRemainingMs ?? 0)}` : ds === 'completed' ? 'Daily Complete · Practice' : 'Daily Dig';
+  const dailyCueText = ds === 'unplayed' ? '1 Shot Today' : '';
+  const od1Message = nw ? 'Newer save detected — this visit will not overwrite it.' : !av ? 'Browser storage blocked — playing unsaved this visit.' : '';
   return Object.freeze({
-    kind: ruleset === 'classic' ? 'classic_plate' : 'empty',
-    visible: ruleset === 'classic',
-    compact,
-    maxWidthPx: 120,
-    ariaLabel: ruleset === 'classic' ? 'Clear Quartz Pure Classic' : '',
-    countText: '',
-    prefixText: '',
+    isVisit1: v1, visitAttr: v1 ? '1' : '2', dailyStatus: ds, dailyCoHero: !v1 && ds !== 'completed',
+    dailyMainLabel, dailyCueText, showDailyCue: dailyCueText.length > 0, showSpecimenPeek: !v1,
+    specimenPeekText: `${col}/${tot} Specimens`, isReadOnly: ro, od1Message,
+    showOd1Banner: ro && !dis, showOd1Chip: ro && dis,
   });
 }
 
-export function formatNk08FilterLabel(letter, count) {
-  const ch = String(letter || '').trim() || '?';
-  const n = Math.max(0, Math.floor(Number(count) || 0));
-  return `Via ${ch} (${n}) · Clear`;
-}
-
-export function formatAssayHeaderLabel(rank, score, useShortLabels = false) {
-  const rankName = rank
-    ? (useShortLabels ? rank.shortLabel || rank.label : rank.label || 'Assay')
-    : 'Assay';
-  return `ASSAY REVIEW · ${rankName} · ${Math.max(0, Math.floor(Number(score) || 0))}`;
-}
-
-// ── DOM Helper: Safe Element Lookup & Root Attribute Sync ────────────────────
-function byId(doc, id) {
-  return doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
-}
-
-function setHidden(el, hide) {
-  if (!el) return;
-  if (hide) el.setAttribute('hidden', '');
-  else el.removeAttribute('hidden');
-}
-
-export function createLayoutHudController(options = {}) {
-  const doc = options.document || (typeof document !== 'undefined' ? document : null);
-  const win = options.window || (typeof window !== 'undefined' ? window : null);
-  const clock = options.clock || gameClock;
-
-  let currentScreen = SCREENS.S02_TITLE_BENCH;
-  let lastLayout = computeViewportLayout({
-    vw: win ? win.innerWidth : 360,
-    dvh: win ? win.innerHeight : 560,
+export function formatS06PreStartModel(o = {}) {
+  const m = o.mode || 'daily', g = o.gridSize === 5 ? 5 : 4, minLen = (GRID_CONFIGS[g] || GRID_CONFIGS[4]).minLen;
+  const cls = o.ruleset === 'classic', dip = m === 'daily' && o.dailyInProgress ? o.dailyInProgress : null, res = Boolean(dip);
+  const rd = Math.max(0, Math.floor(Number(o.roundsCompleted) || 0));
+  const modeTag = m === 'daily' ? (o.isPracticeDaily ? 'Daily Dig · Practice (Unranked)' : 'Daily Dig') : m === 'rival' ? (o.rivalName || 'AI Rival') : m === 'relaxed' ? 'Relaxed Dig' : 'Solo Dig';
+  const fn = res ? Math.max(0, Math.floor(Number(dip.foundCount ?? dip.foundWords?.length ?? 0) || 0)) : 0;
+  return Object.freeze({
+    mode: m, gridSize: g, minLen, modeTag, dateStamp: String(o.dateStr || ''), isResumingDaily: res,
+    resumeInfo: res ? `Daily Dig in Progress · ${formatClockMMSS(dip.remainingMs ?? 0)} Left · ${fn} Words Claimed` : '',
+    showVisit1Strip: rd === 0,
+    iconStripText: cls ? `[Trace ${minLen}+ letters] · [Clear Quartz Only · 1× Classic]` : `[Trace ${minLen}+ letters] · [◇ 2x Vein] · [◇—◇ 3x Bridge]`,
+    latchLabel: res ? 'Resume Dig' : 'Shake & Open Sluice',
+    showClassicToggle: true, classicToggleLocked: res, classicChecked: cls,
   });
-  let traceFlashTimerId = null;
-  let dupPulseTimerId = null;
-  let activeDomAnims = 0;
+}
 
-  function clearHudTimers() {
-    if (traceFlashTimerId !== null) {
-      clock.clearTimeout(traceFlashTimerId);
-      traceFlashTimerId = null;
+export function formatRivalDrawerCard(id, rec = {}) {
+  const p = RIVALS[id] || RIVALS.boone, m = RIVAL_META[p.id] || RIVAL_META.boone;
+  const w = Math.max(0, Math.floor(Number(rec.wins) || 0)), bm = Number.isFinite(rec.bestMargin) ? Math.round(rec.bestMargin) : 0;
+  return Object.freeze({
+    id: p.id, tier: p.tier, name: p.name, role: p.role, monogram: MONO[p.id] || 'QS',
+    metaLine: w > 0 ? `✓ Defeated · Best ${bm >= 0 ? '+' : ''}${bm}` : `Tier ${p.tier} · ${p.role}`, defeated: w > 0,
+    fieldTagLine1: `${p.name} — Tier ${p.tier} ${p.role}`, fieldTagLine2: m.traits.join(' · '), boast: m.boast,
+  });
+}
+
+export function resolveInitialAssayScreen(o = {}) {
+  const vp = o.vpClass || 'A', dvh = Math.max(280, Math.round(Number(o.dvh) || 560)), m = o.mode || 'solo';
+  const sp = Math.max(0, Math.floor(Number(o.unlockedSpecimenCount) || 0)), miss = Math.max(0, Math.floor(Number(o.missedCount) || 0));
+  const openDirectlyInS11 = vp === 'A' && dvh <= LAYOUT.portraitAssayAutoCollapseMaxDvh && m !== 'rival' && sp === 0;
+  const initialScreen = openDirectlyInS11 ? S.S11_ASSAY_BEAT3_FORENSICS : S.S10_ASSAY_BEAT1_2_SUMMARY;
+  return Object.freeze({
+    initialScreen, summaryExpanded: initialScreen === S.S10_ASSAY_BEAT1_2_SUMMARY, openDirectlyInS11,
+    inspectCtaLabel: o.hasBuriedSpecimen ? 'Trace Buried Specimen ✦' : miss > 0 ? `Inspect Missed Words (${miss})` : 'Inspect Tray Words',
+  });
+}
+
+export function requiresPauseConfirm(o = {}) {
+  const a = o.action || 'quit';
+  if (a === 'daily_save_exit') return false;
+  if (a === 'daily_finish_early' || a === 'relaxed_finish') return true;
+  if (a === 'quit' || a === 'restart') return Math.floor(Number(o.claimedWords) || 0) >= 1 || (Number(o.elapsedMs) || 0) >= INPUT_GUARDS.soloQuitConfirmElapsedMs;
+  return false;
+}
+
+function makeDom(doc) {
+  const $ = (id) => (doc?.getElementById ? doc.getElementById(id) : null);
+  const hide = (id, f) => { const e = $(id); if (e) f ? e.setAttribute('hidden', '') : e.removeAttribute('hidden'); };
+  const txt = (id, v) => { const e = $(id); if (e) e.textContent = v; };
+  const atr = (id, k, v) => { const e = $(id); if (e) e.setAttribute(k, v); };
+  const cls = (id, c, on) => { $(id)?.classList?.toggle(c, Boolean(on)); };
+  const mk = (tag, c, t) => { const e = doc.createElement(tag); if (c) e.className = c; if (t != null) e.textContent = t; return e; };
+  return { $, hide, txt, atr, cls, mk };
+}
+
+export function createLayoutHudController(o = {}) {
+  const doc = o.document || (typeof document !== 'undefined' ? document : null);
+  const win = o.window || (typeof window !== 'undefined' ? window : null);
+  const clk = o.clock || gameClock;
+  const { $, hide, txt, atr, cls } = makeDom(doc);
+  let cur = S.S02_TITLE_BENCH, lay = computeViewportLayout({ vw: win ? win.innerWidth : 360, dvh: win ? win.innerHeight : 560 });
+  let tId = null, dId = null, anims = 0;
+
+  const clearHudTimers = () => {
+    if (tId !== null) { clk.clearTimeout(tId); tId = null; }
+    if (dId !== null) { clk.clearTimeout(dId); dId = null; }
+    anims = 0;
+  };
+
+  function applyRootPreferences(p = {}) {
+    const h = doc?.documentElement; if (!h) return;
+    if (p.motion === 'auto' || p.motion === 'reduced' || p.motion === 'full') h.setAttribute('data-motion', p.motion);
+    if (p.contrast === 'standard' || p.contrast === 'high') h.setAttribute('data-contrast', p.contrast);
+    if (p.handedness === 'right' || p.handedness === 'left') h.setAttribute('data-hand', p.handedness);
+    if (p.uiScale !== undefined) {
+      const s = Number(p.uiScale) >= 1.3 ? 1.3 : Number(p.uiScale) >= 1.15 ? 1.15 : 1.0;
+      h.setAttribute('data-scale', String(s)); h.style?.setProperty?.('--ui-scale', String(s));
     }
-    if (dupPulseTimerId !== null) {
-      clock.clearTimeout(dupPulseTimerId);
-      dupPulseTimerId = null;
-    }
-    activeDomAnims = 0;
   }
 
-  function applyRootPreferences(prefs = {}) {
-    const html = doc && doc.documentElement;
-    if (!html) return;
-    if (prefs.motion === 'auto' || prefs.motion === 'reduced' || prefs.motion === 'full') {
-      html.setAttribute('data-motion', prefs.motion);
-    }
-    if (prefs.contrast === 'standard' || prefs.contrast === 'high') {
-      html.setAttribute('data-contrast', prefs.contrast);
-    }
-    if (prefs.handedness === 'right' || prefs.handedness === 'left') {
-      html.setAttribute('data-hand', prefs.handedness);
-    }
-    if (prefs.uiScale !== undefined) {
-      const s = Number(prefs.uiScale) >= 1.3 ? 1.3 : Number(prefs.uiScale) >= 1.15 ? 1.15 : 1.0;
-      html.setAttribute('data-scale', String(s));
-      if (html.style && typeof html.style.setProperty === 'function') {
-        html.style.setProperty('--ui-scale', String(s));
-      }
-    }
-  }
-
-  function applyViewportLayout(opts = {}) {
-    lastLayout = computeViewportLayout({
-      vw: opts.vw ?? (win ? win.innerWidth : 360),
-      dvh: opts.dvh ?? (win ? win.innerHeight : 560),
-      gridSize: opts.gridSize ?? lastLayout.gridSize,
-      uiScale: opts.uiScale ?? lastLayout.uiScale,
-      dpr: opts.dpr ?? (win ? win.devicePixelRatio : 1),
-      handedness: opts.handedness ?? lastLayout.handedness,
-      safeLeft: opts.safeLeft,
-      safeRight: opts.safeRight,
-      safeBottom: opts.safeBottom,
+  function applyViewportLayout(p = {}) {
+    lay = computeViewportLayout({
+      vw: p.vw ?? (win ? win.innerWidth : 360), dvh: p.dvh ?? (win ? win.innerHeight : 560),
+      gridSize: p.gridSize ?? lay.gridSize, uiScale: p.uiScale ?? lay.uiScale,
+      dpr: p.dpr ?? (win ? win.devicePixelRatio : 1), handedness: p.handedness ?? lay.handedness,
+      safeLeft: p.safeLeft, safeRight: p.safeRight, safeBottom: p.safeBottom,
     });
-    const app = byId(doc, 'app');
-    if (app) {
-      app.setAttribute('data-vp-class', lastLayout.vpClass);
-      if (app.style && typeof app.style.setProperty === 'function') {
-        app.style.setProperty('--tray-size', `${lastLayout.activeTrayPx}px`);
-        app.style.setProperty('--assay-tray-size', `${lastLayout.assayTrayPx}px`);
-      }
-    }
-    return lastLayout;
+    const a = $('app');
+    if (a) { a.setAttribute('data-vp-class', lay.vpClass); a.style?.setProperty?.('--tray-size', `${lay.activeTrayPx}px`); a.style?.setProperty?.('--assay-tray-size', `${lay.assayTrayPx}px`); }
+    return lay;
   }
 
-  function setScreen(nextScreen) {
-    if (!SCREENS[nextScreen]) throw new Error(`Unknown screen: ${nextScreen}`);
-    currentScreen = nextScreen;
-    const app = byId(doc, 'app');
-    const isSheet = SHEET_SCREENS.includes(nextScreen);
-    const isWorkbench = WORKBENCH_SCREENS.includes(nextScreen);
-    if (app && !isSheet) {
-      app.setAttribute('data-screen', nextScreen);
+  function setScreen(n) {
+    if (!S[n]) throw new Error(`Unknown screen: ${n}`);
+    cur = n;
+    const sh = SHEET_SCREENS.includes(n), wb = WORKBENCH_SCREENS.includes(n);
+    if (!sh) {
+      atr('app', 'data-screen', n);
+      hide('screen-boot', n !== S.S01_BOOT_LOADING);
+      hide('screen-title', n !== S.S02_TITLE_BENCH);
+      hide('screen-workbench', !wb);
     }
-
-    setHidden(byId(doc, 'screen-boot'), nextScreen !== SCREENS.S01_BOOT_LOADING);
-    setHidden(byId(doc, 'screen-title'), nextScreen !== SCREENS.S02_TITLE_BENCH && !isSheet);
-    if (!isSheet) {
-      setHidden(byId(doc, 'screen-workbench'), !isWorkbench);
-    }
-
-    // Workbench inner views
-    setHidden(byId(doc, 'veil-prestart'), nextScreen !== SCREENS.S06_PRE_START_VEILED);
-    setHidden(byId(doc, 'veil-paused'), nextScreen !== SCREENS.S08_PAUSED_VEILED);
-    setHidden(byId(doc, 'pause-rail'), nextScreen !== SCREENS.S08_PAUSED_VEILED);
-    setHidden(byId(doc, 'expiry-banner'), nextScreen !== SCREENS.S09_EXPIRY_AUTO_COMMIT);
-    setHidden(byId(doc, 'assay-summary'), nextScreen !== SCREENS.S10_ASSAY_BEAT1_2_SUMMARY);
-    setHidden(byId(doc, 'assay-forensics'), nextScreen !== SCREENS.S11_ASSAY_BEAT3_FORENSICS);
-    setHidden(
-      byId(doc, 'assay-s11-bar'),
-      nextScreen !== SCREENS.S11_ASSAY_BEAT3_FORENSICS &&
-        !(nextScreen === SCREENS.S10_ASSAY_BEAT1_2_SUMMARY && (lastLayout.vpClass === 'B' || lastLayout.vpClass === 'D')),
-    );
-    setHidden(
-      byId(doc, 'assay-replay-bar'),
-      nextScreen !== SCREENS.S10_ASSAY_BEAT1_2_SUMMARY && nextScreen !== SCREENS.S11_ASSAY_BEAT3_FORENSICS,
-    );
-    setHidden(
-      byId(doc, 'desktop-ledger'),
-      !(nextScreen === SCREENS.S07_ACTIVE_PLAY && lastLayout.vpClass === 'D'),
-    );
-
-    // Single-layer sheets (CD-WF5-01: strictly at most ONE sheet open at a time)
-    setHidden(byId(doc, 'sheet-backdrop'), !isSheet);
-    setHidden(byId(doc, 'sheet-modes'), nextScreen !== SCREENS.S03_MODE_RIVAL_DRAWER);
-    setHidden(byId(doc, 'sheet-specimens'), nextScreen !== SCREENS.S04_SPECIMEN_CASE);
-    setHidden(byId(doc, 'sheet-settings'), nextScreen !== SCREENS.S05_RULES_AND_SETTINGS);
-    setHidden(byId(doc, 'sheet-about'), nextScreen !== SCREENS.S12_ABOUT_PROVENANCE);
-
-    return currentScreen;
+    const vis = [
+      ['veil-prestart', n === S.S06_PRE_START_VEILED], ['veil-paused', n === S.S08_PAUSED_VEILED],
+      ['pause-rail', n === S.S08_PAUSED_VEILED], ['expiry-banner', n === S.S09_EXPIRY_AUTO_COMMIT],
+      ['assay-summary', n === S.S10_ASSAY_BEAT1_2_SUMMARY], ['assay-forensics', n === S.S11_ASSAY_BEAT3_FORENSICS],
+      ['assay-s11-bar', n === S.S11_ASSAY_BEAT3_FORENSICS || (n === S.S10_ASSAY_BEAT1_2_SUMMARY && (lay.vpClass === 'B' || lay.vpClass === 'D'))],
+      ['assay-replay-bar', n === S.S10_ASSAY_BEAT1_2_SUMMARY || n === S.S11_ASSAY_BEAT3_FORENSICS],
+      ['desktop-ledger', n === S.S07_ACTIVE_PLAY && lay.vpClass === 'D'],
+      ['sheet-backdrop', sh], ['sheet-modes', n === S.S03_MODE_RIVAL_DRAWER],
+      ['sheet-specimens', n === S.S04_SPECIMEN_CASE], ['sheet-settings', n === S.S05_RULES_AND_SETTINGS],
+      ['sheet-about', n === S.S12_ABOUT_PROVENANCE],
+    ];
+    for (const [id, show] of vis) hide(id, !show);
+    return cur;
   }
 
-  function updateTracePreview(input = {}) {
-    const model = formatTracePreviewModel(input);
-    const pill = byId(doc, 'trace-pill');
-    const textEl = byId(doc, 'trace-text');
-    const veinEl = byId(doc, 'trace-vein-badge');
-    const tabEl = byId(doc, 'trace-tab-badge');
-    const resEl = byId(doc, 'trace-result-badge');
-    if (pill) {
-      pill.setAttribute('data-phase', model.phase);
-      if (pill.classList) pill.classList.toggle('is-long-word', model.isLongWord);
+  function updateTracePreview(i = {}) {
+    const m = formatTracePreviewModel(i);
+    atr('trace-pill', 'data-phase', m.phase); cls('trace-pill', 'is-long-word', m.isLongWord);
+    txt('trace-text', m.text); txt('trace-vein-badge', m.veinBadge || ''); hide('trace-vein-badge', !m.veinBadge);
+    hide('trace-tab-badge', !m.showTabChip); txt('trace-result-badge', m.resultBadge || '');
+    cls('trace-result-badge', 'micro-badge--specimen', m.phase === 'specimen'); hide('trace-result-badge', !m.resultBadge);
+    if (i.phase === 'claim' && i.isSpecimen && !i.specimenFlashing) {
+      if (tId !== null) clk.clearTimeout(tId);
+      anims++;
+      tId = clk.setTimeout(() => { tId = null; anims = Math.max(0, anims - 1); updateTracePreview({ ...i, specimenFlashing: true }); cls('hud-specimen-pip', 'is-flash', true); }, KINEMATICS.MICRO_STAGGER_MS.specimenFlash);
     }
-    if (textEl) textEl.textContent = model.text;
-    if (veinEl) {
-      veinEl.textContent = model.veinBadge || '';
-      setHidden(veinEl, !model.veinBadge);
-    }
-    if (tabEl) setHidden(tabEl, !model.showTabChip);
-    if (resEl) {
-      resEl.textContent = model.resultBadge || '';
-      if (resEl.classList) resEl.classList.toggle('micro-badge--specimen', model.phase === 'specimen');
-      setHidden(resEl, !model.resultBadge);
-    }
-
-    // +95ms micro-staggered Specimen flash on claim (WF-5 §4B)
-    if (input.phase === 'claim' && input.isSpecimen && !input.specimenFlashing) {
-      if (traceFlashTimerId !== null) clock.clearTimeout(traceFlashTimerId);
-      activeDomAnims++;
-      traceFlashTimerId = clock.setTimeout(() => {
-        traceFlashTimerId = null;
-        activeDomAnims = Math.max(0, activeDomAnims - 1);
-        updateTracePreview({ ...input, specimenFlashing: true });
-        const specPip = byId(doc, 'hud-specimen-pip');
-        if (specPip && specPip.classList) specPip.classList.add('is-flash');
-      }, KINEMATICS.MICRO_STAGGER_MS.specimenFlash);
-    }
-    return model;
+    return m;
   }
 
-  function updateHudSlots(state = {}) {
-    const mode = state.mode || 'solo';
-    const ruleset = state.ruleset === 'classic' ? 'classic' : 'quartz';
-    const app = byId(doc, 'app');
-    if (app) {
-      app.setAttribute('data-mode', mode);
-      app.setAttribute('data-ruleset', ruleset);
+  function updateHudSlots(st = {}) {
+    const m = st.mode || 'solo', rs = st.ruleset === 'classic' ? 'classic' : 'quartz', rel = m === 'relaxed';
+    atr('app', 'data-mode', m); atr('app', 'data-ruleset', rs);
+    hide('hud-timer-box', rel); hide('btn-finish-assay', !rel);
+    if (!rel) {
+      txt('hud-timer-val', formatClockMMSS(st.remainingMs ?? 180000));
+      cls('hud-timer-box', 'is-last-light', Boolean(st.isLastLight)); hide('hud-lastlight-ico', !st.isLastLight);
+    } else {
+      const fb = $('btn-finish-assay'); if (fb) fb.disabled = (Number(st.wordCount) || 0) < RELAXED_CONFIG.minWordsToAssay;
+      txt('btn-finish-assay-label', formatSlot1RelaxedLabel(lay.uiScale)); cls('btn-finish-assay', 'is-milestone-pulse', Boolean(st.relaxedMilestonePulse));
     }
-
-    // Slot 1: Timer + Last-Light icon OR Relaxed Finish & Assay CTA
-    const isRelaxed = mode === 'relaxed';
-    const timerBox = byId(doc, 'hud-timer-box');
-    const timerVal = byId(doc, 'hud-timer-val');
-    const llIco = byId(doc, 'hud-lastlight-ico');
-    const finishBtn = byId(doc, 'btn-finish-assay');
-    const finishLbl = byId(doc, 'btn-finish-assay-label');
-
-    setHidden(timerBox, isRelaxed);
-    setHidden(finishBtn, !isRelaxed);
-    if (!isRelaxed) {
-      if (timerVal) timerVal.textContent = formatClockMMSS(state.remainingMs ?? 180000);
-      if (timerBox && timerBox.classList) timerBox.classList.toggle('is-last-light', Boolean(state.isLastLight));
-      setHidden(llIco, !state.isLastLight);
-    } else if (finishBtn) {
-      const canFinish = (Number(state.wordCount) || 0) >= RELAXED_CONFIG.minWordsToAssay;
-      finishBtn.disabled = !canFinish;
-      if (finishLbl) finishLbl.textContent = formatSlot1RelaxedLabel(lastLayout.uiScale);
-      if (finishBtn.classList) {
-        finishBtn.classList.toggle('is-milestone-pulse', Boolean(state.relaxedMilestonePulse));
-      }
-    }
-
-    // Slot 2: Score + Word Count + passive Specimen '✦ N' + GPU scaleX Assay Rank bar
-    const scoreEl = byId(doc, 'hud-score-val');
-    const wordsEl = byId(doc, 'hud-words-badge');
-    const specCountEl = byId(doc, 'hud-specimen-count');
-    const rankFillEl = byId(doc, 'hud-rank-fill');
-    const rankDeltaEl = byId(doc, 'hud-rank-delta');
-    const words = Math.max(0, Math.floor(Number(state.wordCount) || 0));
-    if (scoreEl) scoreEl.textContent = String(Math.max(0, Math.floor(Number(state.score) || 0)));
-    if (wordsEl) wordsEl.textContent = `${words} ${words === 1 ? 'word' : 'words'}`;
-    if (specCountEl) specCountEl.textContent = String(Math.max(0, Math.floor(Number(state.specimenCount) || 0)));
-    if (rankFillEl && rankFillEl.style) {
-      const ratio = isRelaxed
-        ? Math.max(0, Math.min(1, (Number(state.harvestPct) || 0) / 100))
-        : Math.max(0, Math.min(1, Number(state.rankProgressRatio) || 0));
-      rankFillEl.style.setProperty('--rank-ratio', ratio.toFixed(4));
-    }
-    if (rankDeltaEl) {
-      rankDeltaEl.textContent = formatRankDeltaLabel(state.rankInfo, {
-        useShortLabels: lastLayout.useShortLabels,
-        mode,
-        harvestPct: state.harvestPct,
-      });
-    }
-
-    // Slot 4: Center Telemetry (Rival Pip / Relaxed Glint / NK-06 Pure Classic Plate)
-    const slot4 = formatSlot4Telemetry({
-      mode,
-      ruleset,
-      rivalClaims: state.rivalClaims,
-      glintsRemaining: state.glintsRemaining,
-      allCommonFound: state.allCommonFound,
-      compactSlot4: lastLayout.compactSlot4,
-    });
-    const rivalBtn = byId(doc, 'btn-rival-pip');
-    const rivalCount = byId(doc, 'rival-pip-count');
-    const glintBtn = byId(doc, 'btn-glint');
-    const glintCount = byId(doc, 'glint-count');
-    const plate = byId(doc, 'nk06-classic-plate');
-
-    setHidden(rivalBtn, slot4.kind !== 'rival');
-    setHidden(glintBtn, slot4.kind !== 'glint');
-    setHidden(plate, slot4.kind !== 'classic_plate');
-
-    if (slot4.kind === 'rival' && rivalBtn) {
-      rivalBtn.setAttribute('aria-label', slot4.ariaLabel);
-      if (rivalCount) rivalCount.textContent = slot4.countText;
-    }
-    if (slot4.kind === 'glint' && glintBtn) {
-      glintBtn.disabled = Boolean(slot4.disabled);
-      glintBtn.setAttribute('aria-label', slot4.ariaLabel);
-      if (glintCount) glintCount.textContent = slot4.countText;
-    }
-
-    return slot4;
+    const w = Math.max(0, Math.floor(Number(st.wordCount) || 0));
+    txt('hud-score-val', String(Math.max(0, Math.floor(Number(st.score) || 0))));
+    txt('hud-words-badge', `${w} ${w === 1 ? 'word' : 'words'}`);
+    txt('hud-specimen-count', String(Math.max(0, Math.floor(Number(st.specimenCount) || 0))));
+    const ratio = rel ? Math.max(0, Math.min(1, (Number(st.harvestPct) || 0) / 100)) : Math.max(0, Math.min(1, Number(st.rankProgressRatio) || 0));
+    $('hud-rank-fill')?.style?.setProperty?.('--rank-ratio', ratio.toFixed(4));
+    txt('hud-rank-delta', formatRankDeltaLabel(st.rankInfo, { useShortLabels: lay.useShortLabels, mode: m, harvestPct: st.harvestPct }));
+    const s4 = formatSlot4Telemetry({ mode: m, ruleset: rs, rivalClaims: st.rivalClaims, glintsRemaining: st.glintsRemaining, allCommonFound: st.allCommonFound, compactSlot4: lay.compactSlot4 });
+    hide('btn-rival-pip', s4.kind !== 'rival'); hide('btn-glint', s4.kind !== 'glint'); hide('nk06-classic-plate', s4.kind !== 'classic_plate');
+    if (s4.kind === 'rival') { atr('btn-rival-pip', 'aria-label', s4.ariaLabel); txt('rival-pip-count', s4.countText); }
+    if (s4.kind === 'glint') { const gb = $('btn-glint'); if (gb) gb.disabled = Boolean(s4.disabled); atr('btn-glint', 'aria-label', s4.ariaLabel); txt('glint-count', s4.countText); }
+    return s4;
   }
 
-  function pulseDuplicateWordFeedback(word) {
-    const wordsBadge = byId(doc, 'hud-words-badge');
-    if (wordsBadge && wordsBadge.classList) wordsBadge.classList.add('is-dup-pulse');
-    const upper = String(word || '').toUpperCase();
-    const list = byId(doc, 'desktop-ledger-list');
-    let matchedRow = null;
-    if (list && list.children) {
-      for (const li of list.children) {
-        if (li.getAttribute && li.getAttribute('data-word') === upper) {
-          matchedRow = li;
-          if (li.classList) li.classList.add('is-dup-pulse');
-          break;
-        }
-      }
-    }
-    if (dupPulseTimerId !== null) clock.clearTimeout(dupPulseTimerId);
-    dupPulseTimerId = clock.setTimeout(() => {
-      dupPulseTimerId = null;
-      if (wordsBadge && wordsBadge.classList) wordsBadge.classList.remove('is-dup-pulse');
-      if (matchedRow && matchedRow.classList) matchedRow.classList.remove('is-dup-pulse');
-    }, 220);
+  function pulseDuplicateWordFeedback(w) {
+    cls('hud-words-badge', 'is-dup-pulse', true);
+    const up = String(w || '').toUpperCase(), ls = $('desktop-ledger-list');
+    let row = null;
+    if (ls?.children) for (const li of ls.children) if (li.getAttribute?.('data-word') === up) { row = li; li.classList?.add('is-dup-pulse'); break; }
+    if (dId !== null) clk.clearTimeout(dId);
+    dId = clk.setTimeout(() => { dId = null; cls('hud-words-badge', 'is-dup-pulse', false); row?.classList?.remove('is-dup-pulse'); }, 220);
   }
 
-  function updateAssayS11Bar(opts = {}) {
-    const toggleBtn = byId(doc, 'btn-assay-toggle');
-    const labelEl = byId(doc, 'assay-s11-label');
-    const filterBtn = byId(doc, 'btn-nk08-clear');
-    const filterText = byId(doc, 'nk08-filter-text');
-    const od1Pill = byId(doc, 'assay-od1-pill');
-    const od1Footer = byId(doc, 'assay-od1-footer');
-
-    const hasFilter = Boolean(opts.filterLetter);
-    if (labelEl) {
-      labelEl.textContent = formatAssayHeaderLabel(opts.rank, opts.score, lastLayout.useShortLabels);
-    }
-    if (toggleBtn) {
-      toggleBtn.setAttribute('aria-expanded', opts.summaryExpanded ? 'true' : 'false');
-      setHidden(toggleBtn, hasFilter);
-    }
-    if (filterBtn && filterText) {
-      filterText.textContent = hasFilter ? formatNk08FilterLabel(opts.filterLetter, opts.filterCount) : '';
-      setHidden(filterBtn, !hasFilter);
-    }
-
-    const showOd1 = Boolean(opts.newerVersionBlocked || opts.statelessReadOnly);
-    const foldIntoBar = showOd1 && lastLayout.compactOd1Assay;
-    setHidden(od1Pill, !foldIntoBar);
-    setHidden(od1Footer, !showOd1 || foldIntoBar);
+  function updateAssayS11Bar(p = {}) {
+    const hf = Boolean(p.filterLetter);
+    txt('assay-s11-label', formatAssayHeaderLabel(p.rank, p.score, lay.useShortLabels));
+    atr('btn-assay-toggle', 'aria-expanded', p.summaryExpanded ? 'true' : 'false'); hide('btn-assay-toggle', hf);
+    txt('nk08-filter-text', hf ? formatNk08FilterLabel(p.filterLetter, p.filterCount) : ''); hide('btn-nk08-clear', !hf);
+    const ro = Boolean(p.newerVersionBlocked || p.statelessReadOnly), fold = ro && lay.compactOd1Assay;
+    hide('assay-od1-pill', !fold); hide('assay-od1-footer', !ro || fold);
   }
 
   return {
-    getScreen: () => currentScreen,
-    getLayout: () => lastLayout,
-    getActiveDomAnims: () => activeDomAnims,
-    applyRootPreferences,
-    applyViewportLayout,
-    setScreen,
-    updateTracePreview,
-    updateHudSlots,
-    pulseDuplicateWordFeedback,
-    updateAssayS11Bar,
-    clearHudTimers,
+    getScreen: () => cur, getLayout: () => lay, getActiveDomAnims: () => anims,
+    applyRootPreferences, applyViewportLayout, setScreen, updateTracePreview,
+    updateHudSlots, pulseDuplicateWordFeedback, updateAssayS11Bar, clearHudTimers,
+  };
+}
+
+export function createAssayCeremonyController(o = {}) {
+  const clk = o.clock || gameClock, doc = o.document || (typeof document !== 'undefined' ? document : null);
+  const { $, hide, txt, atr, mk } = makeDom(doc);
+  const isRed = typeof o.isReducedMotion === 'function' ? o.isReducedMotion : () => false;
+  const onTick = typeof o.onBeat1BAudioTick === 'function' ? o.onBeat1BAudioTick : null;
+  const onCA = typeof o.onCancelAudio === 'function' ? o.onCancelAudio : null;
+  const onExt = typeof o.onExternalCancel === 'function' ? o.onExternalCancel : null;
+  const onSet = typeof o.onBeat1Settled === 'function' ? o.onBeat1Settled : null;
+
+  const timers = new Set();
+  let ph = 'idle', anims = 0, expAt = -Infinity, skipAt = -Infinity, lastAu = -Infinity, ticks = 0, rev = 0, cur = null;
+  const sch = (fn, ms) => { const id = clk.setTimeout(() => { timers.delete(id); fn(); }, Math.max(0, ms)); timers.add(id); return id; };
+  const clrT = () => { for (const id of timers) clk.clearTimeout(id); timers.clear(); };
+  const clrK = (e) => { if (!e) return; if (e.replaceChildren) e.replaceChildren(); else e.textContent = ''; };
+
+  function addChip(ls, cw) {
+    if (!ls || !doc?.createElement) return;
+    const li = mk('li', 'contested-chip');
+    li.setAttribute('data-word', cw.word);
+    li.appendChild(mk('span', 'contested-chip__txt', `✕ ${cw.word} · 0 pts`));
+    if (cw.isSpecimen) li.appendChild(mk('span', 'contested-chip__spec', '✦ Kept'));
+    ls.appendChild(li);
+  }
+
+  function renderSettled(s) {
+    const ls = $('beat1b-list'); clrK(ls);
+    for (const cw of s.contestedWords || []) addChip(ls, cw);
+    rev = (s.contestedWords || []).length;
+    txt('tally-player-net', `Clear ${s.playerNetScore ?? 0}`); txt('tally-rival-net', `Clear ${s.rivalNetScore ?? 0}`);
+    txt('tally-contested-count', `✕ ${s.contestedCount ?? 0} (${s.playerContestedScore ?? 0} pts)`);
+    txt('rival-outcome-seal', s.outcomeLabel || SHARED_CLAIM_TIE_LABEL); atr('rival-outcome-seal', 'data-outcome', s.outcome || 'tie');
+    hide('btn-beat1-skip', true);
+    if (s.heartbreaker) {
+      txt('heartbreaker-text', `Heartbreaker: ${s.heartbreaker.word} (${s.heartbreaker.playerPoints} pts contested · Tap to trace)`);
+      atr('btn-heartbreaker', 'data-word', s.heartbreaker.word); hide('btn-heartbreaker', false);
+    } else hide('btn-heartbreaker', true);
+    ph = 'settled'; anims = 0; onSet?.(s);
+  }
+
+  function startShowdown(s, p = {}) {
+    cancelAllCeremonies({ silent: true });
+    cur = s || null; expAt = Number.isFinite(p.expiryAtMs) ? p.expiryAtMs : clk.now();
+    skipAt = -Infinity; lastAu = -Infinity; ticks = 0; rev = 0;
+    if (!s) { hide('assay-rival-box', true); return { strideMs: 0, totalBeat1BMs: 0, immediate: true }; }
+    hide('assay-rival-box', false);
+    txt('rival-showdown-name', s.rivalName || 'AI Rival');
+    txt('tally-player-gross', `Gross ${s.playerGrossScore ?? 0}`); txt('tally-rival-gross', `Gross ${s.rivalGrossScore ?? 0}`);
+    const list = Array.isArray(s.contestedWords) ? s.contestedWords : [];
+    const strideMs = list.length ? computeBeat1BStrideMs(list.length) : 0, totalBeat1BMs = list.length * strideMs;
+    if (isRed()) { renderSettled(s); return { strideMs, totalBeat1BMs: 0, immediate: true }; }
+
+    ph = 'beat1a'; anims = 1;
+    txt('tally-player-net', 'Clear …'); txt('tally-rival-net', 'Clear …'); txt('tally-contested-count', '✕ 0');
+    clrK($('beat1b-list')); hide('btn-beat1-skip', false);
+    sch(() => {
+      if (!cur) return;
+      ph = 'beat1b';
+      if (!list.length) { renderSettled(s); return; }
+      const ls = $('beat1b-list');
+      list.forEach((it, i) => sch(() => {
+        if (!cur || ph !== 'beat1b') return;
+        rev = i + 1; addChip(ls, it); txt('tally-contested-count', `✕ ${rev}`);
+        const now = clk.now();
+        if (onTick && ticks < AUDIO.beat1BMaxAudioTicks && now - lastAu >= AUDIO.beat1BAudioMinIntervalMs) {
+          lastAu = now; ticks++; onTick({ index: i, word: it.word, isSpecimen: Boolean(it.isSpecimen) });
+        }
+      }, i * strideMs));
+      sch(() => { if (cur && ph !== 'settled') renderSettled(s); }, Math.min(KINEMATICS.ASSAY_BEAT1B_MAX_MS, totalBeat1BMs + Math.max(40, strideMs)));
+    }, KINEMATICS.ASSAY_BEAT1A_GROSS_MS);
+    return { strideMs, totalBeat1BMs, immediate: false };
+  }
+
+  function startSpecimenReveal(specs = [], buried = null) {
+    const box = $('assay-specimen-box'); if (!box) return;
+    clrK(box);
+    const hasU = Array.isArray(specs) && specs.length > 0;
+    hide('btn-assay-open-case', !hasU);
+    if (!hasU && !buried) { hide('assay-specimen-box', true); return; }
+    hide('assay-specimen-box', false);
+    if (!doc?.createElement) return;
+    const red = isRed();
+    if (hasU) {
+      specs.forEach((sp, i) => {
+        const c = mk('div', red ? 'specimen-unlock-card' : 'specimen-unlock-card is-flipping');
+        c.appendChild(mk('span', 'specimen-tag', sp.isNew ? 'NEW SPECIMEN ✦' : 'SPECIMEN ✦'));
+        c.appendChild(mk('strong', '', ` ${sp.title || sp.word || ''}`));
+        if (sp.blurb || sp.habitatWhisper) c.appendChild(mk('p', 'assay-note', sp.blurb || sp.habitatWhisper));
+        box.appendChild(c);
+        if (!red) { anims++; sch(() => { c.classList?.remove('is-flipping'); anims = Math.max(0, anims - 1); }, i * KINEMATICS.SPECIMEN_CARD_STAGGER_MS + KINEMATICS.SPECIMEN_CARD_FLIP_MS); }
+      });
+    } else if (buried) {
+      const c = mk('div', 'specimen-unlock-card specimen-unlock-card--buried');
+      c.appendChild(mk('span', 'specimen-tag', 'BURIED SPECIMEN ✦'));
+      c.appendChild(mk('p', 'assay-note', buried.habitatWhisper || 'A Hot Springs Specimen was hiding in this tray — trace it in Forensics.'));
+      box.appendChild(c);
+    }
+  }
+
+  function skipBeat1() {
+    if (Number.isFinite(expAt) && clk.now() - expAt < INPUT_GUARDS.expiryGuardMs) return { skipped: false, reason: 'expiry_guard' };
+    if (!cur || (ph !== 'beat1a' && ph !== 'beat1b')) return { skipped: false, reason: 'not_running' };
+    clrT(); onCA?.(AUDIO.beat1BCancelFadeMs); skipAt = clk.now(); renderSettled(cur);
+    return { skipped: true, replayArmedAtMs: skipAt + INPUT_GUARDS.skipReplayArmGuardMs };
+  }
+
+  function canTriggerReplay() {
+    const now = clk.now();
+    if (Number.isFinite(expAt) && now - expAt < INPUT_GUARDS.expiryGuardMs) return { allowed: false, reason: 'expiry_guard' };
+    if (Number.isFinite(skipAt) && now - skipAt < INPUT_GUARDS.skipReplayArmGuardMs) return { allowed: false, reason: 'skip_arm_guard' };
+    return { allowed: true, reason: 'ok' };
+  }
+
+  function cancelAllCeremonies(p = {}) {
+    const had = timers.size > 0 || anims > 0 || ph === 'beat1a' || ph === 'beat1b';
+    clrT(); anims = 0; ph = 'idle'; skipAt = -Infinity; cur = null;
+    if (!p.silent) { if (had) onCA?.(AUDIO.beat1BCancelFadeMs); onExt?.(); }
+    return had;
+  }
+
+  return {
+    getPhase: () => ph, getActiveDomAnims: () => anims, getPendingTimerCount: () => timers.size,
+    getAudioTicksFired: () => ticks, getRevealedContested: () => rev, isIdle: () => anims === 0 && timers.size === 0,
+    setExpiryTime: (ms) => { expAt = Number.isFinite(ms) ? ms : clk.now(); },
+    startShowdown, startSpecimenReveal, skipBeat1, canTriggerReplay, cancelAllCeremonies,
+  };
+}
+
+export function createUiController(o = {}) {
+  const doc = o.document || (typeof document !== 'undefined' ? document : null);
+  const win = o.window || (typeof window !== 'undefined' ? window : null);
+  const clk = o.clock || gameClock, cb = o.callbacks || {};
+  const { $, hide, txt, atr, cls, mk } = makeDom(doc);
+  const layoutHud = createLayoutHudController({ document: doc, window: win, clock: clk });
+  const focus = createFocusManager({ document: doc, clock: clk });
+
+  let moPref = 'auto', gId = null, od1Dis = false, pendP = null, spRet = null;
+  const isRed = () => moPref === 'reduced' || (moPref === 'auto' && Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches));
+  const ceremony = createAssayCeremonyController({
+    clock: clk, document: doc, isReducedMotion: isRed,
+    onBeat1BAudioTick: cb.onBeat1BAudioTick, onCancelAudio: cb.onCancelAudio,
+    onExternalCancel: cb.onExternalCancel, onBeat1Settled: cb.onBeat1Settled,
+  });
+
+  const setup = { mode: 'rival', rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: 'quartz' };
+  let s06 = { mode: 'daily', gridSize: 4, ruleset: 'quartz', dateStr: '', dailyInProgress: null, roundsCompleted: 0, rivalName: '', isPracticeDaily: false };
+  let snap = { mode: 'solo', rank: null, score: 0, forensicsTab: 'finds', selectedWord: null, scrollTop: 0, rotation: 0, filterLetter: null, filterCount: 0, newerVersionBlocked: false, statelessReadOnly: false };
+  const unbinds = [], bg = () => [$('screen-title'), $('screen-workbench')].filter(Boolean);
+  const openSheet = (scr, sid, retEl, retId, initEl, onClose) => {
+    layoutHud.setScreen(scr);
+    focus.openLayer({
+      id: scr, containerEl: $(sid), backgroundEls: bg(),
+      returnFocusEl: retEl || $(retId), returnFocusId: retId, initialFocusEl: initEl,
+      onClose: onClose || ((r) => { if (r !== 'replaced') layoutHud.setScreen(S.S02_TITLE_BENCH); }),
+    });
+  };
+  const syncS11 = (exp) => layoutHud.updateAssayS11Bar({ rank: snap.rank, score: snap.score, summaryExpanded: exp, filterLetter: snap.filterLetter, filterCount: snap.filterCount, newerVersionBlocked: snap.newerVersionBlocked, statelessReadOnly: snap.statelessReadOnly });
+
+  function setGrp(cid, k, val) {
+    const e = $(cid); if (!e?.querySelectorAll) return;
+    for (const b of e.querySelectorAll('[role="tab"],[role="radio"]')) {
+      const on = b.getAttribute(k) === String(val);
+      b.setAttribute(b.getAttribute('role') === 'tab' ? 'aria-selected' : 'aria-checked', on ? 'true' : 'false');
+      b.setAttribute('tabindex', on ? '0' : '-1');
+    }
+  }
+
+  function applyTitleState(st = {}) {
+    const m = computeTitleModel({ ...st, od1Dismissed: od1Dis });
+    atr('app', 'data-visit', m.visitAttr); cls('screen-title', 'has-od1-banner', m.showOd1Banner);
+    hide('od1-title-banner', !m.showOd1Banner); if (m.od1Message) txt('od1-title-text', m.od1Message);
+    hide('btn-od1-chip', !m.showOd1Chip); cls('btn-daily-dig', 'is-co-hero', m.dailyCoHero);
+    txt('daily-cta-main', m.dailyMainLabel); txt('daily-cta-cue', m.dailyCueText); hide('daily-cta-cue', !m.showDailyCue);
+    hide('title-specimen-peek', !m.showSpecimenPeek); txt('title-specimen-peek-text', m.specimenPeekText);
+    return m;
+  }
+
+  function renderRivalTag(id, recs = {}) {
+    const c = formatRivalDrawerCard(id, recs[id] || {});
+    txt('s03-rival-tag', `${c.fieldTagLine1} · ${c.fieldTagLine2}`); txt('s03-rival-boast', `"${c.boast}"`);
+    return c;
+  }
+
+  function syncDrawer(recs = {}) {
+    const t = setup.mode;
+    setGrp('s03-mode-tabs', 'data-mode-tab', t);
+    hide('s03-rival-section', t !== 'rival'); hide('s03-daily-section', t !== 'daily'); hide('s03-relaxed-section', t !== 'relaxed');
+    hide('s03-grid-section', t === 'daily'); hide('s03-dur-section', t === 'relaxed' || t === 'daily');
+    setGrp('s03-grid-section', 'data-grid', setup.gridSize); setGrp('s03-dur-section', 'data-dur', setup.durationSec);
+    atr('btn-s03-classic', 'aria-checked', setup.ruleset === 'classic' ? 'true' : 'false');
+    txt('btn-s03-launch-label', t === 'rival' ? `Challenge ${RIVALS[setup.rivalId].name.split(' ')[0]} · Open Sluice` : 'Shake & Open Sluice');
+    if (t === 'rival') renderRivalTag(setup.rivalId, recs);
+  }
+
+  function openModeDrawer(p = {}) {
+    setup.mode = p.defaultTab || 'rival'; setup.rivalId = p.rivalId || setup.rivalId || 'boone';
+    if (p.gridSize === 4 || p.gridSize === 5) setup.gridSize = p.gridSize;
+    if (p.durationSec) setup.durationSec = p.durationSec;
+    if (p.ruleset === 'classic' || p.ruleset === 'quartz') setup.ruleset = p.ruleset;
+    const recs = p.rivalRecords || {}, ls = $('s03-rival-list');
+    if (ls && doc?.createElement) {
+      if (ls.replaceChildren) ls.replaceChildren(); else ls.textContent = '';
+      for (const id of RIVAL_IDS) {
+        const c = formatRivalDrawerCard(id, recs[id] || {}), on = setup.rivalId === id;
+        const b = mk('button', 'rival-card'); b.type = 'button'; b.id = `rival-opt-${id}`;
+        b.setAttribute('role', 'radio'); b.setAttribute('data-rival-id', id);
+        b.setAttribute('aria-checked', on ? 'true' : 'false'); b.setAttribute('tabindex', on ? '0' : '-1');
+        const av = mk('span', 'rival-pip__avatar'); av.setAttribute('aria-hidden', 'true'); av.appendChild(mk('span', 'rival-pip__mono', c.monogram));
+        const inf = mk('span', 'rival-card__info'); inf.appendChild(mk('span', 'rival-card__name', c.name)); inf.appendChild(mk('span', 'rival-card__meta', c.metaLine));
+        b.appendChild(av); b.appendChild(inf);
+        b.addEventListener('click', () => { setup.rivalId = id; setGrp('s03-rival-list', 'data-rival-id', id); syncDrawer(recs); cb.onRivalPreview?.(id); });
+        b.addEventListener('focus', () => renderRivalTag(id, recs));
+        ls.appendChild(b);
+      }
+    }
+    syncDrawer(recs);
+    openSheet(S.S03_MODE_RIVAL_DRAWER, 'sheet-modes', p.returnFocusEl, p.returnFocusId || 'btn-more-modes', $(`mtab-${setup.mode}`));
+    return { ...setup };
+  }
+
+  function syncS06() {
+    const m = formatS06PreStartModel(s06);
+    txt('s06-mode-tag', m.modeTag); txt('s06-date-stamp', m.dateStamp); hide('s06-date-stamp', !m.dateStamp);
+    txt('s06-resume-info', m.resumeInfo); hide('s06-resume-info', !m.isResumingDaily);
+    txt('s06-icon-strip', m.iconStripText); hide('s06-icon-strip', !m.showVisit1Strip);
+    txt('btn-s06-latch-label', m.latchLabel); hide('s06-classic-row', !m.showClassicToggle);
+    const b = $('btn-s06-classic'); if (b) { b.setAttribute('aria-checked', m.classicChecked ? 'true' : 'false'); b.disabled = m.classicToggleLocked; }
+    return m;
+  }
+
+  function openPreStartVeil(p = {}) {
+    cancelAllCeremonies();
+    s06 = { mode: p.mode || 'daily', gridSize: p.gridSize === 5 ? 5 : 4, ruleset: p.ruleset === 'classic' ? 'classic' : 'quartz', dateStr: p.dateStr || '', dailyInProgress: p.dailyInProgress || null, roundsCompleted: p.roundsCompleted || 0, rivalName: p.rivalName || '', isPracticeDaily: Boolean(p.isPracticeDaily) };
+    focus.closeLayer('replaced'); layoutHud.setScreen(S.S06_PRE_START_VEILED);
+    const m = syncS06(); safeFocus($('btn-s06-latch')); return m;
+  }
+
+  function toggleS06Classic() {
+    if (s06.mode === 'daily' && s06.dailyInProgress) return s06.ruleset;
+    s06.ruleset = s06.ruleset === 'classic' ? 'quartz' : 'classic';
+    syncS06(); cb.onS06ClassicChange?.(s06.ruleset); return s06.ruleset;
+  }
+
+  function openPauseVeil(p = {}) {
+    const isD = (p.mode || 'solo') === 'daily';
+    layoutHud.setScreen(S.S08_PAUSED_VEILED);
+    hide('btn-pause-daily-save', !isD); hide('btn-pause-daily-finish', !isD);
+    hide('btn-pause-restart', isD); hide('btn-pause-quit', isD);
+    hide('pause-inline-confirm', true); pendP = null;
+    if (isD) txt('btn-pause-daily-save-label', `Save & Exit to Title (Resume Today — ${formatClockMMSS(p.remainingMs ?? 0)} left)`);
+    safeFocus($('btn-pause-resume'));
+  }
+
+  function requestPauseAction(act, ctx = {}) {
+    if (!requiresPauseConfirm({ mode: ctx.mode, action: act, claimedWords: ctx.claimedWords, elapsedMs: ctx.elapsedMs })) {
+      cb.onPauseAction?.(act); return { confirmed: true, prompted: false };
+    }
+    pendP = act;
+    txt('pause-confirm-text', act === 'daily_finish_early' ? 'Finish today’s official Daily Dig early and lock in your current words?' : act === 'restart' ? 'Restart with a fresh tray and clear your current words?' : 'Exit to Title and abandon this tray?');
+    hide('pause-inline-confirm', false);
+    focus.openInlineConfirm({ id: 'pause-confirm', containerEl: $('pause-inline-confirm'), initialFocusEl: $('btn-pause-confirm-no'), onDismiss: () => { hide('pause-inline-confirm', true); pendP = null; } });
+    return { confirmed: false, prompted: true };
+  }
+
+  function openExpiryTransition(p = {}) {
+    layoutHud.setScreen(S.S09_EXPIRY_AUTO_COMMIT);
+    const hb = p.autoBankedPoints > 0;
+    txt('expiry-autobank', hb ? `+${p.autoBankedPoints} Auto-Banked` : ''); hide('expiry-autobank', !hb);
+    ceremony.setExpiryTime(clk.now()); focus.armExpiryGuard(p.heldKeys || [], $('assay-heading'));
+  }
+
+  function openAssay(p = {}) {
+    const l = layoutHud.getLayout();
+    const res = resolveInitialAssayScreen({
+      vpClass: l.vpClass, dvh: l.dvh, mode: p.mode || 'solo',
+      unlockedSpecimenCount: Array.isArray(p.unlockedSpecimens) ? p.unlockedSpecimens.length : (Number(p.unlockedSpecimenCount) || 0),
+      hasBuriedSpecimen: Boolean(p.buriedSpecimen), missedCount: p.missedCount || 0,
+    });
+    snap = {
+      mode: p.mode || 'solo', rank: p.rank || null, score: Math.max(0, Math.floor(Number(p.score) || 0)),
+      forensicsTab: p.forensicsTab || 'finds', selectedWord: p.selectedWord || null, scrollTop: 0,
+      rotation: p.rotation || 0, filterLetter: null, filterCount: 0,
+      newerVersionBlocked: Boolean(p.newerVersionBlocked), statelessReadOnly: Boolean(p.statelessReadOnly),
+    };
+    txt('assay-total-score', String(snap.score)); txt('assay-rank-crest', p.rank ? p.rank.label : 'Pebble');
+    if (p.modeBadge) txt('assay-mode-badge', p.modeBadge);
+    txt('btn-s10-inspect-label', res.inspectCtaLabel); txt('btn-assay-replay-label', p.mode === 'rival' ? 'Rematch' : 'Tumble Again');
+    hide('btn-copy-daily', p.mode !== 'daily');
+    $('assay-rank-fill')?.style?.setProperty?.('--rank-ratio', Math.max(0, Math.min(1, Number(p.rankRatio) || 0)).toFixed(4));
+    if (p.rankMetaText) txt('assay-rank-meta', p.rankMetaText);
+    const ha = p.autoBankedPoints > 0, ro = snap.newerVersionBlocked || snap.statelessReadOnly;
+    txt('assay-autobank-note', ha ? `+${p.autoBankedPoints} Auto-Banked at 0:00.0` : ''); hide('assay-autobank-note', !ha);
+    txt('assay-best-note', !ro && p.bestNote ? p.bestNote : ''); hide('assay-best-note', ro || !p.bestNote);
+
+    layoutHud.setScreen(res.initialScreen); syncS11(res.summaryExpanded);
+    if (p.rivalSettlement) ceremony.startShowdown(p.rivalSettlement, { expiryAtMs: p.expiryAtMs ?? clk.now() });
+    else { hide('assay-rival-box', true); ceremony.setExpiryTime(p.expiryAtMs ?? clk.now()); }
+    ceremony.startSpecimenReveal(p.unlockedSpecimens || [], p.buriedSpecimen || null);
+    safeFocus($('assay-heading'));
+    return res;
+  }
+
+  function toggleAssayView(target = null) {
+    const cur = layoutHud.getScreen(), ls = $('assay-word-list');
+    if (cur === S.S11_ASSAY_BEAT3_FORENSICS && ls) snap.scrollTop = ls.scrollTop || 0;
+    const nxt = target || (cur === S.S10_ASSAY_BEAT1_2_SUMMARY ? S.S11_ASSAY_BEAT3_FORENSICS : S.S10_ASSAY_BEAT1_2_SUMMARY);
+    layoutHud.setScreen(nxt); syncS11(nxt === S.S10_ASSAY_BEAT1_2_SUMMARY);
+    if (nxt === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = snap.scrollTop || 0;
+    return { screen: nxt, snapshot: { ...snap } };
+  }
+
+  function openSpecimenCase(p = {}) {
+    const prev = layoutHud.getScreen(), fromA = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS, ls = $('assay-word-list');
+    spRet = fromA ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, rotation: snap.rotation } : { returnScreen: S.S02_TITLE_BENCH };
+    txt('btn-s04-back-label', fromA ? 'Back to Assay' : 'Back');
+    openSheet(S.S04_SPECIMEN_CASE, 'sheet-specimens', p.returnFocusEl, p.returnFocusId || (fromA ? 'btn-assay-open-case' : 'btn-nav-specimens'), $('btn-s04-back'), (r) => {
+      if (r === 'replaced') return;
+      const s = spRet; spRet = null;
+      if (s?.returnScreen) { layoutHud.setScreen(s.returnScreen); if (s.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = s.scrollTop || 0; if (fromA) cb.onRestoreAssaySnapshot?.(s); }
+    });
+    return spRet;
+  }
+
+  const setSTab = (t) => { const k = t === 'howto' ? 'howto' : 'settings'; setGrp('s05-tabs', 'data-stab', k); hide('rpanel-howto', k !== 'howto'); hide('rpanel-settings', k !== 'settings'); };
+  function openSettings(p = {}) {
+    const tab = p.tab === 'howto' ? 'howto' : 'settings'; setSTab(tab);
+    const ro = Boolean(p.newerVersionBlocked); hide('s05-od1-badge', !ro);
+    const rb = $('btn-reset-save'); if (rb) rb.disabled = ro; hide('reset-inline-confirm', true);
+    openSheet(S.S05_RULES_AND_SETTINGS, 'sheet-settings', p.returnFocusEl, p.returnFocusId || 'btn-nav-settings', $(tab === 'howto' ? 'rtab-howto' : 'rtab-settings'));
+  }
+
+  function openAbout(p = {}) {
+    openSheet(S.S12_ABOUT_PROVENANCE, 'sheet-about', p.returnFocusEl, p.returnFocusId || 'btn-nav-about', $('btn-s12-close'));
+  }
+
+  function triggerNk07SealGleam() {
+    cls('btn-nk07-seal', 'is-gleam', true);
+    if (gId !== null) clk.clearTimeout(gId);
+    gId = clk.setTimeout(() => { gId = null; cls('btn-nk07-seal', 'is-gleam', false); }, 180);
+    cb.onNk07Seal?.();
+  }
+
+  function cancelAllCeremonies() {
+    if (gId !== null) { clk.clearTimeout(gId); gId = null; }
+    layoutHud.clearHudTimers();
+    return ceremony.cancelAllCeremonies();
+  }
+
+  function applyPreferences(p = {}) {
+    if (p.motion === 'auto' || p.motion === 'reduced' || p.motion === 'full') moPref = p.motion;
+    layoutHud.applyRootPreferences(p);
+  }
+
+  function bindDomControls() {
+    if (!doc) return;
+    const on = (e, t, fn) => { if (!e?.addEventListener) return; e.addEventListener(t, fn); unbinds.push(() => e.removeEventListener(t, fn)); };
+    const onId = (id, fn) => on($(id), 'click', fn);
+
+    for (const id of ['s03-mode-tabs', 's03-rival-list', 'assay-tabs', 's04-tray-tabs', 's05-tabs', 'set-motion-group', 'set-scale-group', 'set-hand-group']) {
+      const e = $(id); if (e) unbinds.push(bindRovingGroup(e, { onSelect: (t) => t?.click?.() }));
+    }
+    const pT = $('pause-rail')?.querySelector?.('[role="tablist"]');
+    if (pT) unbinds.push(bindRovingGroup(pT, { onSelect: (t) => t?.click?.() }));
+
+    for (const [id, fn] of [
+      ['btn-pause', () => cb.onPauseClick?.()], ['btn-mute', () => cb.onMuteClick?.()],
+      ['btn-rotate-ccw', () => cb.onRotateClick?.(-1)], ['btn-rotate-cw', () => cb.onRotateClick?.(1)],
+      ['btn-assay-rotate', () => cb.onRotateClick?.(1)], ['btn-glint', () => cb.onGlintClick?.()],
+      ['btn-assay-toggle', () => toggleAssayView()], ['btn-s10-inspect', () => toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS)],
+      ['btn-beat1-skip', () => ceremony.skipBeat1()],
+      ['btn-assay-replay', () => { if (ceremony.canTriggerReplay().allowed) { cancelAllCeremonies(); cb.onReplayClick?.(); } }],
+    ]) { const e = $(id); if (e) unbinds.push(bindTouchDedupButton(e, fn, { clock: clk })); }
+
+    onId('btn-od1-dismiss', () => { od1Dis = true; hide('od1-title-banner', true); hide('btn-od1-chip', false); cls('screen-title', 'has-od1-banner', false); });
+    onId('btn-od1-chip', () => { od1Dis = false; hide('od1-title-banner', false); hide('btn-od1-chip', true); cls('screen-title', 'has-od1-banner', true); });
+    onId('btn-mode-settings', () => openSettings({ tab: 'settings', returnFocusId: 'btn-more-modes' }));
+    onId('btn-s03-launch', () => { const cfg = { ...setup }; focus.closeLayer('replaced'); cb.onLaunchMode?.(cfg); });
+    for (const id of ['btn-s03-close', 'btn-s04-back', 'btn-s05-close', 'btn-s12-close']) onId(id, () => focus.closeLayer('button'));
+    onId('btn-s06-classic', toggleS06Classic); onId('btn-nk07-seal', triggerNk07SealGleam);
+    onId('rtab-howto', () => setSTab('howto')); onId('rtab-settings', () => setSTab('settings'));
+    onId('btn-reset-save', () => {
+      if ($('btn-reset-save')?.disabled) return;
+      hide('reset-inline-confirm', false);
+      focus.openInlineConfirm({ id: 'reset-confirm', containerEl: $('reset-inline-confirm'), initialFocusEl: $('btn-reset-confirm-no'), onDismiss: () => hide('reset-inline-confirm', true) });
+    });
+    onId('btn-reset-confirm-yes', () => { focus.dismissInlineConfirm('confirmed'); cb.onResetSave?.(); });
+    onId('btn-reset-confirm-no', () => focus.dismissInlineConfirm('cancel'));
+    onId('btn-pause-confirm-yes', () => { const a = pendP; focus.dismissInlineConfirm('confirmed'); if (a) cb.onPauseAction?.(a); });
+    onId('btn-pause-confirm-no', () => focus.dismissInlineConfirm('cancel'));
+
+    const pPairs = [['ptab-controls', 'ppanel-controls'], ['ptab-options', 'ppanel-options'], ['ptab-rules', 'ppanel-rules']];
+    for (const [tid] of pPairs) onId(tid, () => { for (const [t2, p2] of pPairs) { const on = t2 === tid; atr(t2, 'aria-selected', on ? 'true' : 'false'); atr(t2, 'tabindex', on ? '0' : '-1'); hide(p2, !on); } });
+
+    for (const b of $('s03-mode-tabs')?.querySelectorAll?.('[data-mode-tab]') || []) on(b, 'click', () => { setup.mode = b.getAttribute('data-mode-tab'); syncDrawer(); });
+    onId('opt-grid-4', () => { setup.gridSize = 4; syncDrawer(); }); onId('opt-grid-5', () => { setup.gridSize = 5; syncDrawer(); });
+    for (const d of [120, 180, 300]) onId(`opt-dur-${d}`, () => { setup.durationSec = d; syncDrawer(); });
+    onId('btn-s03-classic', () => { setup.ruleset = setup.ruleset === 'classic' ? 'quartz' : 'classic'; syncDrawer(); });
+
+    on(doc, 'keydown', (ev) => {
+      const cur = layoutHud.getScreen();
+      if ((cur === S.S09_EXPIRY_AUTO_COMMIT || cur === S.S10_ASSAY_BEAT1_2_SUMMARY || cur === S.S11_ASSAY_BEAT3_FORENSICS) && focus.shouldBlockExpiryKey(ev)) {
+        ev.preventDefault?.(); ev.stopPropagation?.(); return;
+      }
+      if (ev.key === 'Tab') focus.handleTabTrap(ev);
+      else if (ev.key === 'Escape') {
+        const act = focus.handleEscape({ isActivePlay: cur === S.S07_ACTIVE_PLAY, isPaused: cur === S.S08_PAUSED_VEILED, chainLength: cb.getChainLength ? cb.getChainLength() : 0 });
+        if (act !== 'noop') cb.onEscapeAction?.(act);
+      } else if (cur === S.S10_ASSAY_BEAT1_2_SUMMARY && (ev.key === 'Enter' || ev.key === ' ') && (ceremony.getPhase() === 'beat1a' || ceremony.getPhase() === 'beat1b')) {
+        if (ceremony.skipBeat1().skipped) { ev.preventDefault?.(); ev.stopPropagation?.(); }
+      }
+    });
+    on(doc, 'keyup', (ev) => focus.recordKeyUp(ev.key));
+  }
+
+  function destroy() { cancelAllCeremonies(); focus.reset(); while (unbinds.length) { try { unbinds.pop()(); } catch {} } }
+
+  return {
+    layoutHud, focus, ceremony, getScreen: layoutHud.getScreen, getLayout: layoutHud.getLayout,
+    getModeSetup: () => ({ ...setup }), getS06State: () => ({ ...s06 }), getAssaySnapshot: () => ({ ...snap }),
+    setAssayForensicsMeta: (m = {}) => { Object.assign(snap, m); },
+    applyPreferences, applyViewportLayout: layoutHud.applyViewportLayout, setScreen: layoutHud.setScreen,
+    updateTracePreview: layoutHud.updateTracePreview, updateHudSlots: layoutHud.updateHudSlots,
+    pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
+    applyTitleState, openModeDrawer, openPreStartVeil, toggleS06Classic, openPauseVeil, requestPauseAction,
+    openExpiryTransition, openAssay, toggleAssayView, openSpecimenCase, openSettings, openAbout,
+    triggerNk07SealGleam, cancelAllCeremonies,
+    isIdle: () => layoutHud.getActiveDomAnims() === 0 && ceremony.isIdle() && gId === null,
+    bindDomControls, destroy,
   };
 }

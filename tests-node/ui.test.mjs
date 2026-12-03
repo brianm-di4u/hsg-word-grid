@@ -9,17 +9,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { createVirtualClock } from '../src/js/clock.js';
+import {
+  bindRovingGroup,
+  createFocusManager,
+  resolveEscapeAction,
+  setInert,
+} from '../src/js/focus.js';
 import {
   SCREENS,
   classifyViewport,
+  computeTitleModel,
   computeViewportLayout,
+  createAssayCeremonyController,
+  createUiController,
   formatAdaptiveOnboardingCue,
   formatAssayHeaderLabel,
   formatNk08FilterLabel,
   formatRankDeltaLabel,
+  formatRivalDrawerCard,
+  formatS06PreStartModel,
   formatSlot1RelaxedLabel,
   formatSlot4Telemetry,
   formatTracePreviewModel,
+  requiresPauseConfirm,
+  resolveInitialAssayScreen,
 } from '../src/js/ui.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -111,7 +125,8 @@ test('W5-S1-01: unclipped chamfer focus hosts (CD-WF5-06), SC 1.4.11 borders (CD
   assert.equal(/prefers-color-scheme:\s*dark/i.test(CSS), false, 'must not copy tokens.css dark-mode deco-neon overrides');
   assert.match(CSS, /--canc:\s*#ADB3A8/i);
   assert.match(CSS, /\.btn:disabled\{[^}]*opacity:\s*1/);
-  assert.match(CSS, /\.contested-chip\{[^}]*color:\s*var\(--canc\)[^}]*text-decoration:\s*line-through/);
+  assert.match(CSS, /\.contested-chip\{[^}]*color:\s*var\(--canc\)[^}]*opacity:\s*1/);
+  assert.match(CSS, /\.contested-chip__txt\{[^}]*text-decoration:\s*line-through/);
 
   // GPU-composited transform/opacity only: scaleX Assay rank fill, zero width transitions, zero scale(0.97), zero infinite keyframes
   assert.match(CSS, /\.rank-meter__fill\{[^}]*transform:\s*scaleX\(/);
@@ -265,4 +280,392 @@ test('W6-P-N01: Non-Oracle Trace Preview (CD-WF5-02), Slot 2/4 fit (ERR-03) & S1
   assert.equal(formatRankDeltaLabel(null, { mode: 'relaxed', harvestPct: 42 }), '42% Harvest');
   assert.equal(formatAssayHeaderLabel({ label: 'Quartz Seam', shortLabel: 'Seam' }, 84, true), 'ASSAY REVIEW · Seam · 84');
   assert.equal(Object.keys(SCREENS).length, 12);
+});
+
+// Minimal fake DOM node & document for Node-level FocusManager / Ceremony / Controller tests
+function makeFakeDom() {
+  const byIdMap = new Map();
+  let activeEl = null;
+
+  function makeNode(tag, id = '') {
+    const attrs = new Map();
+    const listeners = new Map();
+    const classes = new Set();
+    const children = [];
+    const node = {
+      tagName: tag.toUpperCase(),
+      id,
+      disabled: false,
+      isConnected: true,
+      inert: false,
+      textContent: '',
+      scrollTop: 0,
+      children,
+      style: { setProperty() {} },
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        toggle: (c, f) => (f === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : f ? classes.add(c) : classes.delete(c)),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      hasAttribute: (k) => attrs.has(k),
+      removeAttribute: (k) => attrs.delete(k),
+      appendChild: (ch) => { ch.parentNode = node; children.push(ch); return ch; },
+      replaceChildren: () => { children.length = 0; },
+      addEventListener: (t, fn) => { if (!listeners.has(t)) listeners.set(t, new Set()); listeners.get(t).add(fn); },
+      removeEventListener: (t, fn) => { listeners.get(t)?.delete(fn); },
+      dispatch: (t, evt = {}) => {
+        const e = { target: node, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...evt };
+        for (const fn of listeners.get(t) || []) fn(e);
+        return e;
+      },
+      focus: () => { activeEl = node; },
+      click: () => node.dispatch('click'),
+      closest: () => null,
+      querySelectorAll: (sel) => {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (sel.includes('role="tab"') && (c.getAttribute('role') === 'tab' || c.getAttribute('role') === 'radio')) out.push(c);
+            else if (sel.includes('button:') && c.tagName === 'BUTTON' && !c.disabled && !c.hasAttribute('hidden')) out.push(c);
+            walk(c);
+          }
+        };
+        walk(node);
+        return out;
+      },
+    };
+    if (id) byIdMap.set(id, node);
+    return node;
+  }
+
+  const doc = {
+    documentElement: makeNode('html'),
+    get activeElement() { return activeEl; },
+    setActive(el) { activeEl = el; },
+    getElementById: (id) => byIdMap.get(id) || null,
+    createElement: (tag) => makeNode(tag),
+    makeNode,
+  };
+  return doc;
+}
+
+test('W6-S2-01: Visit-1 Title Weighting (OQ-WF6-05), Owner Decision 1 banner & S03 Direct AI Rivals', () => {
+  // Visit 1: Quick Dig primary above Daily Dig ('1 Shot Today'), Specimen peek hidden
+  const v1 = computeTitleModel({ roundsCompleted: 0, dailyStatus: 'unplayed', specimenCollected: 0 });
+  assert.equal(v1.isVisit1, true);
+  assert.equal(v1.dailyCoHero, false);
+  assert.equal(v1.dailyMainLabel, 'Daily Dig');
+  assert.equal(v1.dailyCueText, '1 Shot Today');
+  assert.equal(v1.showDailyCue, true);
+  assert.equal(v1.showSpecimenPeek, false);
+
+  // Visit 2+: Daily Dig promoted to co-hero, Specimen peek visible
+  const v2 = computeTitleModel({ roundsCompleted: 2, dailyStatus: 'unplayed', specimenCollected: 5 });
+  assert.equal(v2.isVisit1, false);
+  assert.equal(v2.dailyCoHero, true);
+  assert.equal(v2.showSpecimenPeek, true);
+  assert.equal(v2.specimenPeekText, '5/28 Specimens');
+
+  // Same-day Daily resume & completion states
+  const vRes = computeTitleModel({ roundsCompleted: 1, dailyStatus: 'in_progress', dailyRemainingMs: 95000 });
+  assert.equal(vRes.dailyMainLabel, 'Resume Daily — 1:35');
+  assert.equal(vRes.dailyCoHero, true);
+
+  const vDone = computeTitleModel({ roundsCompleted: 3, dailyStatus: 'completed' });
+  assert.equal(vDone.dailyMainLabel, 'Daily Complete · Practice');
+  assert.equal(vDone.dailyCoHero, false);
+
+  // Owner Decision 1 upfront banner & dismiss-to-chip + hero flex cap <= 152px
+  const od1 = computeTitleModel({ roundsCompleted: 0, newerVersionBlocked: true, od1Dismissed: false });
+  assert.equal(od1.isReadOnly, true);
+  assert.equal(od1.showOd1Banner, true);
+  assert.equal(od1.showOd1Chip, false);
+  const od1Dis = computeTitleModel({ roundsCompleted: 0, newerVersionBlocked: true, od1Dismissed: true });
+  assert.equal(od1Dis.showOd1Banner, false);
+  assert.equal(od1Dis.showOd1Chip, true);
+  const vp01 = computeViewportLayout({ vw: 360, dvh: 560 });
+  assert.ok(vp01.titleHeroMaxPx <= 168 && vp01.titleHeroOd1MaxPx <= 152);
+
+  // S03 Direct AI Rivals drawer: zero open sliders (CD-WF5-03), single gear link, Contested-Claim rule, Tier 1 Boone default
+  const s03Start = HTML.indexOf('id="sheet-modes"');
+  const s03End = HTML.indexOf('</section>', s03Start);
+  const s03Html = HTML.slice(s03Start, s03End);
+  assert.equal(/type="range"/i.test(s03Html), false, 'S03 Mode Drawer must have zero open audio sliders (CD-WF5-03)');
+  assert.ok(s03Html.includes('id="btn-mode-settings"'), 'S03 must link to S05 via single header gear button');
+  assert.ok(s03Html.includes('Words you both find cancel to 0 pts'), 'S03 must include mandatory first-match Contested-Claim rule');
+  assert.match(s03Html, /id="mtab-rival"[^>]*aria-selected="true"/, 'S03 must default to AI Rivals tab');
+
+  const booneCard = formatRivalDrawerCard('boone', { wins: 2, bestMargin: 18 });
+  assert.equal(booneCard.tier, 1);
+  assert.equal(booneCard.metaLine, '✓ Defeated · Best +18');
+  assert.ok(booneCard.fieldTagLine1.includes('Boone') && booneCard.fieldTagLine2.length > 0 && booneCard.boast.length > 0);
+
+  const doc = makeFakeDom();
+  doc.makeNode('div', 'app');
+  doc.makeNode('section', 'sheet-modes');
+  doc.makeNode('div', 's03-rival-list');
+  doc.makeNode('button', 'mtab-rival');
+  doc.makeNode('button', 'btn-more-modes');
+  const ui = createUiController({ document: doc });
+  const opened = ui.openModeDrawer();
+  assert.equal(opened.mode, 'rival', 'openModeDrawer() must default directly to AI Rivals tab');
+  assert.equal(opened.rivalId, 'boone', 'openModeDrawer() must pre-select Tier 1 Caleb Boone');
+});
+
+test('W6-S2-01: Stateless S06 Pure Classic BELOW primary latch (CD-WF6-07), parameterized strip & S08 Pause guards', () => {
+  // DOM placement: s06-classic-row strictly BELOW btn-s06-latch
+  const latchIdx = HTML.indexOf('id="btn-s06-latch"');
+  const classicIdx = HTML.indexOf('id="s06-classic-row"');
+  assert.ok(latchIdx > 0 && classicIdx > latchIdx, 'S06 Pure Classic toggle must sit strictly BELOW primary latch (CD-WF6-07)');
+
+  // Stateless-safe: visible on ALL visits (Visit 1 AND Visit 5+), locked ONLY when resuming dailyInProgress
+  const s06v1 = formatS06PreStartModel({ mode: 'daily', gridSize: 4, ruleset: 'quartz', roundsCompleted: 0 });
+  const s06v5 = formatS06PreStartModel({ mode: 'daily', gridSize: 5, ruleset: 'classic', roundsCompleted: 5 });
+  const s06res = formatS06PreStartModel({ mode: 'daily', gridSize: 4, ruleset: 'classic', dailyInProgress: { remainingMs: 62000, foundWords: ['PINE', 'ROCK'] }, roundsCompleted: 2 });
+  assert.equal(s06v1.showClassicToggle, true);
+  assert.equal(s06v5.showClassicToggle, true);
+  assert.equal(s06v1.classicToggleLocked, false);
+  assert.equal(s06res.classicToggleLocked, true);
+  assert.equal(s06res.latchLabel, 'Resume Dig');
+  assert.equal(s06res.resumeInfo, 'Daily Dig in Progress · 1:02 Left · 2 Words Claimed');
+
+  // Parameterized strip uses 'letters' (NEVER 'cubes') and swaps Veins when Pure Classic is ON
+  assert.equal(s06v1.iconStripText, '[Trace 3+ letters] · [◇ 2x Vein] · [◇—◇ 3x Bridge]');
+  assert.equal(formatS06PreStartModel({ gridSize: 5, ruleset: 'quartz' }).iconStripText, '[Trace 4+ letters] · [◇ 2x Vein] · [◇—◇ 3x Bridge]');
+  assert.equal(s06v5.iconStripText, '[Trace 4+ letters] · [Clear Quartz Only · 1× Classic]');
+  assert.equal(s06v1.iconStripText.toLowerCase().includes('cubes'), false);
+
+  // S08 Pause confirmation rules (CD-WF5-03)
+  assert.equal(requiresPauseConfirm({ mode: 'daily', action: 'daily_save_exit', claimedWords: 10, elapsedMs: 90000 }), false);
+  assert.equal(requiresPauseConfirm({ mode: 'daily', action: 'daily_finish_early', claimedWords: 0, elapsedMs: 1000 }), true);
+  assert.equal(requiresPauseConfirm({ mode: 'relaxed', action: 'relaxed_finish', claimedWords: 1, elapsedMs: 5000 }), true);
+  assert.equal(requiresPauseConfirm({ mode: 'solo', action: 'quit', claimedWords: 0, elapsedMs: 5000 }), false);
+  assert.equal(requiresPauseConfirm({ mode: 'solo', action: 'quit', claimedWords: 1, elapsedMs: 2000 }), true);
+  assert.equal(requiresPauseConfirm({ mode: 'solo', action: 'restart', claimedWords: 0, elapsedMs: 10000 }), true);
+});
+
+function advanceClock(clock, ms) {
+  let rem = ms;
+  while (rem > 0) {
+    const d = Math.min(100, rem);
+    clock.step(d);
+    rem -= d;
+  }
+}
+
+test('W6-S2-01: Portrait S10<->S11 routing (ERR-10), Beat 1B <=800ms stride / >=48ms audio throttle & cancelAllCeremonies()', () => {
+  // Portrait (360x560) 0-Specimen Solo/Daily/Relaxed -> direct S11; Rival or >=1 Specimen -> S10
+  for (const mode of ['solo', 'daily', 'relaxed']) {
+    const r0 = resolveInitialAssayScreen({ vpClass: 'A', dvh: 560, mode, unlockedSpecimenCount: 0, missedCount: 14 });
+    assert.equal(r0.initialScreen, SCREENS.S11_ASSAY_BEAT3_FORENSICS, `Portrait 0-Specimen ${mode} must open directly in S11`);
+    assert.equal(r0.summaryExpanded, false);
+  }
+  const rSpec = resolveInitialAssayScreen({ vpClass: 'A', dvh: 560, mode: 'solo', unlockedSpecimenCount: 1, missedCount: 14 });
+  assert.equal(rSpec.initialScreen, SCREENS.S10_ASSAY_BEAT1_2_SUMMARY);
+  assert.equal(rSpec.inspectCtaLabel, 'Inspect Missed Words (14)');
+
+  const rRival = resolveInitialAssayScreen({ vpClass: 'A', dvh: 560, mode: 'rival', unlockedSpecimenCount: 0, hasBuriedSpecimen: true });
+  assert.equal(rRival.initialScreen, SCREENS.S10_ASSAY_BEAT1_2_SUMMARY);
+  assert.equal(rRival.inspectCtaLabel, 'Trace Buried Specimen ✦');
+
+  const rLand = resolveInitialAssayScreen({ vpClass: 'B', dvh: 320, mode: 'solo', unlockedSpecimenCount: 0 });
+  assert.equal(rLand.initialScreen, SCREENS.S10_ASSAY_BEAT1_2_SUMMARY);
+
+  // Reversible Portrait S10 <-> S11 toggle preserves scroll/tab/selection
+  const doc = makeFakeDom();
+  for (const id of ['app', 'assay-heading', 'assay-word-list', 'assay-s11-bar', 'btn-assay-toggle', 'assay-s11-label', 'btn-nk08-clear', 'nk08-filter-text', 'assay-od1-pill', 'assay-od1-footer', 'assay-summary', 'assay-forensics', 'assay-replay-bar', 'assay-rival-box', 'beat1b-list', 'tally-player-gross', 'tally-rival-gross', 'tally-player-net', 'tally-rival-net', 'tally-contested-count', 'rival-outcome-seal', 'btn-beat1-skip', 'btn-heartbreaker', 'heartbreaker-text', 'assay-specimen-box', 'btn-assay-open-case']) {
+    doc.makeNode('div', id);
+  }
+  const clock = createVirtualClock({ mode: 'frozen_deterministic', initialNowMs: 1000 });
+  const ui = createUiController({ document: doc, clock });
+  ui.applyViewportLayout({ vw: 360, dvh: 560 });
+  ui.openAssay({ mode: 'solo', score: 44, unlockedSpecimenCount: 0, forensicsTab: 'veins', selectedWord: 'QUARTZ' });
+  assert.equal(ui.getScreen(), SCREENS.S11_ASSAY_BEAT3_FORENSICS);
+  doc.getElementById('assay-word-list').scrollTop = 128;
+  const toS10 = ui.toggleAssayView();
+  assert.equal(toS10.screen, SCREENS.S10_ASSAY_BEAT1_2_SUMMARY);
+  assert.equal(doc.getElementById('btn-assay-toggle').getAttribute('aria-expanded'), 'true');
+  const backS11 = ui.toggleAssayView();
+  assert.equal(backS11.screen, SCREENS.S11_ASSAY_BEAT3_FORENSICS);
+  assert.equal(backS11.snapshot.forensicsTab, 'veins');
+  assert.equal(backS11.snapshot.selectedWord, 'QUARTZ');
+  assert.equal(doc.getElementById('assay-word-list').scrollTop, 128);
+
+  // Beat 1B dynamic <=800ms stride + >=48ms audio throttle (<=16 ticks) on 40 contested words (ERR-01)
+  const audioTickTimes = [];
+  let cancelAudioCalls = 0, extCancelCalls = 0;
+  const cer = createAssayCeremonyController({
+    clock, document: doc, isReducedMotion: () => false,
+    onBeat1BAudioTick: () => audioTickTimes.push(clock.now()),
+    onCancelAudio: () => cancelAudioCalls++,
+    onExternalCancel: () => extCancelCalls++,
+  });
+  const contested40 = Array.from({ length: 40 }, (_, i) => ({
+    word: `WORD${i}`, playerPoints: 4, rivalPoints: 4, isSpecimen: i === 0,
+  }));
+  const settlement = {
+    rivalName: 'Arthur "Old Seam" Mercer',
+    playerGrossScore: 180, rivalGrossScore: 170, playerContestedScore: 160,
+    playerNetScore: 20, rivalNetScore: 20, contestedCount: 40,
+    contestedWords: contested40, outcome: 'tie', outcomeLabel: 'Shared Claim — Tie',
+    heartbreaker: contested40[0],
+  };
+  const info = cer.startShowdown(settlement, { expiryAtMs: clock.now() });
+  assert.equal(info.strideMs, 19);
+  assert.ok(info.totalBeat1BMs <= 800, `Beat 1B total ${info.totalBeat1BMs}ms must be <= 800ms`);
+  assert.equal(cer.getPhase(), 'beat1a');
+
+  // At +200ms (<300ms expiry guard): skip and Replay both blocked
+  clock.step(200);
+  assert.equal(cer.skipBeat1().reason, 'expiry_guard');
+  assert.equal(cer.canTriggerReplay().reason, 'expiry_guard');
+
+  // At +320ms (>=300ms & <=360ms): direct unskipped Replay IS armed
+  clock.step(120);
+  assert.equal(cer.canTriggerReplay().allowed, true, 'direct unskipped Replay must be clickable by <=360ms');
+
+  // Run Beat 1B to completion (~1400ms total <= 2200ms)
+  for (let k = 0; k < 12; k++) clock.step(120);
+  assert.equal(cer.getPhase(), 'settled');
+  assert.equal(cer.getRevealedContested(), 40);
+  assert.equal(cer.isIdle(), true);
+  assert.ok(audioTickTimes.length >= 1 && audioTickTimes.length <= 16, `audio ticks ${audioTickTimes.length} must be <= 16`);
+  for (let i = 1; i < audioTickTimes.length; i++) {
+    assert.ok(audioTickTimes[i] - audioTickTimes[i - 1] >= 48, `audio interval ${audioTickTimes[i] - audioTickTimes[i - 1]}ms must be >= 48ms`);
+  }
+  // Cancelled Specimen chip retains Graphite struck text + unstruck Rose ✦ sub-badge
+  const firstChip = doc.getElementById('beat1b-list').children[0];
+  assert.equal(firstChip.className, 'contested-chip');
+  assert.equal(firstChip.children[0].className, 'contested-chip__txt');
+  assert.equal(firstChip.children[1].className, 'contested-chip__spec');
+
+  // Frame-1 skipBeat1() + 220ms skip-only Replay arm-guard
+  const tSkipStart = clock.now();
+  cer.startShowdown(settlement, { expiryAtMs: tSkipStart });
+  advanceClock(clock, 310); // pass 300ms expiry floor
+  const sk = cer.skipBeat1();
+  assert.equal(sk.skipped, true);
+  assert.equal(cer.getPhase(), 'settled');
+  assert.equal(cer.canTriggerReplay().reason, 'skip_arm_guard', 'Replay must hold 220ms arm-guard strictly after skip');
+  advanceClock(clock, 225);
+  assert.equal(cer.canTriggerReplay().allowed, true);
+
+  // Early Replay mid-Beat-1B synchronously cancels all timers via cancelAllCeremonies() (CD-WF5-10)
+  const ticksBefore = audioTickTimes.length;
+  cer.startShowdown(settlement, { expiryAtMs: clock.now() });
+  advanceClock(clock, 650); // inside Beat 1B with pending timers
+  assert.ok(cer.getPendingTimerCount() > 0);
+  const hadActive = cer.cancelAllCeremonies();
+  assert.equal(hadActive, true);
+  assert.equal(cer.getPendingTimerCount(), 0);
+  assert.equal(cer.getActiveDomAnims(), 0);
+  assert.equal(cer.isIdle(), true);
+  assert.ok(cancelAudioCalls >= 2 && extCancelCalls >= 1);
+  const ticksAfterCancel = audioTickTimes.length;
+  advanceClock(clock, 2000);
+  assert.equal(audioTickTimes.length, ticksAfterCancel, 'zero Beat 1B audio ticks may leak after cancelAllCeremonies()');
+  assert.ok(ticksAfterCancel >= ticksBefore);
+
+  // Reduced-motion resolves Beat 1 immediately (0ms) with static settled Clear Claims
+  const cerReduced = createAssayCeremonyController({ clock, document: doc, isReducedMotion: () => true });
+  const rinfo = cerReduced.startShowdown(settlement);
+  assert.equal(rinfo.immediate, true);
+  assert.equal(cerReduced.getPhase(), 'settled');
+  assert.equal(cerReduced.isIdle(), true);
+});
+
+test('W6-S2-01: FocusManager inert traps, single-layer replacement, lazy-safe return, roving groups, Escape & 0:00.0 guard', () => {
+  const doc = makeFakeDom();
+  const clock = createVirtualClock({ mode: 'frozen_deterministic', initialNowMs: 5000 });
+  const bgTitle = doc.makeNode('main', 'screen-title');
+  const bgWb = doc.makeNode('section', 'screen-workbench');
+  const triggerBtn = doc.makeNode('button', 'btn-more-modes');
+  const sheet = doc.makeNode('section', 'sheet-modes');
+  const b1 = doc.makeNode('button', 'b1');
+  const b2 = doc.makeNode('button', 'b2');
+  sheet.appendChild(b1); sheet.appendChild(b2);
+  const sheet2 = doc.makeNode('section', 'sheet-settings');
+  const s2b1 = doc.makeNode('button', 's2b1');
+  sheet2.appendChild(s2b1);
+
+  const fm = createFocusManager({ document: doc, clock });
+  let s1CloseReason = null;
+  fm.openLayer({ id: 'S03', containerEl: sheet, backgroundEls: [bgTitle, bgWb], returnFocusEl: triggerBtn, returnFocusId: 'btn-more-modes', onClose: (r) => { s1CloseReason = r; } });
+  assert.equal(fm.getInertCount(), 2);
+  assert.equal(bgTitle.inert, true);
+  assert.equal(bgTitle.getAttribute('aria-hidden'), 'true');
+  assert.equal(doc.activeElement, b1);
+
+  // Tab & Shift+Tab wrap inside active sheet
+  doc.setActive(b2);
+  const eFwd = { key: 'Tab', shiftKey: false, prevented: false, preventDefault() { this.prevented = true; } };
+  assert.equal(fm.handleTabTrap(eFwd), true);
+  assert.equal(eFwd.prevented, true);
+  assert.equal(doc.activeElement, b1);
+
+  const eBack = { key: 'Tab', shiftKey: true, prevented: false, preventDefault() { this.prevented = true; } };
+  assert.equal(fm.handleTabTrap(eBack), true);
+  assert.equal(doc.activeElement, b2);
+
+  // Single-layer replacement (no nested modal stack, CD-WF5-01)
+  fm.openLayer({ id: 'S05', containerEl: sheet2, backgroundEls: [bgTitle, bgWb], returnFocusEl: triggerBtn, returnFocusId: 'btn-more-modes' });
+  assert.equal(s1CloseReason, 'replaced');
+  assert.equal(fm.getActiveLayer().id, 'S05');
+
+  // Lazy-safe focus return when original trigger node is detached (CD-WF3-12)
+  triggerBtn.isConnected = false;
+  const freshBtn = doc.makeNode('button', 'btn-more-modes'); // replaces in doc.getElementById
+  fm.closeLayer('button');
+  assert.equal(bgTitle.inert, false);
+  assert.equal(bgTitle.hasAttribute('aria-hidden'), false);
+  assert.equal(doc.activeElement, freshBtn, 'FocusManager must restore via stable returnFocusId when original node detached');
+
+  // Roving tabindex group
+  const group = doc.makeNode('div', 'tabs');
+  const t1 = doc.makeNode('button', 't1'); t1.setAttribute('role', 'tab'); t1.setAttribute('tabindex', '0');
+  const t2 = doc.makeNode('button', 't2'); t2.setAttribute('role', 'tab'); t2.setAttribute('tabindex', '-1');
+  const t3 = doc.makeNode('button', 't3'); t3.setAttribute('role', 'tab'); t3.setAttribute('tabindex', '-1');
+  group.appendChild(t1); group.appendChild(t2); group.appendChild(t3);
+  const selected = [];
+  const unbind = bindRovingGroup(group, { onSelect: (el) => selected.push(el.id) });
+  group.dispatch('keydown', { key: 'ArrowRight', target: t1 });
+  assert.equal(t2.getAttribute('tabindex'), '0');
+  assert.equal(t1.getAttribute('tabindex'), '-1');
+  assert.equal(doc.activeElement, t2);
+  group.dispatch('keydown', { key: 'End', target: t2 });
+  assert.equal(doc.activeElement, t3);
+  group.dispatch('keydown', { key: 'Home', target: t3 });
+  assert.equal(doc.activeElement, t1);
+  assert.deepEqual(selected, ['t2', 't3', 't1']);
+  unbind();
+
+  // Strict 4-tier Escape precedence (WF-5 §5C)
+  assert.equal(resolveEscapeAction({ hasInlineConfirm: true, hasTopLayer: true, isActivePlay: true, chainLength: 3 }), 'dismiss_inline_confirm');
+  assert.equal(resolveEscapeAction({ hasTopLayer: true, isActivePlay: true, chainLength: 3 }), 'close_top_layer');
+  assert.equal(resolveEscapeAction({ isActivePlay: true, chainLength: 3 }), 'clear_chain');
+  assert.equal(resolveEscapeAction({ isActivePlay: true, chainLength: 0 }), 'pause');
+  assert.equal(resolveEscapeAction({ isPaused: true }), 'resume');
+  assert.equal(resolveEscapeAction({}), 'noop');
+
+  // 0:00.0 Expiry Guard: 300ms + !event.repeat + post-keyup for pre-expiry held keys (ERR-10)
+  const heading = doc.makeNode('h2', 'assay-heading');
+  fm.armExpiryGuard(['Enter'], heading);
+  assert.equal(doc.activeElement, heading);
+  assert.equal(fm.shouldBlockExpiryKey({ key: ' ', repeat: false }), true, 'Space blocked <300ms');
+  advanceClock(clock, 350);
+  assert.equal(fm.shouldBlockExpiryKey({ key: ' ', repeat: true }), true, 'event.repeat always blocked');
+  assert.equal(fm.shouldBlockExpiryKey({ key: ' ', repeat: false }), false, 'fresh Space allowed after 300ms');
+  assert.equal(fm.shouldBlockExpiryKey({ key: 'Enter', repeat: false }), true, 'held Enter stays blocked until keyup');
+  fm.recordKeyUp('Enter');
+  assert.equal(fm.shouldBlockExpiryKey({ key: 'Enter', repeat: false }), false, 'fresh Enter allowed after keyup');
+
+  // Feature-guarded setInert works cleanly even on plain object without inert prop
+  const fallbackEl = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } };
+  setInert(fallbackEl, true);
+  assert.equal(fallbackEl.attrs['aria-hidden'], 'true');
+  setInert(fallbackEl, false);
+  assert.equal(fallbackEl.attrs['aria-hidden'], undefined);
 });
