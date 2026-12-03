@@ -17,6 +17,7 @@ import {
   VEIL_LIFT_DURATION_MS,
   WATCHDOG_CONFIG,
   computeTargetCubeQuaternion,
+  computeTopAtlasSpec,
   computeTray3DGridSpec,
   createChamferedCubeGeometry,
   createFrameWatchdog,
@@ -341,6 +342,23 @@ test('W5-OD-01B 3D perspective projection <-> raycast round-trip parity across 4
           assert.equal(vis.r * n + vis.c, vIdx, `round-trip vIdx ${n}x${n} rot=${rot}`);
         }
       }
+    }
+  }
+});
+
+test('W5-B04 computeTopAtlasSpec(): strictly <= 2.0 MiB CD-WF3-10 budget, distinct 4x4 vs 5x5, smaller Assay', () => {
+  const MAX_ATLAS = 2 * 1024 * 1024;
+  for (const dpr of [1, 2]) {
+    for (const estCubePx of [44, 65, 84, 110, 160]) {
+      const s4 = computeTopAtlasSpec(4, estCubePx, dpr, false);
+      const s5 = computeTopAtlasSpec(5, estCubePx, dpr, false);
+      const s5Assay = computeTopAtlasSpec(5, estCubePx * 0.72, dpr, true);
+
+      assert.ok(s4.totalAtlasBytes <= MAX_ATLAS, `4x4 dpr=${dpr} cube=${estCubePx} <= 2 MiB (got ${s4.totalAtlasBytes})`);
+      assert.ok(s5.totalAtlasBytes <= MAX_ATLAS, `5x5 dpr=${dpr} cube=${estCubePx} <= 2 MiB (got ${s5.totalAtlasBytes})`);
+      assert.ok(s5Assay.totalAtlasBytes <= MAX_ATLAS, `5x5 Assay dpr=${dpr} <= 2 MiB (got ${s5Assay.totalAtlasBytes})`);
+      assert.notEqual(s4.totalAtlasBytes, s5.totalAtlasBytes, `4x4 vs 5x5 atlas bytes differ at dpr=${dpr} cube=${estCubePx}`);
+      assert.ok(s5Assay.totalAtlasBytes < s5.totalAtlasBytes, `Assay 5x5 atlas < active 5x5 at dpr=${dpr} cube=${estCubePx}`);
     }
   }
 });

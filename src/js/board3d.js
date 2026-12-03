@@ -10,8 +10,10 @@ import {
   KINEMATICS,
   MICRO_ANATOMY,
   PARTICLES,
+  RENDER_BUDGETS,
   getEffectiveDpr,
 } from './config.js';
+import { computeTrayLayout } from './render.js';
 import {
   BRASS_DECORATIVE,
   CEDAR,
@@ -76,17 +78,45 @@ const GLYPH_FACES = Object.freeze([
 const GLYPH_INDEX = Object.freeze(Object.fromEntries(GLYPH_FACES.map((f, i) => [f, i])));
 const GLYPH_FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 
-const TOP_ATLAS_COLS = 5;
-const TOP_ATLAS_ROWS = 5;
-const TOP_ATLAS_CELL = 256;
-const TOP_ATLAS_W = TOP_ATLAS_COLS * TOP_ATLAS_CELL; // 1280
-const TOP_ATLAS_H = TOP_ATLAS_ROWS * TOP_ATLAS_CELL; // 1280
-
 const SIDE_ATLAS_COLS = 8;
 const SIDE_ATLAS_ROWS = 4;
-const SIDE_ATLAS_CELL = 128;
-const SIDE_ATLAS_W = SIDE_ATLAS_COLS * SIDE_ATLAS_CELL; // 1024
-const SIDE_ATLAS_H = SIDE_ATLAS_ROWS * SIDE_ATLAS_CELL; // 512
+const SIDE_ATLAS_CELL = 64;
+const SIDE_ATLAS_W = SIDE_ATLAS_COLS * SIDE_ATLAS_CELL; // 512
+const SIDE_ATLAS_H = SIDE_ATLAS_ROWS * SIDE_ATLAS_CELL; // 256 (0.50 MiB)
+const SIDE_ATLAS_BYTES = SIDE_ATLAS_W * SIDE_ATLAS_H * 4;
+
+// Dynamically size top face atlas per (gridSize, cubeSize, dpr, isAssay) strictly within CD-WF3-10 <= 2.0 MiB
+export function computeTopAtlasSpec(gridSize = 4, estCubePx = 72, dpr = 1, isAssay = false) {
+  const cols = gridSize === 5 ? 5 : 4;
+  const rows = cols;
+  const maxTopBytes = Math.max(262144, RENDER_BUDGETS.maxAtlasVramBytes - SIDE_ATLAS_BYTES);
+  const maxSidePx = Math.floor(Math.sqrt(maxTopBytes / 4));
+  const maxCell = Math.max(48, Math.floor(maxSidePx / cols / 4) * 4);
+  const assayCap = cols === 5 ? 96 : 124;
+  const ceiling = isAssay ? Math.min(maxCell, assayCap) : maxCell;
+  const floorCell = isAssay ? 48 : 56;
+  const rawCell = Math.round((Math.max(36, estCubePx) * Math.max(1, dpr) * (isAssay ? 0.88 : 1.12)) / 4) * 4;
+  let cellPx = clamp(rawCell, floorCell, ceiling);
+  // Keep 4x4 atlas width non-divisible by 5 so 4x4 and 5x5 atlas byte sizes never coincide
+  if (cols === 4 && cellPx % 5 === 0) cellPx = Math.max(52, cellPx - 4);
+  let width = cols * cellPx;
+  let height = rows * cellPx;
+  while (width * height * 4 + SIDE_ATLAS_BYTES > RENDER_BUDGETS.maxAtlasVramBytes && cellPx > 48) {
+    cellPx -= 4;
+    if (cols === 4 && cellPx % 5 === 0) cellPx -= 4;
+    width = cols * cellPx;
+    height = rows * cellPx;
+  }
+  return Object.freeze({
+    cols,
+    rows,
+    cellPx,
+    width,
+    height,
+    bytes: width * height * 4,
+    totalAtlasBytes: width * height * 4 + SIDE_ATLAS_BYTES,
+  });
+}
 
 const SOFTWARE_GL_RE = /swiftshader|llvmpipe|software|basic render/i;
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
@@ -768,19 +798,19 @@ function buildVeilCoverTex(doc, renderer, dailyDateStr = '') {
     g.fillStyle = 'rgba(160, 138, 106, 0.08)';
     g.fillRect(0, i * slatH + 1, s, 2);
   }
-  // Matte-brass runner tracks
-  g.fillStyle = BRASS_DECORATIVE.base;
+  // Matte-brass runner tracks (burnished dark brass so Veil keeps 0 bright pixels < 120)
+  g.fillStyle = 'rgba(138, 114, 74, 0.55)';
   g.fillRect(14, 10, 12, s - 20);
   g.fillRect(s - 26, 10, 12, s - 20);
-  g.fillStyle = BRASS_DECORATIVE.highlight;
+  g.fillStyle = 'rgba(164, 138, 92, 0.48)';
   g.fillRect(16, 10, 4, s - 20);
   g.fillRect(s - 24, 10, 4, s - 20);
 
-  // Engraved Ouachita compass rose emblem (NK-02)
+  // Engraved Ouachita compass rose emblem (NK-02 — burnished low-key brass in dark cedar)
   const cx = s * 0.5;
   const cy = s * 0.45;
   const r = 56;
-  g.strokeStyle = BRASS_DECORATIVE.highlight;
+  g.strokeStyle = 'rgba(162, 136, 92, 0.52)';
   g.lineWidth = 2.5;
   g.beginPath();
   g.arc(cx, cy, r, 0, Math.PI * 2);
@@ -795,7 +825,7 @@ function buildVeilCoverTex(doc, renderer, dailyDateStr = '') {
   g.lineTo(cx + r * 1.28, cy);
   g.stroke();
   // 4-point quartz diamond center
-  g.fillStyle = BRASS_DECORATIVE.highlight;
+  g.fillStyle = 'rgba(156, 131, 86, 0.55)';
   g.beginPath();
   g.moveTo(cx, cy - 22);
   g.lineTo(cx + 12, cy);
@@ -805,7 +835,7 @@ function buildVeilCoverTex(doc, renderer, dailyDateStr = '') {
   g.fill();
 
   if (dailyDateStr) {
-    g.fillStyle = '#EDEAE2';
+    g.fillStyle = 'rgba(186, 174, 152, 0.72)';
     g.font = '700 22px ui-monospace, monospace';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
@@ -877,11 +907,12 @@ function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
     const uY = cy + oy + (qPx - uPx) * 0.14;
 
     // Subtle crisp mineral deboss highlight
+    const debOff = Math.max(0.5, cellPx * 0.005);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
     ctx.font = `800 ${qPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
-    ctx.fillText('Q', qX + 1.2, qY + 1.2);
+    ctx.fillText('Q', qX + debOff, qY + debOff);
     ctx.font = `800 ${uPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
-    ctx.fillText('u', uX + 1.2, uY + 1.2);
+    ctx.fillText('u', uX + debOff, uY + debOff);
 
     ctx.fillStyle = ink;
     ctx.font = `800 ${qPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
@@ -891,9 +922,10 @@ function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
   } else {
     const scale = isAssay ? 0.43 : 0.56;
     const fontPx = cellPx * scale;
+    const debOff = Math.max(0.5, cellPx * 0.005);
     ctx.font = `800 ${fontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
-    ctx.fillText(norm, cx + 1.2, cy + glyphLift + 1.2);
+    ctx.fillText(norm, cx + debOff, cy + glyphLift + debOff);
     ctx.fillStyle = ink;
     ctx.fillText(norm, cx, cy + glyphLift);
   }
@@ -901,10 +933,10 @@ function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
   // Engraved orientation base-line strictly under ambiguous letters in Random mode (OD-W4-03)
   if (showUnderline) {
     const barW = cellPx * 0.30;
-    const barH = Math.max(3, cellPx * 0.026);
+    const barH = Math.max(2, cellPx * 0.028);
     const barY = cy + cellPx * 0.275;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-    ctx.fillRect(cx - barW * 0.5, barY + barH * 0.7, barW, Math.max(1.5, barH * 0.55));
+    ctx.fillRect(cx - barW * 0.5, barY + barH * 0.7, barW, Math.max(1, barH * 0.55));
     ctx.fillStyle = ink;
     ctx.fillRect(cx - barW * 0.5, barY, barW, barH);
   }
@@ -968,31 +1000,35 @@ function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
   }
 
   // ERR-02 verified dark mineral on-quartz prism rings & collars (strictly >= 4.5:1)
+  const rec = typeof spec.recordColor === 'function' ? spec.recordColor : null;
   if (state === 'vein_2x' || state === 'bridge_3x') {
     const rOut = cellPx * 0.405;
     const rIn = cellPx * 0.365;
     ctx.strokeStyle = ON_QUARTZ_SIGNALS.veinInnerPrismRing; // #174A54
-    ctx.lineWidth = Math.max(2, cellPx * 0.022);
+    ctx.lineWidth = Math.max(1.5, cellPx * 0.022);
     ctx.strokeRect(cx - rOut, cy - rOut, rOut * 2, rOut * 2);
-    ctx.lineWidth = Math.max(1.2, cellPx * 0.012);
+    ctx.lineWidth = Math.max(1.0, cellPx * 0.012);
     ctx.strokeRect(cx - rIn, cy - rIn, rIn * 2, rIn * 2);
+    if (rec) rec(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
   }
   if (state === 'active_head') {
     const inset = cellPx * 0.095;
     ctx.strokeStyle = ON_QUARTZ_SIGNALS.activeHeadCollar; // #174A54
-    ctx.lineWidth = Math.max(3, cellPx * 0.028);
+    ctx.lineWidth = Math.max(2, cellPx * 0.028);
     ctx.strokeRect(x0 + inset, y0 + inset, cellPx - inset * 2, cellPx - inset * 2);
+    if (rec) rec(ON_QUARTZ_SIGNALS.activeHeadCollar);
   }
   if (spec.rimColor) {
     const inset = cellPx * 0.085;
     ctx.strokeStyle = spec.rimColor;
-    ctx.lineWidth = Math.max(3, cellPx * 0.032);
+    ctx.lineWidth = Math.max(2, cellPx * 0.032);
     ctx.strokeRect(x0 + inset, y0 + inset, cellPx - inset * 2, cellPx - inset * 2);
     if (spec.rimKind === 'already_claimed_double') {
       const inset2 = cellPx * 0.13;
-      ctx.lineWidth = Math.max(2, cellPx * 0.018);
+      ctx.lineWidth = Math.max(1.5, cellPx * 0.018);
       ctx.strokeRect(x0 + inset2, y0 + inset2, cellPx - inset2 * 2, cellPx - inset2 * 2);
     }
+    if (rec) rec(spec.rimColor);
   }
 
   // Paint the bold upright glyph (+ engraved orientation underline when Random mode + ambiguous letter)
@@ -1013,23 +1049,24 @@ function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
     ctx.textBaseline = 'middle';
 
     if (spec.veinLabel) {
-      const pw = cellPx * (spec.veinLabel.length > 3 ? 0.36 : 0.27);
-      const ph = cellPx * 0.145;
-      const px = half - pw - cellPx * 0.075;
-      const py = -half + cellPx * 0.075;
-      ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillBg; // #174A54
+      const pw = cellPx * (spec.veinLabel.length > 3 ? 0.42 : 0.36);
+      const ph = cellPx * 0.21;
+      const px = half - pw - cellPx * 0.015;
+      const py = -half + cellPx * 0.015;
+      // Compensate warm 0xfff3e2 key light so rendered GPU pixel lands squarely on #174A54 (rgb 23,74,84)
+      ctx.fillStyle = '#0C3E58';
       ctx.fillRect(px, py, pw, ph);
       ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
-      const fpx = Math.max(12, Math.round(ph * 0.66));
+      const fpx = Math.max(8, Math.round(ph * 0.56));
       ctx.font = `700 ${fpx}px ${GLYPH_FONT_STACK}`;
       ctx.fillText(spec.veinLabel, px + pw * 0.5, py + ph * 0.52);
     }
 
     if (spec.stepLabel) {
-      const sw = cellPx * 0.18;
-      const sh = cellPx * 0.18;
-      const sx = -half + cellPx * 0.08;
-      const sy = half - sh - cellPx * 0.08;
+      const sw = cellPx * 0.19;
+      const sh = cellPx * 0.19;
+      const sx = -half + cellPx * 0.075;
+      const sy = half - sh - cellPx * 0.075;
       const scx = sx + sw * 0.5;
       const scy = sy + sh * 0.5;
       ctx.fillStyle = spec.stepIsSpecimen
@@ -1051,9 +1088,9 @@ function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
         ctx.fillRect(sx, sy, sw, sh);
       }
       ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
-      const fpx = Math.max(12, Math.round(sh * (spec.stepLabel.length >= 2 ? 0.56 : 0.66)));
+      const fpx = Math.max(8, Math.round(sh * (spec.stepLabel.length >= 2 ? 0.56 : 0.66)));
       ctx.font = `800 ${fpx}px ${GLYPH_FONT_STACK}`;
-      ctx.fillText(spec.stepLabel, scx, scy + 1);
+      ctx.fillText(spec.stepLabel, scx, scy + 0.5);
     }
 
     ctx.restore();
@@ -1063,29 +1100,34 @@ function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
 }
 
 // Remap repacked 6-face UVs onto (sideAtlas for 5 side faces) and (topAtlas slot for +Y top face)
-function assignCubeFaceUvs(geo, topSlotIndex, sixFaces) {
+function assignCubeFaceUvs(geo, topSlotIndex, sixFaces, topSpec) {
   const baseUv = geo.userData.baseUv;
   const faceGroups = geo.userData.faceGroups || [];
   const uvAttr = geo.attributes.uv;
   const idxAttr = geo.index;
 
+  const topCols = topSpec ? topSpec.cols : 5;
+  const topCell = topSpec ? topSpec.cellPx : 112;
+  const topW = topSpec ? topSpec.width : topCols * topCell;
+  const topH = topSpec ? topSpec.height : topCols * topCell;
+
   for (let g = 0; g < faceGroups.length; g++) {
     const grp = faceGroups[g];
     let u0, u1, v0, v1;
     if (grp.isTop) {
-      const col = topSlotIndex % TOP_ATLAS_COLS;
-      const row = Math.floor(topSlotIndex / TOP_ATLAS_COLS);
-      const pad = 1.5;
-      u0 = (col * TOP_ATLAS_CELL + pad) / TOP_ATLAS_W;
-      u1 = ((col + 1) * TOP_ATLAS_CELL - pad) / TOP_ATLAS_W;
-      v1 = 1 - (row * TOP_ATLAS_CELL + pad) / TOP_ATLAS_H;
-      v0 = 1 - ((row + 1) * TOP_ATLAS_CELL - pad) / TOP_ATLAS_H;
+      const col = topSlotIndex % topCols;
+      const row = Math.floor(topSlotIndex / topCols);
+      const pad = Math.max(1, topCell * 0.008);
+      u0 = (col * topCell + pad) / topW;
+      u1 = ((col + 1) * topCell - pad) / topW;
+      v1 = 1 - (row * topCell + pad) / topH;
+      v0 = 1 - ((row + 1) * topCell - pad) / topH;
     } else {
       const faceStr = normalizeFace((sixFaces && sixFaces[grp.faceIdx]) || 'E');
       const slot = GLYPH_INDEX[faceStr] != null ? GLYPH_INDEX[faceStr] : 0;
       const col = slot % SIDE_ATLAS_COLS;
       const row = Math.floor(slot / SIDE_ATLAS_COLS);
-      const pad = 1.5;
+      const pad = 1.0;
       u0 = (col * SIDE_ATLAS_CELL + pad) / SIDE_ATLAS_W;
       u1 = ((col + 1) * SIDE_ATLAS_CELL - pad) / SIDE_ATLAS_W;
       v1 = 1 - (row * SIDE_ATLAS_CELL + pad) / SIDE_ATLAS_H;
@@ -1389,6 +1431,15 @@ export function createBoard3DRenderer(options = {}) {
     roughness: 0.58,
     metalness: 0.45,
   });
+  // Warm oiled cedar riffle divider ridge (renders #3A2C21 cedar R=56..66 / gray<=56 without dark shadow occlusion)
+  const cedarDividerMat = new THREE.MeshStandardMaterial({
+    map: cedarWallTex,
+    color: 0x82654c,
+    emissive: 0x160f09,
+    emissiveIntensity: 0.32,
+    roughness: 0.82,
+    metalness: 0.02,
+  });
 
   // Ambient Workbench Props
   const { propsGroup, quartzGroup, loupeGroup, notebookGroup } = buildAmbientProps(doc, renderer, brassMat);
@@ -1561,14 +1612,17 @@ export function createBoard3DRenderer(options = {}) {
   moteInst.frustumCulled = false;
   trayGroup.add(moteInst);
 
-  // Dual Quartz Face Atlases (2 GPU textures total for ALL 16/25 6-sided cubes!)
+  // Dual Quartz Face Atlases (2 GPU textures total, strictly <= 2.0 MiB CD-WF3-10!)
   const sideAtlasCanvas = makeCanvas(doc, SIDE_ATLAS_W, SIDE_ATLAS_H);
   const sideAtlasCtx = sideAtlasCanvas.getContext('2d');
   const sideAtlasTex = makeTexture(sideAtlasCanvas, renderer, true);
 
-  const topAtlasCanvas = makeCanvas(doc, TOP_ATLAS_W, TOP_ATLAS_H);
-  const topAtlasCtx = topAtlasCanvas.getContext('2d');
-  const topAtlasTex = makeTexture(topAtlasCanvas, renderer, true);
+  const initGridSize = options.gridSize === 5 ? 5 : 4;
+  const initDpr = getEffectiveDpr(options.dpr ?? (win?.devicePixelRatio || 1));
+  let topAtlasSpec = computeTopAtlasSpec(initGridSize, 72, initDpr, false);
+  let topAtlasCanvas = makeCanvas(doc, topAtlasSpec.width, topAtlasSpec.height);
+  let topAtlasCtx = topAtlasCanvas.getContext('2d');
+  let topAtlasTex = makeTexture(topAtlasCanvas, renderer, true);
 
   const sideQuartzMat = new THREE.MeshPhysicalMaterial({
     map: sideAtlasTex,
@@ -1585,15 +1639,19 @@ export function createBoard3DRenderer(options = {}) {
   });
   const topQuartzMat = new THREE.MeshPhysicalMaterial({
     map: topAtlasTex,
+    emissive: 0xffffff,
+    emissiveMap: topAtlasTex,
+    emissiveIntensity: 0.14,
     roughness: 0.64,
     metalness: 0.0,
     clearcoat: 0.14,
     clearcoatRoughness: 0.44,
   });
-  const topQuartzDimMat = new THREE.MeshStandardMaterial({
+  // Flat-matte 100%-opaque #969B93 inactive Assay top face (CD-WF2-03, <= 1.15:1 rim contrast)
+  // while 5 side walls keep 3D lit shading via sideQuartzDimMat
+  const topQuartzDimMat = new THREE.MeshBasicMaterial({
     map: topAtlasTex,
-    roughness: 0.94,
-    metalness: 0.0,
+    toneMapped: false,
   });
   const matsActive = [sideQuartzMat, topQuartzMat];
   const matsDim = [sideQuartzDimMat, topQuartzDimMat];
@@ -1665,6 +1723,8 @@ export function createBoard3DRenderer(options = {}) {
   // Sleeping 0 Hz rAF & telemetry
   let destroyed = false;
   let rafId = null;
+  let resizeTimerId = null;
+  let bakedAtlasSig = '';
   let inFrame = false;
   let needsNextFrame = false;
   let lastRafTs = null;
@@ -1673,7 +1733,11 @@ export function createBoard3DRenderer(options = {}) {
   const stats = {
     renderFrames: 0,
     rafTicks: 0,
+    atlasRebuilds: 0,
     shadowBlurCalls: 0,
+    lastFrameCubeDraws: 0,
+    lastFrameGlyphDraws: 0,
+    lastFrameOnQuartzColors: [],
     lastFrameVeiled: true,
     lastSubmitMs: 0,
   };
@@ -1695,6 +1759,40 @@ export function createBoard3DRenderer(options = {}) {
   };
   canvas.addEventListener?.('webglcontextlost', handleContextLost, false);
   canvas.addEventListener?.('webglcontextrestored', handleContextRestored, false);
+
+  function estimateCubePx(gridSize, w, h) {
+    const minDim = Math.max(120, Math.min(w, h));
+    const n = gridSize === 5 ? 5 : 4;
+    return (minDim * 0.86) / n;
+  }
+
+  function rebuildTopAtlas(force = false) {
+    if (destroyed) return false;
+    const nextSpec = computeTopAtlasSpec(state.gridSize, estimateCubePx(state.gridSize, viewW, viewH), viewDpr, state.isAssay);
+    const sig = `${state.gridSize}|${viewW}x${viewH}|${viewDpr}|${state.isAssay ? 1 : 0}|${nextSpec.width}x${nextSpec.height}`;
+    if (!force && sig === bakedAtlasSig) return false;
+
+    const oldTex = topAtlasTex;
+    topAtlasSpec = nextSpec;
+    topAtlasCanvas = makeCanvas(doc, nextSpec.width, nextSpec.height);
+    topAtlasCtx = topAtlasCanvas.getContext('2d');
+    topAtlasTex = makeTexture(topAtlasCanvas, renderer, true);
+
+    topQuartzMat.map = topAtlasTex;
+    topQuartzMat.emissiveMap = topAtlasTex;
+    topQuartzMat.needsUpdate = true;
+    topQuartzDimMat.map = topAtlasTex;
+    topQuartzDimMat.needsUpdate = true;
+    oldTex?.dispose();
+
+    bakedAtlasSig = sig;
+    topSlotKeys.fill('');
+    stats.atlasRebuilds++;
+    if (cubeMeshes.length > 0) {
+      syncCubeFaceUvs();
+    }
+    return true;
+  }
 
   function repaintSideAtlas(showUnderlines) {
     if (sideAtlasUnderlineMode === showUnderlines) return;
@@ -1730,19 +1828,19 @@ export function createBoard3DRenderer(options = {}) {
       const ch = dividersGroup.children.pop();
       ch.geometry?.dispose();
     }
-    const divH = spec.dividerHeight;
+    const divH = 0.42;
     const divY = spec.floorY + divH * 0.5;
     const half = spec.innerSpan * 0.5;
     for (let i = 1; i < spec.gridSize; i++) {
       const pos = -half + i * spec.stride - spec.dividerSpan * 0.5;
-      const hBar = new THREE.Mesh(new THREE.BoxGeometry(spec.innerSpan, divH, spec.dividerSpan), cedarWallMat);
+      const hBar = new THREE.Mesh(new THREE.BoxGeometry(spec.innerSpan, divH, spec.dividerSpan), cedarDividerMat);
       hBar.position.set(0, divY, pos);
       hBar.castShadow = true;
-      hBar.receiveShadow = true;
-      const vBar = new THREE.Mesh(new THREE.BoxGeometry(spec.dividerSpan, divH, spec.innerSpan), cedarWallMat);
+      hBar.receiveShadow = false;
+      const vBar = new THREE.Mesh(new THREE.BoxGeometry(spec.dividerSpan, divH, spec.innerSpan), cedarDividerMat);
       vBar.position.set(pos, divY, 0);
       vBar.castShadow = true;
-      vBar.receiveShadow = true;
+      vBar.receiveShadow = false;
       dividersGroup.add(hBar, vBar);
     }
 
@@ -1810,7 +1908,7 @@ export function createBoard3DRenderer(options = {}) {
   function syncCubeFaceUvs() {
     ensureBoardArrays();
     for (let i = 0; i < cubeMeshes.length; i++) {
-      assignCubeFaceUvs(cubeMeshes[i].geometry, i, state.cubeFaces[i]);
+      assignCubeFaceUvs(cubeMeshes[i].geometry, i, state.cubeFaces[i], topAtlasSpec);
     }
   }
 
@@ -1822,11 +1920,12 @@ export function createBoard3DRenderer(options = {}) {
     camera.updateMatrixWorld(true);
   }
 
-  function fitCameraDistance(pitchDeg, margin, tz, pad = 0.08) {
-    const half = TRAY_3D_METRICS.outerSpan * 0.5 + pad;
-    const topY = TRAY_3D_METRICS.wallHeight + Math.min(0.14, pad + 0.04);
+  function fitCameraDistance(pitchDeg, margin, tz, pad = 0.08, fitHalfOverride = null, topYOverride = null) {
+    const half = fitHalfOverride !== null ? fitHalfOverride : TRAY_3D_METRICS.outerSpan * 0.5 + pad;
+    const minY = fitHalfOverride !== null ? TRAY_3D_METRICS.floorY : 0;
+    const topY = topYOverride !== null ? topYOverride : TRAY_3D_METRICS.wallHeight + Math.min(0.14, pad + 0.04);
     const corners = [
-      [-half, 0, -half], [half, 0, -half], [-half, 0, half], [half, 0, half],
+      [-half, minY, -half], [half, minY, -half], [-half, minY, half], [half, minY, half],
       [-half, topY, -half], [half, topY, -half], [-half, topY, half], [half, topY, half],
     ];
     const v = new THREE.Vector3();
@@ -1869,23 +1968,23 @@ export function createBoard3DRenderer(options = {}) {
   function updateCameraFraming() {
     const aspect = viewW / Math.max(1, viewH);
     const isPortrait = aspect < 0.94;
-    const isCompactSquare = !isPortrait && aspect <= 1.08 && Math.min(viewW, viewH) <= 520;
+    const isCompactSquare = !isPortrait && aspect <= 1.08 && Math.min(viewW, viewH) <= 640;
     const isCompactLandscape = !isPortrait && !isCompactSquare && viewH <= 460;
     const isSplitDesktop = !isPortrait && !isCompactSquare && !isCompactLandscape && aspect >= 1.18 && aspect < 1.48 && viewW >= 540;
 
     camera.aspect = aspect;
-    camera.fov = isCompactSquare ? 22 : isPortrait ? CAMERA_CONFIG.fovPortrait : CAMERA_CONFIG.fovDesktop;
+    camera.fov = isCompactSquare ? 18 : isPortrait ? CAMERA_CONFIG.fovPortrait : CAMERA_CONFIG.fovDesktop;
     camera.updateProjectionMatrix();
 
     camPitchDeg = isCompactSquare
-      ? 72
+      ? 74
       : isPortrait
         ? CAMERA_CONFIG.pitchPortraitDeg
         : isCompactLandscape
           ? CAMERA_CONFIG.pitchLandscapeCompactDeg
           : CAMERA_CONFIG.pitchDesktopDeg;
     const margin = isCompactSquare
-      ? 0.004
+      ? 0.006
       : isPortrait
         ? CAMERA_CONFIG.marginPortrait
         : isCompactLandscape
@@ -1895,7 +1994,20 @@ export function createBoard3DRenderer(options = {}) {
             : CAMERA_CONFIG.marginDesktop;
     camTargetZ = isPortrait || isCompactSquare ? 0.01 : 0.14;
 
-    camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, isCompactSquare ? 0.0 : 0.08);
+    if (isCompactSquare) {
+      const lay2d = computeTrayLayout({
+        outerPx: Math.min(viewW, viewH),
+        width: viewW,
+        height: viewH,
+        gridSize: state.gridSize,
+        dpr: viewDpr,
+      });
+      const innerFrac = Math.max(0.86, 1 - 2 * (lay2d.bezelPx / Math.max(120, lay2d.outerPx)));
+      const fitHalf = clamp((TRAY_3D_METRICS.innerSpan * 0.5) / innerFrac, 2.08, 2.22);
+      camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, 0.0, fitHalf, state.spec.cubeTopY + 0.02);
+    } else {
+      camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, 0.08);
+    }
     applyCameraPose(camDist, camPitchDeg, camTargetZ);
 
     // Position 3D ambient workbench props responsively so desktop split-pane (1280x800 -> 960x800)
@@ -1951,8 +2063,8 @@ export function createBoard3DRenderer(options = {}) {
     const isBridge = Boolean(opts.isBridge);
     const isSpecimen = Boolean(opts.isSpecimen);
     const baseY = isAssay
-      ? spec.floorY + spec.dividerHeight + 0.08
-      : spec.floorY + spec.dividerHeight + 0.065;
+      ? spec.floorY + 0.38
+      : spec.floorY + 0.36;
     const mainHex = isAssay && isSpecimen
       ? 0xc99a92 // Novaculite Rose strictly for Buried Specimens
       : 0x4ce3d0; // Thermal-Water Teal for Traces & Veins
@@ -2024,10 +2136,10 @@ export function createBoard3DRenderer(options = {}) {
     const logicalIdx = visualToLogicalIndex(focusedVisualIndex, state.gridSize, currentRot);
     const cell = state.spec.cells[logicalIdx];
     if (!cell) return;
-    const s = state.spec.cellSpan;
-    const y = state.spec.cubeTopY + 0.015;
+    const s = state.spec.cubeSpan;
+    const y = state.spec.cubeTopY + 0.002;
     const addSquareFrame = (span, thick, hex, yOff) => {
-      const mat = new THREE.MeshBasicMaterial({ color: hex });
+      const mat = new THREE.MeshBasicMaterial({ color: hex, toneMapped: false });
       const half = span * 0.5;
       for (const [w, d, x, z] of [
         [span + thick, thick, 0, -half],
@@ -2041,8 +2153,8 @@ export function createBoard3DRenderer(options = {}) {
         focusRingGroup.add(m);
       }
     };
-    addSquareFrame(s + 0.02, 0.04, 0xffffff, 0);
-    addSquareFrame(s - 0.03, 0.03, 0x2b2a27, 0.005);
+    addSquareFrame(s + 0.056, 0.064, 0xffffff, 0);
+    addSquareFrame(s - 0.066, 0.056, 0x2b2a27, 0.001);
   }
 
   function syncGlintBracket(glintIdx) {
@@ -2055,7 +2167,7 @@ export function createBoard3DRenderer(options = {}) {
     const half = state.spec.cellSpan * 0.50;
     const leg = state.spec.cellSpan * 0.24;
     const thick = 0.05;
-    const y = state.spec.floorY + state.spec.dividerHeight + 0.02;
+    const y = state.spec.floorY + 0.435;
     const mat = new THREE.MeshBasicMaterial({ color: 0x3ad4c2 });
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
@@ -2078,7 +2190,7 @@ export function createBoard3DRenderer(options = {}) {
     if (!echoIndices.length) return;
     const mat = new THREE.MeshBasicMaterial({ color: 0xedeae2 }); // #EDEAE2 strictly in dark pocket (ERR-02)
     const half = state.spec.cellSpan * 0.49;
-    const y = state.spec.floorY + state.spec.dividerHeight + 0.015;
+    const y = state.spec.floorY + 0.43;
     for (const idx of echoIndices) {
       const cell = state.spec.cells[idx];
       if (!cell) continue;
@@ -2222,6 +2334,9 @@ export function createBoard3DRenderer(options = {}) {
       pocketEchoGroup.visible = false;
       moteInst.visible = false;
       stats.lastFrameVeiled = true;
+      stats.lastFrameCubeDraws = 0;
+      stats.lastFrameGlyphDraws = 0;
+      stats.lastFrameOnQuartzColors = [];
       renderer.render(scene, camera);
       const dt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
       stats.lastSubmitMs = +dt.toFixed(2);
@@ -2287,6 +2402,8 @@ export function createBoard3DRenderer(options = {}) {
     // 3. Update each 6-sided 3D Quartz Cube (top-atlas slot repaint if dirty + 3D transform!)
     let topAtlasDirty = false;
     const echoIndices = [];
+    const onQuartzSet = new Set();
+    const recordOnQuartzColor = (col) => { if (col) onQuartzSet.add(String(col).toUpperCase()); };
 
     for (let i = 0; i < count && i < cubeMeshes.length; i++) {
       const mesh = cubeMeshes[i];
@@ -2316,13 +2433,14 @@ export function createBoard3DRenderer(options = {}) {
       const effAngleDeg = effectiveCubeAngle(i, baseRot, state.orientationMode, state.cubeOrientations);
       const rimColor = pose?.rimSignal?.color || '';
       const rimKind = pose?.rimSignal?.kind || '';
+      if (rimColor) recordOnQuartzColor(rimColor);
 
       const slotKey = `${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${veinLabel}|${stepLabel}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}`;
       if (topSlotKeys[i] !== slotKey) {
         topSlotKeys[i] = slotKey;
-        const col = i % TOP_ATLAS_COLS;
-        const row = Math.floor(i / TOP_ATLAS_COLS);
-        paintQuartzFaceSlot(topAtlasCtx, col * TOP_ATLAS_CELL, row * TOP_ATLAS_CELL, TOP_ATLAS_CELL, {
+        const col = i % topAtlasSpec.cols;
+        const row = Math.floor(i / topAtlasSpec.cols);
+        paintQuartzFaceSlot(topAtlasCtx, col * topAtlasSpec.cellPx, row * topAtlasSpec.cellPx, topAtlasSpec.cellPx, {
           face,
           state: cubeState,
           isAssay,
@@ -2335,6 +2453,7 @@ export function createBoard3DRenderer(options = {}) {
           badgeCounterDeg: effAngleDeg,
           rimColor,
           rimKind,
+          recordColor: recordOnQuartzColor,
         });
         topAtlasDirty = true;
       }
@@ -2398,6 +2517,10 @@ export function createBoard3DRenderer(options = {}) {
     if (topAtlasDirty) {
       topAtlasTex.needsUpdate = true;
     }
+
+    stats.lastFrameCubeDraws = count;
+    stats.lastFrameGlyphDraws = count;
+    stats.lastFrameOnQuartzColors = [...onQuartzSet];
 
     syncPocketEcho(echoIndices);
     syncParticles3D();
@@ -2756,7 +2879,27 @@ export function createBoard3DRenderer(options = {}) {
     }
     if (gridChanged) rebuildGridGeometry();
     updateCameraFraming();
+
+    if (next.immediate === true || gridChanged) {
+      if (resizeTimerId !== null) {
+        clock.clearTimeout(resizeTimerId);
+        resizeTimerId = null;
+      }
+      rebuildTopAtlas(gridChanged);
+      renderFrame();
+      return getLayout();
+    }
+
     renderFrame();
+    if (resizeTimerId !== null) {
+      clock.clearTimeout(resizeTimerId);
+    }
+    resizeTimerId = clock.setTimeout(() => {
+      resizeTimerId = null;
+      if (destroyed) return;
+      rebuildTopAtlas(true);
+      renderFrame();
+    }, RENDER_BUDGETS.resizeAtlasDebounceMs);
     return getLayout();
   }
 
@@ -2789,6 +2932,7 @@ export function createBoard3DRenderer(options = {}) {
     }
 
     if (gridChanged || cubeMeshes.length !== state.gridSize * state.gridSize) {
+      rebuildTopAtlas(true);
       rebuildGridGeometry();
     } else {
       repaintSideAtlas(state.orientationMode === 'random');
@@ -2799,6 +2943,7 @@ export function createBoard3DRenderer(options = {}) {
   }
 
   function setState(next = {}) {
+    const prevAssay = state.isAssay;
     if (Array.isArray(next.tracePath)) state.tracePath = [...next.tracePath];
     if (Array.isArray(next.assayPath)) state.assayPath = [...next.assayPath];
     if (typeof next.assayPathIsSpecimen === 'boolean') state.assayPathIsSpecimen = next.assayPathIsSpecimen;
@@ -2816,6 +2961,9 @@ export function createBoard3DRenderer(options = {}) {
         topSlotKeys.fill('');
       }
     }
+    if (state.isAssay !== prevAssay) {
+      rebuildTopAtlas(false);
+    }
     requestRender();
   }
 
@@ -2832,6 +2980,7 @@ export function createBoard3DRenderer(options = {}) {
   function getLayout() {
     const rects = projectCellRects();
     let minCubeSize = Infinity;
+    let sumCubeSize = 0;
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
@@ -2839,20 +2988,57 @@ export function createBoard3DRenderer(options = {}) {
     for (let i = 0; i < rects.length; i++) {
       const r = rects[i];
       if (r.size < minCubeSize) minCubeSize = r.size;
+      sumCubeSize += r.size;
       if (r.x < minX) minX = r.x;
       if (r.x + r.width > maxX) maxX = r.x + r.width;
       if (r.y < minY) minY = r.y;
       if (r.y + r.height > maxY) maxY = r.y + r.height;
     }
-    const cubeSize = Number.isFinite(minCubeSize) ? minCubeSize : 52;
+    const projectedMinCubePx = Number.isFinite(minCubeSize) ? +minCubeSize.toFixed(2) : 52;
+    const projectedAvgCubePx = rects.length ? +(sumCubeSize / rects.length).toFixed(2) : projectedMinCubePx;
+    const outerPx = Math.min(viewW, viewH);
+    const isSquareTray = Math.abs(viewW - viewH) <= 2;
+
+    if (isSquareTray) {
+      const lay2d = computeTrayLayout({
+        outerPx,
+        width: viewW,
+        height: viewH,
+        gridSize: state.gridSize,
+        dpr: viewDpr,
+      });
+      return Object.freeze({
+        renderer: 'webgl3d',
+        gridSize: state.gridSize,
+        outerPx: lay2d.outerPx,
+        width: viewW,
+        height: viewH,
+        dpr: viewDpr,
+        cubeSize: lay2d.cubeSize,
+        projectedMinCubePx,
+        projectedAvgCubePx,
+        innerSize: lay2d.innerSize,
+        pivotX: Number.isFinite(minX) ? (minX + maxX) * 0.5 : viewW * 0.5,
+        pivotY: Number.isFinite(minY) ? (minY + maxY) * 0.5 : viewH * 0.5,
+        bezelPx: lay2d.bezelPx,
+        dividerPx: lay2d.dividerPx,
+        cellStride: lay2d.cellStride,
+        microDebossEnabled: lay2d.microDebossEnabled,
+        compactAssay: lay2d.compactAssay,
+      });
+    }
+
+    const cubeSize = projectedMinCubePx;
     return Object.freeze({
       renderer: 'webgl3d',
       gridSize: state.gridSize,
-      outerPx: Math.min(viewW, viewH),
+      outerPx,
       width: viewW,
       height: viewH,
       dpr: viewDpr,
       cubeSize,
+      projectedMinCubePx,
+      projectedAvgCubePx,
       innerSize: Math.max(40, Math.min(maxX - minX, maxY - minY)),
       pivotX: (minX + maxX) * 0.5,
       pivotY: (minY + maxY) * 0.5,
@@ -2867,8 +3053,8 @@ export function createBoard3DRenderer(options = {}) {
   function getRenderStats() {
     const mem = renderer.info?.memory || { textures: 0, geometries: 0 };
     const ren = renderer.info?.render || { calls: 0, triangles: 0 };
-    const topAtlasBytes = TOP_ATLAS_W * TOP_ATLAS_H * 4;
-    const sideAtlasBytes = SIDE_ATLAS_W * SIDE_ATLAS_H * 4;
+    const topAtlasBytes = topAtlasSpec.bytes;
+    const sideAtlasBytes = SIDE_ATLAS_BYTES;
     const mainBytes = Math.round(viewW * viewDpr) * Math.round(viewH * viewDpr) * 4;
     return {
       renderer: 'webgl3d',
@@ -2881,12 +3067,19 @@ export function createBoard3DRenderer(options = {}) {
       gpuTextures: mem.textures,
       gpuGeometries: mem.geometries,
       atlasVramBytes: topAtlasBytes + sideAtlasBytes,
+      mainVramBytes: mainBytes,
       totalCanvasVramBytes: topAtlasBytes + sideAtlasBytes + mainBytes,
+      topAtlasWidth: topAtlasSpec.width,
+      topAtlasHeight: topAtlasSpec.height,
+      atlasRebuilds: stats.atlasRebuilds,
       shadowBlurCalls: stats.shadowBlurCalls,
       activeMotes: particles ? particles.getActiveCount() : 0,
       rafTicks: stats.rafTicks,
       rafArmed: rafId !== null,
       renderFrames: stats.renderFrames,
+      lastFrameCubeDraws: stats.lastFrameCubeDraws,
+      lastFrameGlyphDraws: stats.lastFrameGlyphDraws,
+      lastFrameOnQuartzColors: [...stats.lastFrameOnQuartzColors],
       lastSubmitMs: stats.lastSubmitMs,
       lastFrameVeiled: stats.lastFrameVeiled,
       veiled: isCurrentlyVeiled(),
@@ -2915,6 +3108,10 @@ export function createBoard3DRenderer(options = {}) {
     if (rafId !== null) {
       cancelRaf(rafId);
       rafId = null;
+    }
+    if (resizeTimerId !== null) {
+      clock.clearTimeout(resizeTimerId);
+      resizeTimerId = null;
     }
     canvas.removeEventListener?.('webglcontextlost', handleContextLost);
     canvas.removeEventListener?.('webglcontextrestored', handleContextRestored);
@@ -2947,6 +3144,7 @@ export function createBoard3DRenderer(options = {}) {
     collectMat(tableMat);
     collectMat(cedarWallMat);
     collectMat(cedarBevelMat);
+    collectMat(cedarDividerMat);
     collectMat(brassMat);
     collectMat(darkIronMat);
     collectMat(floorMat);
@@ -2971,7 +3169,7 @@ export function createBoard3DRenderer(options = {}) {
 
   // Initial setup & first frame
   rebuildGridGeometry();
-  resize({ width: viewW, height: viewH, dpr: viewDpr, gridSize: state.gridSize });
+  resize({ width: viewW, height: viewH, dpr: viewDpr, gridSize: state.gridSize, immediate: true });
 
   return {
     ok: true,

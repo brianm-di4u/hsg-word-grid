@@ -384,6 +384,7 @@ export function createGameController(opts = {}) {
       rig,
       particles,
       forceWebGL: forceFlag,
+      preserveDrawingBuffer: true,
       tableArtImage: tableArtImg,
       width: stage.width,
       height: stage.height,
