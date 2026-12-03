@@ -1279,6 +1279,7 @@ export function createTrayRenderer(options = {}) {
   });
   let plan = computeAtlasPlan(layout);
   let bakedPlan = plan;
+  let bakedLayout = layout;
 
   let board = {
     faces: Array.isArray(options.faces) ? options.faces.map(normalizeFace) : new Array(layout.gridSize * layout.gridSize).fill('A'),
@@ -1336,6 +1337,10 @@ export function createTrayRenderer(options = {}) {
 
   function rebuildAtlases() {
     if (destroyed) return;
+    if (resizeTimerId !== null) {
+      clock.clearTimeout(resizeTimerId);
+      resizeTimerId = null;
+    }
     disposeCanvas(trayBaseCanvas);
     disposeCanvas(cubeAtlasCanvas);
     disposeCanvas(activeGlyphCanvas);
@@ -1343,6 +1348,7 @@ export function createTrayRenderer(options = {}) {
 
     plan = computeAtlasPlan(layout);
     bakedPlan = plan;
+    bakedLayout = layout;
     syncMainCanvasSize();
 
     trayBaseCanvas = createCanvas(plan.trayBasePx, plan.trayBasePx);
@@ -1827,6 +1833,7 @@ export function createTrayRenderer(options = {}) {
 
   function resize(next = {}) {
     if (destroyed) return layout;
+    const prevGrid = layout.gridSize;
     layout = computeTrayLayout({
       outerPx: next.outerPx ?? layout.outerPx,
       gridSize: next.gridSize ?? layout.gridSize,
@@ -1837,6 +1844,26 @@ export function createTrayRenderer(options = {}) {
     if (rig) rig.configure({ gridSize: layout.gridSize, cubeSize: layout.cubeSize });
     plan = computeAtlasPlan(layout);
     syncMainCanvasSize();
+
+    const layoutChangedFromBaked =
+      !bakedLayout ||
+      layout.gridSize !== bakedLayout.gridSize ||
+      layout.outerPx !== bakedLayout.outerPx ||
+      layout.dpr !== bakedLayout.dpr ||
+      layout.bezelPx !== bakedLayout.bezelPx ||
+      layout.dividerPx !== bakedLayout.dividerPx;
+
+    if (next.immediate === true || layout.gridSize !== prevGrid) {
+      if (resizeTimerId !== null) {
+        clock.clearTimeout(resizeTimerId);
+        resizeTimerId = null;
+      }
+      if (layoutChangedFromBaked) {
+        rebuildAtlases();
+      }
+      renderFrame();
+      return layout;
+    }
 
     // Immediate redraw preserving veiled=true (0 leaked pixels), debounce atlas rebuild 100ms (WF-6 §3C)
     renderFrame();
@@ -1863,7 +1890,7 @@ export function createTrayRenderer(options = {}) {
     const nextGrid = next.gridSize === 5 ? 5 : next.gridSize === 4 ? 4 : layout.gridSize;
     inclusions = assignCubeInclusions(nextGrid, board.seed);
 
-    if (nextGrid !== prevGrid || board.ruleset !== prevRuleset) {
+    if (nextGrid !== prevGrid || board.ruleset !== prevRuleset || !bakedLayout || bakedLayout.gridSize !== nextGrid) {
       layout = computeTrayLayout({
         outerPx: layout.outerPx,
         gridSize: nextGrid,

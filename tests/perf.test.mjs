@@ -440,19 +440,77 @@ export const tests = [
       // Active 4x4, Active 5x5 & Assay 5x5 on native viewport
       await t.game('act', 'setForcedBoard', { faces: FORCED_4X4, veinIndices: [1, 10], gridSize: 4, mode: 'solo', ruleset: 'quartz' });
       await t.waitForStable(WAIT_TIMEOUT);
-      await checkVram(`${t.viewport}-4x4`);
+      const st4x4 = await checkVram(`${t.viewport}-4x4`);
 
+      // Active 4x4 -> 5x5 under frozen clock proves synchronous atlas & trayBase rebuild (0ms stale 4x4 tray flash)
+      const before5x5Rebuilds = st4x4.atlasRebuilds;
+      await t.game('act', 'freezeFx', true);
       await t.game('act', 'setForcedBoard', { faces: FORCED_5X5, veinIndices: [1, 12], gridSize: 5, mode: 'solo', ruleset: 'quartz' });
+      const st5x5Immediate = await t.game('getRenderStats');
+      const m5x5 = await t.game('getLayoutMetrics');
+      t.equal(m5x5.trayLayout.gridSize, 5, `${t.viewport}-5x5: trayLayout.gridSize === 5`);
+      t.expect(
+        st5x5Immediate.atlasRebuilds > before5x5Rebuilds,
+        `${t.viewport}-5x5: synchronous atlas rebuild on 4x4->5x5 mount (${st5x5Immediate.atlasRebuilds} > ${before5x5Rebuilds})`,
+      );
+      const divCheck = await t.page.evaluate(() => {
+        const canvas = document.getElementById('sluice-canvas');
+        const ctx = canvas.getContext('2d');
+        const tl = window.__game.getLayoutMetrics().trayLayout;
+        const dpr = tl.dpr;
+        const reds = [];
+        for (let c = 0; c < tl.gridSize - 1; c++) {
+          const dx = Math.round((tl.bezelPx + (c + 1) * tl.cellStride - tl.dividerPx * 0.5) * dpr);
+          const dy = Math.round((tl.bezelPx + tl.cubeSize * 0.5) * dpr);
+          reds.push(ctx.getImageData(dx, dy, 1, 1).data[0]);
+        }
+        const cornerWellR = ctx.getImageData(
+          Math.round((tl.bezelPx + 2) * dpr),
+          Math.round((tl.bezelPx + 2) * dpr),
+          1,
+          1,
+        ).data[0];
+        return { reds, minR: Math.min(...reds), cornerWellR, bezelPx: tl.bezelPx };
+      });
+      t.expect(
+        divCheck.minR >= 50,
+        `${t.viewport}-5x5: 5x5 cedar dividers (#3A2C21) render immediately with 0ms stale 4x4 tray flash (divider R=[${divCheck.reds.join(',')}], min=${divCheck.minR} >= 50)`,
+      );
+      if (t.viewport === 'mobile') {
+        t.expect(
+          divCheck.bezelPx === 12 && divCheck.cornerWellR <= 42,
+          `mobile-5x5: 12px 5x5 bezel & dark pocket well painted immediately (bezel=${divCheck.bezelPx}, cornerWellR=${divCheck.cornerWellR} <= 42)`,
+        );
+      }
+      await t.game('act', 'freezeFx', false);
       await t.waitForStable(WAIT_TIMEOUT);
-      await checkVram(`${t.viewport}-5x5`);
+      const st5x5 = await checkVram(`${t.viewport}-5x5`);
+      t.expect(
+        st5x5.atlasVramBytes !== st4x4.atlasVramBytes,
+        `${t.viewport}-5x5: atlasVramBytes (${st5x5.atlasVramBytes}) reflects rebuilt 5x5 tray, not stale 4x4 (${st4x4.atlasVramBytes})`,
+      );
 
+      // Active 5x5 -> Assay 5x5 screen transition rebuilds synchronously to docked Assay tray size
+      const beforeAssayRebuilds = st5x5.atlasRebuilds;
+      await t.game('act', 'freezeFx', true);
       await t.game('act', 'finishRound', { immediateAssay: true });
+      const stAssayImmediate = await t.game('getRenderStats');
+      t.expect(
+        stAssayImmediate.atlasRebuilds > beforeAssayRebuilds,
+        `${t.viewport}-assay-5x5: synchronous atlas rebuild on Active->Assay transition (${stAssayImmediate.atlasRebuilds} > ${beforeAssayRebuilds})`,
+      );
+      await stepMs(t, 800);
+      await t.game('act', 'freezeFx', false);
       await t.waitForStable(WAIT_TIMEOUT);
-      await checkVram(`${t.viewport}-assay-5x5`);
+      const stAssay = await checkVram(`${t.viewport}-assay-5x5`);
+      t.expect(
+        stAssay.totalCanvasVramBytes < st5x5.totalCanvasVramBytes,
+        `${t.viewport}-assay-5x5: totalCanvasVramBytes (${stAssay.totalCanvasVramBytes}) reflects smaller Assay tray (< active ${st5x5.totalCanvasVramBytes})`,
+      );
 
       // Simulate high-DPR (DPR=3) large phone (430x932) on mobile to enforce CD-WF3-10 DPR <= 2 cap
       if (t.viewport === 'mobile') {
-        const beforeRebuilds = (await t.game('getRenderStats')).atlasRebuilds;
+        const beforeResizeRebuilds = (await t.game('getRenderStats')).atlasRebuilds;
         await t.page.setViewportSize({ width: 430, height: 932 });
         await t.page.evaluate(() => {
           Object.defineProperty(window, 'devicePixelRatio', { value: 3, configurable: true });
@@ -460,15 +518,36 @@ export const tests = [
         });
         await t.page.waitForFunction(
           (prev) => window.__game.getRenderStats().atlasRebuilds > prev,
-          beforeRebuilds,
+          beforeResizeRebuilds,
           { timeout: WAIT_TIMEOUT },
         );
         await t.waitForStable(WAIT_TIMEOUT);
+        const assay430Stats = await t.game('getRenderStats');
 
+        const beforeActive430Rebuilds = assay430Stats.atlasRebuilds;
+        await t.game('act', 'freezeFx', true);
         await t.game('act', 'setForcedBoard', { faces: FORCED_5X5, veinIndices: [1, 12], gridSize: 5, mode: 'solo', ruleset: 'quartz' });
+        const st430Immediate = await t.game('getRenderStats');
+        t.expect(
+          st430Immediate.atlasRebuilds > beforeActive430Rebuilds,
+          `mobile-430x932-dpr3-5x5: synchronous atlas rebuild on Assay->Active 406px mount (${st430Immediate.atlasRebuilds} > ${beforeActive430Rebuilds})`,
+        );
+        await t.game('act', 'freezeFx', false);
         await t.waitForStable(WAIT_TIMEOUT);
+        const m430 = await t.game('getLayoutMetrics');
+        t.equal(m430.trayLayout.gridSize, 5, 'mobile-430x932-dpr3-5x5: trayLayout.gridSize === 5');
+        t.equal(m430.trayLayout.outerPx, 406, 'mobile-430x932-dpr3-5x5: trayLayout.outerPx === 406 (active tray, not 320px Assay)');
         const dpr3Stats = await checkVram('mobile-430x932-dpr3-5x5');
         t.equal(dpr3Stats.dpr, 2, 'CD-WF3-10: devicePixelRatio=3 clamps backing buffer strictly to dpr === 2');
+        t.equal(
+          dpr3Stats.mainVramBytes,
+          406 * 2 * 406 * 2 * 4,
+          `mobile-430x932-dpr3-5x5: mainVramBytes reflects rebuilt 406px@2x active tray (${dpr3Stats.mainVramBytes})`,
+        );
+        t.expect(
+          dpr3Stats.totalCanvasVramBytes > assay430Stats.totalCanvasVramBytes,
+          `mobile-430x932-dpr3-5x5: totalCanvasVramBytes (${dpr3Stats.totalCanvasVramBytes}) reflects 406px active tray, not stale 320px Assay (${assay430Stats.totalCanvasVramBytes})`,
+        );
 
         await t.page.setViewportSize({ width: t.vp.width, height: t.vp.height });
         await t.page.evaluate(() => {

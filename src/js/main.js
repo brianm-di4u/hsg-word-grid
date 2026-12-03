@@ -227,7 +227,7 @@ export function createGameController(opts = {}) {
       onNk07Seal: () => audio.playCue('nk07_crystal_chime', { year: 1967 }),
       onEscapeAction: (a) => (a === 'clear_chain' ? input.clearChain('escape') : a === 'pause' ? pauseRound('escape') : a === 'resume' && resumeRound('escape')),
       onOpenSettingsFromDrawer: (p) => openSet(p),
-      onAssayViewToggle: (nxt) => { input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll(); },
+      onAssayViewToggle: (nxt) => { input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll({ immediate: true }); },
       onRestoreAssaySnapshot: (snap) => restoreAfterCase(snap),
       onBeat1BAudioTick: (ev) => audio.playCue('beat1b_strike_tick', ev),
       onCancelAudio: (fadeMs) => audio.cancelBeat1B(fadeMs),
@@ -356,7 +356,7 @@ export function createGameController(opts = {}) {
     }
     input.setTapOnly(Boolean(st.tapOnly));
     renderer.setState({ highContrast: st.contrast === 'high' });
-    syncLayoutAll();
+    syncLayoutAll({ immediate: true });
     syncSettingsUi();
   }
 
@@ -397,11 +397,11 @@ export function createGameController(opts = {}) {
     });
   }
 
-  function syncLayoutAll() {
+  function syncLayoutAll(opt = {}) {
     const st = storage.getState().settings;
     const lay = ui.applyViewportLayout({ gridSize: R.gridSize, uiScale: st.uiScale, handedness: st.handedness });
     const assay = inAssayScreen();
-    const tl = renderer.resize({ outerPx: assay ? lay.assayTrayPx : lay.activeTrayPx, gridSize: R.gridSize, dpr: lay.dpr });
+    const tl = renderer.resize({ outerPx: assay ? lay.assayTrayPx : lay.activeTrayPx, gridSize: R.gridSize, dpr: lay.dpr, immediate: Boolean(opt.immediate) });
     input.setLayout(tl);
     if (rig.isVeiled()) ariaGrid.stripForVeil();
     else if (R.board) syncAria();
@@ -669,7 +669,7 @@ export function createGameController(opts = {}) {
       if (best) commitWord(best.path, 'resume', { isResume: true, skipVisuals: true, silentReject: true });
     }
     const lay = ui.applyViewportLayout({ gridSize: R.gridSize, uiScale: storage.getState().settings.uiScale, handedness: storage.getState().settings.handedness });
-    renderer.resize({ outerPx: lay.activeTrayPx, gridSize: R.gridSize, dpr: lay.dpr });
+    renderer.resize({ outerPx: lay.activeTrayPx, gridSize: R.gridSize, dpr: lay.dpr, immediate: true });
     renderer.setBoard({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed });
     gFoc = false;
     renderer.setState({ tracePath: [], assayPath: [], glintCellIndex: -1, focusedVisualIndex: -1 });
@@ -689,7 +689,7 @@ export function createGameController(opts = {}) {
       if (cp.practiceUnranked) R.isPracticeDaily = true;
     }
     R.active = true;
-    ui.setScreen(S.S07_ACTIVE_PLAY); hideRelaxedConfirm(); syncLayoutAll();
+    ui.setScreen(S.S07_ACTIVE_PLAY); hideRelaxedConfirm(); syncLayoutAll({ immediate: true });
     const allowGhost = storage.getState().onboarding.roundsCompleted === 0 && (R.mode === 'solo' || R.mode === 'relaxed');
     audio.setMusicState(rel ? 'STATE_RELAXED_CREEK' : 'STATE_SURFACE_PANNING', currentMusicMeta());
     audio.setAmbience(rel ? 'relaxed_creek_bed' : 'active_sluice');
@@ -828,7 +828,7 @@ export function createGameController(opts = {}) {
   function resumeRound(reason = 'manual') {
     if (!R.active || ui.getScreen() !== S.S08_PAUSED_VEILED) return false;
     ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); input.setVeiled(false); scheduler.resume();
-    syncLayoutAll(); syncHud(); syncAria(); renderer.renderFrame();
+    syncLayoutAll({ immediate: true }); syncHud(); syncAria(); renderer.renderFrame();
     if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: false });
     audio.resumeFromPause(reason);
     return true;
@@ -994,7 +994,7 @@ export function createGameController(opts = {}) {
       if ($('next-dig-text')) $('next-dig-text').textContent = R.nextDig.text;
       if ($('btn-next-dig-label')) $('btn-next-dig-label').textContent = R.nextDig.label;
     }
-    syncLayoutAll(); renderAssayList(); syncAria(); renderer.requestRender();
+    syncLayoutAll({ immediate: true }); renderAssayList(); syncAria(); renderer.requestRender();
   }
 
   function filteredAssay() {
