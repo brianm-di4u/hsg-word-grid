@@ -730,6 +730,14 @@ test('W6-BL-02 QUALITY_TIERS, ENV_INTENSITIES, CONDUIT_3D_METRICS & sculpted Ass
   const diagClearance5x5 = (spec5.stride / Math.SQRT2) - (0.622 * spec5.cubeSpan);
   assert.ok(CONDUIT_3D_METRICS.bridgeSheathRadius < diagClearance5x5, `bridge sheath (${CONDUIT_3D_METRICS.bridgeSheathRadius}) < 5x5 diagonal clearance (${diagClearance5x5.toFixed(4)})`);
   assert.ok(spec5.cubeTopY + CONDUIT_3D_METRICS.chevronTopOffset > spec5.cubeTopY, 'Assay chevron sits visibly above cube bevel shoulder');
+  // Conduit cylinder tops must stay strictly beneath the 5x5 upper lapidary bevel shoulder (-0.0516 at |x|=0.491)
+  // so beams never poke through cube bevels or occlude the WCAG focus ring at cubeTopY + 0.002..0.003.
+  const bevelShoulder5x5 = -(0.064 * (spec5.cubeHeight / 0.62));
+  const coreMaxTop = CONDUIT_3D_METRICS.coreTopOffset + CONDUIT_3D_METRICS.bridgeCoreRadius * 0.42;
+  const sheathMaxTop = CONDUIT_3D_METRICS.sheathTopOffset + CONDUIT_3D_METRICS.bridgeSheathRadius * 0.34;
+  assert.ok(coreMaxTop < bevelShoulder5x5, `conduit core top (${coreMaxTop.toFixed(4)}) stays beneath 5x5 bevel shoulder (${bevelShoulder5x5.toFixed(4)})`);
+  assert.ok(sheathMaxTop < bevelShoulder5x5, `conduit sheath top (${sheathMaxTop.toFixed(4)}) stays beneath 5x5 bevel shoulder (${bevelShoulder5x5.toFixed(4)})`);
+  assert.ok(CONDUIT_3D_METRICS.nodePadTopOffset < bevelShoulder5x5, `conduit pad (${CONDUIT_3D_METRICS.nodePadTopOffset}) stays beneath 5x5 bevel shoulder`);
 
   // Sculpted directional Assay chevron geometry (+Y upward top face, +Z apex)
   const chev = createAssayChevronGeometry();

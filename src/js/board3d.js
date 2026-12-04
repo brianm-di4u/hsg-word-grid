@@ -88,10 +88,13 @@ export const ENV_INTENSITIES = Object.freeze({
 
 // Upper inter-cube bevel-channel trace, Assay, glint & echo heights (W6-S1-03: cubeTopY - 0.08..+0.004,
 // strictly outside the central 72% top-face glyph safe zone per CD-WF2-04 & CD-WF6-11).
+// Conduit cylinders seat cleanly beneath the 5x5 upper lapidary shoulder (-0.0516 at |x|=0.491)
+// so glowing beams flow through the open inter-cube bevel valley without poking through cube rims
+// or occluding the WCAG focus ring at cubeTopY + 0.002..0.003.
 export const CONDUIT_3D_METRICS = Object.freeze({
-  nodePadTopOffset: -0.024,
-  sheathTopOffset: -0.014,
-  coreTopOffset: -0.002,
+  nodePadTopOffset: -0.068,
+  sheathTopOffset: -0.074,
+  coreTopOffset: -0.064,
   chevronTopOffset: 0.003,
   glintTopOffset: 0.003,
   echoTopOffset: -0.010,
