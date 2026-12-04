@@ -1,9 +1,11 @@
-// W5-OD-01B Live Real-GPU WebGL 3D Cedar Workbench, Pre-Round Tumble, Pause Veil & ARIA/Raycast Suite.
-// Exercises src/js/board3d.js directly inside Chromium (--gpu hardware ANGLE or fallback software GL):
+// W5-OD-01B / W6-BL-04 Live Real-GPU WebGL 3D Cedar Workbench, Blender 5.2 Meshes, Quality Tiers, Pre-Round Tumble, Pause Veil & ARIA/Raycast Suite.
+// Exercises src/js/board3d.js directly and via built index.html inside Chromium (--gpu hardware ANGLE or fallback software GL):
+// - All 10 Blender 5.2 LTS sculpted meshes, studio reflection probe (envMapActive), zero D3D11/HLSL/WebGL warnings
+// - Live Ultra <-> High <-> 2.5D hot-switching (2048px vs 1024px shadows, anisotropy, bump maps, vein collar detail, zero GPU leaks)
 // - Angled 3D cedar workbench + deep cedar sluice + 6-sided chamfered clear-quartz cubes + ambient props
 // - Deterministic physical pre-round 3D cube tumble, skipTumble(), and reduced-motion instant settle
 // - Random vs Aligned cube orientations with engraved underlines & smooth 90-degree physical 3D rotation
-// - 2x Vein / 3x Twin-Vein Bridge trace conduits, 3D shimmer motes, Assay Review (#969B93 dim), 0ms Pause Veil
+// - 2x Vein / 3x Twin-Vein Bridge recessed floor conduits, 3D shimmer motes, Assay Review (#969B93 dim), 0ms Pause Veil
 // - 1:1 ARIA gridcell overlay alignment and exact raycastCell() hit-testing on 4x4 & 5x5 across desktop & mobile
 
 const FACES_4X4 = [
@@ -49,7 +51,7 @@ export const tests = [
     async run(t) {
       const webglWarnings = [];
       t.page.on('console', (msg) => {
-        if (msg.type() === 'warning' && /webgl|three|gl_|shader|framebuffer/i.test(msg.text())) {
+        if (msg.type() === 'warning' && /webgl|three|gl_|shader|framebuffer|hlsl|d3d11|x4122|angle/i.test(msg.text())) {
           // Under software SwiftShader (!t.gpu), Playwright's page.screenshot() triggers a benign driver
           // ReadPixels advisory. Under real GPU (--gpu), ZERO warnings of any kind are permitted.
           if (!t.gpu && /GPU stall due to ReadPixels/i.test(msg.text())) return;
@@ -152,6 +154,14 @@ export const tests = [
       t.expect(boot.ok === true, `createBoard3DRenderer succeeded (reason=${boot.reason})`);
       t.expect(boot.initStats.veiled === true && boot.initStats.veilVisible === true && boot.initStats.cubesVisible === false,
         'initial veiled state hides all cubes with 0-leak cedar lid');
+      t.equal(boot.initStats.blenderMeshesLoaded, true, 'W6-BL-04: all Blender 5.2 meshes loaded cleanly');
+      t.equal(boot.initStats.meshPieceCount, 10, 'W6-BL-04: exact 10 Blender sculpted pieces decoded');
+      t.equal(boot.initStats.envMapActive, true, 'W6-BL-04: Ouachita studio reflection probe active');
+      t.expect(boot.initStats.topQuartzEnvMapIntensity <= 0.12, `W6-BL-04: quartz_top envMapIntensity <= 0.12 (got ${boot.initStats.topQuartzEnvMapIntensity})`);
+      t.equal(boot.initStats.qualityTier, 'ultra', 'isolated board3d defaults to ultra quality tier');
+      t.equal(boot.initStats.shadowMapSize, 2048, 'Ultra tier configures 2048px PCF shadow map');
+      t.equal(boot.initStats.bumpMapsActive, true, 'Ultra tier enables procedural micro-PBR bump maps');
+      t.equal(boot.initStats.veinCollarDetail, 'full', 'Ultra tier enables full vein_collar diamond pips');
 
       // 1. Pre-round 3D cube tumble: start -> mid-tumble capture -> deterministic settle
       const midTumble = await t.page.evaluate(() => {
@@ -220,6 +230,37 @@ export const tests = [
       }
 
       await t.shot('board3d-4x4-active', { wait: false });
+
+      // 1b. Verify live Ultra <-> High in-place switching with zero GPU texture/geometry leaks (W6-BL-02 / W6-BL-04)
+      const qSwitch = await t.page.evaluate(() => {
+        const { r3d } = window.__b3d;
+        const u0 = r3d.getRenderStats();
+        r3d.setQuality('high');
+        r3d.renderFrame();
+        const h1 = r3d.getRenderStats();
+        r3d.setQuality('ultra');
+        r3d.renderFrame();
+        const u1 = r3d.getRenderStats();
+        r3d.setQuality('high');
+        r3d.renderFrame();
+        r3d.setQuality('ultra');
+        r3d.renderFrame();
+        const u2 = r3d.getRenderStats();
+        return { u0, h1, u1, u2 };
+      });
+      t.equal(qSwitch.h1.qualityTier, 'high', 'setQuality("high") switches live to High tier');
+      t.equal(qSwitch.h1.shadowMapSize, 1024, 'High tier configures 1024px shadow map');
+      t.expect(qSwitch.h1.anisotropy <= 8, `High tier caps anisotropy <= 8 (got ${qSwitch.h1.anisotropy})`);
+      t.equal(qSwitch.h1.bumpMapsActive, false, 'High tier disables procedural bump maps');
+      t.equal(qSwitch.h1.veinCollarDetail, 'simple', 'High tier uses simple vein collar');
+      t.equal(qSwitch.h1.envMapActive, true, 'High tier retains studio reflection probe');
+      t.equal(qSwitch.h1.blenderMeshesLoaded && qSwitch.h1.meshPieceCount === 10, true, 'High tier keeps all 10 Blender meshes');
+      t.equal(qSwitch.u2.qualityTier, 'ultra', 'setQuality("ultra") restores Ultra tier');
+      t.equal(qSwitch.u2.shadowMapSize, 2048, 'Ultra tier restores 2048px shadow map');
+      t.equal(qSwitch.u2.bumpMapsActive, true, 'Ultra tier restores bump maps');
+      t.equal(qSwitch.u2.veinCollarDetail, 'full', 'Ultra tier restores full vein collar');
+      t.equal(qSwitch.u2.gpuTextures, qSwitch.u1.gpuTextures, `Ultra<->High cycle leaks 0 GPU textures (${qSwitch.u1.gpuTextures} -> ${qSwitch.u2.gpuTextures})`);
+      t.equal(qSwitch.u2.gpuGeometries, qSwitch.u1.gpuGeometries, `Ultra<->High cycle leaks 0 GPU geometries (${qSwitch.u1.gpuGeometries} -> ${qSwitch.u2.gpuGeometries})`);
 
       // 2. Verify 4x4 raycast + 1:1 ARIA gridcell overlay alignment at rot=0 AND after smooth 3D 90-deg rotate (rot=1)
       const align4 = await t.page.evaluate(() => {
@@ -391,17 +432,29 @@ export const tests = [
     async run(t) {
       const webglWarnings = [];
       t.page.on('console', (msg) => {
-        if (msg.type() === 'warning' && /webgl|three|gl_|shader|framebuffer/i.test(msg.text())) {
+        if (msg.type() === 'warning' && /webgl|three|gl_|shader|framebuffer|hlsl|d3d11|x4122|angle/i.test(msg.text())) {
           if (!t.gpu && /GPU stall due to ReadPixels/i.test(msg.text())) return;
           webglWarnings.push(msg.text());
         }
       });
 
       const expectedRenderer = t.gpu ? 'webgl3d' : 'canvas25d';
+      const expectedAutoTier = t.gpu ? (t.viewport === 'desktop' ? 'ultra' : 'high') : '25d';
       const initStats = await t.game('getRenderStats');
       const initState = await t.state();
       t.equal(initStats.renderer, expectedRenderer, `live app boots onto ${expectedRenderer} (gpu=${t.gpu})`);
       t.equal(initState.renderer, expectedRenderer, 'getState().renderer mirrors active renderer');
+      t.equal(initStats.resolvedQualityTier, expectedAutoTier, `Auto quality tier resolves to ${expectedAutoTier} (${t.viewport}, gpu=${t.gpu})`);
+      t.equal(initState.resolvedQualityTier, expectedAutoTier, 'getState().resolvedQualityTier mirrors active tier');
+      if (t.gpu) {
+        t.equal(initStats.blenderMeshesLoaded, true, 'live real-GPU app reports blenderMeshesLoaded === true');
+        t.equal(initStats.meshPieceCount, 10, 'live real-GPU app reports meshPieceCount === 10');
+        t.equal(initStats.envMapActive, true, 'live real-GPU app reports envMapActive === true');
+        t.expect(initStats.topQuartzEnvMapIntensity <= 0.12, `live quartz_top envMapIntensity <= 0.12 (${initStats.topQuartzEnvMapIntensity})`);
+        t.equal(initState.blenderMeshesLoaded, true, 'getState() exposes blenderMeshesLoaded === true');
+        t.equal(initState.meshPieceCount, 10, 'getState() exposes meshPieceCount === 10');
+        t.equal(initState.envMapActive, true, 'getState() exposes envMapActive === true');
+      }
 
       const appAttr = await t.page.evaluate(() => ({
         app: document.getElementById('app')?.getAttribute('data-renderer'),
@@ -531,6 +584,34 @@ export const tests = [
       t.equal(pausedState.veiled, true, 'Pause sets veiled=true synchronously');
       const ariaPaused = await t.page.evaluate(() => document.querySelectorAll('[role="gridcell"]').length);
       t.equal(ariaPaused, 0, 'Pause Veil strips 100% of ARIA gridcells');
+      const pauseVeilPixels = await t.page.evaluate(() => {
+        const canvas = document.getElementById('sluice-canvas');
+        const ctx = canvas.getContext('2d');
+        const gl = ctx ? null : (canvas.getContext('webgl2') || canvas.getContext('webgl'));
+        const m = window.__game.getLayoutMetrics();
+        const rs = window.__game.getRenderStats();
+        const dpr = m.trayLayout.dpr;
+        const buf = new Uint8Array(4);
+        let maxGray = 0;
+        for (const r of m.cellRects) {
+          const sx = Math.max(0, Math.min(canvas.width - 1, Math.round((r.x + r.width * 0.24) * dpr)));
+          const sy = Math.max(0, Math.min(canvas.height - 1, Math.round((r.y + r.height * 0.24) * dpr)));
+          let d;
+          if (ctx) {
+            d = ctx.getImageData(sx, sy, 1, 1).data;
+          } else {
+            gl.readPixels(sx, canvas.height - 1 - sy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            d = buf;
+          }
+          const g = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
+          if (g > maxGray) maxGray = g;
+        }
+        return { maxGray: +maxGray.toFixed(1), renderer: rs.renderer, cubesVisible: rs.cubesVisible };
+      });
+      t.expect(pauseVeilPixels.maxGray < 120, `0-leak Pause Veil maxGray < 120 (got ${pauseVeilPixels.maxGray})`);
+      if (pauseVeilPixels.renderer === 'webgl3d') {
+        t.equal(pauseVeilPixels.cubesVisible, false, '3D Pause Veil reports cubesVisible === false');
+      }
       if (t.viewport === 'desktop') {
         await t.shot('live3d-06-pause-veil', { wait: false });
       }

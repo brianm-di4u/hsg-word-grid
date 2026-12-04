@@ -1,5 +1,5 @@
-// Empirical Performance, VRAM, 4x-CPU DAWG Unpack, Bundle Budget & file:// Suite (W6-S6-04, W5-OD-04).
-// Authoritative spec: WF-3 §4B, WF-4 §1/§3, WF-6 §3A/§3C, OQ-WF6-01/06, OD-W1-01, OD-W4-01..03,
+// Empirical Performance, VRAM, 4x-CPU DAWG Unpack, Bundle Budget & file:// Suite (W6-S6-04, W5-OD-04, W6-BL-04).
+// Authoritative spec: WF-3 §4B, WF-4 §1/§3, WF-6 §3A/§3C, OQ-WF6-01/06, OD-W1-01, OD-W4-01..03, OD-W5-01..03,
 // CD-WF3-02/09/10/11, CD-WF4-07/08, CD-WF6-08.
 
 import fs from 'node:fs';
@@ -82,10 +82,10 @@ function fileUrlAuditInitScript() {
 
 export const tests = [
   {
-    name: 'perf: bundle, DAWG, heading font, WebP & zero-binary-audio budgets + sync DFS <= 1.5ms (OD-W4-01, CD-WF3-09/11)',
+    name: 'perf: bundle, DAWG, Blender meshes, heading font, WebP & zero-binary-audio budgets + sync DFS <= 1.5ms (OD-W5-01, CD-WF3-09/11)',
     node: true,
     async run(t) {
-      // 1. Shipped index.html raw <= 2,200 KB & level-9 gzip <= 850 KB (OD-W5-01: Three.js r186 + Blender 5.2 meshes)
+      // 1. Shipped index.html raw <= 2,200 KB & level-9 gzip <= 850 KB (OD-W5-01: Three.js r186 + 10 Blender 5.2 meshes)
       t.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 2200 * 1024, 'OD-W5-01 raw bundle ceiling locked at 2,200 KB');
       t.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 850 * 1024, 'OD-W5-01 gzip bundle ceiling locked at 850 KB');
       const htmlBuf = fs.readFileSync(path.join(REPO_ROOT, 'index.html'));
@@ -94,12 +94,20 @@ export const tests = [
 
       t.expect(
         htmlBuf.length <= ASSET_BUDGETS.maxIndexHtmlRawBytes,
-        `index.html raw ${(htmlBuf.length / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlRawBytes / 1024).toFixed(0)} KB (OD-W4-01)`,
+        `index.html raw ${(htmlBuf.length / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlRawBytes / 1024).toFixed(0)} KB (OD-W5-01)`,
       );
       t.expect(
         gzipBytes <= ASSET_BUDGETS.maxIndexHtmlGzipBytes,
-        `index.html gzip ${(gzipBytes / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlGzipBytes / 1024).toFixed(0)} KB (OD-W4-01)`,
+        `index.html gzip ${(gzipBytes / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlGzipBytes / 1024).toFixed(0)} KB (OD-W5-01)`,
       );
+
+      // Blender 5.2 LTS quantized mesh bundle offline hygiene & byte size (OD-W5-01 / OD-W5-03)
+      const meshBuf = fs.readFileSync(path.join(REPO_ROOT, 'src/js/pieces-mesh.js'));
+      const meshText = meshBuf.toString('utf8');
+      const meshGzipBytes = zlib.gzipSync(meshBuf, { level: 9 }).length;
+      t.expect(meshBuf.length > 30 * 1024 && meshBuf.length <= 450 * 1024, `src/js/pieces-mesh.js ${(meshBuf.length / 1024).toFixed(2)} KB within budget`);
+      t.equal(/https?:\/\//i.test(meshText), false, 'src/js/pieces-mesh.js contains zero http(s):// URLs');
+      t.equal(/\bfetch\s*\(/.test(meshText), false, 'src/js/pieces-mesh.js contains zero fetch() calls');
 
       // Zero external URLs and zero inlined WOFF2 data URIs in shipped index.html (CD-WF3-11, Wave 1 Ruling 2)
       const noComments = htmlText.replace(/<!--[\s\S]*?-->/g, '');
@@ -191,6 +199,7 @@ export const tests = [
       t.log(
         `index=${(htmlBuf.length / 1024).toFixed(2)}KB raw (${((ASSET_BUDGETS.maxIndexHtmlRawBytes - htmlBuf.length) / 1024).toFixed(2)}KB headroom) / ` +
         `${(gzipBytes / 1024).toFixed(2)}KB gzip (${((ASSET_BUDGETS.maxIndexHtmlGzipBytes - gzipBytes) / 1024).toFixed(2)}KB headroom), ` +
+        `meshes=${(meshBuf.length / 1024).toFixed(2)}KB raw / ${(meshGzipBytes / 1024).toFixed(2)}KB gzip, ` +
         `dict=${(dictB64Buf.length / 1024).toFixed(2)}KB, font=${(fontCssBytes / 1024).toFixed(2)}KB, ` +
         `webp=${(bootWebpBytes / 1024).toFixed(2)}/${(totalWebpBytes / 1024).toFixed(2)}KB, ` +
         `dfs4=${avg4Ms.toFixed(3)}ms, dfs5=${avg5Ms.toFixed(3)}ms`,
@@ -620,9 +629,16 @@ export const tests = [
     fileUrl: true,
     initScript: fileUrlAuditInitScript,
     async run(t) {
+      const webglWarnings = [];
+      t.page.on('console', (msg) => {
+        if (msg.type() === 'warning' && /webgl|three|gl_|shader|framebuffer|hlsl|d3d11|x4122|angle/i.test(msg.text())) {
+          if (!t.gpu && /GPU stall due to ReadPixels/i.test(msg.text())) return;
+          webglWarnings.push(msg.text());
+        }
+      });
       await waitBootReady(t);
 
-      // 1. Verify true file:// protocol, zero fetch(), boot backdrops, Arvo Bold 700, and CLS === 0.000
+      // 1. Verify true file:// protocol, zero fetch(), boot backdrops, Arvo Bold 700, Blender 3D telemetry, and CLS === 0.000
       const boot = await t.page.evaluate(() => {
         const bgTitle = document.getElementById('art-bg-title');
         const bgTable = document.getElementById('art-bg-table');
@@ -632,6 +648,7 @@ export const tests = [
         return {
           protocol: location.protocol,
           state: window.__game.getState(),
+          renderStats: window.__game.getRenderStats(),
           dataArt: document.documentElement.getAttribute('data-art'),
           titleOk: !bgTitle.hasAttribute('hidden') && bgTitle.complete && bgTitle.naturalWidth === 1280 && bgTitle.naturalHeight === 720,
           tableOk: !bgTable.hasAttribute('hidden') && bgTable.complete && bgTable.naturalWidth === 1280 && bgTable.naturalHeight === 800,
@@ -645,6 +662,13 @@ export const tests = [
       t.equal(boot.state.screen, 'S02_TITLE_BENCH', 'file:// boots cleanly to S02_TITLE_BENCH');
       t.equal(boot.state.dictReady, true, 'file:// unpacks 3..25L DAWG cleanly');
       t.expect(boot.state.dictDecodeMs > 0 && boot.state.dictDecodeMs <= ASSET_BUDGETS.maxDawgUnpackPhoneMs, `file:// dictDecodeMs=${boot.state.dictDecodeMs} ms`);
+      if (t.gpu) {
+        t.equal(boot.renderStats.renderer, 'webgl3d', 'file:// real-GPU boots webgl3d');
+        t.equal(boot.renderStats.blenderMeshesLoaded, true, 'file:// loads all Blender 5.2 meshes offline');
+        t.equal(boot.renderStats.meshPieceCount, 10, 'file:// decodes all 10 sculpted pieces offline');
+        t.equal(boot.renderStats.envMapActive, true, 'file:// builds offline CubeUV studio reflection probe');
+        t.equal(boot.renderStats.resolvedQualityTier, t.viewport === 'desktop' ? 'ultra' : 'high', 'file:// Auto resolves expected GPU tier');
+      }
       t.equal(boot.dataArt, 'painted', 'file:// boots into painted art mode');
       t.equal(boot.titleOk, true, 'file:// decodes bg-title-ouachita.webp (1280x720) with zero CORS errors');
       t.equal(boot.tableOk, true, 'file:// decodes bg-table-cedar.webp (1280x800) with zero CORS errors');
@@ -737,10 +761,14 @@ export const tests = [
           const g = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
           if (g > maxGray) maxGray = g;
         }
-        return { maxGray: +maxGray.toFixed(1), veiled: window.__game.getState().veiled };
+        const rs = window.__game.getRenderStats();
+        return { maxGray: +maxGray.toFixed(1), veiled: window.__game.getState().veiled, renderer: rs.renderer, cubesVisible: rs.cubesVisible };
       });
       t.equal(pauseCheck.veiled, true, 'file:// Pause engages 0ms Veil');
       t.expect(pauseCheck.maxGray < 120, `file:// Pause Veil leaks 0 bright pixels (maxGray=${pauseCheck.maxGray})`);
+      if (pauseCheck.renderer === 'webgl3d') {
+        t.equal(pauseCheck.cubesVisible, false, 'file:// 3D Pause Veil reports cubesVisible === false');
+      }
       await t.page.click('#btn-pause-resume');
       await t.waitFrames(2);
 
@@ -819,11 +847,106 @@ export const tests = [
       t.equal(Number(finalAudit.clsTotal.toFixed(4)), 0, `file:// full session CLS === 0.000 (got ${finalAudit.clsTotal})`);
       t.equal(finalAudit.shadowBlurCalls, 0, 'file:// zero shadowBlur calls');
       t.equal(finalAudit.idle, true, 'file:// settles isIdle() === true');
+      t.equal(webglWarnings.length, 0, `file:// zero WebGL/D3D11/HLSL warnings (${webglWarnings.join(' | ')})`);
       await t.shot('perf-fileurl-assay-s11');
 
       t.log(
-        `file:// OK (${t.viewport}): dictDecode=${boot.state.dictDecodeMs}ms, 10/10 WebPs decoded, Arvo loaded, ` +
-        `CLS=${finalAudit.clsTotal}, fetchCalls=0, audioPeak=${finalAudit.renderPeak}`,
+        `file:// OK (${t.viewport}): renderer=${boot.renderStats.renderer}, tier=${boot.renderStats.resolvedQualityTier}, ` +
+        `blender=${boot.renderStats.blenderMeshesLoaded}(${boot.renderStats.meshPieceCount}), envMap=${boot.renderStats.envMapActive}, ` +
+        `dictDecode=${boot.state.dictDecodeMs}ms, 10/10 WebPs decoded, Arvo loaded, CLS=${finalAudit.clsTotal}, fetchCalls=0, audioPeak=${finalAudit.renderPeak}`,
+      );
+    },
+  },
+  {
+    name: 'perf: Wave 6 Ultra 3D Blender frameCost <= 4.0ms/8.0ms, 0 Hz idle rAF, VRAM <= 2/8 MiB & 0 WebGL/D3D11 warnings (W6-BL-04)',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      const webglWarnings = [];
+      t.page.on('console', (msg) => {
+        if (msg.type() === 'warning' && /webgl|three|gl_|shader|framebuffer|hlsl|d3d11|x4122|angle/i.test(msg.text())) {
+          if (!t.gpu && /GPU stall due to ReadPixels/i.test(msg.text())) return;
+          webglWarnings.push(msg.text());
+        }
+      });
+
+      await waitBootReady(t);
+
+      // Under real GPU (--gpu), force Ultra explicitly on BOTH desktop & mobile so Ultra budgets are empirically proven across both form factors.
+      // Under software SwiftShader (!t.gpu), verify Auto 2.5D frameCost budgets and also verify Ultra Blender mesh + VRAM load cleanly.
+      if (t.gpu) {
+        await t.game('act', 'setGraphicsQuality', 'ultra');
+        await t.waitForStable(WAIT_TIMEOUT);
+      }
+
+      await t.game('act', 'setForcedBoard', {
+        faces: FORCED_5X5,
+        veinIndices: [1, 12],
+        gridSize: 5,
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+        seed: 660,
+      });
+      await t.waitForStable(WAIT_TIMEOUT);
+
+      const rsInit = await t.game('getRenderStats');
+      if (t.gpu) {
+        t.equal(rsInit.renderer, 'webgl3d', `[${t.viewport}] Ultra runs webgl3d`);
+        t.equal(rsInit.resolvedQualityTier, 'ultra', `[${t.viewport}] resolvedQualityTier === ultra`);
+        t.equal(rsInit.blenderMeshesLoaded, true, `[${t.viewport}] blenderMeshesLoaded === true`);
+        t.equal(rsInit.meshPieceCount, 10, `[${t.viewport}] meshPieceCount === 10`);
+        t.equal(rsInit.envMapActive, true, `[${t.viewport}] envMapActive === true`);
+        t.equal(rsInit.shadowMapSize, 2048, `[${t.viewport}] Ultra shadowMapSize === 2048`);
+        t.expect(rsInit.topQuartzEnvMapIntensity <= 0.12, `[${t.viewport}] quartz_top envMapIntensity <= 0.12 (${rsInit.topQuartzEnvMapIntensity})`);
+      }
+
+      const steady = await t.frameCost(900);
+      t.expect(steady.taskMs <= RENDER_BUDGETS.steadyTaskMs, `[${t.viewport} ${rsInit.resolvedQualityTier}] steady 5x5 taskMs ${steady.taskMs}ms <= 4.0ms`);
+
+      const peakBefore = await t.game('getRenderStats');
+      const peakPromise = t.frameCost(1400);
+      await t.game('act', 'startSolo', { gridSize: 5, durationSec: 180, ruleset: 'quartz', seed: 661 });
+      await t.waitFrames(24);
+      await t.game('act', 'skipTumble');
+      await t.game('act', 'rotate', 1);
+      await t.waitFrames(16);
+      await t.game('act', 'rotate', -1);
+      await t.waitFrames(16);
+      const peak = await peakPromise;
+      await t.waitForStable(WAIT_TIMEOUT);
+      const peakAfter = await t.game('getRenderStats');
+
+      t.expect(peakAfter.renderFrames > peakBefore.renderFrames, `[${t.viewport}] peak window rendered animated frames (+${peakAfter.renderFrames - peakBefore.renderFrames})`);
+      t.expect(peak.taskMs <= RENDER_BUDGETS.peakTaskMs, `[${t.viewport} ${peakAfter.resolvedQualityTier}] peak 5x5 taskMs ${peak.taskMs}ms <= 8.0ms`);
+      t.equal(peakAfter.shadowBlurCalls, 0, `[${t.viewport}] shadowBlurCalls === 0`);
+      t.expect(peakAfter.atlasVramBytes <= RENDER_BUDGETS.maxAtlasVramBytes, `[${t.viewport}] atlasVramBytes ${peakAfter.atlasVramBytes} <= 2.0 MiB`);
+      t.expect(peakAfter.totalCanvasVramBytes <= RENDER_BUDGETS.maxTotalCanvasVramBytes, `[${t.viewport}] totalCanvasVramBytes ${peakAfter.totalCanvasVramBytes} <= 8.0 MiB`);
+
+      await t.waitFrames(4);
+      const idleA = await t.game('getRenderStats');
+      await t.waitFrames(24);
+      const idleB = await t.game('getRenderStats');
+      t.equal(idleB.rafArmed, false, `[${t.viewport}] idle rAF disarms cleanly (0 Hz sleep)`);
+      t.equal(idleB.rafTicks - idleA.rafTicks, 0, `[${t.viewport}] zero idle rAF ticks across 24 frames`);
+
+      // On software GL (!t.gpu), also verify forcing Ultra loads all 10 Blender meshes & respects VRAM caps
+      if (!t.gpu) {
+        await t.game('act', 'setGraphicsQuality', 'ultra');
+        await t.waitForStable(WAIT_TIMEOUT);
+        const swUltra = await t.game('getRenderStats');
+        t.equal(swUltra.renderer, 'webgl3d', `[${t.viewport}] forced Ultra mounts webgl3d`);
+        t.equal(swUltra.blenderMeshesLoaded && swUltra.meshPieceCount === 10 && swUltra.envMapActive, true, `[${t.viewport}] forced Ultra decodes 10 Blender meshes & studio envMap`);
+        t.expect(swUltra.atlasVramBytes <= RENDER_BUDGETS.maxAtlasVramBytes && swUltra.totalCanvasVramBytes <= RENDER_BUDGETS.maxTotalCanvasVramBytes, `[${t.viewport}] forced Ultra stays within 2/8 MiB VRAM`);
+      }
+
+      await t.game('act', 'setGraphicsQuality', 'auto');
+      await t.waitForStable(WAIT_TIMEOUT);
+      t.equal(webglWarnings.length, 0, `[${t.viewport}] zero WebGL/D3D11/HLSL warnings (${webglWarnings.join(' | ')})`);
+      t.log(
+        `Wave 6 Ultra perf (${t.viewport}, tier=${peakAfter.resolvedQualityTier}, gpu=${t.gpu}): ` +
+        `steady=${steady.taskMs}ms (fps=${steady.fps}), peak=${peak.taskMs}ms (fps=${peak.fps}), ` +
+        `atlas=${(peakAfter.atlasVramBytes / 1048576).toFixed(3)}MiB, total=${(peakAfter.totalCanvasVramBytes / 1048576).toFixed(3)}MiB, ` +
+        `blender=${peakAfter.blenderMeshesLoaded}(${peakAfter.meshPieceCount}), envMap=${peakAfter.envMapActive}`,
       );
     },
   },

@@ -1,9 +1,9 @@
-// Wave 5 Real-GPU 3D Tabletop (--gpu) & Angled 2.5D Fallback (?gl=0) Verification Suite (W5-OD-04).
-// Covers OD-W4-01 (3D cedar workbench, 6-sided clear-quartz cubes, deterministic 780ms 3D pre-round tumble,
-// angled 2.5D fallback, full-bleed desktop split-pane), OD-W4-02 (1-click Quick Dig 4x4 & 5x5 Title launches),
-// OD-W4-03 (difficulty-linked Auto/Aligned/Random Cube Orientations & engraved underlines), 1:1 projected ARIA
-// Grid alignment + live mouse/touch drag accuracy over angled 3D cubes, file:// WebGL + ?gl=0 safety, and
-// steady/peak frameCost + VRAM budgets.
+// Wave 5 & Wave 6 Real-GPU Ultra 3D Tabletop (--gpu), Blender 5.2 Sculpted Meshes, Quality Tiers
+// (Auto / Ultra / High / 2.5D) & Angled 2.5D Fallback (?gl=0) Verification Suite (W5-OD-04, W6-BL-04).
+// Covers OD-W4-01..03, OD-W5-01..03 (10 Blender 5.2 meshes, offline CubeUV studio reflection probe,
+// zero D3D11/HLSL/WebGL warnings, live Ultra <-> High <-> 2.5D hot-switching & reload persistence,
+// ?quality=ultra|high|25d URL overrides, 7-shot Ultra visual audit, 0-leak Pause Veil, 1:1 ARIA
+// alignment + live drag accuracy over angled 3D cubes, file:// safety, and frameCost/VRAM budgets).
 
 import { RENDER_BUDGETS } from '../src/js/config.js';
 
@@ -204,23 +204,72 @@ async function readCanvasSignature(t) {
   });
 }
 
+async function readPauseVeilAudit(t) {
+  return t.page.evaluate(() => {
+    const canvas = document.getElementById('sluice-canvas');
+    const ctx = canvas.getContext('2d');
+    const gl = ctx ? null : (canvas.getContext('webgl2') || canvas.getContext('webgl'));
+    const m = window.__game.getLayoutMetrics();
+    const rs = window.__game.getRenderStats();
+    const st = window.__game.getState();
+    const dpr = m.trayLayout.dpr;
+    const buf = new Uint8Array(4);
+    let maxGray = 0;
+    for (const r of m.cellRects) {
+      const sx = Math.max(0, Math.min(canvas.width - 1, Math.round((r.x + r.width * 0.24) * dpr)));
+      const sy = Math.max(0, Math.min(canvas.height - 1, Math.round((r.y + r.height * 0.24) * dpr)));
+      let d;
+      if (ctx) {
+        d = ctx.getImageData(sx, sy, 1, 1).data;
+      } else {
+        gl.readPixels(sx, canvas.height - 1 - sy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+        d = buf;
+      }
+      const g = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
+      if (g > maxGray) maxGray = g;
+    }
+    return {
+      maxGray: +maxGray.toFixed(1),
+      renderer: rs.renderer,
+      resolvedQualityTier: rs.resolvedQualityTier,
+      cubesVisible: rs.cubesVisible,
+      lastFrameCubeDraws: rs.lastFrameCubeDraws,
+      veiled: st.veiled,
+      screen: st.screen,
+      score: st.score,
+      rotation: st.rotation,
+      ariaCount: document.querySelectorAll('#aria-grid-mount [role="gridcell"]').length,
+    };
+  });
+}
+
+function attachWebglWarningCollector(t) {
+  const webglWarnings = [];
+  t.page.on('console', (msg) => {
+    if (msg.type() === 'warning' && /webgl|three|gl_|shader|framebuffer|hlsl|d3d11|x4122|angle/i.test(msg.text())) {
+      if (!t.gpu && /GPU stall due to ReadPixels/i.test(msg.text())) return;
+      webglWarnings.push(msg.text());
+    }
+  });
+  return webglWarnings;
+}
+
 export const tests = [
   {
     name: 'tabletop3d: real-GPU 3D Title, Mid-Tumble, 4x4 3x-Bridge, 5x5 Random vs Aligned underlines, 90° Rotation, Rival Showdown & Assay Forensics',
     viewports: ['desktop', 'mobile'],
     async run(t) {
-      const webglWarnings = [];
-      t.page.on('console', (msg) => {
-        if (msg.type() === 'warning' && /webgl|three|gl_|shader|framebuffer/i.test(msg.text())) {
-          if (!t.gpu && /GPU stall due to ReadPixels/i.test(msg.text())) return;
-          webglWarnings.push(msg.text());
-        }
-      });
+      const webglWarnings = attachWebglWarningCollector(t);
 
       await waitBootReady(t);
       const bootStats = await t.game('getRenderStats');
       if (t.gpu) {
         t.equal(bootStats.renderer, 'webgl3d', 'Real-GPU mode activates WebGL 3D tabletop renderer');
+        t.equal(bootStats.blenderMeshesLoaded, true, 'W6-BL-04: blenderMeshesLoaded === true on real GPU');
+        t.equal(bootStats.meshPieceCount, 10, 'W6-BL-04: meshPieceCount === 10 on real GPU');
+        t.equal(bootStats.envMapActive, true, 'W6-BL-04: envMapActive === true on real GPU');
+        t.expect(bootStats.topQuartzEnvMapIntensity <= 0.12, `W6-BL-04: quartz_top envMapIntensity <= 0.12 (${bootStats.topQuartzEnvMapIntensity})`);
+        t.equal(bootStats.resolvedQualityTier, t.viewport === 'desktop' ? 'ultra' : 'high', `Auto quality tier resolves to ${t.viewport === 'desktop' ? 'ultra' : 'high'}`);
         t.expect(bootStats.webglRendererName.length > 0, `Hardware GPU reported: ${bootStats.webglRendererName}`);
       } else {
         t.expect(['webgl3d', 'canvas25d'].includes(bootStats.renderer), `Renderer active (${bootStats.renderer})`);
@@ -899,6 +948,347 @@ export const tests = [
         t.equal((await t.game('act', 'tapAssayCube', 0)).applied, true, `[${ren} VP-01 Assay 4x4] tapAssayCube(0) applies`);
         await t.game('act', 'clearAssayFilter');
       }
+    },
+  },
+  {
+    name: 'tabletop3d: Wave 6 Ultra 3D Blender 5.2 verification & 7-shot live visual audit (ultra-01..07, W6-BL-04)',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      const webglWarnings = attachWebglWarningCollector(t);
+      await waitBootReady(t);
+
+      // Verify Auto tier before promoting mobile to Ultra for full Ultra 3D visual audit
+      const autoStats = await t.game('getRenderStats');
+      if (t.gpu) {
+        const expectedAuto = t.viewport === 'desktop' ? 'ultra' : 'high';
+        t.equal(autoStats.resolvedQualityTier, expectedAuto, `[${t.viewport}] Auto resolves to ${expectedAuto} on hardware GPU`);
+      }
+
+      if (autoStats.resolvedQualityTier !== 'ultra') {
+        await t.game('act', 'setGraphicsQuality', 'ultra');
+        await t.waitFrames(2);
+      }
+
+      const ultraStats = await t.game('getRenderStats');
+      const ultraState = await t.state();
+      t.equal(ultraStats.renderer, 'webgl3d', `[${t.viewport}] Ultra uses webgl3d renderer`);
+      t.equal(ultraStats.resolvedQualityTier, 'ultra', `[${t.viewport}] resolvedQualityTier === ultra`);
+      t.equal(ultraStats.blenderMeshesLoaded, true, `[${t.viewport}] blenderMeshesLoaded === true`);
+      t.equal(ultraStats.meshPieceCount, 10, `[${t.viewport}] meshPieceCount === 10`);
+      t.equal(ultraStats.envMapActive, true, `[${t.viewport}] envMapActive === true`);
+      t.equal(ultraStats.shadowMapSize, 2048, `[${t.viewport}] Ultra shadowMapSize === 2048`);
+      t.equal(ultraStats.bumpMapsActive, true, `[${t.viewport}] Ultra bumpMapsActive === true`);
+      t.equal(ultraStats.veinCollarDetail, 'full', `[${t.viewport}] Ultra veinCollarDetail === full`);
+      t.expect(ultraStats.topQuartzEnvMapIntensity <= 0.12, `[${t.viewport}] quartz_top envMapIntensity <= 0.12 (${ultraStats.topQuartzEnvMapIntensity})`);
+      t.equal(ultraState.blenderMeshesLoaded, true, `[${t.viewport}] getState().blenderMeshesLoaded === true`);
+      t.equal(ultraState.meshPieceCount, 10, `[${t.viewport}] getState().meshPieceCount === 10`);
+      t.equal(ultraState.envMapActive, true, `[${t.viewport}] getState().envMapActive === true`);
+
+      // 1. Title Bench (Ultra 3D)
+      await t.shot('ultra-01-title');
+
+      // 2. Deterministic Mid-Tumble frame (240ms airborne sculpted quartz cubes + lifting 7-slat sluice lid)
+      await t.game('act', 'freezeFx', true);
+      await t.game('act', 'startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 20261204 });
+      await stepMs(t, 240, 60);
+      const midStats = await t.game('getRenderStats');
+      t.equal(midStats.tumbleActive, true, `[${t.viewport}] Ultra mid-tumble active at 240ms`);
+      await t.shot('ultra-02-tumble-mid', { wait: false });
+      await stepMs(t, 660, 110);
+      t.equal((await t.game('getRenderStats')).tumbleActive, false, `[${t.viewport}] Ultra tumble settles cleanly`);
+
+      // 3. Settled 4x4 Active Play with diagonal 3x Twin-Vein Bridge (NEAR: 10->5 diagonal ->1->2)
+      await t.game('act', 'setForcedBoard', {
+        faces: FORCED_4X4,
+        veinIndices: [1, 10],
+        mode: 'solo',
+        ruleset: 'quartz',
+        gridSize: 4,
+        durationSec: 180,
+        seed: 604,
+      });
+      await t.game('act', 'tracePath', { path: [10, 5, 1, 2], submit: false });
+      await t.waitFrames(2);
+      if (t.viewport === 'desktop') {
+        const rsDesk = await t.game('getRenderStats');
+        t.expect(
+          rsDesk.propsVisible.quartz && rsDesk.propsVisible.loupe && rsDesk.propsVisible.notebook,
+          `Desktop Ultra tabletop frames all 3 Blender workbench props: ${JSON.stringify(rsDesk.propsVisible)}`,
+        );
+      }
+      await t.shot('ultra-03-active-4x4', { wait: false });
+
+      // 4. Settled 5x5 Active Play with Random Cube Orientations + Engraved Underlines + Sculpted Vein Collars
+      await t.game('act', 'setForcedBoard', {
+        faces: FORCED_5X5,
+        cubeOrientations: ORIENTS_5X5,
+        veinIndices: [1, 12],
+        mode: 'solo',
+        ruleset: 'quartz',
+        gridSize: 5,
+        durationSec: 180,
+        seed: 605,
+      });
+      await t.game('act', 'setCubeOrientation', 'random');
+      await t.game('act', 'tracePath', { path: [0, 1, 2, 3, 7], submit: true }); // QUARTZ (19 pts, diagonal T->Z)
+      await stepMs(t, 420, 70);
+      await t.waitFrames(2);
+      await t.shot('ultra-04-active-5x5-random', { wait: false });
+
+      // 5. Assay Review Reveal (S11): opaque flat-matte #969B93 Assay-Dim + diagonal recessed conduit & sculpted chevrons
+      await t.game('act', 'finishRound', { immediateAssay: true });
+      await t.game('act', 'toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
+      await t.game('act', 'selectAssayWord', 'QUARTZ');
+      await stepMs(t, 450, 90);
+      await t.waitFrames(2);
+      t.equal((await t.state()).assaySelectedWord, 'QUARTZ', `[${t.viewport}] Ultra Assay highlights diagonal QUARTZ path`);
+      await t.shot('ultra-05-assay-reveal', { wait: false });
+
+      // 6. Pause Veil (S08): Blender 7-slat cedar sluice_lid with 0-leak gl.readPixels verification
+      await t.game('act', 'setForcedBoard', {
+        faces: FORCED_4X4,
+        veinIndices: [1, 10],
+        mode: 'solo',
+        ruleset: 'quartz',
+        gridSize: 4,
+        durationSec: 180,
+        seed: 606,
+      });
+      await t.game('act', 'pause');
+      await t.waitFrames(2);
+      const veil = await readPauseVeilAudit(t);
+      t.equal(veil.screen, 'S08_PAUSED_VEILED', `[${t.viewport}] Pause enters S08_PAUSED_VEILED`);
+      t.equal(veil.veiled, true, `[${t.viewport}] Pause Veil active`);
+      t.equal(veil.cubesVisible, false, `[${t.viewport}] Ultra 3D Pause Veil reports cubesVisible === false`);
+      t.equal(veil.ariaCount, 0, `[${t.viewport}] Ultra Pause Veil strips all ARIA gridcells`);
+      t.expect(veil.maxGray < 120, `[${t.viewport}] Ultra 3D Pause Veil gl.readPixels maxGray < 120 (got ${veil.maxGray})`);
+      await t.shot('ultra-06-pause-veil', { wait: false });
+
+      // 7. S05 Rules & Settings scrolled cleanly to 4-way Visual Quality selector
+      await t.game('act', 'returnToTitle');
+      await t.waitFrames(2);
+      await t.page.click('#btn-nav-settings');
+      await t.waitFrames(2);
+      const settingsAudit = await t.page.evaluate(() => {
+        const grp = document.getElementById('set-quality-group');
+        const status = document.getElementById('set-quality-status');
+        grp.scrollIntoView({ block: 'center', behavior: 'instant' });
+        const btns = Array.from(grp.querySelectorAll('[data-quality-val]')).map((b) => {
+          const r = b.getBoundingClientRect();
+          return { val: b.getAttribute('data-quality-val'), checked: b.getAttribute('aria-checked'), w: +r.width.toFixed(1), h: +r.height.toFixed(1) };
+        });
+        return {
+          btns,
+          statusText: status ? status.textContent.trim() : '',
+          overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+        };
+      });
+      t.equal(settingsAudit.btns.length, 4, `[${t.viewport}] Settings mounts all 4 Visual Quality buttons`);
+      for (const b of settingsAudit.btns) {
+        t.expect(b.w >= 44 && b.h >= 44, `[${t.viewport}] Quality button "${b.val}" >= 44x44px (${b.w}x${b.h})`);
+      }
+      t.expect(settingsAudit.statusText.includes('Ultra 3D'), `[${t.viewport}] Settings readout confirms Ultra 3D (${settingsAudit.statusText})`);
+      t.equal(settingsAudit.overflowX, false, `[${t.viewport}] S05 Visual Quality causes 0px horizontal overflow`);
+      await t.shot('ultra-07-settings-quality', { wait: false });
+
+      // Restore default Auto setting
+      await t.game('act', 'setGraphicsQuality', 'auto');
+      await t.game('act', 'freezeFx', false);
+      t.equal(webglWarnings.length, 0, `[${t.viewport}] Zero WebGL/D3D11/HLSL warnings in Ultra 3D tour (${webglWarnings.join(' | ')})`);
+      t.log(`Ultra 7-shot audit OK (${t.viewport}, veilMaxGray=${veil.maxGray}, tris=${ultraStats.triangles}, envMap=${ultraStats.envMapActive})`);
+    },
+  },
+  {
+    name: 'tabletop3d: Wave 6 live Ultra <-> High <-> 2.5D hot-switching from Settings & Pause Options, reload persistence & 0-leak Pause Veil (W6-BL-04, OD-W5-02)',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      const webglWarnings = attachWebglWarningCollector(t);
+      await waitBootReady(t);
+
+      // 1. Open Settings -> switch to High -> verify live stats & status -> reload page -> verify persistence
+      await t.page.click('#btn-nav-settings');
+      await t.waitFrames(2);
+      await t.page.click('#set-quality-high');
+      await t.waitFrames(2);
+
+      const highStats = await t.game('getRenderStats');
+      t.equal(highStats.graphicsQualitySetting, 'high', `[${t.viewport}] Settings click sets graphicsQualitySetting === high`);
+      t.equal(highStats.renderer, 'webgl3d', `[${t.viewport}] High tier runs webgl3d renderer`);
+      t.equal(highStats.resolvedQualityTier, 'high', `[${t.viewport}] High tier resolves to high`);
+      t.equal(highStats.shadowMapSize, 1024, `[${t.viewport}] High tier configures 1024px shadows`);
+      t.equal(highStats.blenderMeshesLoaded, true, `[${t.viewport}] High tier keeps blenderMeshesLoaded === true`);
+      t.equal(highStats.meshPieceCount, 10, `[${t.viewport}] High tier keeps meshPieceCount === 10`);
+      t.equal(highStats.envMapActive, true, `[${t.viewport}] High tier keeps envMapActive === true`);
+      const setStatusHigh = await t.page.evaluate(() => document.getElementById('set-quality-status').textContent.trim());
+      t.expect(setStatusHigh.includes('High 3D'), `[${t.viewport}] Settings readout shows High 3D (${setStatusHigh})`);
+
+      // Real page.reload() must boot directly into persisted 'high' tier from hsg_word_grid_save_v1
+      await t.page.reload({ waitUntil: 'domcontentloaded' });
+      await waitBootReady(t);
+      const afterReload = await t.game('getRenderStats');
+      const savedTier = await t.page.evaluate(() => JSON.parse(localStorage.getItem('hsg_word_grid_save_v1') || '{}')?.settings?.graphicsQuality);
+      t.equal(savedTier, 'high', `[${t.viewport}] hsg_word_grid_save_v1 persisted graphicsQuality === high`);
+      t.equal(afterReload.graphicsQualitySetting, 'high', `[${t.viewport}] Reload restored graphicsQualitySetting === high`);
+      t.equal(afterReload.resolvedQualityTier, 'high', `[${t.viewport}] Reload booted directly into High 3D`);
+      t.equal(afterReload.shadowMapSize, 1024, `[${t.viewport}] Reload kept 1024px shadow map`);
+      t.equal(afterReload.blenderMeshesLoaded && afterReload.meshPieceCount === 10 && afterReload.envMapActive, true, `[${t.viewport}] Reload restored all 10 Blender meshes & studio envMap`);
+
+      // 2. Start active round, claim PINE (9 pts), rotate 90° CW -> Pause -> hot-switch Ultra -> 2.5D -> High -> Ultra in Pause Options
+      await t.game('act', 'freezeFx', true);
+      await t.game('act', 'setForcedBoard', {
+        faces: FORCED_4X4,
+        veinIndices: [1, 10],
+        mode: 'solo',
+        ruleset: 'quartz',
+        gridSize: 4,
+        durationSec: 180,
+        seed: 612,
+      });
+      await t.game('act', 'tracePath', { path: [8, 9, 10, 11], submit: true }); // PINE = 2*2 + 5 = 9 pts
+      await stepMs(t, 420, 70);
+      await t.game('act', 'rotate', 1);
+      await stepMs(t, 220, 55);
+      const beforePause = await t.state();
+      t.equal(beforePause.score, 9, `[${t.viewport}] Pre-pause score is 9 (PINE)`);
+      t.equal(beforePause.rotation, 1, `[${t.viewport}] Pre-pause rotation is 1`);
+
+      await t.page.click('#btn-pause');
+      await t.waitFrames(2);
+      await t.page.click('#ptab-options');
+      await t.waitFrames(2);
+
+      const pauseSteps = [
+        { btn: '#pause-quality-ultra', expTier: 'ultra', expRen: 'webgl3d', expShadow: 2048, expLabel: 'Ultra 3D' },
+        { btn: '#pause-quality-25d', expTier: '25d', expRen: 'canvas25d', expShadow: null, expLabel: '2.5D Tabletop' },
+        { btn: '#pause-quality-high', expTier: 'high', expRen: 'webgl3d', expShadow: 1024, expLabel: 'High 3D' },
+        { btn: '#pause-quality-ultra', expTier: 'ultra', expRen: 'webgl3d', expShadow: 2048, expLabel: 'Ultra 3D' },
+      ];
+      for (const s of pauseSteps) {
+        await t.page.click(s.btn);
+        await t.waitFrames(2);
+        const v = await readPauseVeilAudit(t);
+        const rs = await t.game('getRenderStats');
+        const pStatus = await t.page.evaluate(() => document.getElementById('pause-quality-status').textContent.trim());
+        t.equal(rs.renderer, s.expRen, `[${t.viewport} Pause ${s.btn}] renderer === ${s.expRen}`);
+        t.equal(rs.resolvedQualityTier, s.expTier, `[${t.viewport} Pause ${s.btn}] resolvedQualityTier === ${s.expTier}`);
+        t.expect(pStatus.includes(s.expLabel), `[${t.viewport} Pause ${s.btn}] status includes "${s.expLabel}" (${pStatus})`);
+        if (s.expRen === 'webgl3d') {
+          t.equal(rs.shadowMapSize, s.expShadow, `[${t.viewport} Pause ${s.btn}] shadowMapSize === ${s.expShadow}`);
+          t.equal(rs.blenderMeshesLoaded && rs.meshPieceCount === 10 && rs.envMapActive, true, `[${t.viewport} Pause ${s.btn}] 10 Blender meshes & envMap active`);
+          t.equal(v.cubesVisible, false, `[${t.viewport} Pause ${s.btn}] 3D Pause Veil cubesVisible === false`);
+        } else {
+          t.equal(v.lastFrameCubeDraws, 0, `[${t.viewport} Pause ${s.btn}] 2.5D Pause Veil lastFrameCubeDraws === 0`);
+        }
+        t.equal(v.screen, 'S08_PAUSED_VEILED', `[${t.viewport} Pause ${s.btn}] remains on S08_PAUSED_VEILED`);
+        t.equal(v.veiled, true, `[${t.viewport} Pause ${s.btn}] preserves veiled === true`);
+        t.equal(v.score, 9, `[${t.viewport} Pause ${s.btn}] preserves score === 9`);
+        t.equal(v.rotation, 1, `[${t.viewport} Pause ${s.btn}] preserves rotation === 1`);
+        t.equal(v.ariaCount, 0, `[${t.viewport} Pause ${s.btn}] keeps 0 ARIA gridcells while veiled`);
+        t.expect(v.maxGray < 120, `[${t.viewport} Pause ${s.btn}] 0-leak Pause Veil maxGray < 120 (got ${v.maxGray})`);
+      }
+
+      // 3. Resume from Pause -> verify exact board/score/rotation/ARIA parity + live drag claim NEAR (+6 = 15)
+      await t.page.click('#btn-pause-resume');
+      await t.waitFrames(2);
+      const resumed = await t.state();
+      t.equal(resumed.screen, 'S07_ACTIVE_PLAY', `[${t.viewport}] Resumes cleanly into S07_ACTIVE_PLAY`);
+      t.equal(resumed.score, 9, `[${t.viewport}] Preserved score === 9 on resume`);
+      t.equal(resumed.rotation, 1, `[${t.viewport}] Preserved rotation === 1 on resume`);
+      await auditAriaAndRaycast(t, 16, `${t.viewport}-post-pause-hotswap-ultra`);
+
+      await dragLogicalPath(t, [10, 5, 1, 2]); // NEAR (3x Bridge = 6 pts -> 15 total)
+      const afterDrag = await t.state();
+      t.equal(afterDrag.score, 15, `[${t.viewport}] Post-hotswap live drag claims NEAR (9 + 6 = 15)`);
+
+      // 4. Live active-round hot-swap Ultra -> 2.5D -> Ultra preserves active round & ARIA parity
+      await t.game('act', 'setGraphicsQuality', '25d');
+      await t.waitFrames(2);
+      t.equal((await t.game('getRenderStats')).renderer, 'canvas25d', `[${t.viewport}] Active-round swap to 2.5D`);
+      t.equal((await t.state()).score, 15, `[${t.viewport}] Active 2.5D swap preserves score === 15`);
+      t.equal((await t.state()).rotation, 1, `[${t.viewport}] Active 2.5D swap preserves rotation === 1`);
+      await auditAriaAndRaycast(t, 16, `${t.viewport}-active-hotswap-25d`);
+
+      await t.game('act', 'setGraphicsQuality', 'auto');
+      await t.waitFrames(2);
+      const finalAuto = await t.game('getRenderStats');
+      t.equal(finalAuto.graphicsQualitySetting, 'auto', `[${t.viewport}] Restored Auto setting`);
+      if (t.gpu) {
+        t.equal(finalAuto.resolvedQualityTier, t.viewport === 'desktop' ? 'ultra' : 'high', `[${t.viewport}] Auto re-resolves cleanly`);
+      } else {
+        t.equal(finalAuto.resolvedQualityTier, '25d', `[${t.viewport}] Software GL Auto cleanly returns to 25d`);
+      }
+      await t.game('act', 'freezeFx', false);
+      t.equal(webglWarnings.length, 0, `[${t.viewport}] Zero WebGL/D3D11/HLSL warnings during live hot-switching (${webglWarnings.join(' | ')})`);
+    },
+  },
+  {
+    name: 'tabletop3d: ?quality=ultra URL override boots Ultra 3D without mutating saved Auto setting (W6-BL-04, OD-W5-02)',
+    viewports: ['desktop', 'mobile'],
+    url: 'index.html?quality=ultra',
+    async run(t) {
+      const webglWarnings = attachWebglWarningCollector(t);
+      await waitBootReady(t);
+      const rs = await t.game('getRenderStats');
+      const st = await t.state();
+      t.equal(rs.renderer, 'webgl3d', '?quality=ultra boots webgl3d');
+      t.equal(rs.resolvedQualityTier, 'ultra', '?quality=ultra resolves to ultra');
+      t.equal(rs.qualityQueryOverride, 'ultra', '?quality=ultra reports qualityQueryOverride === ultra');
+      t.equal(rs.graphicsQualitySetting, 'auto', '?quality=ultra leaves saved setting untouched at auto');
+      t.equal(rs.shadowMapSize, 2048, '?quality=ultra configures 2048px shadows');
+      t.equal(rs.blenderMeshesLoaded, true, '?quality=ultra loads Blender 5.2 meshes');
+      t.equal(rs.meshPieceCount, 10, '?quality=ultra loads all 10 sculpted pieces');
+      t.equal(rs.envMapActive, true, '?quality=ultra activates studio reflection probe');
+      t.equal(st.resolvedQualityTier, 'ultra', 'getState().resolvedQualityTier === ultra');
+      await t.page.click('#btn-nav-settings');
+      await t.waitFrames(2);
+      const statusText = await t.page.evaluate(() => document.getElementById('set-quality-status').textContent.trim());
+      t.expect(statusText.includes('Ultra 3D') && statusText.includes('URL override'), `Settings status notes URL override (${statusText})`);
+      t.equal(webglWarnings.length, 0, `Zero WebGL/D3D11/HLSL warnings under ?quality=ultra (${webglWarnings.join(' | ')})`);
+    },
+  },
+  {
+    name: 'tabletop3d: ?quality=high URL override boots High 3D without mutating saved Auto setting (W6-BL-04, OD-W5-02)',
+    viewports: ['desktop', 'mobile'],
+    url: 'index.html?quality=high',
+    async run(t) {
+      const webglWarnings = attachWebglWarningCollector(t);
+      await waitBootReady(t);
+      const rs = await t.game('getRenderStats');
+      t.equal(rs.renderer, 'webgl3d', '?quality=high boots webgl3d');
+      t.equal(rs.resolvedQualityTier, 'high', '?quality=high resolves to high');
+      t.equal(rs.qualityQueryOverride, 'high', '?quality=high reports qualityQueryOverride === high');
+      t.equal(rs.graphicsQualitySetting, 'auto', '?quality=high leaves saved setting untouched at auto');
+      t.equal(rs.shadowMapSize, 1024, '?quality=high configures 1024px shadows');
+      t.equal(rs.bumpMapsActive, false, '?quality=high disables bump maps');
+      t.equal(rs.veinCollarDetail, 'simple', '?quality=high uses simple vein collar');
+      t.equal(rs.blenderMeshesLoaded, true, '?quality=high loads Blender 5.2 meshes');
+      t.equal(rs.meshPieceCount, 10, '?quality=high loads all 10 sculpted pieces');
+      t.equal(rs.envMapActive, true, '?quality=high activates studio reflection probe');
+      t.equal(webglWarnings.length, 0, `Zero WebGL/D3D11/HLSL warnings under ?quality=high (${webglWarnings.join(' | ')})`);
+    },
+  },
+  {
+    name: 'tabletop3d: ?quality=25d URL override boots angled 2.5D tabletop without mutating saved Auto setting (W6-BL-04, OD-W5-02)',
+    viewports: ['desktop', 'mobile'],
+    url: 'index.html?quality=25d',
+    async run(t) {
+      await waitBootReady(t);
+      const rs = await t.game('getRenderStats');
+      t.equal(rs.renderer, 'canvas25d', '?quality=25d boots canvas25d');
+      t.equal(rs.resolvedQualityTier, '25d', '?quality=25d resolves to 25d');
+      t.equal(rs.qualityQueryOverride, '25d', '?quality=25d reports qualityQueryOverride === 25d');
+      t.equal(rs.graphicsQualitySetting, 'auto', '?quality=25d leaves saved setting untouched at auto');
+      t.equal(rs.blenderMeshesLoaded, false, '?quality=25d reports blenderMeshesLoaded === false');
+      t.equal(rs.envMapActive, false, '?quality=25d reports envMapActive === false');
+      await t.page.click('#btn-nav-settings');
+      await t.waitFrames(2);
+      const statusText = await t.page.evaluate(() => document.getElementById('set-quality-status').textContent.trim());
+      t.expect(statusText.includes('2.5D Tabletop') && statusText.includes('URL override'), `Settings status notes 2.5D URL override (${statusText})`);
+      await t.game('act', 'closeSheet');
+      await t.game('act', 'freezeFx', true);
+      await t.game('act', 'setForcedBoard', { faces: FORCED_4X4, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', gridSize: 4, durationSec: 180 });
+      await t.waitFrames(2);
+      await auditAriaAndRaycast(t, 16, `${t.viewport}-query-25d`);
     },
   },
 ];

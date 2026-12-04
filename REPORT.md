@@ -1,6 +1,6 @@
 # Quartz Scramble (`hsg-word-grid`) — Empirical Release & Quality Report
 
-> **Build Verified:** `pipeline/wave-5` (Wave 5 `OD-W4-01..03`, 2026-12-03) · **Profile:** `hsar-web` · **Master Charter:** `WF-6 CONTRACT.md` (`CD-WF1-01..CD-WF6-08`, `ERR-01..ERR-10`) · **Ratified Owner Decisions:** `OQ-WF6-01..07`, `OD-W1-01`, `OD-W2-01`, `OD-W4-01..03`
+> **Build Verified:** `pipeline/wave-6` (Wave 6 `OD-W5-01..03`, 2026-12-03) · **Profile:** `hsar-web` · **Master Charter:** `WF-6 CONTRACT.md` (`CD-WF1-01..CD-WF6-08`, `ERR-01..ERR-10`) · **Ratified Owner Decisions:** `OQ-WF6-01..07`, `OD-W1-01`, `OD-W2-01`, `OD-W4-01..03`, `OD-W5-01..03`
 
 ---
 
@@ -8,10 +8,11 @@
 
 **Quartz Scramble** (`hsg-word-grid`, portal slug `word-grid`) is an original, zero-network timed letter-cube word-search game set in the Ouachita quartz country of Hot Springs, Arkansas, built for the MIT-licensed **Hot Springs Games** collection.
 
-- **Self-Contained Delivery:** Ships as one single-file `index.html` (`1,622.71 KB` raw / `593.82 KB` level-9 gzip under the `OD-W4-01` `1,850 / 700 KB` budget with vendored tree-shaken MIT Three.js r186 in `vendor/three/` & `src/js/three-lib.js`), ten local AI-painted WebP assets in `assets/` (`144.13 KB` total, `77.93 KB` boot, manifest inlined at build time via `@inline`), and one owner-approved SIL OFL 1.1 heading font stylesheet in `vendor/font-heading.css` (`22.88 KB`, zero raw `.woff2` files in `vendor/`). Zero external network calls, zero `fetch()` requests, zero binary audio files (`0 B`), and full `file://` execution for both WebGL 3D and `?gl=0` angled 2.5D fallback.
-- **Dual-Renderer Angled 3D Tabletop & 2.5D Fallback (`src/js/{board3d,three-lib,render,materials,rig,particles}.js`, `OD-W4-01`):**
-  - **Primary Real-GPU WebGL 3D Tabletop (`src/js/board3d.js`):** Full-bleed desktop split-pane Ouachita oiled cedar workbench with angled camera (`58°` desktop / `74°` compact-square mobile), deep handcrafted cedar sluice container with mitered brass corner brackets, raised warm cedar riffle dividers, 16/25 6-sided chamfered clear Mount Ida quartz cubes (2 shared GPU draw groups using dynamically sized `<= 2.0 MiB` top & side face atlases), 3D ambient workbench props (clear Mount Ida quartz cluster, folded brass loupe, Ouachita Field Assay notebook), deterministic `780 ms` physical 3D pre-round cube tumble (round clock gated until settle, click/key skip, instant reduced-motion settle), physical `90°` 3D tray rotation, Z-Layer 2 under-face glowing `#4CE3D0` / `#FFFFFF`-cored bridge conduits, Z-Layer 2.5 pooled `InstancedMesh` shimmer motes, flat-matte `#969B93` Assay-Dim top faces with shaded 3D side walls, and `0 ms` opaque burnished-cedar Veil lid with `0` cube draws & `0` bright pixel leakage.
-  - **Automatic Angled Canvas 2.5D Fallback (`src/js/render.js`):** Automatically engages on `?gl=0`, software GL (`SwiftShader`/`llvmpipe`), WebGL unavailability, sustained slow frames (60-frame watchdog), or `webglcontextlost`, rendering perspective-foreshortened angled 2.5D quartz cubes (`topTaper = 0.88`), deterministic `540 ms` 2.5D cube tumble with sibling face flips, `DPR <= 2`, `0` `ctx.shadowBlur`, `0 Hz` sleeping rAF, `>= 44 px` mobile Active `5×5` touch targets (including `VP-03` `667×320`), and identical projected `1:1` ARIA & hit-testing geometry.
+- **Self-Contained Delivery:** Ships as one single-file `index.html` (`1,973.40 KB` / `2,020,763 B` raw · `711.60 KB` / `728,678 B` level-9 gzip under the ratified `OD-W5-01` `2,200 / 850 KB` budget, bundling vendored tree-shaken MIT Three.js r186 in `vendor/three/` & `src/js/three-lib.js` [`533.66 KB`, `40` exports] plus all `10` Blender 5.2.3 LTS sculpted 3D tabletop meshes in quantized pure-ESM `src/js/pieces-mesh.js` [`317.70 KB` raw / `108.59 KB` gzip, `7,088` total triangles]), ten local AI-painted WebP assets in `assets/` (`144.13 KB` total, `77.93 KB` boot, manifest inlined at build time via `@inline`), and one owner-approved SIL OFL 1.1 heading font stylesheet in `vendor/font-heading.css` (`22.88 KB`, zero raw `.woff2` files in `vendor/`). Zero external network calls, zero `fetch()` requests, zero `https://` URLs, zero binary audio files (`0 B`), and full `file://` execution across Ultra/High WebGL 3D and `?gl=0` / `?quality=25d` angled 2.5D fallback.
+- **Blender 5.2 LTS Sculpted 3D Tabletop, Studio Reflections, Quality Tiers & 2.5D Fallback (`art-src/blender/pieces.py`, `src/js/{pieces-mesh,board3d,three-lib,render,materials,rig,particles}.js`, `OD-W4-01`, `OD-W5-01..03`):**
+  - **Primary Real-GPU WebGL 3D Tabletop (`src/js/board3d.js`):** Full-bleed desktop split-pane Ouachita oiled cedar workbench with angled camera (`58°` desktop / `74°` compact-square mobile), replacing all Wave 5 procedural primitives with `10` watertight **Blender 5.2.3 LTS** sculpted meshes decoded from `src/js/pieces-mesh.js` (`quartz_cube`, `vein_collar`, `sluice_tray`, `sluice_hardware`, `riffle_bar`, `sluice_lid`, `quartz_cluster`, `brass_loupe`, `field_journal`, `crystal_mote`) with baked `Uint8` RGB vertex-color crevice AO, offline CPU-synthesized `336×256` `CubeUVReflectionMapping` Ouachita Porch Studio Reflection Probe (`0` WebGL/D3D11/HLSL warnings; `quartz_top envMapIntensity = 0.08 <= 0.10` preserving glare-free `>= 7:1` letter contrast while clearcoat quartz bevels/cluster [`1.15`], brushed brass [`0.95`], and optical loupe glass [`1.25`] gleam), procedural micro-PBR textures (brushed antique brass, mitred cedar grain, pebble saddle leather, recessed floor grooves), recessed pocket-floor trace conduits (`CONDUIT_3D_METRICS` `floorY + 0.058..0.118`, eliminating Wave 5 diagonal corner poke-through) + sculpted directional Assay chevrons, deterministic `780 ms` physical 3D pre-round cube tumble, physical `90°` 3D tray rotation, flat-matte `#969B93` Assay-Dim top faces, and `0 ms` opaque 7-slat cedar `sluice_lid` Pause Veil (`maxGray = 66.3–69.3 < 120`, `cubesVisible === false`, `0` ARIA cells).
+  - **4-Way Visual Quality Tiers (`Auto / Ultra / High / 2.5D`, `OD-W5-02`):** Persisted in `hsg_word_grid_save_v1` (`settings.graphicsQuality`, default `'auto'`, lossless v1 migration) with synchronized `>= 44×44px` controls & live status readouts in both `S05_RULES_AND_SETTINGS` and `S08` Pause → Options plus `?quality=ultra|high|25d` URL query override. `Auto` selects **Ultra** (`2048px` PCF shadows, `16×` anisotropy, `DPR <= 2.0`, micro-PBR bump maps, full `vein_collar` quartz pips) on desktop hardware GPUs (`>= 768px`), **High** (`1024px` shadows, `8×` anisotropy, `DPR <= 1.5`, bump maps off, simple collar) on mobile/tablet GPUs, and **2.5D** on software GL / `?gl=0` / watchdog fallback, with live hot-switching preserving active/paused rounds, `0`-leak Pause Veils, and `1:1` ARIA alignment.
+  - **Automatic Angled Canvas 2.5D Fallback (`src/js/render.js`):** Automatically engages on `?gl=0`, `?quality=25d`, software GL (`SwiftShader`/`llvmpipe`), WebGL unavailability, sustained slow frames (60-frame watchdog), or `webglcontextlost`, rendering perspective-foreshortened angled 2.5D quartz cubes (`topTaper = 0.88`), deterministic `540 ms` 2.5D cube tumble with sibling face flips, `DPR <= 2`, `0` `ctx.shadowBlur`, `0 Hz` sleeping rAF, `>= 44 px` mobile Active `5×5` touch targets (including `VP-03` `667×320`), and identical projected `1:1` ARIA & hit-testing geometry.
 - **Dictionary, Original Derived Cubes & Difficulty-Linked Cube Orientations (`src/js/{dict,board,scoring,rivals}.js`, `tools/{build-dict,derive-cubes}.mjs`, `OD-W4-03`):**
   - `172,443` `3..25`-letter ENABLE words (`281` blocklisted words removed, `4,268` `16..25L` words preserved) tagged with 3-bit SCOWL common-word tiers (`38,862` cumulative `SCOWL-35`, `60,525` cumulative `SCOWL-50`) in front-coded raw-deflated `data/dict.b64.txt` (`348.06 KB` / `356,416 B`).
   - Role-stratified 16-cube (`4×4`, `1` `Qu` face) and 25-cube (`5×5`, `2` `Qu` faces) sets derived mathematically from `17,277` `4..7L` `SCOWL-35 ∩ ENABLE` words (`102,977` tokens, `85,700` bigrams) with zero commercial dice tables (`CD-WF1-14`), carrying all 6 faces per cube for 3D tumble visuals.
@@ -37,7 +38,7 @@
 | **Systems (`G11-P04`)** | **Met** *(skill-segmented human Rival check pending)* | `100%` independent `ref-solver.mjs` parity (`240` boards, `50,712` checks), `10,000`-seed/grid M4 calibration + `4,000` rival matches + `30`-day Daily Dig all PASS, `172` authentic ENABLE Specimen triggers (`>= 2%` all 28 cards), scaled `C_common`, `HA-3` rotation, `Qu` length=2 (`tests-node/{dict,rules,save,input}.test.mjs`). |
 | **Discovery (`G11-P05`)** | **Met** *(Owner Decision 52 28-card flip pending)* | 3 Hero Landmarks, `NK-01..NK-08`, `100%` Visit-1/Daily/anti-drought Specimen sampling, 28-card Specimen Case with 8 inline SVG stamps (`<= 4 KB`), zero word-length clues (`CD-WF2-11`), collapsible Field Record, offline spoiler-free Daily Share (`tests-node/specimen-main.test.mjs`, `tests/{gameplay,visual}.test.mjs`). |
 | **Offline, Storage & Zero-Network (`hsar-web`)** | **Met** | `0` external URLs, `0` `fetch()` calls, `file://` full play + `10/10` WebPs + Arvo Bold 700 + `CLS === 0.000`, `SecurityError` stateless fallback, Owner Decision 1 `schemaVersion > 1` pre-write lock (`tests/{lifecycle,fonts,visual,perf}.test.mjs`, `tests-node/save.test.mjs`). |
-| **70 Closed Doors (`CD-WF1-01..CD-WF6-08`)** | **Met (`0` violations; `CD-WF2-01`/`CD-WF3-01`/`CD-WF1-11` reopened per `OD-W4-01..03`)** | Enforced by `tools/check-pipeline.mjs --static`, `tools/check-facts.mjs`, `tools/build-art.mjs --audit`, `124` Node unit tests, and `70` Playwright cases across `11` suites (`after-W5-B04` `68/68` baseline + `W5-B05-hotfix` targeted real-GPU suites). |
+| **70 Closed Doors (`CD-WF1-01..CD-WF6-08`)** | **Met (`0` violations; `CD-WF2-01`/`CD-WF3-01`/`CD-WF1-11` reopened per `OD-W4-01..03`; `CD-WF3-09` amended per `OD-W5-01`)** | Enforced by `tools/check-pipeline.mjs --static`, `tools/check-facts.mjs`, `tools/build-art.mjs --audit`, `135` Node unit tests across `12` suites, and `82` Playwright cases across `11` suites (`W6-B04` real-GPU `43/43` + software-GL fallback `43/43` + real-GPU `file://` `37/37` + `5×` standalone Ultra timing `10/10`, `0` WebGL/D3D11/HLSL warnings). |
 
 ---
 
@@ -79,35 +80,65 @@ Measured directly on `pipeline/wave-4` (`0508211`) via `node tools/ref-solver.mj
 
 ---
 
-## 4. Bundle Sizes, Performance, VRAM & `file://` Measurements
+## 4. Wave 6 Blender 5.2 Sculpted Asset Pipeline, Bundle Sizes, Performance, VRAM & `file://` Measurements
 
-Measured on `pipeline/wave-5` via `tools/check-pipeline.mjs --static`, `tests/perf.test.mjs` (`--gpu` NVIDIA RTX 5060 D3D11 + default 2.5D fallback), and `tests/tabletop3d.test.mjs` (`--gpu` + 5× standalone timing runs + default 2.5D fallback), alongside the Wave 4 serial `quiet-pass.sh` baseline (`0508211`, `other headless browsers running: 0`):
+### Blender 5.2.3 LTS Sculpted Mesh Inventory (`art-src/blender/pieces.py` -> `src/js/pieces-mesh.js`)
 
-| Budget / Metric | Measured (`pipeline/wave-5`) | Ceiling / Target | Headroom / Status |
+Built via `npm run build:meshes` (`tools/build-meshes.mjs`, writable temp OptiX/Blender cache isolation) and verified watertight (`non_manifold == 0`, `z >= -0.0005`, BVH vertex-color crevice AO, `0.00%` amethyst, low-key Veil lumas `< 110`) via headless Cycles OptiX studio renders (`wf-7/wave-6-suites/w6-b01-cycles/sheet.png`) and `tests-node/meshes.test.mjs` (`4/4` PASS):
+
+| Piece (`MESHES[name]`) | Tris | Budget | Material Slots | Role & Craft Detail |
+|---|---:|---:|---|---|
+| `quartz_cube` | **96** | `650` | `quartz_top`, `quartz_bevel`, `quartz_sides` | 45° lapidary chamfered clear quartz cube, `+0.008` micro-domed crown, crown-only planar UVs (`[-0.415..+0.415]`), 5-face tumble `fg` ranges |
+| `vein_collar` | **144** | `320` | `vein_pip`, `vein_mineral` | Sculpted `#174A54` octagonal bezel + 4 flush clear-quartz corner diamond pips strictly outside 72% glyph safe zone (`>= 0.361`) |
+| `sluice_tray` | **588** | `950` | `felt_foot`, `brass_antique`, `cedar_floor`, `cedar_frame`, `cedar_lip` | `square_lathe()` mitered cedar moulding (`4.72` outer / `4.0` inner), pocket floor, 4 felt-tipped brass corner feet (`0.03u` contact lift) |
+| `sluice_hardware` | **1,652** | `1,800` | `brass_antique`, `brass_escutcheon`, `brass_dark` | 4 beveled brass L-brackets, 8 slotted screws, 2 fluted E/W lid tracks + stops, 8-point North compass medallion, South escutcheon + 4 rivets |
+| `riffle_bar` | **44** | `280` | `cedar_frame`, `cedar_lip` | Chamfered-crown cedar divider bar with angled pocket-funnel lips & recessed lower floor-groove relief + wall-mortise tenons |
+| `sluice_lid` | **860** | `1,600` | `brass_veil`, `brass_dark`, `cedar_lid_groove`, `cedar_lid` | 7 tongue-and-groove beveled cedar slats over 100%-opaque deck, mitered stiles/rails, burnished compass medallion, riveted arched handle |
+| `quartz_cluster` | **752** | `2,200` | `shale_matrix`, `quartz_crystal` | Terraced dark Ouachita shale matrix hosting 11 asymmetric hexagonal clear-quartz spires w/ `r`/`z` chisel tips & striations (`0.00%` amethyst) |
+| `brass_loupe` | **1,620** | `1,900` | `loupe_brass`, `loupe_glass`, `brass_dark` | Teardrop folding brushed-brass swing casing, slotted hinge knuckle, 18-flute knurled optical barrel, biconvex optical glass lens, lanyard ring |
+| `field_journal` | **1,308** | `2,100` | `leather_cover`, `leather_top`, `journal_pages`, `ribbon_teal`, brass & pencil slots | Overhanging beveled saddle-leather covers, 3-ribbed curved spine, 5 fanned page leaves, brass corners, clasp, teal ribbon, hexagonal cedar pencil |
+| `crystal_mote` | **24** | `64` | `mote_quartz` | Double-terminated hexagonal clear-quartz shard (`32`-instance pooled claim burst `InstancedMesh`) |
+| **Total (`10` Pieces)** | **7,088** | — | — | **`325,323 B` (`317.70 KB`) raw / `111,199 B` (`108.59 KB`) level-9 gzip** |
+
+### Visual Quality Tiers (`OD-W5-02`, `src/js/{config,storage,board3d,main,ui}.js`)
+
+| Tier | Auto Selection Rule | Shadow Map | Anisotropy | DPR Cap | Reflection Probe | Bump Maps & Vein Collar |
+|---|---|---:|---:|---:|---|---|
+| **Ultra (`ultra`)** | Desktop hardware GPU (`>= 768px`, non-coarse) | `2048 px` PCF | `16×` | `2.0` | `1.00×` (`quartz_top` `0.08`) | Micro-PBR bump maps ON · Full `vein_collar` + 4 quartz pips |
+| **High (`high`)** | Mobile / tablet hardware GPU (`< 768px` or coarse) | `1024 px` PCF | `8×` | `1.5` | `0.58×` (`quartz_top` `0.046`) | Bump maps OFF · Simple `vein_collar` bezel |
+| **2.5D (`25d`)** | Software GL, `?gl=0`, WebGL unavailable, or slow-frame watchdog | Angled 2.5D Canvas | — | `2.0` | — | Projected `topTaper = 0.88` angled 2.5D quartz & cedar fallback |
+
+### Bundle Sizes, Performance, VRAM & `file://` Measurements
+
+Measured directly on `pipeline/wave-6` via `tools/check-pipeline.mjs --static`, `tests/perf.test.mjs` (`--gpu` ANGLE NVIDIA GeForce RTX 5060 D3D11, software-GL fallback, and `--gpu --file-url`), `tests/tabletop3d.test.mjs` (`--gpu`, fallback, and `--gpu --file-url`), and **5× consecutive standalone real-GPU Ultra timing runs** (`perf: Wave 6 Ultra 3D`), alongside the Wave 4 serial `quiet-pass.sh` baseline (`0508211`):
+
+| Budget / Metric | Measured (`pipeline/wave-6`) | Ceiling / Target | Headroom / Status |
 |---|---:|---:|---|
-| `index.html` Raw (`OD-W4-01`, incl. Three.js r186) | **`1,622.71 KB`** (`1,661,660 B`) | `1,850.00 KB` (`1,894,400 B`) | **`+227.29 KB`** PASS |
-| `index.html` Gzip level-9 (`OD-W4-01`) | **`593.82 KB`** (`608,075 B`) | `700.00 KB` (`716,800 B`) | **`+106.18 KB`** PASS |
+| `index.html` Raw (`OD-W5-01`, Three.js r186 + 10 Blender meshes) | **`1,973.40 KB`** (`2,020,763 B`) | `2,200.00 KB` (`2,252,800 B`) | **`+226.60 KB`** PASS |
+| `index.html` Gzip level-9 (`OD-W5-01`) | **`711.60 KB`** (`728,678 B`) | `850.00 KB` (`870,400 B`) | **`+138.40 KB`** PASS |
+| `src/js/pieces-mesh.js` (`10` Blender 5.2 sculpted meshes) | **`317.70 KB`** raw / **`108.59 KB`** gzip | `<= 450 / 220 KB` | PASS (`7,088` tris, `0` URLs/`fetch`) |
+| `src/js/three-lib.js` (tree-shaken MIT Three.js r186, `40` exports) | **`533.66 KB`** raw / **`134.14 KB`** gzip | `<= 600 KB` | **`+66.34 KB`** PASS (`-4.5 KB` vs Wave 5) |
 | `data/dict.b64.txt` (`3..25L` 3-bit SCOWL DAWG) | **`348.06 KB`** (`356,416 B`) | `385.00 KB` (`394,240 B`) | **`+36.94 KB`** PASS |
 | `vendor/font-heading.css` (Arvo Bold 700, `0` `.woff2` in `vendor/`) | **`22.88 KB`** (`23,429 B`) | `38.00 KB` (`38,912 B`) | **`+15.12 KB`** PASS |
 | Painted WebPs — Boot (`2` backdrops) | **`77.93 KB`** (`79,796 B`) | `250.00 KB` (`256,000 B`) | **`+172.07 KB`** PASS |
 | Painted WebPs — Total (`10` assets) | **`144.13 KB`** (`147,584 B`) | `450.00 KB` (`460,800 B`) | **`+305.87 KB`** PASS |
 | Binary Audio Assets / `https://` URLs / `fetch()` Calls | **`0 B` / `0` / `0`** | `0` / `0` / `0` | Exact PASS |
-| 1× Unthrottled DAWG Unpack (Desktop / Mobile) | **`33.2–35.3 ms`** | `<= 180.0 ms` | `> 5.0×` PASS |
-| 4× CPU-Throttled DAWG Unpack (`OQ-WF6-06`) | **`151.8–154.1 ms`** | `<= 450.0 ms` | `> 2.9×` PASS *(binary table rewrite not needed)* |
-| 50-Board Sync DFS Solve Avg (`4×4` / `5×5`) | **`0.167 ms` / `0.347 ms`** | `<= 1.50 ms` | `> 4.3×` PASS |
-| Real-GPU 3D Steady `taskMs` (5× standalone `tabletop3d.test.mjs`) | **`0.41–0.46 ms`** (D) · **`0.21–0.25 ms`** (M) | `<= 4.00 ms` | `> 8.6×` PASS (`60.2–61.3 fps`) |
-| Real-GPU 3D Peak 5×5 Tumble+Rotate `taskMs` (5× standalone) | **`1.06–1.21 ms`** (D) · **`1.03–1.11 ms`** (M) | `<= 8.00 ms` | `> 6.6×` PASS (`60.1–60.6 fps`) |
-| Real-GPU 3D `perf.test.mjs` Steady / Peak 5×5 `taskMs` | **`0.41 / 2.22 ms`** (D) · **`0.32 / 1.93 ms`** (M) | `<= 4.00 / 8.00 ms` | `> 3.6×` PASS (`60.3–61.5 fps`, `rafDelta=67`) |
-| Angled 2.5D Fallback Steady / Peak 5×5 `taskMs` | **`0.29–0.34 / 2.10–3.81 ms`** (D) · **`0.27–0.35 / 2.12–4.26 ms`** (M) | `<= 4.00 / 8.00 ms` | `> 1.8×` PASS (`60.2–61.9 fps`) |
+| 1× Unthrottled DAWG Unpack (Desktop / Mobile) | **`26.3–154.2 ms`** (`28.1–29.4 ms` `file://`) | `<= 180.0 ms` | PASS |
+| 4× CPU-Throttled DAWG Unpack (`OQ-WF6-06`) | **`135.5–209.2 ms`** | `<= 450.0 ms` | `> 2.1×` PASS *(binary table rewrite not needed)* |
+| 50-Board Sync DFS Solve Avg (`4×4` / `5×5`) | **`0.146–0.170 ms` / `0.313–0.345 ms`** | `<= 1.50 ms` | `> 4.3×` PASS |
+| Real-GPU **Ultra 3D** Steady `taskMs` (`5×` standalone `perf`) | **`0.33–0.35 ms`** (D) · **`0.18–0.23 ms`** (M) | `<= 4.00 ms` | `> 11.4×` PASS (`60.3–61.7 fps`) |
+| Real-GPU **Ultra 3D** Peak 5×5 Tumble+Rotate `taskMs` (`5×` standalone) | **`0.96–1.08 ms`** (D) · **`0.97–1.03 ms`** (M) | `<= 8.00 ms` | `> 7.4×` PASS (`60.3–60.5 fps`) |
+| Real-GPU Auto `perf.test.mjs` Steady / Peak 5×5 `taskMs` | **`0.33–0.46 / 2.40–4.17 ms`** (D Ultra) · **`0.22–0.30 / 2.14–3.23 ms`** (M High) | `<= 4.00 / 8.00 ms` | `> 1.9×` PASS (`rafDelta=67`) |
+| Angled 2.5D Fallback Steady / Peak 5×5 `taskMs` | **`0.18–0.22 / 1.81–2.99 ms`** (D) · **`0.17–0.22 / 1.87–3.28 ms`** (M) | `<= 4.00 / 8.00 ms` | `> 2.4×` PASS (`60.2–61.9 fps`) |
 | Idle rAF Sleep (`S02`/`S07`/One-Shot/`S08`/`S11`) | **`0/0/0/0` ticks**, `rafArmed === false` | `0 Hz` | Exact PASS |
-| `ctx.shadowBlur` Calls (`CD-WF3-02`) | **`0`** | `0` | Exact PASS |
-| Real-GPU 3D Atlas VRAM — Active `4×4` / `5×5` (D `DPR=1` · M `DPR=2`) | **`1.985 / 1.966 MiB`** (D & M) | `<= 2.000 MiB` | PASS *(Assay `5×5`: `1.379 MiB` D & M)* |
-| Real-GPU 3D Total VRAM — Active `4×4` / `5×5` (D `960×800` · M `366×366`) | **`4.915 / 4.896 MiB`** (D) · **`4.029 / 4.010 MiB`** (M) | `<= 8.000 MiB` | PASS *(Assay `5×5`: `4.211` D / `2.941 MiB` M)* |
-| Real-GPU 3D `430×932` `DPR=3` Clamp — Active `5×5` `406px` (`CD-WF3-10`) | **`dpr === 2`** (`1.966 MiB` atlas / `4.482 MiB` total) | `dpr <= 2` (`<= 2.0 / 8.0 MiB`) | PASS |
+| `ctx.shadowBlur` Calls & WebGL/D3D11/HLSL Warnings | **`0` / `0`** | `0` / `0` | Exact PASS |
+| Real-GPU **Ultra 3D** VRAM — Active `4×4` / `5×5` (D `DPR=1` · M `DPR=2`) | **`1.985 / 1.966 MiB`** atlas · **`4.915 / 4.896 MiB`** (D) · **`4.010 MiB`** (M 5×5) | `<= 2.0 / 8.0 MiB` | PASS *(Assay `5×5` D: `1.379 / 4.211 MiB`)* |
+| Real-GPU **High 3D** VRAM — Mobile Auto `4×4` / `5×5` (`DPR=1.5`) | **`1.563 / 1.531 MiB`** atlas · **`2.713 / 2.681 MiB`** total | `<= 2.0 / 8.0 MiB` | PASS *(Assay `5×5` M: `0.994 / 1.873 MiB`)* |
+| Real-GPU `430×932` `DPR=3` Clamp (`CD-WF3-10` & `OD-W5-02`) | **Auto→High `dpr=1.5`** (`1.783 / 3.198 MiB`) · **Ultra `dpr=2`** (`1.966 / 4.482 MiB`) | `dpr <= 2` (`<= 2.0 / 8.0 MiB`) | PASS |
 | Angled 2.5D Fallback `430×932` `DPR=3` Clamp — Active `5×5` | **`dpr === 2`** (`1.810 MiB` atlas / `6.840 MiB` total) | `dpr <= 2` (`<= 2.0 / 8.0 MiB`) | PASS |
-| `file://` Delivery (WebGL 3D & `?gl=0` 2.5D, `perf` & `tabletop3d`) | **`10/10` WebPs, Arvo 700, `CLS=0.000`, `0` CORS/taint/fetch** | `0` errors | PASS (`dictDecode=27.9–29.3 ms`, real `gl.readPixels`) |
+| `file://` Delivery (Real-GPU Ultra/High 3D & `?gl=0` 2.5D) | **`10/10` WebPs, `10/10` Blender meshes, `envMap=true`, Arvo 700, `CLS=0.000`, `0` fetch/CORS/taint** | `0` errors | PASS (`perf 11/11` + `tabletop3d 26/26` on `--gpu --file-url`) |
 
-> **Idle-Machine Timing Caveat (`WAVE-STANDARDS.md` §6):** While the 5× standalone `tabletop3d.test.mjs` timing runs (`0.41–0.46 ms` / `1.06–1.21 ms` desktop, `0.21–0.25 ms` / `1.03–1.11 ms` mobile) ran serially inside the machine-wide test queue with generous headroom, final release-grade frame-rate and full-suite verdicts wait for the post-wave idle-machine clerk rerun (`python _game_pipeline/tools/wave_clerk_checks.py hsg-word-grid 5`) after all wave agents stop.
+> **Idle-Machine Timing Caveat (`WAVE-STANDARDS.md` §6):** While the 5× standalone real-GPU Ultra timing runs (`0.33–0.35 ms` / `0.96–1.08 ms` desktop, `0.18–0.23 ms` / `0.97–1.03 ms` mobile) ran serially inside the machine-wide test queue with `> 7.4×` headroom, final release-grade frame-rate and full-suite verdicts wait for the post-wave idle-machine clerk rerun (`python _game_pipeline/tools/wave_clerk_checks.py hsg-word-grid 6`) after all wave agents stop.
 
 ---
 
@@ -147,9 +178,9 @@ Per `WAVE-STANDARDS.md` §7, **`window.__game.audioRender()` routes every cue, a
 ## 6. Test Suite Summary
 
 Full suite details, coverage matrix, and mutation break-guard logs live in [`TEST-CAMPAIGN.md`](TEST-CAMPAIGN.md):
-- **Node Unit Suites (`npm run test:node`):** **`124/124` PASS** across `11` files (`save`, `dict`, `rules`, `render`, `input`, `ui`, `specimen-main`, `audio`, `fonts`, `art`, `board3d`).
-- **Static & Fact Gates:** `tools/check-facts.mjs` PASS (dev: `28` cards, `172` ENABLE words, `maxNote=34w`, `stamps=8/8`, `unreviewed=28`; `--release` exits `1` as designed until Owner Decision 52 sign-off); `tools/check-pipeline.mjs --static` PASS (`1,622.7 KB raw / 593.8 KB gzip`, `dict=348.1 KB`, `manifestFiles=10`, `stage2Suites=4`).
-- **Playwright Browser Suites (`tests/*.test.mjs`, `11` files, `70` total cases):** `68/68` full Wave 5 pipeline pass (`after-W5-B04`) plus `W5-B05-hotfix` real-GPU (`--gpu`, RTX 5060 D3D11) targeted suites (`tabletop3d 16/16`, `graybox 5/5`, `board3d 6/6`, `gameplay 6/6`, `visual 7/7`, `accessibility 5/5`, `perf 9/9`) verifying Wave 2 Ruling 8 Specimen multi-badge `0px` Range overlap + `CLS === 0.000` and projected DOM `[role="gridcell"]` `>= 44 px` Active `5×5` + `CD-WF2-08` NK-08 Assay gating (`0` failures, `0` console errors, `0` external requests; full `70/70` suite run executes externally post-followup).
+- **Node Unit Suites (`npm run test:node`):** **`135/135` PASS** across `12` files (`save`, `dict`, `rules`, `render`, `input`, `ui`, `specimen-main`, `audio`, `fonts`, `art`, `board3d`, `meshes`).
+- **Static & Fact Gates:** `tools/check-facts.mjs` PASS (dev: `28` cards, `172` ENABLE words, `maxNote=34w`, `stamps=8/8`, `unreviewed=28`; `--release` exits `1` as designed until Owner Decision 52 sign-off); `tools/check-pipeline.mjs --static` PASS (`1,973.4 KB raw / 711.6 KB gzip`, `dict=348.1 KB`, `manifestFiles=10`, `stage2Suites=4`).
+- **Playwright Browser Suites (`tests/*.test.mjs`, `11` files, `82` total cases):** `W6-B04` real-GPU (`--gpu`, RTX 5060 D3D11) targeted suites (`board3d 6/6`, `tabletop3d 26/26`, `perf 11/11` = `43/43`), software-GL / `?gl=0` fallback targeted suites (`board3d 6/6`, `tabletop3d 26/26`, `perf 11/11` = `43/43`), real-GPU `--file-url` offline runs (`perf 11/11` + `tabletop3d 26/26` = `37/37`), `5×` standalone real-GPU Ultra timing runs (`10/10`), and `W6-B03` carried-in GPU suites (`graybox 5/5`, `lifecycle 6/6`, `gameplay 6/6`, `accessibility 5/5`, `audio 4/4`, `fonts 4/4`, `visual 7/7`) — `0` failures, `0` console errors, `0` WebGL/D3D11/HLSL warnings, `0` external requests (full `82/82` suite runs externally outside the sandbox after `W6-B04`).
 
 ---
 
@@ -158,12 +189,12 @@ Full suite details, coverage matrix, and mutation break-guard logs live in [`TES
 ### Required Owner Sign-Offs Before Release (`--release` / Portal Sync)
 1. **Owner Decision 52 — 28-Card Specimen Case Fact Review (§9 below):** All 28 cards in `data/specimens.json` intentionally carry `"ownerReviewed": false` until owner approval (`OQ-WF6-02`). Approving the §9 table in one pass flips all 28 cards to `"ownerReviewed": true`, unlocking `node tools/check-facts.mjs --release` (exit `0`).
 2. **Audio Ear-Fatigue & Phone-Speaker Audition (`W4-S4-01`, `OQ-WF6-07`):** Audition the 10 stereo WAVs in `_game_pipeline/runs/hsg-word-grid/wf-7/wave-4-suites/w4-b01-audio/` and play 1–2 live rounds over phone speakers and headphones to sign off on default `musicVolume: 0.55`, `-3.5 dB` swipe ducking, `0.30 s` cedar-porch warmth, and physical legibility of the 3 non-buzzer rejections.
-3. **10-Asset AI-Painted WebP Visual Sign-Off (`W3-S1-02`):** Review `_game_pipeline/runs/hsg-word-grid/wf-7/wave-3-suites/w3-b03-art-sheet/sheet.png` (and live captures in `VISUAL-REPORT.md`) to approve shipping all 10 WebPs.
+3. **10-Asset AI-Painted WebP & Blender 5.2 Cycles Contact Sheet Visual Sign-Off (`W3-S1-02`, `OD-W5-03`):** Review `_game_pipeline/runs/hsg-word-grid/wf-7/wave-3-suites/w3-b03-art-sheet/sheet.png`, `_game_pipeline/runs/hsg-word-grid/wf-7/wave-6-suites/w6-b01-cycles/sheet.png`, and the live Wave 6 Ultra 3D captures (`VISUAL-REPORT.md` §4–§5) to approve shipping all 10 WebPs and 10 Blender 5.2 sculpted meshes.
 
 ### Physical-Device & Pipeline Pre-Ship Checks
-4. **Physical Mobile Handset & Assistive-Tech Spot Check (`W6-S5-04`, `W6-S6-13`):** Confirm 8-way `5×5` diagonal drag comfort, Tap-Only cadence, `180°` double-tap Rotate, thermal stability, and live iOS VoiceOver / Android TalkBack / NVDA Explore-by-Touch over the permanent `pointer-events: auto` ARIA grid on real hardware.
+4. **Physical Mobile Handset & Assistive-Tech Spot Check (`W6-S5-04`, `W6-S6-13`):** Confirm 8-way `5×5` diagonal drag comfort, Tap-Only cadence, `180°` double-tap Rotate, thermal stability across Auto/High/Ultra/2.5D tiers, and live iOS VoiceOver / Android TalkBack / NVDA Explore-by-Touch over the permanent `pointer-events: auto` ARIA grid on real hardware.
 5. **Skill-Segmented Human Playtest (`W6-S4-09`):** 5-tester cold playtest confirming casual `~30 s` Pebble pacing, `~80%` casual win rate vs. Boone, and `~35%–45%` veteran parity vs. Mercer.
-6. **Idle-Machine Clerk Checks & Post-Build `WF-6` Re-Audit:** Run `python _game_pipeline/tools/wave_clerk_checks.py hsg-word-grid 5` after agents stop, then execute the empirical **WF-6 Evaluation Re-Audit** (`>= 7.5`, `0` criticals) on `pipeline/wave-5` before merging to `main` or syncing to `hot-springs-games`.
+6. **Idle-Machine Clerk Checks & Post-Build `WF-6` Re-Audit:** Run `python _game_pipeline/tools/wave_clerk_checks.py hsg-word-grid 6` after agents stop, then execute the empirical **WF-6 Evaluation Re-Audit** (`>= 7.5`, `0` criticals) on `pipeline/wave-6` before merging to `main` or syncing to `hot-springs-games`.
 
 ### Known Minor Limitations & Carried-Forward Notes
 - **Local-Midnight Daily Dig Rollover:** Daily Dig seeds hash the player's local calendar date (`YYYY-MM-DD`), matching *Bathhouse Letters* and *Spa City Solitaire*; players in different time zones transition dates at their own local midnight.
