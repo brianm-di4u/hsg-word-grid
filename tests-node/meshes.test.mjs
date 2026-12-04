@@ -204,12 +204,49 @@ test('W6-BL-01: vein_collar stays outside 72% glyph safe zone; sluice_tray match
   assert.ok(hwMats.has('brass_antique') && hwMats.has('brass_dark') && hwMats.has('brass_escutcheon'));
 
   // 4. sluice_lid materials stay low-key dark (Pause Veil maxGray < 120 safety, CD-WF1-13)
+  // and W6-S4-04 isolates outer frame (cedar_lid_frame) & upright Daily nameplate (cedar_lid_plate) from slats (cedar_lid)
   const lid = decodePieceRaw(MESHES.sluice_lid);
+  const lidByMat = Object.fromEntries(lid.groups.map((g) => [g.mat.name, g]));
+  for (const req of ['cedar_lid', 'cedar_lid_frame', 'cedar_lid_plate', 'brass_veil_plate', 'cedar_lid_groove', 'brass_veil', 'brass_dark']) {
+    assert.ok(lidByMat[req], `sluice_lid includes dedicated W6-S4-04 material slot ${req}`);
+  }
   for (const grp of lid.groups) {
     const [r, g, b] = parseHexRgb(grp.mat.c);
     const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     assert.ok(luma < 110, `sluice_lid material ${grp.mat.name} (${grp.mat.c}, luma=${luma.toFixed(1)}) stays low-key dark`);
   }
+  // Verify cedar_lid slats stay strictly inside inner slat field (<= 1.981) while cedar_lid_frame owns outer mitered rails (>= 2.24)
+  let maxSlatAbsXY = 0;
+  for (let i = 0; i < lidByMat.cedar_lid.vertCount; i++) {
+    maxSlatAbsXY = Math.max(maxSlatAbsXY, Math.abs(lidByMat.cedar_lid.pos[i * 3]), Math.abs(lidByMat.cedar_lid.pos[i * 3 + 1]));
+  }
+  let maxFrameAbsXY = 0;
+  for (let i = 0; i < lidByMat.cedar_lid_frame.vertCount; i++) {
+    maxFrameAbsXY = Math.max(maxFrameAbsXY, Math.abs(lidByMat.cedar_lid_frame.pos[i * 3]), Math.abs(lidByMat.cedar_lid_frame.pos[i * 3 + 1]));
+  }
+  assert.ok(maxSlatAbsXY <= 1.985, `W6-S4-04: cedar_lid slats stay inside inner field (${maxSlatAbsXY.toFixed(3)} <= 1.985)`);
+  assert.ok(maxFrameAbsXY >= 2.24, `W6-S4-04: cedar_lid_frame owns outer lid border (${maxFrameAbsXY.toFixed(3)} >= 2.24)`);
+  // Verify cedar_lid_plate top face sits centered on slat #1 with upright planar [0..1] UVs (+x -> +u, +y -> +v)
+  const plateGrp = lidByMat.cedar_lid_plate;
+  let plateTopVerts = 0;
+  let minU = 1, maxU = 0, minV = 1, maxV = 0;
+  for (let i = 0; i < plateGrp.vertCount; i++) {
+    const nz = plateGrp.nor[i * 3 + 2];
+    if (nz > 0.8) {
+      plateTopVerts++;
+      const x = plateGrp.pos[i * 3];
+      const y = plateGrp.pos[i * 3 + 1];
+      const u = plateGrp.uv[i * 2];
+      const v = plateGrp.uv[i * 2 + 1];
+      assert.ok(y >= -1.35 && y <= -0.92, `W6-S4-04: Daily plate sits cleanly inside slat #1 (y=${y.toFixed(3)})`);
+      assert.equal(u > 0.5, x > 0, `W6-S4-04: Daily plate U increases monotonically left-to-right (+X)`);
+      assert.equal(v > 0.5, y > -1.131, `W6-S4-04: Daily plate V increases monotonically South-to-North (+Y, upright)`);
+      minU = Math.min(minU, u); maxU = Math.max(maxU, u);
+      minV = Math.min(minV, v); maxV = Math.max(maxV, v);
+    }
+  }
+  assert.ok(plateTopVerts >= 4, `W6-S4-04: cedar_lid_plate has upright top face (${plateTopVerts} verts)`);
+  assert.ok(minU <= 0.01 && maxU >= 0.99 && minV <= 0.01 && maxV >= 0.99, 'W6-S4-04: Daily plate spans full [0..1] planar UV');
 
   // 5. quartz_cluster strictly clear Mount Ida quartz (0.00% purple amethyst! CD-WF1-11 / CD-WF3-07)
   const qc = decodePieceRaw(MESHES.quartz_cluster);

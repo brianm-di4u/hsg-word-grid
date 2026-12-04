@@ -166,6 +166,16 @@ def MAT_CEDAR_LID():
     return make_mat('cedar_lid', '#3B2D22', metal=0.02, rough=0.84)
 
 
+def MAT_CEDAR_LID_FRAME():
+    # Dedicated unlettered dark mitered outer lid stiles/rails (W6-S4-04: never inherits Daily text!)
+    return make_mat('cedar_lid_frame', '#36281E', metal=0.02, rough=0.84)
+
+
+def MAT_CEDAR_LID_PLATE():
+    # Dedicated upright center inlaid Daily nameplate face (W6-S4-04, low-key luma < 110)
+    return make_mat('cedar_lid_plate', '#2E231A', metal=0.04, rough=0.78)
+
+
 def MAT_CEDAR_LID_GROOVE():
     return make_mat('cedar_lid_groove', '#201812', metal=0.0, rough=0.92)
 
@@ -173,6 +183,11 @@ def MAT_CEDAR_LID_GROOVE():
 def MAT_BRASS_VEIL():
     # Low-key burnished veil brass keeping Pause Veil maxGray < 120
     return make_mat('brass_veil', '#6B583B', metal=0.35, rough=0.60)
+
+
+def MAT_BRASS_VEIL_PLATE():
+    # Dedicated inlaid mitered brass rim framing the Daily nameplate (toggled with Daily mode, luma < 110)
+    return make_mat('brass_veil_plate', '#665338', metal=0.35, rough=0.62)
 
 
 def MAT_SHALE_MATRIX():
@@ -541,6 +556,55 @@ def square_lathe(profile, mats_idx, name, mats, cx=0.0, cy=0.0):
                 lp[uv_layer].uv = (u, v)
 
     return mesh_from_bm(bm, name, mats, smooth=False, auto_uv=False, check_manifold=closed)
+
+
+def rect_lathe(profile_xy_z, mats_idx, name, mats, cx=0.0, cy=0.0, smooth=False, sharp_angle_deg=35):
+    """Mitred rectangular moulding frame with along-rail UVs (watertight closed cross-section).
+    Each profile point is (half_x, half_y, z).
+    """
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new('UVMap')
+    arc = [0.0]
+    for (x0, y0, z0), (x1, y1, z1) in zip(profile_xy_z, profile_xy_z[1:]):
+        arc.append(arc[-1] + math.hypot(max(abs(x1 - x0), abs(y1 - y0)), z1 - z0))
+    total_arc = arc[-1] or 1.0
+    max_x = max(p[0] for p in profile_xy_z) or 1.0
+    max_y = max(p[1] for p in profile_xy_z) or 1.0
+
+    closed = (
+        abs(profile_xy_z[0][0] - profile_xy_z[-1][0]) < 1e-6
+        and abs(profile_xy_z[0][1] - profile_xy_z[-1][1]) < 1e-6
+        and abs(profile_xy_z[0][2] - profile_xy_z[-1][2]) < 1e-6
+    )
+    pts = profile_xy_z[:-1] if closed else profile_xy_z
+    rings = []
+    for hx, hy, z in pts:
+        rings.append([
+            bm.verts.new((cx + sx * hx, cy + sy * hy, z))
+            for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+        ])
+
+    num_bands = len(pts) if closed else len(pts) - 1
+    for k in range(num_bands):
+        a = rings[k]
+        b = rings[(k + 1) % len(rings)]
+        v0 = arc[k] / total_arc
+        v1 = arc[k + 1] / total_arc
+        m_idx = mats_idx[k]
+        for i in range(4):
+            j = (i + 1) % 4
+            f = bm.faces.new((a[i], a[j], b[j], b[i]))
+            f.material_index = m_idx
+            for lp in f.loops:
+                co = lp.vert.co
+                if i in (0, 2):
+                    u = max(0.0, min(1.0, ((co.x - cx) + max_x) / (2.0 * max_x)))
+                else:
+                    u = max(0.0, min(1.0, ((co.y - cy) + max_y) / (2.0 * max_y)))
+                v = v0 if lp.vert in (a[i], a[j]) else v1
+                lp[uv_layer].uv = (u, v)
+
+    return mesh_from_bm(bm, name, mats, smooth=smooth, sharp_angle_deg=sharp_angle_deg, auto_uv=False, check_manifold=closed)
 
 
 def octagon_ring_pts(half_s, cut):
@@ -1122,11 +1186,14 @@ def build_sluice_lid():
     deck_h = 0.095
 
     c_lid = MAT_CEDAR_LID()
+    c_lid_frame = MAT_CEDAR_LID_FRAME()
+    c_lid_plate = MAT_CEDAR_LID_PLATE()
     c_grv = MAT_CEDAR_LID_GROOVE()
     b_veil = MAT_BRASS_VEIL()
+    b_veil_plate = MAT_BRASS_VEIL_PLATE()
     b_dark = MAT_BRASS_DARK()
 
-    # 1) Mitered outer cedar stiles/rails via square_lathe()
+    # 1) Mitered outer cedar stiles/rails via square_lathe() on dedicated unlettered cedar_lid_frame (W6-S4-04)
     frame_prof = [
         (lid_in, 0.000),
         (lid_in, deck_h),
@@ -1137,7 +1204,7 @@ def build_sluice_lid():
         (lid_out - 0.022, 0.000),
         (lid_in, 0.000),
     ]
-    objs.append(square_lathe(frame_prof, [0, 0, 0, 0, 0, 0, 0], 'sluice_lid_frame', [c_lid]))
+    objs.append(square_lathe(frame_prof, [0, 0, 0, 0, 0, 0, 0], 'sluice_lid_frame', [c_lid_frame]))
 
     # 2) Solid 100%-opaque backing slab beneath slats (guarantees 0 leaked pixels across V-grooves!)
     bm_back = make_beveled_box_bm(lid_in * 2.0 + 0.02, lid_in * 2.0 + 0.02, 0.045, bevel_r=0.0, cx=0.0, cy=0.0, z0=0.0)
@@ -1241,6 +1308,47 @@ def build_sluice_lid():
         bm_dm.faces.new((eq_d[k], eq_d[k2], v_db)).material_index = 1
     assign_box_uvs(bm_dm)
     objs.append(mesh_from_bm(bm_dm, 'lid_medallion_diamond', [b_veil, b_dark], smooth=False, auto_uv=False))
+
+    # 5B) Dedicated upright inlaid center Daily nameplate on slat #1 (W6-S4-04):
+    # Centered cleanly between compass medallion (y >= -0.20) & pull handle escutcheon (y <= -1.48).
+    plate_y = -1.131
+    plate_hx = 0.76
+    plate_hy = 0.135
+    frame_hx = 0.82
+    frame_hy = 0.182
+    plate_frame_prof = [
+        (plate_hx, plate_hy, deck_h - 0.002),
+        (plate_hx, plate_hy, deck_h + 0.016),
+        (plate_hx + 0.018, plate_hy + 0.014, deck_h + 0.020),
+        (frame_hx - 0.016, frame_hy - 0.012, deck_h + 0.018),
+        (frame_hx, frame_hy, deck_h + 0.004),
+        (frame_hx, frame_hy, deck_h - 0.002),
+        (plate_hx, plate_hy, deck_h - 0.002),
+    ]
+    objs.append(rect_lathe(
+        plate_frame_prof, [0, 0, 0, 0, 0, 0], 'lid_daily_frame', [b_veil_plate],
+        cx=0.0, cy=plate_y,
+    ))
+
+    # Flush upright cedar inlay plate inside the brass bezel with exact [0..1] upright planar top UVs
+    bm_dp = make_beveled_box_bm(
+        plate_hx * 2.0, plate_hy * 2.0, 0.015, bevel_r=0.0,
+        cx=0.0, cy=plate_y, z0=deck_h - 0.002,
+    )
+    uv_dp = ensure_uv_layer(bm_dp)
+    bm_dp.normal_update()
+    for f in bm_dp.faces:
+        f.material_index = 0
+        if f.normal.z > 0.8:
+            for lp in f.loops:
+                co = lp.vert.co
+                u = max(0.0, min(1.0, (co.x + plate_hx) / (2.0 * plate_hx)))
+                v = max(0.0, min(1.0, (co.y - (plate_y - plate_hy)) / (2.0 * plate_hy)))
+                lp[uv_dp].uv = (u, v)
+        else:
+            for lp in f.loops:
+                lp[uv_dp].uv = (0.02, 0.02)
+    objs.append(mesh_from_bm(bm_dp, 'lid_daily_plate', [c_lid_plate], smooth=False, auto_uv=False))
 
     # 6) Curved machined brass shaker pull handle on riveted escutcheon (South grip, y = -1.62)
     hy = -1.62

@@ -20,7 +20,9 @@ import {
   TUMBLE_3D_DURATION_MS,
   VEIL_LIFT_DURATION_MS,
   WATCHDOG_CONFIG,
+  buildDailyLidPlateTex,
   buildOuachitaStudioEnvTexture,
+  buildVeilCoverTex,
   computeTargetCubeQuaternion,
   computeTopAtlasSpec,
   computeTray3DGridSpec,
@@ -536,6 +538,60 @@ test('W6-BL-02 buildOuachitaStudioEnvTexture(): zero-PMREM CubeUV DataTexture wi
   assert.ok(darkPx > 2000, `studio ground/shadow bounce present (${darkPx} dark px)`);
   assert.equal(amethystPx, 0, 'CD-WF3-07: strictly 0.00% purple amethyst tint in studio environment probe');
   tex.dispose();
+});
+
+test('W6-S4-04 buildVeilCoverTex() stays strictly unlettered & buildDailyLidPlateTex() renders Daily label once upright', () => {
+  function makeMockCanvasDoc() {
+    const textCalls = [];
+    const transformCalls = [];
+    const doc = {
+      createElement() {
+        return {
+          width: 0,
+          height: 0,
+          getContext() {
+            return {
+              fillStyle: '',
+              strokeStyle: '',
+              lineWidth: 1,
+              font: '',
+              textAlign: '',
+              textBaseline: '',
+              createLinearGradient() { return { addColorStop() {} }; },
+              fillRect() {},
+              strokeRect() {},
+              fillText(txt, x, y) { textCalls.push({ txt, x, y, fillStyle: this.fillStyle }); },
+              rotate(a) { transformCalls.push(['rotate', a]); },
+              scale(sx, sy) { transformCalls.push(['scale', sx, sy]); },
+            };
+          },
+        };
+      },
+    };
+    return { doc, textCalls, transformCalls };
+  }
+
+  const fakeRenderer = { capabilities: { getMaxAnisotropy: () => 8 } };
+
+  // 1. Slat cover texture NEVER renders any text (cannot bleed onto outer mitered rails or repeat!)
+  const slatMock = makeMockCanvasDoc();
+  const slatTex = buildVeilCoverTex(slatMock.doc, fakeRenderer, 8);
+  assert.equal(slatMock.textCalls.length, 0, 'W6-S4-04: buildVeilCoverTex() draws 0 text labels onto slats');
+  slatTex.dispose();
+
+  // 2. Daily plate texture renders 'DAILY · YYYY-MM-DD' cleanly ONCE, upright (0 rotations/flips)
+  const plateMock = makeMockCanvasDoc();
+  const plateTex = buildDailyLidPlateTex(plateMock.doc, fakeRenderer, '2026-12-03', 8);
+  assert.equal(plateMock.textCalls.length, 1, 'W6-S4-04: Daily plate draws exactly 1 centered label');
+  assert.equal(plateMock.textCalls[0].txt, 'DAILY · 2026-12-03');
+  assert.equal(plateMock.transformCalls.length, 0, 'W6-S4-04: Daily plate has 0 rotated/inverted canvas transforms');
+  plateTex.dispose();
+
+  // 3. Non-Daily plate draws 0 text
+  const emptyMock = makeMockCanvasDoc();
+  const emptyTex = buildDailyLidPlateTex(emptyMock.doc, fakeRenderer, '', 8);
+  assert.equal(emptyMock.textCalls.length, 0, 'W6-S4-04: non-Daily plate renders 0 text');
+  emptyTex.dispose();
 });
 
 test('W6-BL-02 QUALITY_TIERS, ENV_INTENSITIES, CONDUIT_3D_METRICS & sculpted Assay chevron contract', () => {

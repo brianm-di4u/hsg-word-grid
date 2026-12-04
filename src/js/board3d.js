@@ -1497,9 +1497,9 @@ function buildClassicNameplateTex(doc, renderer, anisoCap = 16) {
   return makeTexture(c, renderer, true, anisoCap);
 }
 
-// Low-key weathered cedar grain for Blender sluice_lid slats + optional low-key Daily stamp
-// strictly keeping all Pause Veil pixels < 120 gray (CD-WF1-13 / CD-WF4-05).
-function buildVeilCoverTex(doc, renderer, dailyDateStr = '', anisoCap = 16) {
+// Low-key weathered cedar grain strictly for Blender sluice_lid interior slats (W6-S4-04: NEVER carries text!).
+// Keeps all Pause Veil pixels strictly < 120 gray (CD-WF1-13 / CD-WF4-05).
+export function buildVeilCoverTex(doc, renderer, anisoCap = 16) {
   const s = 512;
   const c = makeCanvas(doc, s, s);
   const g = c.getContext('2d');
@@ -1517,13 +1517,46 @@ function buildVeilCoverTex(doc, renderer, dailyDateStr = '', anisoCap = 16) {
     g.fillStyle = rng.next() < 0.65 ? 'rgba(20, 14, 9, 0.22)' : 'rgba(130, 106, 78, 0.06)';
     g.fillRect(x, y, rng.float(28, 120), 1.5);
   }
+  return makeTexture(c, renderer, true, anisoCap);
+}
+
+// W6-S4-04: Dedicated upright center inlaid Daily nameplate texture mapped ONLY onto sluice_lid's `cedar_lid_plate`.
+// Strictly low-key dark cedar & antique brass ink keeping Pause Veil rendered maxGray < 120 (CD-WF1-13 / CD-WF4-05).
+export function buildDailyLidPlateTex(doc, renderer, dailyDateStr = '', anisoCap = 16) {
+  const w = 512;
+  const h = 96;
+  const c = makeCanvas(doc, w, h);
+  const g = c.getContext('2d');
+  const rng = createRng('hsg-word-grid:veil-daily-plate:v1');
+
+  // Deep dark inlaid weathered cedar ground
+  const gr = g.createLinearGradient(0, 0, 0, h);
+  gr.addColorStop(0.0, '#32251B');
+  gr.addColorStop(0.5, '#2A1F16');
+  gr.addColorStop(1.0, '#241A12');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, w, h);
+
+  // Fine horizontal cedar grain fibers
+  for (let k = 0; k < 90; k++) {
+    const x = rng.float(0, w);
+    const y = rng.float(0, h);
+    g.fillStyle = rng.next() < 0.65 ? 'rgba(16, 11, 7, 0.24)' : 'rgba(116, 94, 68, 0.07)';
+    g.fillRect(x, y, rng.float(24, 96), 1.2);
+  }
+
+  // Subtle inlaid antique-brass inner hairline border
+  g.strokeStyle = 'rgba(122, 102, 68, 0.62)';
+  g.lineWidth = 2;
+  g.strokeRect(10, 10, w - 20, h - 20);
+
   if (dailyDateStr) {
-    // Burned neatly onto flat slat #1 (v ≈ 0.22 -> y ≈ 398, cleanly between 3D compass medallion & pull handle)
-    g.fillStyle = 'rgba(156, 144, 122, 0.66)';
-    g.font = '700 20px ui-monospace, monospace';
+    // Low-key engraved antique-brass lettering (rendered luminance stays < 110 gray under Pause Veil lights)
+    g.fillStyle = 'rgba(156, 142, 116, 0.86)';
+    g.font = '700 32px ui-monospace, monospace';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.fillText(`DAILY · ${dailyDateStr}`, s * 0.5, 396);
+    g.fillText(`DAILY · ${dailyDateStr}`, w * 0.5, h * 0.52);
   }
   return makeTexture(c, renderer, true, anisoCap);
 }
@@ -2404,14 +2437,16 @@ export function createBoard3DRenderer(options = {}) {
   const pocketEchoGroup = new THREE.Group();
   trayGroup.add(dividersGroup, conduitsGroup, glintBracketGroup, pocketEchoGroup, cubesGroup, focusRingGroup);
 
-  // Piece 6: Sliding/Lifting 100%-Opaque Blender `sluice_lid` (7 physical slats, brass glides, compass medallion, arched pull handle)
+  // Piece 6: Sliding/Lifting 100%-Opaque Blender `sluice_lid` (7 physical slats, dedicated unlettered mitered frame,
+  // upright inlaid Daily nameplate on slat #1, brass glides, compass medallion, arched pull handle).
   // Low-key roughness & minimal envMapIntensity strictly keep Pause Veil maxGray < 120 (CD-WF1-13 / CD-WF4-05).
+  const initDailyDateStr = typeof options.dailyDateStr === 'string' ? options.dailyDateStr : '';
   const veilGroup = new THREE.Group();
   veilGroup.name = 'sluice-veil-cover';
   const veilTopMat = registerBumpMat(
     registerEnvMat(
       new THREE.MeshStandardMaterial({
-        map: trackTex(buildVeilCoverTex(doc, renderer, '', aniso0)),
+        map: trackTex(buildVeilCoverTex(doc, renderer, aniso0)),
         roughnessMap: cedarRoughTex,
         roughness: 0.88,
         metalness: 0.02,
@@ -2421,6 +2456,32 @@ export function createBoard3DRenderer(options = {}) {
     ),
     () => cedarBumpTex,
     0.010,
+  );
+  // W6-S4-04: Dedicated unlettered mitered outer frame material (cedar_lid_frame — never carries Daily text!)
+  const veilFrameMat = registerBumpMat(
+    registerEnvMat(
+      new THREE.MeshStandardMaterial({
+        map: cedarWallTex,
+        color: 0x9c8e80,
+        roughnessMap: cedarRoughTex,
+        roughness: 0.88,
+        metalness: 0.02,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.veilCedar,
+    ),
+    () => cedarBumpTex,
+    0.010,
+  );
+  // W6-S4-04: Dedicated upright center inlaid Daily nameplate material (cedar_lid_plate) & inlaid brass rim
+  const veilDailyPlateMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      map: trackTex(buildDailyLidPlateTex(doc, renderer, initDailyDateStr, aniso0)),
+      roughness: 0.82,
+      metalness: 0.04,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.veilCedar,
   );
   const veilGrooveMat = registerEnvMat(
     new THREE.MeshStandardMaterial({
@@ -2441,6 +2502,16 @@ export function createBoard3DRenderer(options = {}) {
     }),
     ENV_INTENSITIES.veilBrass,
   );
+  const veilDailyFrameMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      map: brassTex,
+      color: 0x665338,
+      roughness: 0.72,
+      metalness: 0.22,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.veilBrass,
+  );
   const veilDarkBrassMat = new THREE.MeshStandardMaterial({
     color: 0x302618,
     roughness: 0.78,
@@ -2450,12 +2521,26 @@ export function createBoard3DRenderer(options = {}) {
   const sluiceLidMesh = buildPieceGroup('sluice_lid', (m) => {
     switch (m.name) {
       case 'cedar_lid': return veilTopMat;
+      case 'cedar_lid_frame': return veilFrameMat;
+      case 'cedar_lid_plate': return veilDailyPlateMat;
       case 'cedar_lid_groove': return veilGrooveMat;
       case 'brass_veil': return veilBrassMat;
+      case 'brass_veil_plate': return veilDailyFrameMat;
       case 'brass_dark': return veilDarkBrassMat;
       default: return veilTopMat;
     }
   });
+  let lidDailyPlateMesh = null;
+  let lidDailyFrameMesh = null;
+  for (const ch of sluiceLidMesh.children) {
+    if (ch.name === 'cedar_lid_plate') {
+      lidDailyPlateMesh = ch;
+      lidDailyPlateMesh.visible = Boolean(initDailyDateStr);
+    } else if (ch.name === 'brass_veil_plate') {
+      lidDailyFrameMesh = ch;
+      lidDailyFrameMesh.visible = Boolean(initDailyDateStr);
+    }
+  }
   // Seat lid bottom cleanly inside sluice_tray's recessed 0.542 rabbet (veilBaseY 0.61 - 0.065 = 0.545)
   sluiceLidMesh.position.y = -0.065;
   veilGroup.add(sluiceLidMesh);
@@ -4083,8 +4168,12 @@ export function createBoard3DRenderer(options = {}) {
     }
     if (typeof next.dailyDateStr === 'string' && next.dailyDateStr !== state.dailyDateStr) {
       state.dailyDateStr = next.dailyDateStr;
-      veilTopMat.map = swapTex(veilTopMat.map, buildVeilCoverTex(doc, renderer, state.dailyDateStr, currentAniso()));
-      veilTopMat.needsUpdate = true;
+      // W6-S4-04: update ONLY the dedicated upright center nameplate; veilTopMat (slats) & veilFrameMat (outer border) stay unlettered!
+      veilDailyPlateMat.map = swapTex(veilDailyPlateMat.map, buildDailyLidPlateTex(doc, renderer, state.dailyDateStr, currentAniso()));
+      veilDailyPlateMat.needsUpdate = true;
+      const showPlate = Boolean(state.dailyDateStr);
+      if (lidDailyPlateMesh) lidDailyPlateMesh.visible = showPlate;
+      if (lidDailyFrameMesh) lidDailyFrameMesh.visible = showPlate;
     }
 
     if (gridChanged || cubeMeshes.length !== state.gridSize * state.gridSize) {
@@ -4346,8 +4435,11 @@ export function createBoard3DRenderer(options = {}) {
     collectMat(brassDarkMat);
     collectMat(floorMat);
     collectMat(veilTopMat);
+    collectMat(veilFrameMat);
+    collectMat(veilDailyPlateMat);
     collectMat(veilGrooveMat);
     collectMat(veilBrassMat);
+    collectMat(veilDailyFrameMat);
     collectMat(veilDarkBrassMat);
     collectMat(classicPlateMat);
     collectMat(lastLightRimMat);
