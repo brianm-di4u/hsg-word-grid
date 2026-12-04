@@ -1302,3 +1302,30 @@ test('W5-OD-01C: ARIA Grid Overlay & Input Controller share projected 2.5D/3D ce
   ctrl.destroy();
   overlay.destroy();
 });
+
+test('W6-P-N05: announceTimerMilestone dynamically announces 20s / 30s / 45s Last-Light durations while keeping 30/15/5 compat', () => {
+  const { doc } = createMockDom();
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+  const ann = createLiveAnnouncer({ document: doc, clock });
+
+  assert.equal(ann.announceTimerMilestone(20, { isLastLight: true }), true);
+  assert.equal(ann.getLog().at(-1).text, '20 seconds remaining. Last light.');
+  assert.equal(ann.getLog().at(-1).tier, 'assertive');
+
+  assert.equal(ann.announceTimerMilestone(30, { isLastLight: true }), true);
+  assert.equal(ann.getLog().at(-1).text, '30 seconds remaining. Last light.');
+
+  assert.equal(ann.announceTimerMilestone(45, { isLastLight: true }), true);
+  assert.equal(ann.getLog().at(-1).text, '45 seconds remaining. Last light.');
+
+  // Backward-compatible default calls without opts still work verbatim
+  assert.equal(ann.announceTimerMilestone(30), true);
+  assert.equal(ann.getLog().at(-1).text, '30 seconds remaining. Last light.');
+  assert.equal(ann.announceTimerMilestone(15), true);
+  assert.equal(ann.getLog().at(-1).text, '15 seconds remaining.');
+  assert.equal(ann.announceTimerMilestone(5), true);
+  assert.equal(ann.getLog().at(-1).text, '5 seconds remaining.');
+  assert.equal(ann.announceTimerMilestone(20), false, 'non-milestone without isLastLight stays silent');
+
+  ann.destroy();
+});

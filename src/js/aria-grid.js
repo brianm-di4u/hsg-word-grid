@@ -173,10 +173,14 @@ export function createLiveAnnouncer(options = {}) {
     return false;
   }
 
-  function announceTimerMilestone(remainingSec) {
-    if (remainingSec === 30) return announceAssertive('30 seconds remaining. Last light.');
-    if (remainingSec === 15) return announceAssertive('15 seconds remaining.');
-    if (remainingSec === 5) return announceAssertive('5 seconds remaining.');
+  function announceTimerMilestone(remainingSec, opts = {}) {
+    const sec = Math.max(0, Math.round(Number(remainingSec) || 0));
+    if (opts && opts.isLastLight && sec > 0) {
+      return announceAssertive(`${sec} seconds remaining. Last light.`);
+    }
+    if (sec === 30) return announceAssertive('30 seconds remaining. Last light.');
+    if (sec === 15) return announceAssertive('15 seconds remaining.');
+    if (sec === 5) return announceAssertive('5 seconds remaining.');
     return false;
   }
 

@@ -1267,10 +1267,11 @@ export function createGameController(opts = {}) {
           audio.playCue('midway_milestone', { mode: R.mode });
           audio.setMusicState('STATE_VEIN_DRIVE', currentMusicMeta());
         } else if (id === 'last_light') {
+          const lastLightSec = getLastLightSec(R.durationSec);
           R.isLastLight = true; rig.triggerLastLightEntry(untVeins()); renderer.requestRender(); syncHud();
-          audio.playCue('last_light_entry', { sec: getLastLightSec(R.durationSec) });
+          audio.playCue('last_light_entry', { sec: lastLightSec });
           audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());
-          ariaGrid.getAnnouncer().announceTimerMilestone(30);
+          ariaGrid.getAnnouncer().announceTimerMilestone(lastLightSec, { isLastLight: true });
         } else if (id === 'final_15s') {
           if (R.lastEscapementSec !== 15) {
             R.lastEscapementSec = 15;

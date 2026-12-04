@@ -1847,3 +1847,35 @@ test('W6-S2-11: crossing an Assay Rank tier live pulses #hud-rank-delta (.is-pro
 
   ctrl.destroy();
 });
+
+test('W6-P-N05: Last-Light assertive ARIA announcement matches actual 120s (20s), 180s (30s) and 300s (45s) round thresholds', async () => {
+  const dict = await getDict();
+  const faces = [
+    'Qu', 'A', 'R', 'T',
+    'S',  'E', 'Z', 'O',
+    'P',  'I', 'N', 'E',
+    'C',  'L', 'A', 'S',
+  ];
+  for (const [durationSec, expectedSec, advanceMs] of [
+    [120, 20, 100500],
+    [180, 30, 150500],
+    [300, 45, 255500],
+  ]) {
+    const doc = makeWorkbenchMockDoc();
+    const win = makeMockWindow(1280, 800);
+    const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+    const ctrl = createGameController({
+      document: doc, window: win, clock: clk,
+      dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+      storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    });
+    ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec });
+    clk.advance(advanceMs);
+    assert.equal(
+      doc.getElementById('sr-live-assertive').textContent,
+      `${expectedSec} seconds remaining. Last light.`,
+      `${durationSec}s round announces ${expectedSec}s Last light`
+    );
+    ctrl.destroy();
+  }
+});
