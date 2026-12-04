@@ -50,10 +50,10 @@ export function formatGraphicsQualityStatus(info = {}) {
       ? 'ultra'
       : '25d';
   const suffix = info.queryOverride ? ' · URL override' : '';
-  if (tier === 'ultra') return `Active: Ultra 3D (Blender Sculpted · 2048px Shadows)${suffix}`;
-  if (tier === 'high') return `Active: High 3D (Blender Sculpted · 1024px Shadows)${suffix}`;
+  if (tier === 'ultra') return `Active: Ultra 3D Workbench${suffix}`;
+  if (tier === 'high') return `Active: High 3D Workbench${suffix}`;
   const reason = String(info.fallbackReason || '');
-  if (reason === 'slow_frames') return `Active: 2.5D Tabletop (Auto Performance Fallback)${suffix}`;
+  if (reason === 'slow_frames') return `Active: Classic 2.5D Tabletop (Performance Mode)${suffix}`;
   if (
     reason &&
     reason !== 'manual-25d' &&
@@ -62,9 +62,9 @@ export function formatGraphicsQualityStatus(info = {}) {
     reason !== 'off' &&
     reason !== 'query-25d'
   ) {
-    return `Active: 2.5D Tabletop (Compatibility Fallback)${suffix}`;
+    return `Active: Classic 2.5D Tabletop (Compatibility Mode)${suffix}`;
   }
-  return `Active: 2.5D Tabletop (Angled Canvas)${suffix}`;
+  return `Active: Classic 2.5D Tabletop${suffix}`;
 }
 
 export function classifyViewport(vw, dvh) {

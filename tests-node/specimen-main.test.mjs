@@ -1409,7 +1409,7 @@ test('W6-BL-03: Visual Quality Auto/Ultra/High/2.5D resolution, ?quality= overri
   assert.equal(bootStats.meshPieceCount, 10);
   assert.equal(bootStats.envMapActive, true);
   assert.equal(doc.getElementById('app').getAttribute('data-quality'), 'ultra');
-  assert.equal(doc.getElementById('set-quality-status').textContent, 'Active: Ultra 3D (Blender Sculpted · 2048px Shadows)');
+  assert.equal(doc.getElementById('set-quality-status').textContent, 'Active: Ultra 3D Workbench');
   assert.equal(fake3d.tracker.creates.length, 1);
 
   // Resize Desktop -> Mobile (< 768px) under Auto -> switches in-place to High 3D!
@@ -1420,7 +1420,7 @@ test('W6-BL-03: Visual Quality Auto/Ultra/High/2.5D resolution, ?quality= overri
   assert.equal(fake3d.tracker.creates.length, 1, 'Auto resize Ultra->High reconfigures in-place without recreating WebGL context');
   assert.equal(fake3d.tracker.destroys, 0);
   assert.deepEqual(fake3d.tracker.setQualityCalls, ['high']);
-  assert.equal(doc.getElementById('pause-quality-status').textContent, 'Active: High 3D (Blender Sculpted · 1024px Shadows)');
+  assert.equal(doc.getElementById('pause-quality-status').textContent, 'Active: High 3D Workbench');
 
   // Restore Desktop viewport -> switches back to Ultra in-place
   win.innerWidth = 1280;
@@ -1503,7 +1503,7 @@ test('W6-BL-03: Visual Quality Auto/Ultra/High/2.5D resolution, ?quality= overri
   ctrl.hooks.act('simulateSlowFrames');
   assert.equal(ctrl.hooks.getState().renderer, 'canvas25d');
   assert.equal(ctrl.hooks.getState().resolvedQualityTier, '25d');
-  assert.equal(doc.getElementById('set-quality-status').textContent, 'Active: 2.5D Tabletop (Auto Performance Fallback)');
+  assert.equal(doc.getElementById('set-quality-status').textContent, 'Active: Classic 2.5D Tabletop (Performance Mode)');
 
   // Persisted '25d' survives full reload
   ctrl.hooks.act('setGraphicsQuality', '25d');
@@ -1567,7 +1567,7 @@ test('W6-BL-03: Visual Quality Auto/Ultra/High/2.5D resolution, ?quality= overri
   });
   assert.equal(ctrlSw.hooks.getState().renderer, 'canvas25d');
   assert.equal(ctrlSw.hooks.getState().resolvedQualityTier, '25d');
-  assert.equal(docSw.getElementById('set-quality-status').textContent, 'Active: 2.5D Tabletop (Compatibility Fallback)');
+  assert.equal(docSw.getElementById('set-quality-status').textContent, 'Active: Classic 2.5D Tabletop (Compatibility Mode)');
   ctrlSw.destroy();
 });
 

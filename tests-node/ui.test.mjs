@@ -836,12 +836,12 @@ test('W6-BL-03: S05 Settings & S08 Pause Options mount 4-way Visual Quality cont
   const sSlow = formatGraphicsQualityStatus({ resolvedTier: '25d', fallbackReason: 'slow_frames' });
   const sSw = formatGraphicsQualityStatus({ resolvedTier: '25d', fallbackReason: 'software-gl' });
   const sUrl = formatGraphicsQualityStatus({ resolvedTier: 'high', queryOverride: true });
-  assert.equal(sUltra, 'Active: Ultra 3D (Blender Sculpted · 2048px Shadows)');
-  assert.equal(sHigh, 'Active: High 3D (Blender Sculpted · 1024px Shadows)');
-  assert.equal(s25d, 'Active: 2.5D Tabletop (Angled Canvas)');
-  assert.equal(sSlow, 'Active: 2.5D Tabletop (Auto Performance Fallback)');
-  assert.equal(sSw, 'Active: 2.5D Tabletop (Compatibility Fallback)');
-  assert.equal(sUrl, 'Active: High 3D (Blender Sculpted · 1024px Shadows) · URL override');
+  assert.equal(sUltra, 'Active: Ultra 3D Workbench');
+  assert.equal(sHigh, 'Active: High 3D Workbench');
+  assert.equal(s25d, 'Active: Classic 2.5D Tabletop');
+  assert.equal(sSlow, 'Active: Classic 2.5D Tabletop (Performance Mode)');
+  assert.equal(sSw, 'Active: Classic 2.5D Tabletop (Compatibility Mode)');
+  assert.equal(sUrl, 'Active: High 3D Workbench · URL override');
   for (const line of [sUltra, sHigh, s25d, sSlow, sSw, sUrl]) {
     assert.equal(/\b(SCOWL|ENABLE|Chebyshev|DAWG|C_common|Mulberry32|localStorage)\b/i.test(line), false, `zero jargon in "${line}"`);
   }
@@ -925,4 +925,27 @@ test('W6-P-N01: Frame-1 title field badge uses verified OQ-WF6-08 Ouachita/Garla
   const badgeText = m[1].trim();
   assert.equal(badgeText, 'Ouachita Quartz · Hot Springs, Garland County, AR', 'Locked OQ-WF6-08 Frame-1 badge copy');
   assert.equal(/Mount Ida[^<]*Garland County|Garland County[^<]*Mount Ida/i.test(badgeText), false, 'Never misplaces Mount Ida in Garland County');
+});
+
+test('W6-P-N06: Visual Quality status labels use plain-language Ouachita workbench copy with zero toolchain/shader jargon (CD-WF5-02, CD-WF6-13)', () => {
+  const banned = /\b(Blender|Sculpted|2048px|1024px|Shadows|Canvas|WebGL|Shader|Three\.js)\b/i;
+  for (const id of ['set-quality-status', 'pause-quality-status']) {
+    const m = HTML.match(new RegExp(`id="${id}"[^>]*>([^<]+)<`));
+    assert.ok(m, `#${id} exists in src/index.html`);
+    assert.equal(m[1].trim(), 'Active: Ultra 3D Workbench', `#${id} fallback copy is plain-language`);
+    assert.equal(banned.test(m[1]), false, `#${id} contains zero toolchain/shader jargon`);
+  }
+  const cases = [
+    [{ resolvedTier: 'ultra' }, 'Active: Ultra 3D Workbench'],
+    [{ resolvedTier: 'high' }, 'Active: High 3D Workbench'],
+    [{ resolvedTier: '25d', fallbackReason: 'manual-25d' }, 'Active: Classic 2.5D Tabletop'],
+    [{ resolvedTier: '25d', fallbackReason: 'slow_frames' }, 'Active: Classic 2.5D Tabletop (Performance Mode)'],
+    [{ resolvedTier: '25d', fallbackReason: 'software-gl' }, 'Active: Classic 2.5D Tabletop (Compatibility Mode)'],
+    [{ resolvedTier: 'high', queryOverride: true }, 'Active: High 3D Workbench · URL override'],
+  ];
+  for (const [input, expected] of cases) {
+    const actual = formatGraphicsQualityStatus(input);
+    assert.equal(actual, expected);
+    assert.equal(banned.test(actual), false, `zero toolchain/shader jargon in "${actual}"`);
+  }
 });
