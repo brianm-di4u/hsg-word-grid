@@ -1051,12 +1051,15 @@ test('W5-OD-03: settings.cubeOrientation defaults to auto, migrates Wave-4 v1 sa
   assert.equal(mgr2.getState().settings.cubeOrientation, 'auto');
 });
 
-// ── W5-OD-01A: Vendored MIT Three.js r186, Tree-Shaken three-lib.js & OD-W4-01 Budgets ──
+// ── W5-OD-01A / W6-S6-02: Vendored MIT Three.js r186, Tree-Shaken three-lib.js & Portal Hygiene ──
 test('W5-OD-01A: vendored MIT Three.js r186, tree-shaken src/js/three-lib.js, OD-W4-01 budgets & attribution', async () => {
-  // 1. Vendored MIT Three.js r186 & license copies
-  for (const rel of ['vendor/three/LICENSE', 'vendor/three/three.core.js', 'vendor/three/three.module.js', 'data/LICENSES/Three-MIT.txt']) {
+  // 1. Vendored MIT Three.js r186 build-only sources in tools/vendor/three/ & runtime license in vendor/three/ (W6-S6-02, CD-WF6-13)
+  for (const rel of ['vendor/three/LICENSE', 'tools/vendor/three/three.core.js', 'tools/vendor/three/three.module.js', 'data/LICENSES/Three-MIT.txt']) {
     const full = path.join(root, rel);
     assert.equal(fs.existsSync(full), true, `${rel} must exist`);
+  }
+  for (const dead of ['vendor/three/three.core.js', 'vendor/three/three.module.js']) {
+    assert.equal(fs.existsSync(path.join(root, dead)), false, `${dead} must not ship inside portal-synced vendor/ (CD-WF6-13)`);
   }
   const lic = fs.readFileSync(path.join(root, 'vendor/three/LICENSE'), 'utf8');
   assert.ok(lic.includes('The MIT License') && lic.includes('three.js authors'), 'vendor/three/LICENSE has MIT header');
@@ -1340,4 +1343,49 @@ test('W6-S3-02: dailyInProgress persists sanitized claimedPaths, stays backward-
     { word: 'QUARTZ', path: [0, 1, 2, 3, 4] },
   ]);
   assert.equal(merged.dailyInProgress.remainingMs, 110000);
+});
+
+// ── W6-S6-02: Portal Deploy Hygiene (No Dead >10 KB JS in vendor/) ──────────
+test('W6-S6-02: portal-synced vendor/ excludes build-only Three.js JS and check-pipeline rejects unreferenced vendor JS > 10 KB', async () => {
+  const os = await import('node:os');
+  const { checkVendorUnreferencedJs, VENDOR_UNREFERENCED_JS_MAX_BYTES } = await import('../tools/check-pipeline.mjs');
+  const { buildThreeLib } = await import('../tools/build-three.mjs');
+
+  assert.equal(VENDOR_UNREFERENCED_JS_MAX_BYTES, 10 * 1024);
+
+  // Runtime vendor/ contains only font-heading.css, OFL.txt, and three/LICENSE (zero dead Three.js sources)
+  assert.deepEqual(checkVendorUnreferencedJs(root), [], 'repo vendor/ has zero unreferenced JS > 10 KB');
+  const vendorWalk = (dir, out = []) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) vendorWalk(full, out);
+      else if (ent.isFile()) out.push(path.relative(path.join(root, 'vendor'), full).replace(/\\/g, '/'));
+    }
+    return out.sort();
+  };
+  assert.deepEqual(vendorWalk(path.join(root, 'vendor')), ['OFL.txt', 'font-heading.css', 'three/LICENSE']);
+
+  // tools/build-three.mjs resolves tools/vendor/three/three.module.js cleanly in dry-run mode
+  const dry = await buildThreeLib({ rootDir: root, dryRun: true });
+  assert.equal(dry.ok, true);
+  assert.ok(dry.bytes > 100 * 1024, `buildThreeLib dryRun produced valid bundle (${dry.bytes} B)`);
+
+  // Guard check: an unreferenced > 10 KB .js dropped into vendor/ MUST fail checkVendorUnreferencedJs()
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hsg-wg-vendor-guard-'));
+  try {
+    fs.mkdirSync(path.join(tmpRoot, 'vendor', 'three'), { recursive: true });
+    fs.mkdirSync(path.join(tmpRoot, 'src', 'js'), { recursive: true });
+    fs.writeFileSync(path.join(tmpRoot, 'src', 'index.html'), '<!doctype html><html></html>', 'utf8');
+    fs.writeFileSync(path.join(tmpRoot, 'src', 'js', 'app.js'), 'const x = "vendor/used-lib.js";', 'utf8');
+    fs.writeFileSync(path.join(tmpRoot, 'vendor', 'used-lib.js'), 'a'.repeat(12 * 1024), 'utf8');
+    fs.writeFileSync(path.join(tmpRoot, 'vendor', 'tiny-helper.js'), 'b'.repeat(2 * 1024), 'utf8');
+    assert.deepEqual(checkVendorUnreferencedJs(tmpRoot), [], 'referenced >10 KB and tiny <=10 KB JS pass');
+
+    fs.writeFileSync(path.join(tmpRoot, 'vendor', 'three', 'dead-bundle.js'), 'c'.repeat(11 * 1024), 'utf8');
+    const errs = checkVendorUnreferencedJs(tmpRoot);
+    assert.equal(errs.length, 1, 'unreferenced >10 KB JS inside vendor/ triggers guard failure');
+    assert.ok(errs[0].includes('vendor/three/dead-bundle.js'), `error names offending file (${errs[0]})`);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

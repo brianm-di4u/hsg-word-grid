@@ -265,6 +265,53 @@ export function checkStaticConfigAndMaterials() {
   return errors;
 }
 
+export const VENDOR_UNREFERENCED_JS_MAX_BYTES = 10 * 1024;
+
+function walkFilesRecursive(dir, relPrefix = '', out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) walkFilesRecursive(full, rel, out);
+    else if (entry.isFile()) out.push({ full, rel, size: fs.statSync(full).size });
+  }
+  return out;
+}
+
+function collectRuntimeSourceText(rootDir) {
+  const chunks = [];
+  const srcIndex = path.join(rootDir, 'src', 'index.html');
+  if (fs.existsSync(srcIndex)) {
+    chunks.push(fs.readFileSync(srcIndex, 'utf8').replace(/<!--[\s\S]*?-->/g, ''));
+  }
+  const srcJsDir = path.join(rootDir, 'src', 'js');
+  if (fs.existsSync(srcJsDir)) {
+    for (const f of fs.readdirSync(srcJsDir).filter((n) => n.endsWith('.js'))) {
+      chunks.push(stripCommentsForScan(fs.readFileSync(path.join(srcJsDir, f), 'utf8')));
+    }
+  }
+  return chunks.join('\n');
+}
+
+export function checkVendorUnreferencedJs(rootDir, maxBytes = VENDOR_UNREFERENCED_JS_MAX_BYTES) {
+  const errors = [];
+  const vendorDir = path.join(rootDir, 'vendor');
+  if (!fs.existsSync(vendorDir)) return errors;
+  const runtimeText = collectRuntimeSourceText(rootDir);
+  for (const file of walkFilesRecursive(vendorDir)) {
+    if (!/\.(?:m|c)?js$/i.test(file.rel)) continue;
+    if (file.size <= maxBytes) continue;
+    const vendorRel = `vendor/${file.rel}`;
+    const referenced = runtimeText.includes(vendorRel);
+    if (!referenced) {
+      errors.push(
+        `${vendorRel} (${file.size} B > ${maxBytes} B) is an unreferenced JS file inside portal-synced vendor/ (CD-WF6-13, W6-S6-02: move build-only JS under tools/vendor/)`,
+      );
+    }
+  }
+  return errors;
+}
+
 function checkManifestEntry(assetsDir, entry, errors) {
   const rel = typeof entry === 'string' ? entry : (entry && (entry.path || entry.file || entry.name));
   if (!rel || typeof rel !== 'string') {
@@ -452,14 +499,23 @@ export function checkPipeline(opts = {}) {
     }
   }
 
-  // 6c. Vendored MIT Three.js r186 & tree-shaken src/js/three-lib.js hygiene (OD-W4-01, W5-OD-01A)
-  const threeDir = path.join(vendorDir, 'three');
+  // 6c. Vendored MIT Three.js r186 (build-only sources in tools/vendor/three/, license in vendor/three/)
+  //     & tree-shaken src/js/three-lib.js hygiene (OD-W4-01, W5-OD-01A, CD-WF6-13, W6-S6-02)
+  const threeLicensePath = path.join(vendorDir, 'three', 'LICENSE');
+  const toolsThreeDir = path.join(rootDir, 'tools', 'vendor', 'three');
   const threeLibPath = path.join(rootDir, 'src', 'js', 'three-lib.js');
-  for (const rel of ['LICENSE', 'three.core.js', 'three.module.js']) {
-    if (!fs.existsSync(path.join(threeDir, rel))) {
-      errors.push(`vendor/three/${rel} missing (OD-W4-01 vendored MIT Three.js r186)`);
+  if (!fs.existsSync(threeLicensePath)) {
+    errors.push('vendor/three/LICENSE missing (OD-W4-01 MIT license attribution)');
+  }
+  for (const rel of ['three.core.js', 'three.module.js']) {
+    if (!fs.existsSync(path.join(toolsThreeDir, rel))) {
+      errors.push(`tools/vendor/three/${rel} missing (OD-W4-01 / W6-S6-02 build-only Three.js r186 source)`);
+    }
+    if (fs.existsSync(path.join(vendorDir, 'three', rel))) {
+      errors.push(`vendor/three/${rel} must not reside in portal-synced vendor/ (CD-WF6-13, W6-S6-02: keep in tools/vendor/three/)`);
     }
   }
+  errors.push(...checkVendorUnreferencedJs(rootDir));
   if (!fs.existsSync(path.join(rootDir, 'data', 'LICENSES', 'Three-MIT.txt'))) {
     errors.push('data/LICENSES/Three-MIT.txt missing MIT license attribution');
   }
