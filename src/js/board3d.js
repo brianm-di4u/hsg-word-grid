@@ -85,21 +85,58 @@ export const ENV_INTENSITIES = Object.freeze({
   moteQuartz: 1.05,
 });
 
-// Recessed pocket-floor trace & Assay conduit heights (W6-BL-02: floorY + 0.055..0.12, zero cube corner poke-through)
+// Upper inter-cube bevel-channel trace, Assay, glint & echo heights (W6-S1-03: cubeTopY - 0.08..+0.004,
+// strictly outside the central 72% top-face glyph safe zone per CD-WF2-04 & CD-WF6-11).
 export const CONDUIT_3D_METRICS = Object.freeze({
-  nodePadYOffset: 0.058,
-  sheathYOffset: 0.092,
-  coreYOffset: 0.106,
-  chevronYOffset: 0.118,
-  sheathRadius: 0.044,
-  bridgeSheathRadius: 0.056,
-  coreRadius: 0.018,
-  bridgeCoreRadius: 0.022,
+  nodePadTopOffset: -0.024,
+  sheathTopOffset: -0.014,
+  coreTopOffset: -0.002,
+  chevronTopOffset: 0.003,
+  glintTopOffset: 0.003,
+  echoTopOffset: -0.010,
+  orthoTrimRatio: 0.435,
+  diagTrimRatio: 0.535,
+  sheathRadius: 0.050,
+  bridgeSheathRadius: 0.064,
+  coreRadius: 0.022,
+  bridgeCoreRadius: 0.028,
   riffleHeight4x4: 0.084,
   riffleHeight5x5: 0.078,
   riffleTenonHeight: 0.445,
   riffleTenonLength: 0.22,
 });
+
+export function computeConduitSegmentSpan(spec, idxA, idxB) {
+  const a = spec?.cells?.[idxA];
+  const b = spec?.cells?.[idxB];
+  if (!a || !b) return null;
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const fullLen = Math.hypot(dx, dz);
+  if (fullLen < 1e-4) return null;
+  const ux = dx / fullLen;
+  const uz = dz / fullLen;
+  const isDiag = Math.abs(ux) > 0.25 && Math.abs(uz) > 0.25;
+  const trim = spec.cubeSpan * (isDiag ? CONDUIT_3D_METRICS.diagTrimRatio : CONDUIT_3D_METRICS.orthoTrimRatio);
+  const segLen = Math.max(0.08, fullLen - trim * 2);
+  const startX = a.x + ux * trim;
+  const startZ = a.z + uz * trim;
+  const endX = b.x - ux * trim;
+  const endZ = b.z - uz * trim;
+  return {
+    startX,
+    startZ,
+    endX,
+    endZ,
+    midX: (startX + endX) * 0.5,
+    midZ: (startZ + endZ) * 0.5,
+    len: segLen,
+    fullLen,
+    angle: Math.atan2(dx, dz),
+    isDiag,
+    trim,
+  };
+}
 
 export const WATCHDOG_CONFIG = Object.freeze({
   submitMs: 34,
@@ -1892,7 +1929,16 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
   if (isTopCrown) {
     // Blender quartz_cube maps quartz_top UVs strictly to the flat octagonal crown [-0.415..+0.415],
     // while the 45-deg refractive rim is real sculpted 3D quartz_bevel geometry (zero bevel bleed!).
-    ctx.fillStyle = mat.face;
+    // W6-S1-03: Compensate warm 0xfff1d8 key light on active_body / bridge_3x crowns so cool-mint
+    // traced tiles read distinctly (#D8F2EC perceived) against warm ivory (#EDEAE2) idle cubes.
+    const topFill = state === 'active_body'
+      ? '#BCEAE0'
+      : state === 'bridge_3x'
+        ? '#CBEFE7'
+        : state === 'bridge_3x_head'
+          ? '#D8F5EE'
+          : mat.face;
+    ctx.fillStyle = topFill;
     ctx.fillRect(x0, y0, cellPx, cellPx);
     if (!isDim) {
       // Whisper-subtle frosted NW crown rim catch-light strictly outside 72% glyph safe zone
@@ -1950,6 +1996,19 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
       ctx.strokeRect(cx - rIn, cy - rIn, rIn * 2, rIn * 2);
     }
     if (rec) rec(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
+  }
+  if (state === 'active_body') {
+    // W6-S1-03: Distinct mid-strength #174A54 perimeter collar separating active_body from idle cubes
+    const inset = cellPx * (isTopCrown ? 0.056 : 0.098);
+    ctx.strokeStyle = ON_QUARTZ_SIGNALS.activeHeadCollar; // #174A54 (ERR-02 verified dark mineral)
+    ctx.lineWidth = Math.max(1.6, cellPx * 0.022);
+    if (isTopCrown) {
+      traceOctagonSlot(ctx, x0 + inset, y0 + inset, cellPx - inset * 2, 0.115);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(x0 + inset, y0 + inset, cellPx - inset * 2, cellPx - inset * 2);
+    }
+    if (rec) rec(ON_QUARTZ_SIGNALS.activeHeadCollar);
   }
   if (state === 'active_head' || state === 'bridge_3x_head') {
     const isBridgeHead = state === 'bridge_3x_head';
@@ -3477,6 +3536,31 @@ export function createBoard3DRenderer(options = {}) {
     for (const m of uniqueMats) m.dispose?.();
   }
 
+  // Hollow single-mesh XZ bevel perimeter collar (8 verts, 8 tris, +Y normal)
+  function createSquareFrameGeometry(innerHalf, outerHalf) {
+    const o = outerHalf;
+    const i = innerHalf;
+    const pos = new Float32Array([
+      -o, 0, -o,  o, 0, -o,  o, 0, o,  -o, 0, o,
+      -i, 0, -i,  i, 0, -i,  i, 0, i,  -i, 0, i,
+    ]);
+    const nrm = new Float32Array([
+      0, 1, 0,  0, 1, 0,  0, 1, 0,  0, 1, 0,
+      0, 1, 0,  0, 1, 0,  0, 1, 0,  0, 1, 0,
+    ]);
+    const idx = [
+      0, 4, 5,  0, 5, 1,
+      1, 5, 6,  1, 6, 2,
+      2, 6, 7,  2, 7, 3,
+      3, 7, 4,  3, 4, 0,
+    ];
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    geo.setIndex(idx);
+    return geo;
+  }
+
   function syncConduits(path, opts = {}) {
     const key = `${opts.kind || 'none'}:${opts.isBridge ? 1 : 0}:${opts.isSpecimen ? 1 : 0}:${path.join(',')}`;
     if (key === lastConduitKey) return;
@@ -3489,49 +3573,49 @@ export function createBoard3DRenderer(options = {}) {
     const isBridge = Boolean(opts.isBridge);
     const isSpecimen = Boolean(opts.isSpecimen);
 
-    // Strictly seated inside recessed pocket floor grooves (floorY + 0.055..0.12, zero cube corner poke-through!)
-    const padY = spec.floorY + CONDUIT_3D_METRICS.nodePadYOffset;
-    const sheathY = spec.floorY + CONDUIT_3D_METRICS.sheathYOffset;
-    const coreY = spec.floorY + CONDUIT_3D_METRICS.coreYOffset;
-    const chevronY = spec.floorY + CONDUIT_3D_METRICS.chevronYOffset;
+    // W6-S1-03: Upper inter-cube bevel channel (cubeTopY - 0.08..+0.004), strictly outside 72% top-face safe zone!
+    const padY = spec.cubeTopY + CONDUIT_3D_METRICS.nodePadTopOffset;
+    const sheathY = spec.cubeTopY + CONDUIT_3D_METRICS.sheathTopOffset;
+    const coreY = spec.cubeTopY + CONDUIT_3D_METRICS.coreTopOffset;
+    const chevronY = spec.cubeTopY + CONDUIT_3D_METRICS.chevronTopOffset;
 
     const mainHex = isAssay && isSpecimen
       ? 0xc99a92 // Novaculite Rose strictly for Buried Specimens
       : 0x4ce3d0; // Thermal-Water Teal for Traces & Veins
     const coreHex = isBridge
       ? 0xffffff
-      : (isAssay && isSpecimen ? 0xf6dcd6 : 0xcdfaf4);
+      : (isAssay && isSpecimen ? 0xffe4dc : 0xd8fff9);
 
     // Translucent outer glow sheath + bright emissive inner vein core
     const sheathMat = new THREE.MeshBasicMaterial({
       color: mainHex,
       transparent: true,
-      opacity: isBridge ? 0.58 : 0.46,
+      opacity: isBridge ? 0.72 : 0.62,
       depthWrite: false,
       toneMapped: false,
     });
     const coreMat = new THREE.MeshStandardMaterial({
       color: coreHex,
-      emissive: isBridge ? 0xe0fffb : mainHex,
-      emissiveIntensity: isBridge ? 1.55 : 1.15,
-      roughness: 0.22,
+      emissive: isBridge ? 0xe6fffb : mainHex,
+      emissiveIntensity: isBridge ? 1.65 : 1.30,
+      roughness: 0.20,
       metalness: 0.04,
       toneMapped: false,
     });
     const padMat = new THREE.MeshBasicMaterial({
       color: mainHex,
       transparent: true,
-      opacity: isBridge ? 0.36 : 0.26,
+      opacity: isBridge ? 0.80 : 0.66,
       depthWrite: false,
       toneMapped: false,
     });
     const chevronMat = isAssay
       ? new THREE.MeshStandardMaterial({
-        color: mainHex,
+        color: coreHex,
         emissive: mainHex,
-        emissiveIntensity: 0.92,
-        roughness: 0.24,
-        metalness: 0.12,
+        emissiveIntensity: 1.25,
+        roughness: 0.20,
+        metalness: 0.08,
         toneMapped: false,
       })
       : null;
@@ -3540,59 +3624,51 @@ export function createBoard3DRenderer(options = {}) {
     const coreR = isBridge ? CONDUIT_3D_METRICS.bridgeCoreRadius : CONDUIT_3D_METRICS.coreRadius;
 
     for (let i = 0; i < path.length - 1; i++) {
-      const a = spec.cells[path[i]];
-      const b = spec.cells[path[i + 1]];
-      if (!a || !b) continue;
-      const dx = b.x - a.x;
-      const dz = b.z - a.z;
-      const len = Math.hypot(dx, dz);
-      if (len < 1e-4) continue;
-      const angle = Math.atan2(dx, dz);
-      const midX = (a.x + b.x) * 0.5;
-      const midZ = (a.z + b.z) * 0.5;
+      const seg = computeConduitSegmentSpan(spec, path[i], path[i + 1]);
+      if (!seg) continue;
 
-      // 1. Translucent outer glow sheath ribbon seated in recessed groove
+      // 1. Translucent outer glow sheath ribbon spanning strictly across the upper bevel gap
       const sheath = new THREE.Mesh(
-        new THREE.CylinderGeometry(sheathR, sheathR, len, 8),
+        new THREE.CylinderGeometry(sheathR, sheathR, seg.len, 8),
         sheathMat,
       );
       sheath.rotation.order = 'YXZ';
-      sheath.rotation.y = angle;
+      sheath.rotation.y = seg.angle;
       sheath.rotation.x = Math.PI * 0.5;
-      sheath.scale.set(1, 1, 0.30);
-      sheath.position.set(midX, sheathY, midZ);
+      sheath.scale.set(1, 1, 0.34);
+      sheath.position.set(seg.midX, sheathY, seg.midZ);
       conduitsGroup.add(sheath);
 
       // 2. Emissive inner vein core beam nested cleanly inside outer sheath
       const core = new THREE.Mesh(
-        new THREE.CylinderGeometry(coreR, coreR, len, 6),
+        new THREE.CylinderGeometry(coreR, coreR, seg.len, 6),
         coreMat,
       );
       core.rotation.order = 'YXZ';
-      core.rotation.y = angle;
+      core.rotation.y = seg.angle;
       core.rotation.x = Math.PI * 0.5;
-      core.scale.set(1, 1, 0.38);
-      core.position.set(midX, coreY, midZ);
+      core.scale.set(1, 1, 0.42);
+      core.position.set(seg.midX, coreY, seg.midZ);
       conduitsGroup.add(core);
 
-      // 3. Sculpted low-profile directional Assay chevron centered in pocket junction
+      // 3. Sculpted directional Assay chevron raised into the upper bevel junction midpoint
       if (isAssay && chevronMat) {
         const chevron = new THREE.Mesh(createAssayChevronGeometry(), chevronMat);
-        const chevScale = spec.gridSize === 5 ? 0.86 : 1.0;
+        const chevScale = spec.gridSize === 5 ? 0.84 : 0.96;
         chevron.scale.set(chevScale, 1, chevScale);
-        chevron.rotation.y = angle;
-        chevron.position.set(midX, chevronY, midZ);
+        chevron.rotation.y = seg.angle;
+        chevron.position.set(seg.midX, chevronY, seg.midZ);
         conduitsGroup.add(chevron);
       }
     }
 
-    // Recessed pocket-floor glow pads under each active/assay path cube
-    const padOuterR = spec.cellSpan * 0.45;
+    // Hollow upper-bevel perimeter glow collar wrapping outside each active/Assay cube (0% glyph overlap)
+    const padInnerH = spec.cubeSpan * 0.482;
+    const padOuterH = spec.cubeSpan * 0.532;
     for (let i = 0; i < path.length; i++) {
       const cell = spec.cells[path[i]];
       if (!cell) continue;
-      const pad = new THREE.Mesh(new THREE.CylinderGeometry(padOuterR, padOuterR, 0.012, 8), padMat);
-      pad.rotation.y = Math.PI / 8;
+      const pad = new THREE.Mesh(createSquareFrameGeometry(padInnerH, padOuterH), padMat);
       pad.position.set(cell.x, padY, cell.z);
       conduitsGroup.add(pad);
     }
@@ -3636,11 +3712,13 @@ export function createBoard3DRenderer(options = {}) {
     if (glintIdx < 0 || glintIdx >= state.gridSize * state.gridSize) return;
     const cell = state.spec.cells[glintIdx];
     if (!cell) return;
-    const half = state.spec.cellSpan * 0.50;
-    const leg = state.spec.cellSpan * 0.24;
-    const thick = 0.05;
-    const y = state.spec.floorY + 0.118;
-    const mat = new THREE.MeshBasicMaterial({ color: 0x3ad4c2 });
+    // W6-S1-03: Lift Relaxed [ ] Glint bracket to cubeTopY + 0.003 wrapping outer bevel perimeter
+    // matching syncFocusRing (toneMapped: false, static under reduced motion, 0% glyph overlap).
+    const half = state.spec.cubeSpan * 0.525;
+    const leg = state.spec.cubeSpan * 0.24;
+    const thick = 0.056;
+    const y = state.spec.cubeTopY + CONDUIT_3D_METRICS.glintTopOffset;
+    const mat = new THREE.MeshBasicMaterial({ color: 0x3ad4c2, toneMapped: false });
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const hBar = new THREE.Mesh(new THREE.PlaneGeometry(leg, thick), mat);
@@ -3660,23 +3738,17 @@ export function createBoard3DRenderer(options = {}) {
     lastEchoKey = key;
     clearGroupMeshes(pocketEchoGroup);
     if (!echoIndices.length) return;
-    const mat = new THREE.MeshBasicMaterial({ color: 0xedeae2 }); // #EDEAE2 strictly in dark pocket (ERR-02)
-    const half = state.spec.cellSpan * 0.49;
-    const y = state.spec.floorY + 0.114;
+    // W6-S1-03: Elevate rejection pocket echoes into upper inter-cube pocket channel (#EDEAE2 strictly in dark pocket)
+    const mat = new THREE.MeshBasicMaterial({ color: 0xedeae2, toneMapped: false });
+    const innerH = state.spec.cubeSpan * 0.495;
+    const outerH = state.spec.cubeSpan * 0.540;
+    const y = state.spec.cubeTopY + CONDUIT_3D_METRICS.echoTopOffset;
     for (const idx of echoIndices) {
       const cell = state.spec.cells[idx];
       if (!cell) continue;
-      for (const [w, d, x, z] of [
-        [half * 2, 0.036, 0, -half],
-        [half * 2, 0.036, 0, half],
-        [0.036, half * 2, -half, 0],
-        [0.036, half * 2, half, 0],
-      ]) {
-        const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
-        m.rotation.x = -Math.PI * 0.5;
-        m.position.set(cell.x + x, y, cell.z + z);
-        pocketEchoGroup.add(m);
-      }
+      const frame = new THREE.Mesh(createSquareFrameGeometry(innerH, outerH), mat);
+      frame.position.set(cell.x, y, cell.z);
+      pocketEchoGroup.add(frame);
     }
   }
 

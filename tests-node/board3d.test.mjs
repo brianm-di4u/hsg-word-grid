@@ -23,6 +23,7 @@ import {
   buildDailyLidPlateTex,
   buildOuachitaStudioEnvTexture,
   buildVeilCoverTex,
+  computeConduitSegmentSpan,
   computeTargetCubeQuaternion,
   computeTopAtlasSpec,
   computeTray3DGridSpec,
@@ -704,15 +705,18 @@ test('W6-BL-02 QUALITY_TIERS, ENV_INTENSITIES, CONDUIT_3D_METRICS & sculpted Ass
   assert.equal(ENV_INTENSITIES.loupeGlass, 1.25);
   assert.equal(ENV_INTENSITIES.matteDim, 0.0, 'CD-WF2-03: flat-matte Assay-Dim receives 0 env reflection');
 
-  // Recessed floor-groove conduits strictly inside floorY + 0.055..0.12 and narrower than 5x5 diagonal clearance
-  for (const k of ['nodePadYOffset', 'sheathYOffset', 'coreYOffset', 'chevronYOffset']) {
+  // W6-S1-03 (supersedes Wave 6 recessed floor groove): elevated upper inter-cube bevel channel
+  // strictly inside [cubeTopY - 0.08, cubeTopY + 0.004], outside 72% top-face glyph safe zone,
+  // and narrower than 5x5 diagonal chamfer clearance.
+  for (const k of ['nodePadTopOffset', 'sheathTopOffset', 'coreTopOffset', 'chevronTopOffset', 'glintTopOffset', 'echoTopOffset']) {
     const v = CONDUIT_3D_METRICS[k];
-    assert.ok(v >= 0.055 && v <= 0.12, `${k}=${v} strictly inside recessed pocket groove [0.055, 0.12]`);
+    assert.ok(v >= -0.08 && v <= 0.004, `${k}=${v} strictly inside upper-bevel channel [-0.08, +0.004]`);
   }
+  assert.equal(CONDUIT_3D_METRICS.glintTopOffset, 0.003, 'Relaxed glint bracket sits at cubeTopY + 0.003');
   const spec5 = computeTray3DGridSpec(5);
   const diagClearance5x5 = (spec5.stride / Math.SQRT2) - (0.622 * spec5.cubeSpan);
   assert.ok(CONDUIT_3D_METRICS.bridgeSheathRadius < diagClearance5x5, `bridge sheath (${CONDUIT_3D_METRICS.bridgeSheathRadius}) < 5x5 diagonal clearance (${diagClearance5x5.toFixed(4)})`);
-  assert.ok(TRAY_3D_METRICS.floorY + CONDUIT_3D_METRICS.chevronYOffset < spec5.cubeTopY - 0.25, 'conduits sit far below 5x5 cube crowns');
+  assert.ok(spec5.cubeTopY + CONDUIT_3D_METRICS.chevronTopOffset > spec5.cubeTopY, 'Assay chevron sits visibly above cube bevel shoulder');
 
   // Sculpted directional Assay chevron geometry (+Y upward top face, +Z apex)
   const chev = createAssayChevronGeometry();
@@ -821,4 +825,51 @@ test('W6-S4-13: 3x Emerald Bridge preserves active cursor head via composite bri
   assert.equal(res.face, QUARTZ_STATES.bridge_3x_head.face);
   const headBevelStrokes = ctx2.ops.filter((o) => o.op === 'stroke' && o.strokeStyle === ON_QUARTZ_SIGNALS.activeHeadCollar);
   assert.ok(headBevelStrokes.length >= 4, 'drawOctagonBevel renders prism rings + ticks + activeHeadCollar for bridge_3x_head');
+});
+
+test('W6-S1-03: upper-bevel conduits clear 72% top-face safe zone & active_body paints distinct #174A54 collar + cool-mint fill', () => {
+  for (const n of [4, 5]) {
+    const spec = computeTray3DGridSpec(n);
+    const safeHalf = spec.cubeSpan * 0.36; // 72% central safe zone
+    const crownHalf = spec.cubeSpan * 0.415; // flat octagonal top crown
+
+    // Orthogonal segment (cell 0 -> cell 1)
+    const ortho = computeConduitSegmentSpan(spec, 0, 1);
+    assert.ok(ortho && ortho.len > 0.14, `${n}x${n} ortho conduit span visible (${ortho?.len.toFixed(3)})`);
+    const c0 = spec.cells[0];
+    const c1 = spec.cells[1];
+    assert.ok(Math.abs(ortho.startX - c0.x) > crownHalf && Math.abs(ortho.startX - c0.x) > safeHalf, `${n}x${n} ortho start outside 72% safe zone & crown`);
+    assert.ok(Math.abs(ortho.endX - c1.x) > crownHalf && Math.abs(ortho.endX - c1.x) > safeHalf, `${n}x${n} ortho end outside 72% safe zone & crown`);
+
+    // Diagonal segment (cell 0 -> cell n+1)
+    const diag = computeConduitSegmentSpan(spec, 0, n + 1);
+    assert.ok(diag && diag.isDiag && diag.len > 0.28, `${n}x${n} diag conduit span visible (${diag?.len.toFixed(3)})`);
+    const cd = spec.cells[n + 1];
+    const d0 = Math.hypot(diag.startX - c0.x, diag.startZ - c0.z);
+    const d1 = Math.hypot(diag.endX - cd.x, diag.endZ - cd.z);
+    const safeDiagCorner = safeHalf * Math.SQRT2;
+    assert.ok(d0 > safeDiagCorner && d1 > safeDiagCorner, `${n}x${n} diag endpoints strictly outside 72% safe zone corner`);
+  }
+
+  // active_body crown gets warm-light-compensated mint fill + distinct #174A54 perimeter collar
+  const recorded = [];
+  const ctxBody = createRecordingCanvasCtx();
+  paintQuartzFaceSlot(ctxBody, 0, 0, 256, {
+    face: 'E',
+    state: 'active_body',
+    isTopCrown: true,
+    recordColor: (c) => recorded.push(c),
+  });
+  const bgFill = ctxBody.ops.find((o) => o.op === 'fillRect' && o.w === 256 && o.h === 256);
+  assert.ok(bgFill && bgFill.fillStyle !== QUARTZ_STATES.idle.face, 'active_body uses warm-light-compensated cool-mint fill distinct from idle');
+  assert.ok(contrastRatio(QUARTZ_STATES.idle.glyphInk, bgFill.fillStyle) >= 7.0, 'active_body glyph contrast >= 7:1');
+  assert.ok(contrastRatio(ON_QUARTZ_SIGNALS.activeHeadCollar, bgFill.fillStyle) >= 4.5, 'active_body collar contrast >= 4.5:1');
+  const bodyCollars = ctxBody.ops.filter((o) => o.op === 'stroke' && o.strokeStyle === ON_QUARTZ_SIGNALS.activeHeadCollar);
+  assert.equal(bodyCollars.length, 1, 'active_body paints crisp #174A54 octagonal perimeter collar');
+  assert.ok(recorded.includes(ON_QUARTZ_SIGNALS.activeHeadCollar));
+
+  // Verify syncGlintBracket uses toneMapped: false in board3d.js
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'js', 'board3d.js'), 'utf8');
+  const glintBlock = src.slice(src.indexOf('function syncGlintBracket'), src.indexOf('function syncPocketEcho'));
+  assert.match(glintBlock, /toneMapped:\s*false/, 'syncGlintBracket material sets toneMapped: false');
 });
