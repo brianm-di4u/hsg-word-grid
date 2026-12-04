@@ -7,7 +7,7 @@
   "scripts": {
     "setup": "cd shared/test-harness && npm install && npx playwright install chromium",
     "data": "node tools/fetch-wordlists.mjs && node tools/build-dict.mjs && node tools/derive-cubes.mjs && node tools/check-facts.mjs && node tools/calibrate-cubes.mjs",
-    "build": "node shared/tools/inline.mjs .",
+    "build": "node shared/tools/inline.mjs . && node tools/check-pipeline.mjs --static",
     "build:three": "node tools/build-three.mjs",
     "build:meshes": "node tools/build-meshes.mjs",
     "render:meshes": "node tools/build-meshes.mjs render",

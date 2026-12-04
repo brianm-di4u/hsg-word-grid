@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { ASSET_BUDGETS, DICT_CONFIG, GRID_CONFIGS } from '../src/js/config.js';
 import { rawDir } from '../tools/raw-dir.mjs';
+import { auditUiRegionalCopy, checkFacts, isBlocklisted, loadBlocklist } from '../tools/check-facts.mjs';
 import {
   VOWEL_SET,
   RARE_SET,
@@ -568,5 +569,80 @@ test('W1-S2-02: derived cubes achieve high seeded solvability and 100% rare-cap 
     const minExpectedPass = N === 4 ? 85 : 93;
     assert.ok(passed >= minExpectedPass, `${N}x${N} first-try gate pass ${passed}/${TRIALS} >= ${minExpectedPass}%`);
   }
+});
+
+// ── W6-S6-07: Blocklist stem: prefix matching, HTML/UI regional copy audit, build chain & hygiene ──
+test('W6-S6-07: check-facts.mjs prefix-matches all 54 stem: blocklist entries, audits HTML/UI locality, and keeps 28/28 cards staged for Owner Decision 52', async () => {
+  const d = await getDict();
+
+  // 1. loadBlocklist() parses all 54 stem: prefixes + >= 99 exact words from data/blocklist.txt
+  const bl = loadBlocklist(root);
+  assert.equal(bl.stems.length, 54, `Expected all 54 stem: prefixes from data/blocklist.txt (got ${bl.stems.length})`);
+  assert.ok(bl.exact.size >= 99, `Expected >= 99 exact blocklist entries (got ${bl.exact.size})`);
+  for (const stemWord of ['FUCKING', 'SHITTY', 'PORNOGRAPHY', 'BITCHED', 'RAPIST', 'SLUTTY']) {
+    assert.equal(bl.isBlocked(stemWord), true, `stem: prefix must catch inflected derivative ${stemWord}`);
+    assert.equal(isBlocklisted(stemWord, bl), true);
+  }
+  for (const innocent of ['QUARTZ', 'RETARDANT', 'SEMINAL', 'SCREW', 'VAGINAL', 'SLUICE']) {
+    assert.equal(bl.isBlocked(innocent), false, `innocent word ${innocent} must not be falsely blocked`);
+  }
+
+  // 2. checkFacts() rejects a specimen card containing a stem:-inflected word even when present in a synthetic DAWG
+  const specData = JSON.parse(fs.readFileSync(path.join(root, 'data/specimens.json'), 'utf8'));
+  const mutatedSpec = structuredClone(specData);
+  const allSpecWords = new Set();
+  for (const c of mutatedSpec.cards) for (const w of c.words) allSpecWords.add(w);
+  allSpecWords.add('SHITTY');
+  const sortedWords = [...allSpecWords].sort();
+  const synthDict = makeDict(buildDawg(sortedWords, sortedWords.map(() => 3)), sortedWords.length);
+  mutatedSpec.cards[0].words.push('SHITTY');
+  const stemFail = await checkFacts({ rootDir: root, dict: synthDict, specData: mutatedSpec, release: false });
+  assert.equal(stemFail.ok, false, 'checkFacts() must fail when a stem:-inflected word is placed in specimens.json');
+  assert.ok(
+    stemFail.errors.some((e) => /SHITTY.*blocklist/i.test(e)),
+    `Expected blocklist error for SHITTY (got: ${stemFail.errors.join(' | ')})`,
+  );
+
+  // 3. auditUiRegionalCopy() passes on real src/index.html & src/js/ui.js, and rejects regional/copy regressions
+  const uiOk = auditUiRegionalCopy(root);
+  assert.equal(uiOk.ok, true, `Shipped UI copy audit must pass cleanly (errors: ${uiOk.errors.join('; ')})`);
+  assert.equal(uiOk.auditedCount, 2);
+
+  const badUiCases = [
+    ['Mount Ida / Garland conflation', '<span id="title-field-tag">Mount Ida Quartz · Garland County, AR</span>', /mount_ida_garland_county/i],
+    ['1976 state mineral year', '<p>Act 128 in 1976 named quartz the state mineral.</p>', /wrong_state_mineral_1976/i],
+    ['false Arkansas amethyst', '<p>Arkansas amethyst crystals line the ridge.</p>', /false_amethyst/i],
+    ['unnegated volcanic springs', '<p>Hot Springs thermal water is volcanic in origin.</p>', /volcanic/i],
+    ['commercial trademark', '<p>Like classic Boggle on cedar.</p>', /commercial_trademark/i],
+    ['missing meta description', '<!doctype html><html><head><title>Quartz Scramble</title></head><body></body></html>', /meta name="description"/i],
+  ];
+  for (const [label, htmlSnippet, expectedRe] of badUiCases) {
+    const res = auditUiRegionalCopy(root, { uiFiles: [{ label: 'test.html', text: htmlSnippet, kind: 'html' }] });
+    assert.equal(res.ok, false, `auditUiRegionalCopy must reject ${label}`);
+    assert.ok(res.errors.some((e) => expectedRe.test(e)), `${label} error matched ${expectedRe} (got: ${res.errors.join(' | ')})`);
+  }
+
+  // 4. Ruling 28: real repo checkFacts passes dev with 28/28 cards unreviewed and FAILS --release
+  const devRes = await checkFacts({ rootDir: root, dict: d, release: false });
+  assert.equal(devRes.ok, true, `dev checkFacts errors: ${devRes.errors.join('; ')}`);
+  assert.equal(devRes.stats.unreviewedCount, 28, 'Ruling 28: all 28 cards remain ownerReviewed: false until owner sign-off');
+  assert.equal(devRes.stats.blocklistStems, 54);
+  assert.equal(devRes.stats.uiFilesAudited, 2);
+  const relRes = await checkFacts({ rootDir: root, dict: d, release: true });
+  assert.equal(relRes.ok, false, 'Ruling 28: --release gate blocks until owner approves all 28 cards');
+  assert.ok(relRes.errors.some((e) => /28\/28 cards lack ownerReviewed: true/.test(e)));
+
+  // 5. Repo packaging & metadata hygiene: <meta name="description">, .gitattributes binaries, chained build script
+  const srcHtml = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');
+  assert.match(srcHtml, /<meta\s+name="description"\s+content="[^"]{12,}">/i, 'src/index.html declares <meta name="description">');
+  const builtHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.match(builtHtml, /<meta\s+name="description"\s+content="[^"]{12,}">/i, 'built index.html carries <meta name="description">');
+
+  const gitattr = fs.readFileSync(path.join(root, '.gitattributes'), 'utf8');
+  assert.match(gitattr, /^\*\.webp\s+binary$/m, '.gitattributes marks *.webp binary');
+  assert.match(gitattr, /^\*\.woff2\s+binary$/m, '.gitattributes marks *.woff2 binary');
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.match(pkg.scripts.build, /check-pipeline\.mjs\s+--static/, 'package.json build script chains check-pipeline.mjs --static');
 });
 

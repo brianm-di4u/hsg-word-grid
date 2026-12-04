@@ -49,6 +49,11 @@ const BANNED_COPY_RULES = [
   { id: 'wrong_state_mineral_1976', re: /\b1976\b/, reason: 'erroneous 1976 state mineral year (official Act 128 was signed Feb. 22, 1967)' },
   { id: 'false_amethyst', re: /\bamethyst\b/i, reason: 'CD-WF1-11 forbids claiming natural Arkansas amethyst (Mount Ida yields clear quartz)' },
   { id: 'commercial_trademark', re: /\b(boggle|scrabble|wordle)\b/i, reason: 'CD-WF1-01 forbids commercial game names' },
+  {
+    id: 'mount_ida_garland_county',
+    re: /(?:Mount\s+Ida[^.<>\n;!?]{0,60}Garland\s+County|Garland\s+County[^.<>\n;!?]{0,60}Mount\s+Ida)/i,
+    reason: 'Mount Ida is the county seat of Montgomery County, AR (not Garland County; OQ-WF6-08)',
+  },
 ];
 
 function countWords(text) {
@@ -71,16 +76,137 @@ function hasUnnegatedVolcanic(text) {
   return false;
 }
 
-function loadBlocklistSet(rootDir) {
-  const blPath = path.join(rootDir, 'data/blocklist.txt');
-  const set = new Set(BLOCKED);
-  if (fs.existsSync(blPath)) {
-    for (const line of fs.readFileSync(blPath, 'utf8').split(/\r?\n/)) {
-      const w = line.trim().toUpperCase();
-      if (w && !w.startsWith('#')) set.add(w);
+export function isBlocklisted(word, blocklist) {
+  const w = String(word || '').trim().toUpperCase();
+  if (!w || !blocklist) return false;
+  if (blocklist instanceof Set) return blocklist.has(w);
+  if (blocklist.exact?.has?.(w)) return true;
+  const stems = blocklist.stems;
+  if (Array.isArray(stems)) {
+    for (let i = 0; i < stems.length; i++) {
+      if (w.startsWith(stems[i])) return true;
     }
   }
-  return set;
+  return false;
+}
+
+export function loadBlocklist(rootDir) {
+  const blPath = path.join(rootDir, 'data/blocklist.txt');
+  const exact = new Set(BLOCKED);
+  const stemSet = new Set();
+  if (fs.existsSync(blPath)) {
+    for (const rawLine of fs.readFileSync(blPath, 'utf8').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (/^stem\s*:/i.test(line)) {
+        const stem = line.slice(line.indexOf(':') + 1).trim().toUpperCase();
+        if (stem) stemSet.add(stem);
+      } else {
+        exact.add(line.toUpperCase());
+      }
+    }
+  }
+  const stems = [...stemSet];
+  return {
+    exact,
+    stems,
+    isBlocked(word) {
+      return isBlocklisted(word, { exact, stems });
+    },
+  };
+}
+
+function stripHtmlNonCopy(html) {
+  return String(html || '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ');
+}
+
+function stripJsComments(source) {
+  const s = String(source || '');
+  let out = '';
+  let i = 0;
+  let quote = null;
+  while (i < s.length) {
+    const ch = s[i];
+    const next = s[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < s.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < s.length && s[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) i++;
+      i += 2;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+export function auditUiRegionalCopy(rootDir, opts = {}) {
+  const errors = [];
+  const files = Array.isArray(opts.uiFiles)
+    ? opts.uiFiles
+    : [
+        { label: 'src/index.html', relPath: 'src/index.html', kind: 'html' },
+        { label: 'src/js/ui.js', relPath: 'src/js/ui.js', kind: 'js' },
+      ];
+
+  let auditedCount = 0;
+  for (const entry of files) {
+    let raw = entry.text;
+    const label = entry.label || entry.relPath || 'ui-copy';
+    if (raw == null && entry.relPath) {
+      const fullPath = path.join(rootDir, entry.relPath);
+      if (!fs.existsSync(fullPath)) {
+        errors.push(`${label}: missing UI copy file for regional locality audit`);
+        continue;
+      }
+      raw = fs.readFileSync(fullPath, 'utf8');
+    }
+    if (typeof raw !== 'string') continue;
+    auditedCount++;
+
+    const kind = entry.kind || (label.endsWith('.html') ? 'html' : 'js');
+    const clean = kind === 'html' ? stripHtmlNonCopy(raw) : stripJsComments(raw);
+    for (const rule of BANNED_COPY_RULES) {
+      if (rule.re.test(clean)) {
+        errors.push(`${label}: banned regional/copy pattern [${rule.id}] — ${rule.reason}`);
+      }
+    }
+    if (hasUnnegatedVolcanic(clean)) {
+      errors.push(`${label}: un-negated "volcanic" claim (Hot Springs thermal springs are non-volcanic)`);
+    }
+    if (kind === 'html' && /<head\b/i.test(raw)) {
+      if (!/<meta\s+name=["']description["']\s+content=["'][^"']{12,}["']/i.test(raw)) {
+        errors.push(`${label}: missing non-empty <meta name="description"> tag in <head> (W6-S6-07)`);
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors, auditedCount };
 }
 
 export async function checkFacts(opts = {}) {
@@ -114,7 +240,7 @@ export async function checkFacts(opts = {}) {
     dict = await loadDict(fs.readFileSync(dictPath, 'utf8').trim());
   }
 
-  const blocklist = opts.blocklist || loadBlocklistSet(rootDir);
+  const blocklist = opts.blocklist || loadBlocklist(rootDir);
 
   // 1. Top-level format, stamps, and 4 trays parity with SPECIMEN_CONFIG
   if (specData.format !== 'hsg-word-grid-specimens-v1') {
@@ -256,7 +382,7 @@ export async function checkFacts(opts = {}) {
         if (!has(dict, rawW)) {
           errors.push(`${cid}: trigger word "${rawW}" is NOT in packed ENABLE DAWG (CD-WF1-05)`);
         }
-        if (blocklist.has(rawW)) {
+        if (isBlocklisted(rawW, blocklist)) {
           errors.push(`${cid}: trigger word "${rawW}" is in data/blocklist.txt / BLOCKED`);
         }
       }
@@ -340,6 +466,10 @@ export async function checkFacts(opts = {}) {
     }
   }
 
+  // 3b. Regional locality & banned-copy audit across shipped HTML/UI copy (W6-S6-07, OQ-WF6-08)
+  const uiAudit = auditUiRegionalCopy(rootDir, { uiFiles: opts.uiFiles });
+  for (const e of uiAudit.errors) errors.push(e);
+
   // 4. Owner Decision 52 pre-ship release gate
   if (release && unreviewedCount > 0) {
     errors.push(`--release gate FAILED (Owner Decision 52): ${unreviewedCount}/${cards.length} cards lack ownerReviewed: true`);
@@ -358,6 +488,9 @@ export async function checkFacts(opts = {}) {
       maxNoteWords,
       stampsUsed: stampsUsed.size,
       unreviewedCount,
+      blocklistExact: blocklist instanceof Set ? blocklist.size : (blocklist.exact?.size || 0),
+      blocklistStems: blocklist instanceof Set ? 0 : (blocklist.stems?.length || 0),
+      uiFilesAudited: uiAudit.auditedCount,
       release,
     },
   };
@@ -373,6 +506,6 @@ if (isMain) {
   }
   const s = res.stats;
   console.log(
-    `ok check-facts (${s.cards} cards, ${s.trays} trays, ${s.uniqueWords} unique ENABLE words, maxNote=${s.maxNoteWords}w, stamps=${s.stampsUsed}/8, unreviewed=${s.unreviewedCount}${release ? ', release mode' : ''})`,
+    `ok check-facts (${s.cards} cards, ${s.trays} trays, ${s.uniqueWords} unique ENABLE words, maxNote=${s.maxNoteWords}w, stamps=${s.stampsUsed}/8, blocklist=${s.blocklistExact}exact+${s.blocklistStems}stems, uiFiles=${s.uiFilesAudited}, unreviewed=${s.unreviewedCount}${release ? ', release mode' : ''})`,
   );
 }
