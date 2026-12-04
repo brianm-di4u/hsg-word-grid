@@ -918,3 +918,11 @@ test('W6-S2-11: #rpanel-howto documents tray-proportional Assay Ranks with zero 
   assert.equal(delta.classList.contains('is-promoted'), false, 'cancelAllCeremonies removes .is-promoted synchronously');
   ui.destroy();
 });
+
+test('W6-P-N01: Frame-1 title field badge uses verified OQ-WF6-08 Ouachita/Garland County copy (never pairs Mount Ida with Garland County)', () => {
+  const m = HTML.match(/<span[^>]*id="title-field-tag"[^>]*>([^<]+)<\/span>/);
+  assert.ok(m, '#title-field-tag exists in src/index.html');
+  const badgeText = m[1].trim();
+  assert.equal(badgeText, 'Ouachita Quartz · Hot Springs, Garland County, AR', 'Locked OQ-WF6-08 Frame-1 badge copy');
+  assert.equal(/Mount Ida[^<]*Garland County|Garland County[^<]*Mount Ida/i.test(badgeText), false, 'Never misplaces Mount Ida in Garland County');
+});
