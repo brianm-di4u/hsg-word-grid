@@ -2011,6 +2011,19 @@ export function buildSettledQuartzSideCanvas(doc) {
   return c;
 }
 
+export function computeAssayStepDirection(fromIdx, toIdx, gridSize = 4, baseRot = 0) {
+  const n = gridSize === 5 ? 5 : 4;
+  if (!Number.isInteger(fromIdx) || !Number.isInteger(toIdx) || fromIdx === toIdx) return null;
+  if (fromIdx < 0 || fromIdx >= n * n || toIdx < 0 || toIdx >= n * n) return null;
+  const visA = logicalToVisualCoords(Math.floor(fromIdx / n), fromIdx % n, n, baseRot);
+  const visB = logicalToVisualCoords(Math.floor(toIdx / n), toIdx % n, n, baseRot);
+  const dx = visB.c - visA.c;
+  const dy = visB.r - visA.r;
+  if (dx === 0 && dy === 0) return null;
+  const len = Math.hypot(dx, dy) || 1;
+  return { dx, dy, ux: dx / len, uy: dy / len, angleRad: Math.atan2(dy, dx) };
+}
+
 export function resolve3DCubeState({
   isAssay = false,
   assayHit = false,
@@ -2219,9 +2232,29 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
       const sy = half - sh - cellPx * (isTopCrown ? 0.085 : 0.075);
       const scx = sx + sw * 0.5;
       const scy = sy + sh * 0.5;
-      ctx.fillStyle = spec.stepIsSpecimen
+      const badgeBg = spec.stepIsSpecimen
         ? SEMANTIC_CHANNELS.novaculiteRose.pillBg // #7A3B34
         : SEMANTIC_CHANNELS.thermalTeal.pillBg; // #174A54
+      // W6-S4-12: High-contrast outgoing directional caret pointing toward step i+1 on non-terminal badges
+      if (!spec.stepIsEnd && spec.stepOutDir && Number.isFinite(spec.stepOutDir.ux) && Number.isFinite(spec.stepOutDir.uy)) {
+        const { ux, uy } = spec.stepOutDir;
+        const px = -uy;
+        const py = ux;
+        const baseR = Math.max(sw, sh) * 0.44;
+        const tipR = Math.max(sw, sh) * 0.82;
+        const wing = Math.max(sw, sh) * 0.28;
+        ctx.beginPath();
+        ctx.moveTo(scx + ux * tipR, scy + uy * tipR);
+        ctx.lineTo(scx + ux * baseR + px * wing, scy + uy * baseR + py * wing);
+        ctx.lineTo(scx + ux * baseR - px * wing, scy + uy * baseR - py * wing);
+        ctx.closePath();
+        ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5 crisp micro-halo
+        ctx.lineWidth = Math.max(1.2, cellPx * 0.014);
+        ctx.stroke();
+        ctx.fillStyle = badgeBg;
+        ctx.fill();
+      }
+      ctx.fillStyle = badgeBg;
       if (spec.stepNum === 1) {
         ctx.beginPath();
         ctx.arc(scx, scy, sw * 0.5, 0, Math.PI * 2);
@@ -4110,6 +4143,10 @@ export function createBoard3DRenderer(options = {}) {
       });
 
       const stepNum = isAssay && assayStepMap.has(i) ? assayStepMap.get(i) : null;
+      const stepIsEnd = stepNum != null && assayPath.length > 1 && stepNum === assayPath.length;
+      const stepOutDir = (stepNum != null && !stepIsEnd && stepNum < assayPath.length)
+        ? computeAssayStepDirection(i, assayPath[stepNum], state.gridSize, baseRot)
+        : null;
       const isBridgeCube = hasVein && (
         cubeState === 'bridge_3x' ||
         cubeState === 'bridge_3x_head' ||
@@ -4117,13 +4154,14 @@ export function createBoard3DRenderer(options = {}) {
       );
       const veinLabel = hasVein ? (isBridgeCube ? '◇3x' : (state.gridSize === 5 ? '◇2' : '◇ 2x')) : '';
       const stepLabel = stepNum != null ? String(stepNum) : '';
+      const stepDirKey = stepOutDir ? `${stepOutDir.dx},${stepOutDir.dy}` : '';
       const showUnderline = needsOrientationUnderline(face, state.orientationMode);
       const effAngleDeg = effectiveCubeAngle(i, baseRot, state.orientationMode, state.cubeOrientations);
       const rimColor = pose?.rimSignal?.color || '';
       const rimKind = pose?.rimSignal?.kind || '';
       if (rimColor) recordOnQuartzColor(rimColor);
 
-      const slotKey = `${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${veinLabel}|${stepLabel}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}`;
+      const slotKey = `${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}`;
       if (topSlotKeys[i] !== slotKey) {
         topSlotKeys[i] = slotKey;
         const col = i % topAtlasSpec.cols;
@@ -4137,7 +4175,8 @@ export function createBoard3DRenderer(options = {}) {
           veinLabel,
           stepLabel,
           stepNum,
-          stepIsEnd: stepNum != null && assayPath.length > 1 && stepNum === assayPath.length,
+          stepIsEnd,
+          stepOutDir,
           stepIsSpecimen: state.assayPathIsSpecimen,
           badgeCounterDeg: effAngleDeg,
           rimColor,

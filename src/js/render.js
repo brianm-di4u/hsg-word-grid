@@ -1238,7 +1238,7 @@ function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordCo
 
 // ── Z-Layer 5: Screen-Pinned Upright CornerRig Pills ─────────────────────────
 function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale, cornerAlpha, opts) {
-  const { isAssay, isQu, hasVein, isBridge, stepNum, stepTotal, isSpecimenPath, dividerPx } = opts;
+  const { isAssay, isQu, hasVein, isBridge, stepNum, stepTotal, stepOutDir, isSpecimenPath, dividerPx } = opts;
   if (!hasVein && stepNum == null) return;
 
   const micro = computeCubeMicroAnatomy(layoutCubeSize, {
@@ -1283,13 +1283,34 @@ function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale
     const bg = isSpecimenPath
       ? SEMANTIC_CHANNELS.novaculiteRose.pillBg
       : SEMANTIC_CHANNELS.thermalTeal.pillBg;
+    const isEndStep = stepTotal > 1 && stepNum === stepTotal;
+
+    // W6-S4-12: Outgoing directional caret on non-terminal Assay step badges
+    if (!isEndStep && stepOutDir && Number.isFinite(stepOutDir.ux) && Number.isFinite(stepOutDir.uy)) {
+      const { ux, uy } = stepOutDir;
+      const perpX = -uy;
+      const perpY = ux;
+      const baseR = Math.max(pw, ph) * 0.44;
+      const tipR = Math.max(pw, ph) * 0.80;
+      const wing = Math.max(pw, ph) * 0.28;
+      ctx.beginPath();
+      ctx.moveTo(pcx + ux * tipR, pcy + uy * tipR);
+      ctx.lineTo(pcx + ux * baseR + perpX * wing, pcy + uy * baseR + perpY * wing);
+      ctx.lineTo(pcx + ux * baseR - perpX * wing, pcy + uy * baseR - perpY * wing);
+      ctx.closePath();
+      ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+      ctx.lineWidth = Math.max(1, 1.2 * s);
+      ctx.stroke();
+      ctx.fillStyle = bg;
+      ctx.fill();
+    }
 
     ctx.fillStyle = bg;
     if (stepNum === 1) {
       ctx.beginPath();
       ctx.arc(pcx, pcy, Math.min(pw, ph) * 0.5, 0, Math.PI * 2);
       ctx.fill();
-    } else if (stepTotal > 1 && stepNum === stepTotal) {
+    } else if (isEndStep) {
       const hw = pw * 0.5;
       const hh = ph * 0.5;
       const cut = Math.min(hw, hh) * 0.55;
@@ -2777,6 +2798,18 @@ export function createTrayRenderer(options = {}) {
           (cubeStatesFrame[i] === 'bridge_3x' ||
             cubeStatesFrame[i] === 'bridge_3x_head' ||
             (isAssay && assayVeinHits >= 2 && assaySet.has(i))) && hasVein;
+        let stepOutDir = null;
+        if (stepNum != null && stepNum < assayPath.length) {
+          const nextIdx = assayPath[stepNum];
+          const curP = byLogical[i];
+          const nxtP = byLogical[nextIdx];
+          if (curP && nxtP) {
+            const dx = nxtP.cx - curP.cx;
+            const dy = nxtP.cy - curP.cy;
+            const len = Math.hypot(dx, dy) || 1;
+            stepOutDir = { ux: dx / len, uy: dy / len };
+          }
+        }
         drawCornerRigPills(ctx, drawn.cubeDrawX, drawn.cubeDrawY, drawn.drawW, drawn.drawH, layout.cubeSize, gridScale, cornerAlpha, {
           isAssay,
           isQu: normalizeFace(board.faces[i] || 'A') === 'Qu',
@@ -2784,6 +2817,7 @@ export function createTrayRenderer(options = {}) {
           isBridge: isBridgeCube,
           stepNum,
           stepTotal: assayPath.length,
+          stepOutDir,
           isSpecimenPath: assayIsSpecimen,
           dividerPx: layout.dividerPx,
         });

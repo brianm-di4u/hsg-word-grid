@@ -26,6 +26,7 @@ import {
   buildSettledQuartzSideCanvas,
   buildVeilCoverTex,
   compute3DTopCrownLayout,
+  computeAssayStepDirection,
   computeConduitSegmentSpan,
   computeTargetCubeQuaternion,
   computeTopAtlasSpec,
@@ -956,4 +957,62 @@ test('W6-P-N02: zero overlap between orientation base-line/glyph and top-right 3
     maxY: -pillRect.y,
   };
   assert.ok(!boxesOverlap(ulBox, pillBox180, 0), `painted 180deg underline (${ulBox.maxY.toFixed(1)}) clears painted ◇3x pill (${pillBox180.minY.toFixed(1)})`);
+});
+
+test('W6-S4-12: Assay crown step badges compute exact outgoing direction across 8 neighbors x 4 rotations & paint directional carets', () => {
+  // Center cell of 5x5 is logical index 12 (r=2, c=2); check all 8 neighbors across all 4 tray rotations
+  const offsets = [
+    [-1, 0], [-1, 1], [0, 1], [1, 1],
+    [1, 0], [1, -1], [0, -1], [-1, -1],
+  ];
+  for (const baseRot of [0, 1, 2, 3]) {
+    for (const [dr, dc] of offsets) {
+      const fromIdx = 12;
+      const toIdx = (2 + dr) * 5 + (2 + dc);
+      const dir = computeAssayStepDirection(fromIdx, toIdx, 5, baseRot);
+      assert.ok(dir, `direction resolved for (${dr},${dc}) @ rot=${baseRot}`);
+      // Clockwise 90-deg rotation maps visual (dx, dy) -> (-dy, dx)
+      let expDx = dc;
+      let expDy = dr;
+      for (let k = 0; k < baseRot; k++) {
+        const nx = -expDy || 0;
+        const ny = expDx || 0;
+        expDx = nx;
+        expDy = ny;
+      }
+      assert.equal(dir.dx, expDx, `rot=${baseRot} dx matches visual clockwise rotation`);
+      assert.equal(dir.dy, expDy, `rot=${baseRot} dy matches visual clockwise rotation`);
+      assert.ok(Math.abs(Math.hypot(dir.ux, dir.uy) - 1) < 1e-6);
+    }
+  }
+  assert.equal(computeAssayStepDirection(12, 12, 5, 0), null);
+
+  // Non-terminal step badge paints directional caret triangle with #F4F6F5 halo; terminal End badge omits caret
+  const ctxMid = createRecordingCanvasCtx();
+  paintQuartzFaceSlot(ctxMid, 0, 0, 256, {
+    face: 'A',
+    state: 'assay_path_lit',
+    isAssay: true,
+    isTopCrown: true,
+    stepLabel: '2',
+    stepNum: 2,
+    stepIsEnd: false,
+    stepOutDir: computeAssayStepDirection(5, 6, 4, 0), // East (+1, 0)
+  });
+  const caretHalos = ctxMid.ops.filter((o) => o.op === 'stroke' && o.strokeStyle === '#F4F6F5');
+  assert.equal(caretHalos.length, 1, 'non-terminal Assay step badge paints 1 high-contrast directional caret');
+
+  const ctxEnd = createRecordingCanvasCtx();
+  paintQuartzFaceSlot(ctxEnd, 0, 0, 256, {
+    face: 'R',
+    state: 'assay_path_lit',
+    isAssay: true,
+    isTopCrown: true,
+    stepLabel: '6',
+    stepNum: 6,
+    stepIsEnd: true,
+    stepOutDir: null,
+  });
+  const endHalos = ctxEnd.ops.filter((o) => o.op === 'stroke' && o.strokeStyle === '#F4F6F5');
+  assert.equal(endHalos.length, 0, 'terminal Assay End badge omits outgoing caret');
 });
