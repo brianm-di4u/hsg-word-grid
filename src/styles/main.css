@@ -122,10 +122,11 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .sluice-canvas{display:block;width:100%;height:100%}.aria-grid-mount{position:absolute;inset:0;z-index:2}
 .veil-panel{position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:10px;overflow-y:auto;background:repeating-linear-gradient(180deg,#3A2C21 0,#3A2C21 30px,#2E2219 30px,#2E2219 33px);border:2px solid var(--br2);text-align:center;transition:none}
+.veil-panel--paused{inset:auto;left:50%;top:auto;bottom:10px;transform:translate3d(-50%,0,0);width:auto;max-width:calc(100% - 16px);padding:0;background:transparent;border:0;box-shadow:none;overflow:visible;pointer-events:none}
 .veil-panel__head{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px}
 .mono-stamp{font-family:var(--f-mo);font-size:12px;padding:2px 6px;border-radius:4px;background:var(--scrim);color:var(--ink2)}
 .veil-panel__resume,.veil-icon-strip,.veil-paused__tag{margin:0;padding:4px 8px;border-radius:4px;background:var(--scrim);font-size:12px;font-weight:600}
-.veil-panel__resume{color:var(--och);font-size:13px}.veil-icon-strip,.veil-paused__tag{color:var(--ink)}.veil-paused__tag{font-weight:700;letter-spacing:.06em}
+.veil-panel__resume{color:var(--och);font-size:13px}.veil-icon-strip,.veil-paused__tag{color:var(--ink)}.veil-paused__tag{padding:4px 10px;font-weight:700;letter-spacing:.06em;border:1.5px solid var(--br2);box-shadow:0 6px 16px rgba(7,11,8,.68);white-space:nowrap}
 .veil-panel__latch{max-width:260px}.veil-classic-row{width:100%;max-width:280px}.veil-panel__back{max-width:180px}
 .expiry-banner{position:absolute;inset:0;z-index:6;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;background:rgba(20,33,23,.92);text-align:center}
 .expiry-banner__title{font-family:var(--f-hd);font-size:1.25rem;font-weight:700;color:var(--ink0)}
@@ -304,7 +305,7 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .bench-root:is([data-screen^="S07"],[data-screen^="S09"]) .workbench-rail:not(.has-confirm){display:none}
 .bench-root[data-screen^="S08"] .view--workbench{grid-template-rows:auto minmax(0,1fr);grid-template-areas:"tray" "rail"}
 .bench-root[data-screen^="S08"] :is(.hud-top,.hud-trace-row,.hud-deck){display:none}
-.bench-root[data-screen^="S08"] .tray-wrap{width:min(var(--tray-size),280px);height:120px}
+.bench-root[data-screen^="S08"] .tray-wrap{width:var(--pause-tray-size,220px);height:var(--pause-tray-size,220px)}
 .bench-root[data-screen^="S10"] .view--workbench{grid-template-rows:minmax(0,1fr);grid-template-areas:"rail"}
 .bench-root[data-screen^="S10"] :is(.hud-top,.hud-trace-row,.hud-deck,.tray-stage){display:none}
 .bench-root[data-screen^="S11"] .view--workbench{grid-template-rows:44px auto minmax(0,1fr);grid-template-areas:"s11bar" "tray" "rail";gap:3px}
@@ -363,6 +364,7 @@ html[data-hand="left"] :is(.hud-top,.hud-trace-row,.workbench-rail,.hud-deck,.as
 .hud-deck__center{order:-1;flex:0 0 100%;justify-content:flex-start}
 .bench-root[data-screen^="S06"] .view--workbench{grid-template-columns:1fr;grid-template-rows:1fr;grid-template-areas:"tray";align-items:stretch}
 .veil-panel{inset:auto;left:50%;top:50%;transform:translate3d(-50%,-50%,0);width:min(396px,calc(100% - 48px));max-height:calc(100% - 40px);padding:20px 24px;border:2px solid var(--br2);border-radius:10px;box-shadow:0 22px 48px rgba(7,11,8,.74)}
+.veil-panel--paused{top:auto;bottom:18px;transform:translate3d(-50%,0,0);width:auto;max-width:calc(100% - 32px);padding:0;background:transparent;border:0;box-shadow:none}
 .bench-root[data-screen^="S08"] .view--workbench{grid-template-columns:minmax(0,1fr) clamp(316px,25vw,368px);grid-template-rows:minmax(0,1fr);grid-template-areas:"tray rail";align-items:stretch}
 html[data-hand="left"] .bench-root[data-screen^="S08"] .view--workbench{grid-template-columns:clamp(316px,25vw,368px) minmax(0,1fr);grid-template-areas:"rail tray"}
 .bench-root[data-screen^="S08"] .tray-wrap{width:100%;height:100%}

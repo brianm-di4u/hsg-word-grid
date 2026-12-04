@@ -82,21 +82,25 @@ export function computeViewportLayout(o = {}) {
   const dpr = getEffectiveDpr(o.dpr ?? 1);
   const sL = Math.max(0, Number(o.safeLeft) || 0), sR = Math.max(0, Number(o.safeRight) || 0), sB = Math.max(0, Number(o.safeBottom) || 0);
   const handedness = o.handedness === 'left' ? 'left' : 'right', vpClass = classifyViewport(vw, dvh);
-  let activeTrayPx, assayTrayPx, compactSlot4 = false, rivalPanSlot = 'portrait';
+  let activeTrayPx, assayTrayPx, pauseTrayPx, compactSlot4 = false, rivalPanSlot = 'portrait';
   if (vpClass === 'A') {
     const raw = computePortraitTrayOuterPx(vw - sL - sR, dvh - sB, uiScale);
     activeTrayPx = Math.max(240, Math.min(raw, gridSize === 5 && vw <= 370 ? 330 : 480));
     assayTrayPx = Math.max(LAYOUT.dockedPortrait5x5AssayTrayMinPx, Math.min(Math.min(vw - 24, 320), Math.max(LAYOUT.dockedPortrait5x5AssayTrayMinPx, dvh - 304)));
+    pauseTrayPx = Math.max(176, Math.min(activeTrayPx, Math.round(dvh * 0.34), 272));
     compactSlot4 = vw < LAYOUT.portraitSlot4CompactBreakpointPx;
   } else if (vpClass === 'B') {
     activeTrayPx = Math.max(240, Math.floor(Math.min(dvh - 16 - sB, vw - sL - sR - 240, LAYOUT.landscapeTrayMaxPx)));
     assayTrayPx = Math.max(240, Math.floor(Math.min(dvh - 20 - sB, 284)));
+    pauseTrayPx = activeTrayPx;
     rivalPanSlot = handedness === 'left' ? 'landscape_left' : 'landscape_right';
   } else if (vpClass === 'C') {
     activeTrayPx = Math.max(300, Math.min(vw - 64, dvh - 240, LAYOUT.tabletTrayMaxPx)); assayTrayPx = 360;
+    pauseTrayPx = Math.min(activeTrayPx, 320);
   } else {
     activeTrayPx = Math.max(LAYOUT.desktopTrayMinPx, Math.min(dvh - 160, LAYOUT.desktopTrayMaxPx));
     assayTrayPx = Math.max(380, Math.min(dvh - 180, 460));
+    pauseTrayPx = activeTrayPx;
     rivalPanSlot = handedness === 'left' ? 'landscape_left' : 'landscape_right';
   }
   const activeTrayLayout = computeTrayLayout({ gridSize, outerPx: activeTrayPx, dpr });
@@ -104,7 +108,7 @@ export function computeViewportLayout(o = {}) {
   return Object.freeze({
     vw, dvh, gridSize, uiScale, dpr, vpClass, handedness,
     workbenchMaxWidthPx: LAYOUT.desktopWorkbenchMaxWidthPx,
-    activeTrayPx, assayTrayPx, activeTrayLayout, assayTrayLayout,
+    activeTrayPx, assayTrayPx, pauseTrayPx, activeTrayLayout, assayTrayLayout,
     activeCubePx: activeTrayLayout.cubeSize, assayCubePx: assayTrayLayout.cubeSize,
     canAssayCubeFilter: assayTrayLayout.cubeSize >= LAYOUT.minAssayInteractiveCubePx,
     compactSlot4, useShortLabels: uiScale >= 1.15 || (vpClass === 'A' && vw < 380),
@@ -292,7 +296,7 @@ export function createLayoutHudController(o = {}) {
       safeLeft: p.safeLeft, safeRight: p.safeRight, safeBottom: p.safeBottom,
     });
     const a = $('app');
-    if (a) { a.setAttribute('data-vp-class', lay.vpClass); a.style?.setProperty?.('--tray-size', `${lay.activeTrayPx}px`); a.style?.setProperty?.('--assay-tray-size', `${lay.assayTrayPx}px`); }
+    if (a) { a.setAttribute('data-vp-class', lay.vpClass); a.style?.setProperty?.('--tray-size', `${lay.activeTrayPx}px`); a.style?.setProperty?.('--assay-tray-size', `${lay.assayTrayPx}px`); a.style?.setProperty?.('--pause-tray-size', `${lay.pauseTrayPx}px`); }
     return lay;
   }
 
@@ -689,7 +693,7 @@ export function createUiController(o = {}) {
         if (surf) surf.textContent = lbl;
       }
     }
-    safeFocus($('btn-pause-resume'));
+    safeFocus($('btn-pause-resume-rail'));
   }
 
   function requestPauseAction(act, ctx = {}) {

@@ -142,7 +142,7 @@ export const tests = [
         mus.value = '0';
         mus.dispatchEvent(new Event('change', { bubbles: true }));
       });
-      await t.page.click('#btn-pause-resume');
+      await t.page.click('#btn-pause-resume-rail');
       await t.waitFrames(1);
       const zeroMusSt = await t.state();
       t.equal(zeroMusSt.screen, 'S07_ACTIVE_PLAY', 'Resumed to S07_ACTIVE_PLAY');
@@ -157,7 +157,7 @@ export const tests = [
         mus.value = '55';
         mus.dispatchEvent(new Event('change', { bubbles: true }));
       });
-      await t.page.click('#btn-pause-resume');
+      await t.page.click('#btn-pause-resume-rail');
       await t.waitFrames(1);
       t.equal((await t.state()).audioState.schedulerActive, true, 'Restoring musicVolume > 0 restarts scheduler cleanly');
 

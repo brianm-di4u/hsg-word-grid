@@ -1016,3 +1016,35 @@ test('W6-S5-05: WebKit/Chromium .cedar-range slider runnable-track paints --pct 
     assert.match(HTML, new RegExp(`id="${id}"[^>]*style="--pct:${pct}"`), `#${id} initializes --pct:${pct}`);
   }
 });
+
+test('W6-S5-03: Pause consolidates to single rail #btn-pause-resume-rail CTA, slims #veil-paused off compass rose & unmasks square mobile S08 cedar lid (CD-WF6-10)', () => {
+  // 1. Duplicate #btn-pause-resume over the lid is removed; #btn-pause-resume-rail sits above Pause tablist
+  assert.equal(HTML.includes('id="btn-pause-resume"'), false, 'Duplicate #btn-pause-resume over lid is removed');
+  const railStart = HTML.indexOf('id="pause-rail"');
+  const resumeIdx = HTML.indexOf('id="btn-pause-resume-rail"', railStart);
+  const tablistIdx = HTML.indexOf('role="tablist"', railStart);
+  assert.ok(railStart > 0 && resumeIdx > railStart && resumeIdx < tablistIdx, '#btn-pause-resume-rail sits persistently above Pause tablist');
+
+  // 2. #veil-paused uses non-occluding bottom-tucked badge styling; mobile S08 no longer clamps tray-wrap to 120px stripes
+  assert.match(CSS, /\.veil-panel--paused\{[^}]*top:auto;[^}]*bottom:/, '.veil-panel--paused tucks below lid handle off compass rose');
+  assert.match(CSS, /\.veil-panel--paused\{[^}]*background:transparent/, '.veil-panel--paused removes opaque stripe overlay');
+  assert.equal(/\.bench-root\[data-screen\^="S08"\] \.tray-wrap\{[^}]*height:120px/.test(CSS), false, 'Mobile S08 no longer collapses tray-wrap to 120px');
+  assert.match(CSS, /\.bench-root\[data-screen\^="S08"\] \.tray-wrap\{[^}]*--pause-tray-size/, 'Mobile S08 sizes tray-wrap via square --pause-tray-size');
+
+  // 3. computeViewportLayout exposes proportional square pauseTrayPx for mobile portrait & openPauseVeil focuses #btn-pause-resume-rail
+  const l360 = computeViewportLayout({ vw: 360, dvh: 560, gridSize: 4 });
+  const l390 = computeViewportLayout({ vw: 390, dvh: 844, gridSize: 4 });
+  assert.ok(l360.pauseTrayPx >= 176 && l360.pauseTrayPx <= 210, `360x560 pauseTrayPx (${l360.pauseTrayPx}) fits lid + rail without overflow`);
+  assert.ok(l390.pauseTrayPx >= 240 && l390.pauseTrayPx <= 280, `390x844 pauseTrayPx (${l390.pauseTrayPx}) frames full 3D cedar lid`);
+
+  const doc = makeFakeDom();
+  for (const id of [
+    'app', 'screen-workbench', 'pause-rail', 'veil-paused', 'btn-pause-resume-rail',
+    'btn-pause-daily-save', 'btn-pause-daily-save-label', 'btn-pause-daily-finish',
+    'btn-pause-restart', 'btn-pause-restart-label', 'btn-pause-quit', 'pause-inline-confirm',
+  ]) doc.makeNode(id.startsWith('btn-') ? 'button' : 'div', id);
+  const ui = createUiController({ document: doc });
+  ui.openPauseVeil({ mode: 'solo', remainingMs: 120000 });
+  assert.equal(doc.activeElement, doc.getElementById('btn-pause-resume-rail'), 'openPauseVeil focuses sole #btn-pause-resume-rail CTA');
+  ui.destroy();
+});

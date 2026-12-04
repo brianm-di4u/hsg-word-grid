@@ -121,7 +121,7 @@ export const tests = [
       await t.waitFrames(1);
 
       // Resume -> cubes & ARIA cells restored immediately
-      await t.page.click('#btn-pause-resume');
+      await t.page.click('#btn-pause-resume-rail');
       await t.waitFrames(2);
       t.equal((await t.state()).screen, 'S07_ACTIVE_PLAY', 'Resume restores S07_ACTIVE_PLAY');
       t.equal((await t.state()).veiled, false, 'Resume clears veil');

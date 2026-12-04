@@ -132,7 +132,6 @@
 </div>
 <div id="veil-paused" class="veil-panel veil-panel--paused" data-view="S08_PAUSED_VEILED" hidden>
 <span class="veil-paused__tag">PAUSED · TRAY VEILED</span>
-<button id="btn-pause-resume" type="button" class="btn btn--primary btn--hero veil-panel__latch"><span class="btn__surface">Resume Dig</span></button>
 </div>
 <div id="expiry-banner" class="expiry-banner" data-view="S09_EXPIRY_AUTO_COMMIT" role="status" hidden>
 <span class="expiry-banner__title">Time’s Up — Assaying Sluice</span>
@@ -168,6 +167,7 @@
 </div>
 </div>
 <div id="pause-rail" class="pause-rail" hidden>
+<button id="btn-pause-resume-rail" type="button" class="btn btn--primary btn--daily"><span class="btn__surface">Resume Dig</span></button>
 <div class="tablist" role="tablist" aria-label="Pause menu sections">
 <button id="ptab-controls" type="button" role="tab" aria-selected="true" aria-controls="ppanel-controls" class="tab-btn">Controls</button>
 <button id="ptab-options" type="button" role="tab" aria-selected="false" aria-controls="ppanel-options" class="tab-btn" tabindex="-1">Options</button>
@@ -175,7 +175,6 @@
 </div>
 <div id="ppanel-controls" class="tab-panel pause-panel" role="tabpanel" aria-labelledby="ptab-controls">
 <div class="pause-actions">
-<button id="btn-pause-resume-rail" type="button" class="btn btn--primary btn--compact"><span class="btn__surface">Resume Dig</span></button>
 <button id="btn-pause-daily-save" type="button" class="btn btn--secondary btn--compact" hidden><span class="btn__surface" id="btn-pause-daily-save-label">Save &amp; Exit to Title</span></button>
 <button id="btn-pause-daily-finish" type="button" class="btn btn--caution btn--compact" hidden><span class="btn__surface">Finish Daily Early &amp; Assay</span></button>
 <button id="btn-pause-restart" type="button" class="btn btn--secondary btn--compact"><span class="btn__surface" id="btn-pause-restart-label">Restart Tray</span></button>

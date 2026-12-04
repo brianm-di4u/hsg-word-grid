@@ -329,7 +329,7 @@ export const tests = [
       const pauseAfter = await t.game('getRenderStats');
       t.equal(pauseAfter.rafTicks, pauseBefore.rafTicks, 'S08 Paused Veiled sleeps at 0 Hz rAF');
       t.equal(pauseAfter.rafArmed, false, 'S08 Paused Veiled has rafArmed === false');
-      await t.page.click('#btn-pause-resume');
+      await t.page.click('#btn-pause-resume-rail');
       await t.waitForStable(WAIT_TIMEOUT);
 
       // 5. Peak Active Play (5x5 Big Vein, 25 cubes + live 160ms analytic rotation + 3x Bridge & Specimen shard bursts):
@@ -791,7 +791,7 @@ export const tests = [
       if (pauseCheck.renderer === 'webgl3d') {
         t.equal(pauseCheck.cubesVisible, false, 'file:// 3D Pause Veil reports cubesVisible === false');
       }
-      await t.page.click('#btn-pause-resume');
+      await t.page.click('#btn-pause-resume-rail');
       await t.waitFrames(2);
 
       await t.game('act', 'tracePath', { path: [10, 5, 1, 2], submit: true }); // NEAR (3x Bridge)

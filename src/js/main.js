@@ -277,7 +277,8 @@ export function createGameController(opts = {}) {
 
   function computeStageDimensions(lay, screen = ui.getScreen()) {
     const assay = inAssayScreen(screen);
-    const outerPx = assay ? lay.assayTrayPx : lay.activeTrayPx;
+    const pausedPortrait = screen === S.S08_PAUSED_VEILED && (lay.vpClass === 'A' || lay.vpClass === 'C');
+    const outerPx = assay ? lay.assayTrayPx : pausedPortrait ? (lay.pauseTrayPx || lay.activeTrayPx) : lay.activeTrayPx;
     if (lay.vpClass !== 'D') {
       return { width: outerPx, height: outerPx, outerPx };
     }
@@ -1398,6 +1399,7 @@ export function createGameController(opts = {}) {
       storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: isManualPause });
     }
     ui.openPauseVeil({ mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), remainingMs: R.mode === 'relaxed' ? 0 : scheduler.getRemainingMs() });
+    syncLayoutAll({ immediate: true }); renderer.renderFrame();
     syncSettingsUi(); audio.suspendForPause(reason);
     ariaGrid.getAnnouncer().announceAssertive('Game paused. Tray veiled.');
     return true;
@@ -1757,7 +1759,6 @@ export function createGameController(opts = {}) {
     click('btn-finish-assay', () => showRelaxedConfirm());
     click('btn-relaxed-confirm-yes', () => { ui.focus.dismissInlineConfirm('confirmed'); expireRound({ skipAutoCommit: true, immediateAssay: true }); });
     click('btn-relaxed-confirm-no', () => ui.focus.dismissInlineConfirm('cancel'));
-    click('btn-pause-resume', () => resumeRound('veil_button'));
     click('btn-pause-resume-rail', () => resumeRound('rail_button'));
     click('btn-pause-daily-save', () => { if (R.mode === 'daily' && !R.isPracticeDaily) ui.requestPauseAction('daily_save_exit', { mode: 'daily', isPracticeDaily: false }); });
     click('btn-pause-daily-finish', () => { if (R.mode === 'daily' && !R.isPracticeDaily) ui.requestPauseAction('daily_finish_early', { mode: 'daily', isPracticeDaily: false }); });

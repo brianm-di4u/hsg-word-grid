@@ -1123,6 +1123,23 @@ export const tests = [
       t.equal(veil.cubesVisible, false, `[${t.viewport}] Ultra 3D Pause Veil reports cubesVisible === false`);
       t.equal(veil.ariaCount, 0, `[${t.viewport}] Ultra Pause Veil strips all ARIA gridcells`);
       t.expect(veil.maxGray < 120, `[${t.viewport}] Ultra 3D Pause Veil gl.readPixels maxGray < 120 (got ${veil.maxGray})`);
+      const pauseLayout = await t.page.evaluate(() => {
+        const resumeBtns = Array.from(document.querySelectorAll('button')).filter(
+          (b) => b.offsetParent !== null && /Resume Dig/i.test(b.textContent || ''),
+        );
+        const tray = document.getElementById('tray-wrap').getBoundingClientRect();
+        const badge = document.getElementById('veil-paused').getBoundingClientRect();
+        return {
+          resumeCount: resumeBtns.length,
+          trayW: +tray.width.toFixed(1),
+          trayH: +tray.height.toFixed(1),
+          badgeTop: +badge.top.toFixed(1),
+          trayMidY: +(tray.top + tray.height * 0.5).toFixed(1),
+        };
+      });
+      t.equal(pauseLayout.resumeCount, 1, `[${t.viewport}] W6-S5-03: exactly 1 visible Resume Dig CTA`);
+      t.expect(pauseLayout.badgeTop > pauseLayout.trayMidY, `[${t.viewport}] W6-S5-03: #veil-paused badge clears center compass rose (${pauseLayout.badgeTop} > ${pauseLayout.trayMidY})`);
+      t.expect(pauseLayout.trayH >= 176, `[${t.viewport}] W6-S5-03: Pause 3D cedar lid unmasked (trayH=${pauseLayout.trayH}px)`);
       await t.shot('ultra-06-pause-veil', { wait: false });
 
       // 7. S05 Rules & Settings scrolled cleanly to 4-way Visual Quality selector
@@ -1249,7 +1266,7 @@ export const tests = [
       }
 
       // 3. Resume from Pause -> verify exact board/score/rotation/ARIA parity + live drag claim NEAR (+6 = 15)
-      await t.page.click('#btn-pause-resume');
+      await t.page.click('#btn-pause-resume-rail');
       await t.waitFrames(2);
       const resumed = await t.state();
       t.equal(resumed.screen, 'S07_ACTIVE_PLAY', `[${t.viewport}] Resumes cleanly into S07_ACTIVE_PLAY`);
