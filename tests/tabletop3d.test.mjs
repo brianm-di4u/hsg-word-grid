@@ -679,4 +679,226 @@ export const tests = [
       );
     },
   },
+  {
+    name: 'tabletop3d: Wave 2 Ruling 8 Specimen multi-badge 0px Range overlap, 0px pill overflow & CLS === 0.000 (360x560 100%/115% & 1280x800)',
+    viewports: ['desktop'],
+    initScript: attachFetchAndClsAudit,
+    async run(t) {
+      await waitBootReady(t);
+      await t.game('act', 'freezeFx', true);
+
+      const FORCED_5X5_NOVA = [
+        'N', 'O', 'V', 'A', 'C',
+        'E', 'T', 'I', 'L', 'U',
+        'P', 'I', 'N', 'E', 'R',
+        'Qu', 'A', 'R', 'T', 'S',
+        'M', 'O', 'U', 'N', 'D',
+      ];
+
+      const checkSpecimenTrace = async (label) => t.page.evaluate((lbl) => {
+        const pill = document.getElementById('trace-pill');
+        const textEl = document.getElementById('trace-text');
+        const veinEl = document.getElementById('trace-vein-badge');
+        const resEl = document.getElementById('trace-result-badge');
+        const glyphBox = (el) => {
+          const r = document.createRange();
+          r.selectNodeContents(el);
+          return r.getBoundingClientRect();
+        };
+        const pR = pill.getBoundingClientRect();
+        const tR = textEl.getBoundingClientRect();
+        const tG = glyphBox(textEl);
+        const vR = veinEl.getBoundingClientRect();
+        const vG = glyphBox(veinEl);
+        const rR = resEl.getBoundingClientRect();
+        const rG = glyphBox(resEl);
+        return {
+          label: lbl,
+          phase: pill.getAttribute('data-phase'),
+          veinVisible: !veinEl.hasAttribute('hidden'),
+          resultVisible: !resEl.hasAttribute('hidden'),
+          veinText: veinEl.textContent.trim(),
+          resultText: resEl.textContent.trim(),
+          textToVeinBoxOverlap: +(tR.right - vR.left).toFixed(2),
+          textToVeinGlyphOverlap: +(tG.right - vR.left).toFixed(2),
+          veinToResultBoxOverlap: +(vR.right - rR.left).toFixed(2),
+          veinToResultGlyphOverlap: +(vG.right - rG.left).toFixed(2),
+          resultGlyphIntoVeinBox: +(vR.right - rG.left).toFixed(2),
+          resultBoxOverflowPill: +(rR.right - pR.right).toFixed(2),
+          resultGlyphOverflowPill: +(rG.right - pR.right).toFixed(2),
+          overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+          clsTotal: +window.__CLS_TOTAL__.toFixed(6),
+        };
+      }, label);
+
+      for (const cfg of [
+        { name: '360x560-scale100', w: 360, h: 560, scale: 1.0 },
+        { name: '360x560-scale115', w: 360, h: 560, scale: 1.15 },
+        { name: '1280x800-scale100', w: 1280, h: 800, scale: 1.0 },
+      ]) {
+        await t.page.setViewportSize({ width: cfg.w, height: cfg.h });
+        await t.page.evaluate(() => window.dispatchEvent(new Event('resize')));
+        await t.game('act', 'setUiScale', cfg.scale);
+        await t.game('act', 'setForcedBoard', {
+          faces: FORCED_4X4,
+          veinIndices: [0, 6],
+          mode: 'solo',
+          ruleset: 'quartz',
+          gridSize: 4,
+          durationSec: 180,
+          seed: 414,
+        });
+        await t.waitFrames(2);
+        const clsBefore = await t.page.evaluate(() => window.__CLS_TOTAL__);
+
+        // Trace -> Claim -> +95ms Specimen flash for QUARTZ (◇—◇ 3x + ✦ +5 Specimen!)
+        await t.game('act', 'tracePath', { path: [0, 1, 2, 3, 6], submit: false });
+        await t.waitFrames(2);
+        await t.game('act', 'tracePath', { path: [0, 1, 2, 3, 6], submit: true });
+        await t.waitFrames(2);
+        await stepMs(t, 120, 60);
+        await t.waitFrames(2);
+
+        const q = await checkSpecimenTrace(`${cfg.name}-QUARTZ`);
+        const clsDelta = +(q.clsTotal - clsBefore).toFixed(6);
+        t.equal(q.phase, 'specimen', `[${q.label}] enters specimen flash phase`);
+        t.equal(q.veinVisible && q.resultVisible, true, `[${q.label}] displays both Vein & Specimen badges`);
+        t.expect(q.veinText.includes('3x') && q.resultText.includes('Specimen!'), `[${q.label}] badge copy (${q.veinText} | ${q.resultText})`);
+        t.expect(q.textToVeinBoxOverlap <= 0.5 && q.textToVeinGlyphOverlap <= 0.5, `[${q.label}] 0px #trace-text <-> #trace-vein-badge overlap (box=${q.textToVeinBoxOverlap}, glyph=${q.textToVeinGlyphOverlap})`);
+        t.expect(q.veinToResultBoxOverlap <= 0.5 && q.veinToResultGlyphOverlap <= 0.5 && q.resultGlyphIntoVeinBox <= 0.5, `[${q.label}] 0px #trace-vein-badge <-> #trace-result-badge overlap (box=${q.veinToResultBoxOverlap}, glyph=${q.veinToResultGlyphOverlap}, intoVein=${q.resultGlyphIntoVeinBox})`);
+        t.expect(q.resultBoxOverflowPill <= 0.5 && q.resultGlyphOverflowPill <= 0.5, `[${q.label}] 0px right overflow beyond #trace-pill (box=${q.resultBoxOverflowPill}, glyph=${q.resultGlyphOverflowPill})`);
+        t.equal(q.overflowX, false, `[${q.label}] zero horizontal page overflow`);
+        t.equal(Number(clsDelta.toFixed(4)), 0, `[${q.label}] CLS === 0.000 across tracing->claim->specimen flash (delta=${clsDelta})`);
+
+        if (cfg.name === '360x560-scale100' || cfg.name === '1280x800-scale100') {
+          await t.shot(`tt3d-specimen-badge-${cfg.name}`, { wait: false });
+        }
+
+        // Also check longest 10L Specimen word (NOVACULITE) with 3x Bridge + Specimen flash
+        await t.game('act', 'setForcedBoard', {
+          faces: FORCED_5X5_NOVA,
+          veinIndices: [0, 9],
+          mode: 'solo',
+          ruleset: 'quartz',
+          gridSize: 5,
+          durationSec: 180,
+          seed: 515,
+        });
+        await t.game('act', 'tracePath', { path: [0, 1, 2, 3, 4, 9, 8, 7, 6, 5], submit: true });
+        await stepMs(t, 120, 60);
+        await t.waitFrames(2);
+        const nv = await checkSpecimenTrace(`${cfg.name}-NOVACULITE`);
+        t.equal(nv.phase, 'specimen', `[${nv.label}] enters specimen flash phase`);
+        t.expect(nv.textToVeinGlyphOverlap <= 0.5 && nv.veinToResultGlyphOverlap <= 0.5 && nv.resultGlyphOverflowPill <= 0.5, `[${nv.label}] 10L Specimen 0px Range overlap & pill containment (t2v=${nv.textToVeinGlyphOverlap}, v2r=${nv.veinToResultGlyphOverlap}, rPill=${nv.resultGlyphOverflowPill})`);
+      }
+
+      await t.game('act', 'setUiScale', 1.0);
+    },
+  },
+  {
+    name: 'tabletop3d: projected DOM [role="gridcell"] >=44px mobile Active 5x5 & CD-WF2-08 NK-08 Assay gating (3D & ?gl=0 2.5D)',
+    viewports: ['desktop'],
+    async run(t) {
+      await waitBootReady(t);
+      await t.game('act', 'freezeFx', true);
+
+      const measureProjectedDom = async () => t.page.evaluate(() => {
+        const m = window.__game.getLayoutMetrics();
+        const cells = Array.from(document.querySelectorAll('#aria-grid-mount [role="gridcell"]'));
+        let minW = Infinity;
+        let minH = Infinity;
+        for (const el of cells) {
+          const r = el.getBoundingClientRect();
+          if (r.width < minW) minW = r.width;
+          if (r.height < minH) minH = r.height;
+        }
+        const domMinDim = Math.min(minW, minH);
+        const sampleDimLabel = cells[1] ? (cells[1].getAttribute('aria-label') || '') : '';
+        return {
+          renderer: window.__game.getRenderStats().renderer,
+          count: cells.length,
+          minW: +minW.toFixed(2),
+          minH: +minH.toFixed(2),
+          domMinDim: +domMinDim.toFixed(2),
+          reportedCubeSize: m.cubeSize,
+          projectedMinCubePx: m.projectedMinCubePx,
+          canAssayCubeFilter: m.canAssayCubeFilter,
+          sampleDimLabel,
+        };
+      });
+
+      const renderersToAudit = t.gpu ? ['webgl3d', 'canvas25d'] : ['canvas25d'];
+      for (const ren of renderersToAudit) {
+        await t.game('act', 'setRenderer', ren);
+        t.equal((await t.game('getRenderStats')).renderer, ren, `Switched cleanly to ${ren} for touch-floor audit`);
+
+        // 1. Mobile Active 5x5 viewports MUST keep all 25 DOM gridcells >= 44.0px on both axes (OD-016 / hsar-web)
+        for (const vp of [
+          { name: 'VP-01-360x560', w: 360, h: 560, minFloor: 44 },
+          { name: 'VP-02-390x844', w: 390, h: 844, minFloor: 52 },
+          { name: 'VP-03-667x320', w: 667, h: 320, minFloor: 44 },
+        ]) {
+          await t.page.setViewportSize({ width: vp.w, height: vp.h });
+          await t.page.evaluate(() => window.dispatchEvent(new Event('resize')));
+          await t.game('act', 'setForcedBoard', {
+            faces: FORCED_5X5,
+            cubeOrientations: ORIENTS_5X5,
+            veinIndices: [1, 12],
+            mode: 'solo',
+            ruleset: 'quartz',
+            gridSize: 5,
+            durationSec: 180,
+            seed: 555,
+          });
+          await t.waitFrames(2);
+          const act = await measureProjectedDom();
+          t.equal(act.count, 25, `[${ren} ${vp.name} Active 5x5] 25 gridcells mounted`);
+          t.expect(act.minW >= vp.minFloor && act.minH >= vp.minFloor, `[${ren} ${vp.name} Active 5x5] DOM cells ${act.minW}x${act.minH}px >= ${vp.minFloor}px`);
+          t.expect(act.reportedCubeSize >= vp.minFloor, `[${ren} ${vp.name} Active 5x5] reported cubeSize ${act.reportedCubeSize} >= ${vp.minFloor}px`);
+          if (ren === 'canvas25d' && vp.name === 'VP-03-667x320') {
+            await t.shot('tt25d-vp03-667x320-active-5x5', { wait: false });
+          }
+
+          // 2. Assay 5x5 on the exact same viewport: CD-WF2-08 strictly requires canAssayCubeFilter === (domMinDim >= 44)!
+          await t.game('act', 'finishRound', { immediateAssay: true });
+          await t.game('act', 'toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
+          await stepMs(t, 360);
+          await t.waitFrames(2);
+          const assay = await measureProjectedDom();
+          const expectedFilter = assay.domMinDim >= 44;
+          t.equal(assay.canAssayCubeFilter, expectedFilter, `[${ren} ${vp.name} Assay 5x5] canAssayCubeFilter (${assay.canAssayCubeFilter}) === (domMinDim ${assay.domMinDim}px >= 44) (CD-WF2-08)`);
+          const tapRes = await t.game('act', 'tapAssayCube', 0);
+          t.equal(tapRes.applied, expectedFilter, `[${ren} ${vp.name} Assay 5x5] tapAssayCube(0).applied === ${expectedFilter}`);
+          if (!expectedFilter) {
+            t.equal(tapRes.reason, 'below_44px', `[${ren} ${vp.name} Assay 5x5] refusal reason is below_44px`);
+            t.equal(assay.sampleDimLabel.includes('filter missed words'), false, `[${ren} ${vp.name} Assay 5x5] ARIA omits NK-08 prompt below 44px`);
+          } else {
+            await t.game('act', 'clearAssayFilter');
+          }
+        }
+
+        // 3. VP-01 360x560 Assay 4x4 (256px) stays >= 44px with NK-08 enabled
+        await t.page.setViewportSize({ width: 360, height: 560 });
+        await t.page.evaluate(() => window.dispatchEvent(new Event('resize')));
+        await t.game('act', 'setForcedBoard', {
+          faces: FORCED_4X4,
+          veinIndices: [1, 10],
+          mode: 'solo',
+          ruleset: 'quartz',
+          gridSize: 4,
+          durationSec: 180,
+          seed: 444,
+        });
+        await t.game('act', 'finishRound', { immediateAssay: true });
+        await t.game('act', 'toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
+        await stepMs(t, 360);
+        await t.waitFrames(2);
+        const assay4 = await measureProjectedDom();
+        t.expect(assay4.domMinDim >= 44, `[${ren} VP-01 Assay 4x4] DOM cells ${assay4.minW}x${assay4.minH}px >= 44px`);
+        t.equal(assay4.canAssayCubeFilter, true, `[${ren} VP-01 Assay 4x4] NK-08 remains enabled on >= 44px 4x4 Assay`);
+        t.equal((await t.game('act', 'tapAssayCube', 0)).applied, true, `[${ren} VP-01 Assay 4x4] tapAssayCube(0) applies`);
+        await t.game('act', 'clearAssayFilter');
+      }
+    },
+  },
 ];

@@ -341,19 +341,23 @@ export const tests = [
       t.expect(slot4Relaxed.glintW <= 64.5 && slot4Relaxed.glintH >= 44, `360px Relaxed Glint ${slot4Relaxed.glintW.toFixed(1)}x${slot4Relaxed.glintH.toFixed(1)} fits <= 64px & >= 44px`);
       t.expect(slot4Relaxed.ccwW >= 44 && slot4Relaxed.cwW >= 44, 'Relaxed preserves both 44x44 Rotate CCW & CW (CD-WF5-07)');
 
-      // Active Play 5x5 at 360x560 at 100% AND 115% text scale (active cubes MUST stay >= 52px!)
+      // Active Play 5x5 at 360x560 at 100% AND 115% text scale (flat >= 52px & projected DOM >= 44px touch floor, OD-W4-01)
       await t.game('act', 'startSolo', { gridSize: 5, durationSec: 180, ruleset: 'quartz', seed: 77, skipVeil: true });
       await t.waitFrames(2);
       await auditScreenGeometry(t, 'VP-01-S07-5x5-100%', { allowScrollY: false });
       const m5_100 = await t.game('getLayoutMetrics');
-      t.expect(m5_100.cubeSize >= 52, `VP-01 5x5 100% cubeSize ${m5_100.cubeSize} >= 52px`);
+      const domMin5_100 = await t.page.evaluate(() => Math.min(...Array.from(document.querySelectorAll('#aria-grid-mount [role="gridcell"]')).map((el) => { const r = el.getBoundingClientRect(); return Math.min(r.width, r.height); })));
+      t.expect(m5_100.activeCubePx >= 52, `VP-01 5x5 100% logical activeCubePx ${m5_100.activeCubePx} >= 52px`);
+      t.expect(m5_100.cubeSize >= 44 && domMin5_100 >= 44, `VP-01 5x5 100% projected DOM touch target ${domMin5_100.toFixed(1)}px (cubeSize=${m5_100.cubeSize}) >= 44px`);
       await t.shot('gb-vp01-360x560-s07-active-5x5');
 
       await t.game('act', 'setUiScale', 1.15);
       await t.waitFrames(2);
       await auditScreenGeometry(t, 'VP-01-S07-5x5-115%', { allowScrollY: false });
       const m5_115 = await t.game('getLayoutMetrics');
-      t.expect(m5_115.cubeSize >= 52, `VP-01 5x5 115% cubeSize ${m5_115.cubeSize} >= 52px`);
+      const domMin5_115 = await t.page.evaluate(() => Math.min(...Array.from(document.querySelectorAll('#aria-grid-mount [role="gridcell"]')).map((el) => { const r = el.getBoundingClientRect(); return Math.min(r.width, r.height); })));
+      t.expect(m5_115.activeCubePx >= 52, `VP-01 5x5 115% logical activeCubePx ${m5_115.activeCubePx} >= 52px`);
+      t.expect(m5_115.cubeSize >= 44 && domMin5_115 >= 44, `VP-01 5x5 115% projected DOM touch target ${domMin5_115.toFixed(1)}px (cubeSize=${m5_115.cubeSize}) >= 44px`);
 
       // S08 Paused Veiled at 360x560 (115% scale)
       await t.game('act', 'pause');
@@ -417,8 +421,10 @@ export const tests = [
       await t.waitFrames(2);
       await auditScreenGeometry(t, 'VP-03-S07-5x5-Landscape', { allowScrollY: false });
       const vp03Metrics = await t.game('getLayoutMetrics');
+      const vp03DomMin = await t.page.evaluate(() => Math.min(...Array.from(document.querySelectorAll('#aria-grid-mount [role="gridcell"]')).map((el) => { const r = el.getBoundingClientRect(); return Math.min(r.width, r.height); })));
       t.equal(vp03Metrics.vpClass, 'B', '667x320 classified as Class B Landscape');
-      t.expect(vp03Metrics.cubeSize >= 52, `VP-03 667x320 5x5 cubeSize ${vp03Metrics.cubeSize} >= 52px`);
+      t.expect(vp03Metrics.activeCubePx >= 52, `VP-03 667x320 5x5 logical activeCubePx ${vp03Metrics.activeCubePx} >= 52px`);
+      t.expect(vp03Metrics.cubeSize >= 44 && vp03DomMin >= 44, `VP-03 667x320 5x5 projected DOM touch target ${vp03DomMin.toFixed(1)}px (cubeSize=${vp03Metrics.cubeSize}) >= 44px`);
       await t.shot('gb-vp03-667x320-s07-active-5x5');
 
       // VP-03 Pause Veil: 2-column split with scrollable right rail & 0px page overflow
@@ -675,14 +681,19 @@ export const tests = [
       await t.shot('gb-5x5-active-rot45', { wait: false });
       await t.game('act', 'animAt', { sequence: 'TRAY_ROTATE_90', tMs: 160, dir: 1 });
 
-      // Enter Assay S11 on 360x560 -> docked 256px tray = 44.8px cells!
+      // Enter Assay S11 on 360x560 -> docked 256px angled 5x5 tray: flat ref is 44.8px, projected DOM < 44px -> CD-WF2-08 strictly disables NK-08!
       await t.game('act', 'finishRound', { immediateAssay: true });
       await stepMs(t, 400);
       await t.waitFrames(2);
       const assayMetrics = await t.game('getLayoutMetrics');
+      const assayDomMin = await t.page.evaluate(() => Math.min(...Array.from(document.querySelectorAll('#aria-grid-mount [role="gridcell"]')).map((el) => { const r = el.getBoundingClientRect(); return Math.min(r.width, r.height); })));
       t.equal(assayMetrics.trayLayout.outerPx, 256, '360x560 docked 5x5 Assay tray is 256px');
-      t.expect(Math.abs(assayMetrics.cubeSize - 44.8) < 0.05, `Docked 5x5 Assay cubeSize is 44.8px (got ${assayMetrics.cubeSize})`);
-      t.equal(assayMetrics.canAssayCubeFilter, true, '44.8px >= 44px enables NK-08 dimmed-cube tap filter');
+      t.expect(Math.abs(assayMetrics.assayCubePx - 44.8) < 0.05, `Docked 5x5 Assay logical container cube ref is 44.8px (got ${assayMetrics.assayCubePx})`);
+      t.expect(assayMetrics.cubeSize < 44 && assayDomMin < 44, `Angled 256px 5x5 Assay projected DOM min ${assayDomMin.toFixed(1)}px (cubeSize=${assayMetrics.cubeSize}) < 44px`);
+      t.equal(assayMetrics.canAssayCubeFilter, false, 'CD-WF2-08: projected < 44px 256px 5x5 Assay strictly disables NK-08 dimmed-cube tap filter');
+      const refusedAssayTap = await t.game('act', 'tapAssayCube', 0);
+      t.equal(refusedAssayTap.applied, false, 'CD-WF2-08: tapAssayCube refuses on projected < 44px 256px 5x5 Assay');
+      t.equal(refusedAssayTap.reason, 'below_44px', 'CD-WF2-08: refusal reason is below_44px');
 
       // Switch to Veins tab and select DISQUALIFICATIONS (16 cubes, step 4 on Qu+◇2, step 15 on N+◇2, bridging both veins!)
       await t.game('act', 'selectAssayTab', 'veins');
