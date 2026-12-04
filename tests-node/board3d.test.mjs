@@ -10,18 +10,26 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { THREE } from '../src/js/three-lib.js';
+import { MESHES, MESH_PIECE_NAMES } from '../src/js/pieces-mesh.js';
 import {
   CAMERA_CONFIG,
+  CONDUIT_3D_METRICS,
+  ENV_INTENSITIES,
+  QUALITY_TIERS,
   TRAY_3D_METRICS,
   TUMBLE_3D_DURATION_MS,
   VEIL_LIFT_DURATION_MS,
   WATCHDOG_CONFIG,
+  buildOuachitaStudioEnvTexture,
   computeTargetCubeQuaternion,
   computeTopAtlasSpec,
   computeTray3DGridSpec,
+  createAssayChevronGeometry,
+  createBlenderQuartzCubeGeometry,
   createChamferedCubeGeometry,
   createFrameWatchdog,
   createTumblePlan,
+  decodePiece,
   evaluateTumbleCube,
   evaluateVeilLift,
   probe,
@@ -398,4 +406,186 @@ test('W5-OD-01B static hygiene: inline.mjs compatible, deterministic PRNG, zero 
   assert.equal(/\b(boggle|scrabble)\b/i.test(src), false, 'zero trademark leakage');
   // CD-WF1-11: Clear Mount Ida quartz only — zero purple amethyst hues
   assert.equal(/#(6b4c9a|7b5ea7|8a2be2|9370db|9b59b6)/i.test(src), false, 'zero purple amethyst accents');
+  // W6-BL-02: Zero PMREMGenerator usage (guarantees zero ANGLE D3D11 HLSL X4122 warnings)
+  assert.equal(/\bnew\s+THREE\.PMREMGenerator\b/.test(src), false, 'zero PMREMGenerator calls in board3d.js');
+  assert.equal(/\r\n/.test(src), false, 'strict LF line endings in board3d.js');
+  const threeLibSrc = fs.readFileSync(path.join(ROOT, 'src/js/three-lib.js'), 'utf8');
+  assert.equal(/\r\n/.test(threeLibSrc), false, 'strict LF line endings in three-lib.js');
+  assert.equal(/https?:\/\//i.test(threeLibSrc), false, 'zero http(s):// URLs in three-lib.js');
+  assert.ok(typeof THREE.DataTexture === 'function', 'three-lib exports DataTexture for offline CubeUV probe');
+  assert.ok(THREE.CubeUVReflectionMapping !== undefined, 'three-lib exports CubeUVReflectionMapping');
+  assert.equal(THREE.PMREMGenerator, undefined, 'unused PMREMGenerator tree-shaken out of three-lib.js');
+});
+
+test('W6-BL-02 decodePiece(): converts all 10 Blender Z-up meshes to Three.js Y-up with crevice AO and caching', () => {
+  assert.equal(MESH_PIECE_NAMES.length, 10, 'exactly 10 Blender 5.2 sculpted pieces registered');
+  assert.throws(() => decodePiece('nonexistent_piece_xyz'), /Unknown Blender mesh piece/);
+
+  for (const name of MESH_PIECE_NAMES) {
+    const raw = MESHES[name];
+    const dec = decodePiece(name);
+    assert.equal(decodePiece(name), dec, `${name}: decodePiece caches decoded BufferGeometries`);
+    assert.equal(dec.name, name);
+    assert.equal(dec.tris, raw.tris);
+    assert.equal(dec.groups.length, raw.g.length);
+
+    // Verify exact Z-up (x, y, z) -> Y-up (x, z, -y) bounds mapping
+    const [loX, loY, loZ] = raw.lo;
+    const [hiX, hiY, hiZ] = raw.hi;
+    assert.ok(Math.abs(dec.boundsMin[0] - loX) < 1e-6, `${name}: boundsMin.x`);
+    assert.ok(Math.abs(dec.boundsMin[1] - loZ) < 1e-6, `${name}: boundsMin.y = Blender lo.z`);
+    assert.ok(Math.abs(dec.boundsMin[2] - (-hiY)) < 1e-6, `${name}: boundsMin.z = -Blender hi.y`);
+    assert.ok(Math.abs(dec.boundsMax[0] - hiX) < 1e-6, `${name}: boundsMax.x`);
+    assert.ok(Math.abs(dec.boundsMax[1] - hiZ) < 1e-6, `${name}: boundsMax.y = Blender hi.z`);
+    assert.ok(Math.abs(dec.boundsMax[2] - (-loY)) < 1e-6, `${name}: boundsMax.z = -Blender lo.y`);
+    assert.ok(dec.boundsMin[1] >= -0.001, `${name}: seated cleanly at Y >= 0 (${dec.boundsMin[1]})`);
+
+    let totalTriIdx = 0;
+    let minCol = 1;
+    let maxCol = 0;
+    for (const grp of dec.groups) {
+      const geo = grp.geo;
+      const pos = geo.attributes.position;
+      const nrm = geo.attributes.normal;
+      const uv = geo.attributes.uv;
+      const col = geo.attributes.color;
+      const idx = geo.index;
+      assert.ok(pos && nrm && uv && col && idx, `${name}.${grp.name}: has pos, normal, uv, color, index`);
+      assert.equal(nrm.count, pos.count);
+      assert.equal(uv.count, pos.count);
+      assert.equal(col.count, pos.count);
+      assert.ok(idx.count > 0 && idx.count % 3 === 0);
+      totalTriIdx += idx.count;
+
+      for (let i = 0; i < pos.count; i++) {
+        const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
+        assert.ok(Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz), `${name}.${grp.name}: finite pos`);
+        assert.ok(py >= dec.boundsMin[1] - 0.002 && py <= dec.boundsMax[1] + 0.002, `${name}.${grp.name}: Y inside Z-up->Y-up bounds`);
+        const nx = nrm.getX(i), ny = nrm.getY(i), nz = nrm.getZ(i);
+        const nLen = Math.hypot(nx, ny, nz);
+        assert.ok(nLen > 0.96 && nLen < 1.04, `${name}.${grp.name}: unit normal (len=${nLen})`);
+        const u = uv.getX(i), v = uv.getY(i);
+        assert.ok(u >= -1e-4 && u <= 1 + 1e-4 && v >= -1e-4 && v <= 1 + 1e-4, `${name}.${grp.name}: UV in [0,1]`);
+        const cr = col.getX(i), cg = col.getY(i), cb = col.getZ(i);
+        assert.ok(cr >= 0 && cr <= 1 && cg >= 0 && cg <= 1 && cb >= 0 && cb <= 1, `${name}.${grp.name}: AO color in [0,1]`);
+        minCol = Math.min(minCol, cr, cg, cb);
+        maxCol = Math.max(maxCol, cr, cg, cb);
+      }
+      for (let k = 0; k < idx.count; k++) {
+        const vi = idx.getX(k);
+        assert.ok(vi >= 0 && vi < pos.count, `${name}.${grp.name}: index ${vi} in bounds`);
+      }
+    }
+    assert.equal(totalTriIdx / 3, raw.tris, `${name}: decoded triangle count matches metadata`);
+    assert.ok(maxCol > 0.5, `${name}: vertex color AO non-black (max=${maxCol})`);
+    assert.ok(minCol <= maxCol, `${name}: valid vertex color AO range [${minCol}, ${maxCol}]`);
+  }
+});
+
+test('W6-BL-02 createBlenderQuartzCubeGeometry(): 3 material groups, 6 faceGroups, centered & micro-domed crown', () => {
+  for (const n of [4, 5]) {
+    const spec = computeTray3DGridSpec(n);
+    const geo = createBlenderQuartzCubeGeometry(spec.cubeSpan, spec.cubeHeight);
+    assert.equal(geo.groups.length, 3, `${n}x${n}: 3 material draw groups [sides, bevel, top]`);
+    assert.equal(geo.userData.faceGroups.length, 6, `${n}x${n}: 6 mapped faceGroups (5 sibling sides + 1 top)`);
+    assert.equal(geo.userData.faceGroups.filter((f) => f.isTop).length, 1);
+    assert.equal(geo.userData.faceGroups.filter((f) => !f.isTop).length, 5);
+    assert.ok(geo.userData.baseUv instanceof Float32Array);
+    assert.equal(geo.userData.baseUv.length, geo.attributes.uv.count * 2);
+
+    const pos = geo.attributes.position;
+    let minY = Infinity, maxY = -Infinity, maxAbsX = 0, maxAbsZ = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      maxAbsX = Math.max(maxAbsX, Math.abs(x));
+      maxAbsZ = Math.max(maxAbsZ, Math.abs(z));
+    }
+    assert.ok(Math.abs(minY - (-spec.cubeHeight * 0.5)) < 0.005, `${n}x${n}: flat bottom centered at -h/2`);
+    assert.ok(maxY >= spec.cubeHeight * 0.5 - 0.005 && maxY <= spec.cubeHeight * 0.5 + 0.015, `${n}x${n}: micro-domed top at +h/2`);
+    assert.ok(Math.abs(maxAbsX - spec.cubeSpan * 0.5) < 0.005, `${n}x${n}: X span matches cubeSpan`);
+    assert.ok(Math.abs(maxAbsZ - spec.cubeSpan * 0.5) < 0.005, `${n}x${n}: Z span matches cubeSpan`);
+    geo.dispose();
+  }
+});
+
+test('W6-BL-02 buildOuachitaStudioEnvTexture(): zero-PMREM CubeUV DataTexture with 0.00% amethyst tint', () => {
+  const tex = buildOuachitaStudioEnvTexture();
+  assert.equal(tex.mapping, THREE.CubeUVReflectionMapping);
+  assert.equal(tex.image.width, 336);
+  assert.equal(tex.image.height, 256);
+  assert.equal(tex.format, THREE.RGBAFormat);
+  assert.equal(tex.type, THREE.UnsignedByteType);
+  assert.equal(tex.generateMipmaps, false);
+
+  const data = tex.image.data;
+  assert.equal(data.length, 336 * 256 * 4);
+  let brightPx = 0;
+  let darkPx = 0;
+  let amethystPx = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
+    assert.equal(a, 255, 'opaque studio env alpha');
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (lum >= 180) brightPx++;
+    if (lum <= 70) darkPx++;
+    if (r > g + 18 && b > g + 18) amethystPx++;
+  }
+  assert.ok(brightPx > 400, `studio softbox highlights present (${brightPx} bright px)`);
+  assert.ok(darkPx > 2000, `studio ground/shadow bounce present (${darkPx} dark px)`);
+  assert.equal(amethystPx, 0, 'CD-WF3-07: strictly 0.00% purple amethyst tint in studio environment probe');
+  tex.dispose();
+});
+
+test('W6-BL-02 QUALITY_TIERS, ENV_INTENSITIES, CONDUIT_3D_METRICS & sculpted Assay chevron contract', () => {
+  // Quality tiers (Ultra vs High)
+  assert.equal(QUALITY_TIERS.ultra.shadowMapSize, 2048);
+  assert.equal(QUALITY_TIERS.high.shadowMapSize, 1024);
+  assert.equal(QUALITY_TIERS.ultra.maxAnisotropy, 16);
+  assert.equal(QUALITY_TIERS.high.maxAnisotropy, 8);
+  assert.equal(QUALITY_TIERS.ultra.dprCap, 2.0);
+  assert.equal(QUALITY_TIERS.high.dprCap, 1.5);
+  assert.equal(QUALITY_TIERS.ultra.useBumpMaps, true);
+  assert.equal(QUALITY_TIERS.high.useBumpMaps, false);
+  assert.equal(QUALITY_TIERS.ultra.veinCollarDetail, 'full');
+  assert.equal(QUALITY_TIERS.high.veinCollarDetail, 'simple');
+
+  // Ruling 21 & W6-BL-02 reflection probe intensities
+  assert.ok(ENV_INTENSITIES.quartzTop <= 0.10, `quartz_top envMapIntensity (${ENV_INTENSITIES.quartzTop}) <= 0.10 for >= 7:1 glare-free glyphs`);
+  assert.equal(ENV_INTENSITIES.quartzBevel, 1.15);
+  assert.equal(ENV_INTENSITIES.quartzCluster, 1.15);
+  assert.equal(ENV_INTENSITIES.brassAntique, 0.95);
+  assert.equal(ENV_INTENSITIES.loupeGlass, 1.25);
+  assert.equal(ENV_INTENSITIES.matteDim, 0.0, 'CD-WF2-03: flat-matte Assay-Dim receives 0 env reflection');
+
+  // Recessed floor-groove conduits strictly inside floorY + 0.055..0.12 and narrower than 5x5 diagonal clearance
+  for (const k of ['nodePadYOffset', 'sheathYOffset', 'coreYOffset', 'chevronYOffset']) {
+    const v = CONDUIT_3D_METRICS[k];
+    assert.ok(v >= 0.055 && v <= 0.12, `${k}=${v} strictly inside recessed pocket groove [0.055, 0.12]`);
+  }
+  const spec5 = computeTray3DGridSpec(5);
+  const diagClearance5x5 = (spec5.stride / Math.SQRT2) - (0.622 * spec5.cubeSpan);
+  assert.ok(CONDUIT_3D_METRICS.bridgeSheathRadius < diagClearance5x5, `bridge sheath (${CONDUIT_3D_METRICS.bridgeSheathRadius}) < 5x5 diagonal clearance (${diagClearance5x5.toFixed(4)})`);
+  assert.ok(TRAY_3D_METRICS.floorY + CONDUIT_3D_METRICS.chevronYOffset < spec5.cubeTopY - 0.25, 'conduits sit far below 5x5 cube crowns');
+
+  // Sculpted directional Assay chevron geometry (+Y upward top face, +Z apex)
+  const chev = createAssayChevronGeometry();
+  const pos = chev.attributes.position;
+  const nrm = chev.attributes.normal;
+  assert.ok(pos.count >= 24 && pos.count % 3 === 0);
+  let topUpVerts = 0;
+  let botDownVerts = 0;
+  let maxZ = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const py = pos.getY(i);
+    assert.ok(Number.isFinite(pos.getX(i)) && Number.isFinite(py) && Number.isFinite(pos.getZ(i)));
+    if (py > 0 && nrm.getY(i) > 0.95) topUpVerts++;
+    if (py < 0 && nrm.getY(i) < -0.95) botDownVerts++;
+    if (pos.getZ(i) > maxZ) maxZ = pos.getZ(i);
+  }
+  assert.ok(topUpVerts >= 12, `Assay chevron top face (y>0) has outward +Y normals (got ${topUpVerts})`);
+  assert.ok(botDownVerts >= 12, `Assay chevron bottom face (y<0) has outward -Y normals (got ${botDownVerts})`);
+  assert.ok(maxZ > 0.08, `Assay chevron apex points along +Z (maxZ=${maxZ})`);
+  chev.dispose();
 });

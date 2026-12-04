@@ -1,10 +1,10 @@
-// Angled 3D Ouachita Cedar Workbench, Deep Cedar Sluice Container, 6-Sided Chamfered
-// Clear-Quartz Cubes, Ambient Props & Deterministic Physical Pre-Round 3D Cube Tumble.
-// Inspired by Bathhouse Barons (hsg-property-game) & Bathhouse Letters (hsg-word-tiles)
-// dual-renderer architecture (OD-W4-01, OD-W4-03, Reopened CD-WF2-01/CD-WF3-01/CD-WF1-11).
+// Angled 3D Ouachita Cedar Workbench, Deep Cedar Sluice Container, 10 Blender 5.2 Sculpted
+// Tabletop Pieces, Offline Studio Reflection Probe, Micro-Detail PBR, Recessed Trace Conduits
+// & Deterministic Physical Pre-Round 3D Cube Tumble (OD-W4-01..03, OD-W5-01..03, W6-BL-02).
 // Pure ESM compatible with shared/tools/inline.mjs (named const/function exports only, deterministic PRNG).
 
 import { THREE } from './three-lib.js';
+import { MESHES, MESH_PIECE_NAMES } from './pieces-mesh.js';
 import {
   CUBE_ORIENTATION,
   KINEMATICS,
@@ -37,6 +37,69 @@ import { EASING, RENDER_MODES } from './rig.js';
 
 export const TUMBLE_3D_DURATION_MS = 780;
 export const VEIL_LIFT_DURATION_MS = 190;
+
+export const QUALITY_TIERS = Object.freeze({
+  ultra: Object.freeze({
+    id: 'ultra',
+    shadowMapSize: 2048,
+    maxAnisotropy: 16,
+    dprCap: 2.0,
+    envScale: 1.0,
+    shadowRadius: 3.4,
+    useBumpMaps: true,
+    veinCollarDetail: 'full',
+  }),
+  high: Object.freeze({
+    id: 'high',
+    shadowMapSize: 1024,
+    maxAnisotropy: 8,
+    dprCap: 1.5,
+    envScale: 0.58,
+    shadowRadius: 2.2,
+    useBumpMaps: false,
+    veinCollarDetail: 'simple',
+  }),
+});
+
+// Per-material Studio Reflection Probe intensities (W6-BL-02, Wave 6 Ruling 21):
+// quartz_top stays strictly <= 0.10 so flat letter crowns retain glare-free >= 7:1 contrast,
+// while clearcoat quartz bevels/cluster, brushed brass, and optical loupe glass gleam richly.
+export const ENV_INTENSITIES = Object.freeze({
+  quartzTop: 0.08,
+  quartzBevel: 1.15,
+  quartzSides: 0.42,
+  quartzCluster: 1.15,
+  veinPip: 1.15,
+  veinMineral: 0.04,
+  brassAntique: 0.95,
+  loupeBrass: 0.95,
+  loupeGlass: 1.25,
+  brassDark: 0.35,
+  cedarFrame: 0.20,
+  cedarFloor: 0.14,
+  tableCedar: 0.18,
+  leather: 0.22,
+  veilCedar: 0.08,
+  veilBrass: 0.14,
+  matteDim: 0.0,
+  moteQuartz: 1.05,
+});
+
+// Recessed pocket-floor trace & Assay conduit heights (W6-BL-02: floorY + 0.055..0.12, zero cube corner poke-through)
+export const CONDUIT_3D_METRICS = Object.freeze({
+  nodePadYOffset: 0.058,
+  sheathYOffset: 0.092,
+  coreYOffset: 0.106,
+  chevronYOffset: 0.118,
+  sheathRadius: 0.044,
+  bridgeSheathRadius: 0.056,
+  coreRadius: 0.018,
+  bridgeCoreRadius: 0.022,
+  riffleHeight4x4: 0.084,
+  riffleHeight5x5: 0.078,
+  riffleTenonHeight: 0.445,
+  riffleTenonLength: 0.22,
+});
 
 export const WATCHDOG_CONFIG = Object.freeze({
   submitMs: 34,
@@ -346,6 +409,449 @@ export function computeTargetCubeQuaternion(targetAngleDeg = 0) {
   return new THREE.Quaternion().setFromAxisAngle(UP_AXIS, rad);
 }
 
+// ── 2B. Blender 5.2 Quantized Mesh Decoder (Z-up -> Three.js Y-up, Cached) ──
+const _decodedPieceCache = new Map();
+const BLENDER_CUBE_CANON_H = 0.62;
+const BLENDER_VEIN_COLLAR_SEAT_Z = 0.585; // seats collar skirt flush on upper bevel slope (0.542..0.620)
+const BLENDER_RIFFLE_CANON_W = 0.076;
+const BLENDER_RIFFLE_CANON_H = 0.36;
+
+function decodeBase64Typed(b64, TypedCtor) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TypedCtor(bytes.buffer);
+}
+
+// Decodes MESHES[name] from Blender Z-up (bx, by, bz) to Three.js Y-up (bx, bz, -by) [det=+1],
+// preserving split normals, mitred/planar UVs, and baked Uint8 RGB vertex-color crevice AO.
+export function decodePiece(name) {
+  if (_decodedPieceCache.has(name)) {
+    return _decodedPieceCache.get(name);
+  }
+  const piece = MESHES[name];
+  if (!piece || !Array.isArray(piece.g)) {
+    throw new Error(`Unknown Blender mesh piece: ${name}`);
+  }
+  const { lo, hi, g } = piece;
+  const spanX = hi[0] - lo[0] || 1;
+  const spanY = hi[1] - lo[1] || 1;
+  const spanZ = hi[2] - lo[2] || 1;
+
+  const groups = g.map((grp) => {
+    const pq = decodeBase64Typed(grp.p, Int16Array);
+    const nq = decodeBase64Typed(grp.n, Int8Array);
+    const uq = decodeBase64Typed(grp.u, Uint16Array);
+    const cq = decodeBase64Typed(grp.c, Uint8Array);
+    const idx = decodeBase64Typed(grp.i, Uint16Array);
+    const vertCount = pq.length / 3;
+
+    const pos = new Float32Array(pq.length);
+    const nor = new Float32Array(nq.length);
+    const uv = new Float32Array(vertCount * 2);
+    const col = new Float32Array(cq.length);
+
+    for (let i = 0, j = 0; i < vertCount; i++, j += 2) {
+      const i3 = i * 3;
+      const bx = lo[0] + ((pq[i3] + 32768) / 65535) * spanX;
+      const by = lo[1] + ((pq[i3 + 1] + 32768) / 65535) * spanY;
+      const bz = lo[2] + ((pq[i3 + 2] + 32768) / 65535) * spanZ;
+      // Blender Z-up (x, y, z) -> Three.js Y-up (x, z, -y)
+      pos[i3] = bx;
+      pos[i3 + 1] = bz;
+      pos[i3 + 2] = -by;
+
+      const bnx = nq[i3] / 127;
+      const bny = nq[i3 + 1] / 127;
+      const bnz = nq[i3 + 2] / 127;
+      const nLen = Math.hypot(bnx, bny, bnz) || 1;
+      nor[i3] = bnx / nLen;
+      nor[i3 + 1] = bnz / nLen;
+      nor[i3 + 2] = -bny / nLen;
+
+      uv[j] = uq[j] / 65535;
+      uv[j + 1] = uq[j + 1] / 65535;
+
+      col[i3] = cq[i3] / 255;
+      col[i3 + 1] = cq[i3 + 1] / 255;
+      col[i3 + 2] = cq[i3 + 2] / 255;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    geo.computeBoundingSphere();
+    geo.computeBoundingBox();
+
+    return Object.freeze({
+      name: grp.mat?.name || 'none',
+      mat: grp.mat,
+      fg: grp.fg ? grp.fg.map((f) => Object.freeze({ ...f })) : null,
+      vertCount,
+      triCount: idx.length / 3,
+      geo,
+      baseUv: new Float32Array(uv),
+    });
+  });
+
+  const decoded = Object.freeze({
+    name,
+    tris: piece.tris,
+    lo: Object.freeze([...lo]),
+    hi: Object.freeze([...hi]),
+    boundsMin: Object.freeze([lo[0], lo[2], -hi[1]]),
+    boundsMax: Object.freeze([hi[0], hi[2], -lo[1]]),
+    groups: Object.freeze(groups),
+  });
+  _decodedPieceCache.set(name, decoded);
+  return decoded;
+}
+
+function cloneDecodedGeo(geo) {
+  return geo.clone();
+}
+
+function buildPieceGroup(name, resolveMaterial, opts = {}) {
+  const dec = decodePiece(name);
+  const group = new THREE.Group();
+  group.name = `blender-${name}`;
+  for (const grp of dec.groups) {
+    const mat = resolveMaterial(grp.mat, grp);
+    const mesh = new THREE.Mesh(cloneDecodedGeo(grp.geo), mat);
+    mesh.name = grp.name;
+    mesh.castShadow = typeof opts.castShadow === 'function'
+      ? Boolean(opts.castShadow(grp.name))
+      : (opts.castShadow !== undefined ? Boolean(opts.castShadow) : (grp.name !== 'loupe_glass' && grp.name !== 'cedar_floor' && grp.name !== 'felt_foot'));
+    mesh.receiveShadow = typeof opts.receiveShadow === 'function'
+      ? Boolean(opts.receiveShadow(grp.name))
+      : (opts.receiveShadow !== undefined ? Boolean(opts.receiveShadow) : grp.name !== 'loupe_glass');
+    group.add(mesh);
+  }
+  return group;
+}
+
+// Builds a vertically centered, grid-scaled 3-group BufferGeometry from Blender `quartz_cube`:
+// group 0 = quartz_sides (5 sibling faces w/ fg ranges), group 1 = quartz_bevel, group 2 = quartz_top.
+export function createBlenderQuartzCubeGeometry(cubeSpan = 1, cubeHeight = BLENDER_CUBE_CANON_H) {
+  const dec = decodePiece('quartz_cube');
+  const byName = Object.fromEntries(dec.groups.map((g) => [g.name, g]));
+  const ordered = [byName.quartz_sides, byName.quartz_bevel, byName.quartz_top];
+  if (!ordered[0] || !ordered[1] || !ordered[2]) {
+    throw new Error('quartz_cube missing required material groups (quartz_sides, quartz_bevel, quartz_top)');
+  }
+
+  const sy = cubeHeight / BLENDER_CUBE_CANON_H;
+  const sx = cubeSpan;
+  const sz = cubeSpan;
+  const yShift = -cubeHeight * 0.5;
+  const invSx = 1 / (sx || 1);
+  const invSy = 1 / (sy || 1);
+  const invSz = 1 / (sz || 1);
+
+  let totalVerts = 0;
+  let totalIdx = 0;
+  for (const g of ordered) {
+    totalVerts += g.vertCount;
+    totalIdx += g.geo.index.count;
+  }
+
+  const pos = new Float32Array(totalVerts * 3);
+  const nor = new Float32Array(totalVerts * 3);
+  const uv = new Float32Array(totalVerts * 2);
+  const col = new Float32Array(totalVerts * 3);
+  const idx = new Uint16Array(totalIdx);
+
+  const geo = new THREE.BufferGeometry();
+  const faceGroups = [];
+  let vCursor = 0;
+  let iCursor = 0;
+
+  for (let matIdx = 0; matIdx < ordered.length; matIdx++) {
+    const g = ordered[matIdx];
+    const gPos = g.geo.attributes.position.array;
+    const gNor = g.geo.attributes.normal.array;
+    const gUv = g.geo.attributes.uv.array;
+    const gCol = g.geo.attributes.color.array;
+    const gIdx = g.geo.index.array;
+
+    for (let i = 0; i < g.vertCount; i++) {
+      const src3 = i * 3;
+      const dst3 = (vCursor + i) * 3;
+      pos[dst3] = gPos[src3] * sx;
+      pos[dst3 + 1] = gPos[src3 + 1] * sy + yShift;
+      pos[dst3 + 2] = gPos[src3 + 2] * sz;
+
+      const nx = gNor[src3] * invSx;
+      const ny = gNor[src3 + 1] * invSy;
+      const nz = gNor[src3 + 2] * invSz;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nor[dst3] = nx / nLen;
+      nor[dst3 + 1] = ny / nLen;
+      nor[dst3 + 2] = nz / nLen;
+
+      col[dst3] = gCol[src3];
+      col[dst3 + 1] = gCol[src3 + 1];
+      col[dst3 + 2] = gCol[src3 + 2];
+
+      const src2 = i * 2;
+      const dst2 = (vCursor + i) * 2;
+      uv[dst2] = gUv[src2];
+      uv[dst2 + 1] = gUv[src2 + 1];
+    }
+
+    for (let k = 0; k < gIdx.length; k++) {
+      idx[iCursor + k] = gIdx[k] + vCursor;
+    }
+
+    geo.addGroup(iCursor, gIdx.length, matIdx);
+    if (matIdx === 0 && Array.isArray(g.fg)) {
+      for (const f of g.fg) {
+        faceGroups.push({ start: iCursor + f.s, count: f.n, faceIdx: f.f, isTop: false });
+      }
+    } else if (matIdx === 2) {
+      faceGroups.push({ start: iCursor, count: gIdx.length, faceIdx: 0, isTop: true });
+    }
+
+    vCursor += g.vertCount;
+    iCursor += gIdx.length;
+  }
+
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.userData.faceGroups = faceGroups;
+  geo.userData.baseUv = new Float32Array(uv);
+  geo.computeBoundingSphere();
+  geo.computeBoundingBox();
+  return geo;
+}
+
+function buildScaledVeinCollarGeos(spec) {
+  const dec = decodePiece('vein_collar');
+  const sy = spec.cubeHeight / BLENDER_CUBE_CANON_H;
+  const sx = spec.cubeSpan;
+  const sz = spec.cubeSpan;
+  const yOffset = (BLENDER_VEIN_COLLAR_SEAT_Z - BLENDER_CUBE_CANON_H * 0.5) * sy;
+
+  const out = {};
+  for (const grp of dec.groups) {
+    const geo = cloneDecodedGeo(grp.geo);
+    const p = geo.attributes.position;
+    const n = geo.attributes.normal;
+    const invSx = 1 / (sx || 1);
+    const invSy = 1 / (sy || 1);
+    const invSz = 1 / (sz || 1);
+    for (let i = 0; i < p.count; i++) {
+      p.setXYZ(i, p.getX(i) * sx, p.getY(i) * sy + yOffset, p.getZ(i) * sz);
+      const nx = n.getX(i) * invSx;
+      const ny = n.getY(i) * invSy;
+      const nz = n.getZ(i) * invSz;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      n.setXYZ(i, nx / len, ny / len, nz / len);
+    }
+    p.needsUpdate = true;
+    n.needsUpdate = true;
+    geo.computeBoundingSphere();
+    out[grp.name] = geo;
+  }
+  return out;
+}
+
+function buildCenteredMoteGeometry() {
+  const dec = decodePiece('crystal_mote');
+  const geo = cloneDecodedGeo(dec.groups[0].geo);
+  const p = geo.attributes.position;
+  const yMid = (dec.boundsMin[1] + dec.boundsMax[1]) * 0.5;
+  for (let i = 0; i < p.count; i++) {
+    p.setY(i, p.getY(i) - yMid);
+  }
+  p.needsUpdate = true;
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+// Sculpted low-profile directional 3D Assay chevron pointing toward +Z (replaces chunky cone)
+export function createAssayChevronGeometry() {
+  const h = 0.011;
+  // 6 outline points of a crisp beveled V-chevron in XZ plane
+  const pts = [
+    [0.0, 0.095],     // 0: forward apex
+    [0.088, -0.048],  // 1: right wing tip
+    [0.056, -0.072],  // 2: right inner notch corner
+    [0.0, 0.018],     // 3: rear V-cleft
+    [-0.056, -0.072], // 4: left inner notch corner
+    [-0.088, -0.048], // 5: left wing tip
+  ];
+  const positions = [];
+  const pushTri = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
+    positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  };
+  // Top face (+Y normal, CCW when viewed from +Y) & bottom face (-Y normal) split into 4 crisp triangles
+  const topTris = [
+    [0, 3, 5], [5, 3, 4],
+    [0, 1, 3], [1, 2, 3],
+  ];
+  for (const [a, b, c] of topTris) {
+    pushTri(pts[a][0], h, pts[a][1], pts[b][0], h, pts[b][1], pts[c][0], h, pts[c][1]);
+    pushTri(pts[a][0], -h, pts[a][1], pts[c][0], -h, pts[c][1], pts[b][0], -h, pts[b][1]);
+  }
+  // Vertical beveled perimeter walls
+  for (let i = 0; i < pts.length; i++) {
+    const j = (i + 1) % pts.length;
+    const [x0, z0] = pts[i];
+    const [x1, z1] = pts[j];
+    pushTri(x0, -h, z0, x1, -h, z1, x1, h, z1);
+    pushTri(x0, -h, z0, x1, h, z1, x0, h, z0);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+// ── 2C. Offline Procedural Ouachita Porch Studio Reflection Probe (Zero-Warning CubeUV DataTexture) ──
+// Synthesizes an exact Three.js r186 CubeUVReflectionMapping atlas directly on CPU (no PMREMGenerator
+// shader compilation -> guaranteed ZERO ANGLE D3D11 HLSL X4122 warnings, 100% file://-safe!).
+function linearToSrgbByte(lin) {
+  const c = lin <= 0 ? 0 : lin >= 1 ? 1 : lin;
+  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return clamp(Math.round(s * 255), 0, 255);
+}
+
+const STUDIO_ENV_PANELS = Object.freeze([
+  // [dx, dy, dz, angularRadiusRad, rLin, gLin, bLin, intensity]
+  // 1. Warm NW Porch Key Softbox (matches 315-deg NW SpotLight)
+  [-0.52, 0.72, -0.46, 0.36, 1.0, 0.91, 0.76, 1.05],
+  // 2. Neutral-Warm Zenith Overhead Softbox Strip (clearcoat quartz & optical glass catch-light)
+  [-0.10, 0.96, 0.25, 0.40, 0.96, 0.97, 0.95, 0.85],
+  // 3. Cool SE Ouachita Daylight Window (crisp clear-quartz facet depth, 0% amethyst!)
+  [0.62, 0.44, 0.65, 0.46, 0.72, 0.89, 0.97, 0.62],
+  // 4. Warm NE Brass Rim Accent Strip (catches brushed antique brass & loupe knurling)
+  [0.55, 0.48, -0.68, 0.34, 1.0, 0.85, 0.60, 0.78],
+].map((p) => {
+  const len = Math.hypot(p[0], p[1], p[2]) || 1;
+  return Object.freeze([p[0] / len, p[1] / len, p[2] / len, p[3], p[4], p[5], p[6], p[7]]);
+}));
+
+const CUBEUV_MIP_ROUGHNESS = Object.freeze({
+  6: 0.06,
+  5: 0.13,
+  4: 0.21,
+  3: 0.305,
+  2: 0.40,
+  1: 0.53,
+  0: 0.67,
+  '-1': 0.80,
+  '-2': 1.0,
+});
+
+function sampleStudioEnvLinear(dx, dy, dz, roughness) {
+  // Base Ouachita open-air porch hemisphere dome (cool mountain sky -> warm pine horizon -> dark cedar floor)
+  const upT = clamp01((dy + 0.15) / 1.15);
+  const dnT = clamp01((-dy + 0.05) / 1.05);
+  const horiz = Math.exp(-dy * dy * 7.5);
+
+  let r = 0.014 * dnT + 0.036 * upT + 0.048 * horiz;
+  let g = 0.010 * dnT + 0.052 * upT + 0.041 * horiz;
+  let b = 0.007 * dnT + 0.064 * upT + 0.031 * horiz;
+
+  const isDiffuse = roughness >= 0.99;
+  for (let i = 0; i < STUDIO_ENV_PANELS.length; i++) {
+    const p = STUDIO_ENV_PANELS[i];
+    const dot = dx * p[0] + dy * p[1] + dz * p[2];
+    if (isDiffuse) {
+      // Soft cosine-weighted hemisphere irradiance (divided by PI because shader multiplies getIBLIrradiance by PI)
+      const hemi = Math.max(0, dot * 0.55 + 0.45);
+      const w = (hemi * hemi) * p[7] * 0.068;
+      r += p[4] * w;
+      g += p[5] * w;
+      b += p[6] * w;
+    } else {
+      const ang = Math.acos(clamp(dot, -1, 1));
+      const spread = p[3] + roughness * 1.42;
+      const sharp = Math.max(1.6, 4.2 - roughness * 3.0);
+      const lobe = Math.exp(-Math.pow(ang / spread, sharp));
+      const norm = 1 / (1 + roughness * 2.55);
+      const w = lobe * p[7] * norm;
+      r += p[4] * w;
+      g += p[5] * w;
+      b += p[6] * w;
+    }
+  }
+  return [clamp01(r), clamp01(g), clamp01(b)];
+}
+
+export function buildOuachitaStudioEnvTexture() {
+  const maxMip = 6;
+  const cubeSize = 1 << maxMip; // 64
+  const minMip = 4;
+  const minTile = 16;
+  const width = 3 * Math.max(cubeSize, 7 * minTile); // 336
+  const height = 4 * cubeSize; // 256
+  const data = new Uint8Array(width * height * 4);
+
+  // Fill baseline alpha=255
+  for (let i = 3; i < data.length; i += 4) data[i] = 255;
+
+  for (let mipInt = maxMip; mipInt >= -2; mipInt--) {
+    const filterInt = Math.max(minMip - mipInt, 0);
+    const effMip = Math.max(mipInt, minMip);
+    const faceSize = 1 << effMip;
+    const xBase = filterInt * 3 * minTile;
+    const yBase = 4 * (cubeSize - faceSize);
+    const roughness = CUBEUV_MIP_ROUGHNESS[mipInt] ?? 0.5;
+    const invSpan = 1 / Math.max(1, faceSize - 2);
+
+    for (let face = 0; face < 6; face++) {
+      const fx = (face % 3) * faceSize + xBase;
+      const fy = (face > 2 ? faceSize : 0) + yBase;
+
+      for (let py = 0; py < faceSize; py++) {
+        const vNorm = ((py + 0.5) - 1.0) * invSpan;
+        const v = vNorm * 2 - 1;
+        const rowOff = (fy + py) * width;
+
+        for (let px = 0; px < faceSize; px++) {
+          const uNorm = ((px + 0.5) - 1.0) * invSpan;
+          const u = uNorm * 2 - 1;
+          let dx, dy, dz;
+          if (face === 0) { dx = 1; dy = v; dz = u; }
+          else if (face === 1) { dx = -u; dy = 1; dz = -v; }
+          else if (face === 2) { dx = -u; dy = v; dz = 1; }
+          else if (face === 3) { dx = -1; dy = v; dz = -u; }
+          else if (face === 4) { dx = -u; dy = -1; dz = v; }
+          else { dx = u; dy = v; dz = -1; }
+          const invL = 1 / (Math.hypot(dx, dy, dz) || 1);
+          const [lr, lg, lb] = sampleStudioEnvLinear(dx * invL, dy * invL, dz * invL, roughness);
+
+          const off = (rowOff + fx + px) * 4;
+          data[off] = linearToSrgbByte(lr);
+          data[off + 1] = linearToSrgbByte(lg);
+          data[off + 2] = linearToSrgbByte(lb);
+          data[off + 3] = 255;
+        }
+      }
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.mapping = THREE.CubeUVReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.flipY = false;
+  tex.name = 'ouachita-studio-cubeuv';
+  tex.needsUpdate = true;
+  return tex;
+}
+
 // ── 3. Deterministic Physical Pre-Round 3D Cube Tumble Engine ────────────────
 export function evaluateVeilLift(elapsedMs, durationMs = VEIL_LIFT_DURATION_MS) {
   const dur = Math.max(1, Number(durationMs) || VEIL_LIFT_DURATION_MS);
@@ -575,17 +1081,17 @@ function makeCanvas(doc, w, h) {
   return c;
 }
 
-function makeTexture(canvas, renderer, srgb = true) {
+function makeTexture(canvas, renderer, srgb = true, maxAnisoCap = 16) {
   const t = new THREE.CanvasTexture(canvas);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
   const maxAniso = renderer?.capabilities?.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
-  t.anisotropy = Math.min(8, maxAniso);
+  t.anisotropy = Math.min(maxAnisoCap, maxAniso);
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true;
   return t;
 }
 
-function buildCedarTableDiffuse(doc, renderer, artImg = null) {
+function buildCedarTableDiffuse(doc, renderer, artImg = null, anisoCap = 16) {
   const w = 1024;
   const h = 682;
   const c = makeCanvas(doc, w, h);
@@ -626,123 +1132,298 @@ function buildCedarTableDiffuse(doc, renderer, artImg = null) {
   g.fillStyle = lamp;
   g.fillRect(0, 0, w, h);
 
-  const tex = makeTexture(c, renderer, true);
+  const tex = makeTexture(c, renderer, true, anisoCap);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   return tex;
 }
 
-function buildCedarRoughnessTex(doc, renderer) {
+function buildCedarRoughnessTex(doc, renderer, anisoCap = 16) {
   const c = makeCanvas(doc, 256, 128);
   const g = c.getContext('2d');
-  const rng = createRng('hsg-word-grid:cedar-rough:v1');
-  // Smooth matte cedar grain roughness (low spatial variance prevents blocky highlight artifacts)
-  g.fillStyle = 'rgb(196,196,196)';
+  const rng = createRng('hsg-word-grid:cedar-rough:v2');
+  // Smooth oiled matte cedar grain roughness mapped cleanly along square_lathe UVs
+  g.fillStyle = 'rgb(192,192,192)';
   g.fillRect(0, 0, 256, 128);
   for (let y = 0; y < 128; y++) {
-    const wave = Math.sin(y * 0.22) * 8 + Math.sin(y * 0.53 + 0.9) * 5;
-    const v = clamp(Math.round(196 + wave + rng.float(-4, 4)), 172, 224);
+    const wave = Math.sin(y * 0.24) * 9 + Math.sin(y * 0.57 + 0.9) * 5;
+    const v = clamp(Math.round(192 + wave + rng.float(-4, 4)), 166, 224);
     g.fillStyle = `rgb(${v},${v},${v})`;
     g.fillRect(0, y, 256, 1);
   }
-  for (let k = 0; k < 180; k++) {
+  for (let k = 0; k < 280; k++) {
     const x = rng.float(0, 256);
     const y = rng.float(0, 128);
-    const w = rng.float(28, 86);
-    const v = Math.round(186 + rng.float(0, 22));
-    g.fillStyle = `rgba(${v},${v},${v},0.22)`;
-    g.fillRect(x, y, w, 1.5);
-    if (x + w > 256) g.fillRect(x - 256, y, w, 1.5);
+    const w = rng.float(22, 82);
+    const v = Math.round(182 + rng.float(0, 32));
+    g.fillStyle = `rgba(${v},${v},${v},0.28)`;
+    g.fillRect(x, y, w, 1.25);
+    if (x + w > 256) g.fillRect(x - 256, y, w, 1.25);
   }
-  const tex = makeTexture(c, renderer, false);
+  const tex = makeTexture(c, renderer, false, anisoCap);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(2, 1);
   return tex;
 }
 
-function buildCedarWallDiffuse(doc, renderer) {
+function buildCedarBumpTex(doc, renderer, anisoCap = 16) {
+  const c = makeCanvas(doc, 256, 128);
+  const g = c.getContext('2d');
+  const rng = createRng('hsg-word-grid:cedar-bump:v1');
+  g.fillStyle = 'rgb(128,128,128)';
+  g.fillRect(0, 0, 256, 128);
+  for (let y = 0; y < 128; y++) {
+    const ridge = Math.sin(y * 0.28) * 14 + Math.sin(y * 0.71 + 0.6) * 8;
+    const v = clamp(Math.round(128 + ridge), 92, 168);
+    g.fillStyle = `rgb(${v},${v},${v})`;
+    g.fillRect(0, y, 256, 1);
+  }
+  // Fine horizontal cedar grain vessels & subtle chisel tool pores (wrapping cleanly across U)
+  for (let k = 0; k < 380; k++) {
+    const x = rng.float(0, 256);
+    const y = rng.float(0, 128);
+    const w = rng.float(14, 64);
+    const dark = rng.next() < 0.65;
+    g.fillStyle = dark ? 'rgba(68,68,68,0.34)' : 'rgba(196,196,196,0.22)';
+    g.fillRect(x, y, w, 1);
+    if (x + w > 256) g.fillRect(x - 256, y, w, 1);
+  }
+  const tex = makeTexture(c, renderer, false, anisoCap);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 1);
+  return tex;
+}
+
+function buildCedarWallDiffuse(doc, renderer, anisoCap = 16) {
   const c = makeCanvas(doc, 512, 128);
   const g = c.getContext('2d');
-  const rng = createRng('hsg-word-grid:cedar-rail:v1');
+  const rng = createRng('hsg-word-grid:cedar-rail:v2');
+  // Seamless along-rail Ouachita cedar grain matching square_lathe UVs (<= 1.35:1 local contrast)
   const gr = g.createLinearGradient(0, 0, 0, 128);
-  gr.addColorStop(0, '#5A4533');
-  gr.addColorStop(0.28, '#463527');
-  gr.addColorStop(0.75, '#3A2C21');
-  gr.addColorStop(1, '#2D2219');
+  gr.addColorStop(0.0, '#5A4533');
+  gr.addColorStop(0.24, '#4B392B');
+  gr.addColorStop(0.55, '#423225');
+  gr.addColorStop(0.82, '#3A2C21');
+  gr.addColorStop(1.0, '#31241B');
   g.fillStyle = gr;
   g.fillRect(0, 0, 512, 128);
 
   for (let y = 0; y < 128; y += 2) {
-    const band = Math.sin(y * 0.21) * 0.5 + Math.sin(y * 0.61 + 0.7) * 0.5;
+    const band = Math.sin(y * 0.21) * 0.5 + Math.sin(y * 0.59 + 0.7) * 0.5;
     g.fillStyle = band > 0
-      ? `rgba(160, 138, 106, ${(0.04 + band * 0.05).toFixed(3)})`
-      : `rgba(26, 18, 12, ${(0.07 - band * 0.07).toFixed(3)})`;
+      ? `rgba(162, 134, 98, ${(0.045 + band * 0.055).toFixed(3)})`
+      : `rgba(24, 16, 10, ${(0.07 - band * 0.075).toFixed(3)})`;
     g.fillRect(0, y, 512, 2);
   }
-  for (let k = 0; k < 320; k++) {
+  for (let k = 0; k < 440; k++) {
     const x = rng.float(0, 512);
     const y = rng.float(0, 128);
-    const w = rng.float(24, 96);
-    g.fillStyle = rng.next() < 0.65 ? 'rgba(24, 16, 10, 0.16)' : 'rgba(168, 140, 104, 0.08)';
-    g.fillRect(x, y, w, 1.5);
-    if (x + w > 512) g.fillRect(x - 512, y, w, 1.5);
+    const w = rng.float(22, 98);
+    g.fillStyle = rng.next() < 0.65 ? 'rgba(24, 16, 10, 0.16)' : 'rgba(170, 140, 102, 0.085)';
+    g.fillRect(x, y, w, 1.4);
+    if (x + w > 512) g.fillRect(x - 512, y, w, 1.4);
   }
-  const tex = makeTexture(c, renderer, true);
+  const tex = makeTexture(c, renderer, true, anisoCap);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(2, 1);
   return tex;
 }
 
-function buildMatteBrassTex(doc, renderer) {
+// Brushed-brass directional hairline + antique seam patina adapted from hsg-word-tiles W3-S3-02,
+// tuned strictly to low-glare Ouachita matte aged brass (CD-WF3-06 <= 3.5:1 on cedar).
+function buildMatteBrassTex(doc, renderer, anisoCap = 16) {
   const c = makeCanvas(doc, 256, 128);
   const g = c.getContext('2d');
-  const rng = createRng('hsg-word-grid:matte-brass:v1');
-  // Strictly matte aged brass (CD-WF3-06 / CD-WF2-10: low-glare, antique patina)
+  const rng = createRng('hsg-word-grid:brushed-brass-patina:v2');
   const gr = g.createLinearGradient(0, 0, 0, 128);
-  gr.addColorStop(0.0, '#4F4028');
-  gr.addColorStop(0.22, BRASS_DECORATIVE.base); // #7A6646
-  gr.addColorStop(0.5, BRASS_DECORATIVE.highlight); // #8C7652
-  gr.addColorStop(0.78, BRASS_DECORATIVE.base);
-  gr.addColorStop(1.0, '#4A3B24');
+  gr.addColorStop(0.0, '#4E3D23');
+  gr.addColorStop(0.18, BRASS_DECORATIVE.base); // #7A6646
+  gr.addColorStop(0.5, '#9A835C'); // warm burnished satin crown muted by vertex crevice AO
+  gr.addColorStop(0.82, BRASS_DECORATIVE.base);
+  gr.addColorStop(1.0, '#48371E');
   g.fillStyle = gr;
   g.fillRect(0, 0, 256, 128);
-  for (let k = 0; k < 260; k++) {
+
+  // Subtle horizontal brushed-metal tonal bands wrapping across U=0/1
+  for (let y = 0; y < 128; y++) {
+    const wave = Math.sin(y * 0.43) * 0.5 + Math.sin(y * 1.13 + 0.7) * 0.5;
+    const crown = 1 - Math.abs(y / 127 - 0.5) * 2;
+    if (wave > 0) {
+      g.fillStyle = `rgba(245, 230, 192, ${(0.02 + wave * 0.04 * (0.5 + 0.5 * crown)).toFixed(3)})`;
+    } else {
+      g.fillStyle = `rgba(54, 38, 16, ${(0.03 - wave * 0.05 * (1 - 0.4 * crown)).toFixed(3)})`;
+    }
+    g.fillRect(0, y, 256, 1);
+  }
+  // Fine horizontal brushed milling hairlines
+  for (let k = 0; k < 380; k++) {
     const x = rng.float(0, 256);
-    const y = rng.float(0, 128);
-    const w = rng.float(16, 56);
-    g.fillStyle = rng.next() < 0.5 ? 'rgba(235, 215, 170, 0.06)' : 'rgba(42, 32, 18, 0.09)';
+    const y = Math.floor(rng.float(0, 128));
+    const w = rng.float(18, 72);
+    const crown = 1 - Math.abs(y / 127 - 0.5) * 2;
+    const bright = rng.next() < (0.35 + 0.35 * crown);
+    g.fillStyle = bright
+      ? `rgba(248, 234, 198, ${(0.055 + rng.float(0, 0.065) * crown).toFixed(3)})`
+      : `rgba(56, 40, 16, ${(0.065 + rng.float(0, 0.095) * (1 - 0.35 * crown)).toFixed(3)})`;
     g.fillRect(x, y, w, 1);
     if (x + w > 256) g.fillRect(x - 256, y, w, 1);
   }
-  const tex = makeTexture(c, renderer, true);
+  // Restrained antique bronze-umber patina mottling tucked along upper/lower crevice seams
+  for (let k = 0; k < 140; k++) {
+    const x = rng.float(0, 256);
+    const topEdge = rng.next() < 0.5;
+    const y = topEdge ? rng.float(0, 24) : 104 + rng.float(0, 24);
+    const r = rng.float(1.5, 4.5);
+    g.fillStyle = `rgba(48, 34, 14, ${(0.07 + rng.float(0, 0.09)).toFixed(3)})`;
+    g.beginPath();
+    g.ellipse(x, y, r * 2.2, r * 0.7, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+  const tex = makeTexture(c, renderer, true, anisoCap);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(2, 1);
+  tex.repeat.set(3, 1);
   return tex;
 }
 
-function buildPocketFloorTex(doc, renderer, gridSize) {
+function buildBrassRoughnessTex(doc, renderer, anisoCap = 16) {
+  const c = makeCanvas(doc, 128, 64);
+  const g = c.getContext('2d');
+  const rng = createRng('hsg-word-grid:brass-rough:v1');
+  const gr = g.createLinearGradient(0, 0, 0, 64);
+  gr.addColorStop(0.0, 'rgb(148,148,148)');
+  gr.addColorStop(0.22, 'rgb(96,96,96)');
+  gr.addColorStop(0.5, 'rgb(74,74,74)');
+  gr.addColorStop(0.78, 'rgb(96,96,96)');
+  gr.addColorStop(1.0, 'rgb(148,148,148)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 128, 64);
+  for (let k = 0; k < 180; k++) {
+    const x = rng.float(0, 128);
+    const y = rng.float(0, 64);
+    const w = rng.float(12, 42);
+    const v = Math.round(78 + rng.float(0, 44));
+    g.fillStyle = `rgba(${v},${v},${v},0.35)`;
+    g.fillRect(x, y, w, 1);
+    if (x + w > 128) g.fillRect(x - 128, y, w, 1);
+  }
+  const tex = makeTexture(c, renderer, false, anisoCap);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 1);
+  return tex;
+}
+
+function buildLeatherBumpTex(doc, renderer, anisoCap = 16) {
+  const c = makeCanvas(doc, 128, 128);
+  const g = c.getContext('2d');
+  const rng = createRng('hsg-word-grid:saddle-leather-bump:v1');
+  g.fillStyle = 'rgb(122,122,122)';
+  g.fillRect(0, 0, 128, 128);
+  // Organic pebbled saddle-leather grain cells
+  for (let k = 0; k < 720; k++) {
+    const x = rng.float(0, 128);
+    const y = rng.float(0, 128);
+    const r = rng.float(1.2, 3.2);
+    const v = Math.round(138 + rng.float(0, 46));
+    g.fillStyle = `rgba(${v},${v},${v},0.48)`;
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = 'rgba(64,64,64,0.30)';
+    g.lineWidth = 0.8;
+    g.stroke();
+  }
+  // Subtle natural saddle-hide crease veins
+  g.strokeStyle = 'rgba(72,72,72,0.22)';
+  g.lineWidth = 1;
+  for (let k = 0; k < 28; k++) {
+    const x0 = rng.float(0, 128);
+    const y0 = rng.float(0, 128);
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.quadraticCurveTo(x0 + rng.float(-16, 16), y0 + rng.float(-16, 16), x0 + rng.float(-26, 26), y0 + rng.float(-26, 26));
+    g.stroke();
+  }
+  const tex = makeTexture(c, renderer, false, anisoCap);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 4);
+  return tex;
+}
+
+function buildPocketFloorTex(doc, renderer, gridSize, anisoCap = 16) {
   const s = 512;
   const c = makeCanvas(doc, s, s);
   const g = c.getContext('2d');
-  const rng = createRng(`hsg-word-grid:well-floor:${gridSize}`);
+  const rng = createRng(`hsg-word-grid:well-floor-v2:${gridSize}`);
   g.fillStyle = CEDAR.well; // #231B15
   g.fillRect(0, 0, s, s);
 
   // Subtle weathered grain on dark cedar floor
-  for (let k = 0; k < 220; k++) {
+  for (let k = 0; k < 240; k++) {
     const x = rng.float(0, s);
     const y = rng.float(0, s);
     g.fillStyle = rng.next() < 0.6 ? 'rgba(16, 11, 8, 0.35)' : 'rgba(92, 72, 54, 0.12)';
     g.fillRect(x, y, rng.float(24, 96), 2);
   }
 
-  // 4-8% quartz settling dust strictly tucked into outer corners of each pocket (CD-WF3-07)
+  // Carved recessed conduit groove network connecting pocket centers (orthogonal + diagonal channels)
   const step = s / gridSize;
+  g.lineCap = 'round';
+  g.strokeStyle = '#140F0B';
+  g.lineWidth = Math.max(8, step * 0.105);
+  for (let r = 0; r < gridSize; r++) {
+    for (let col = 0; col < gridSize; col++) {
+      const cx = (col + 0.5) * step;
+      const cy = (r + 0.5) * step;
+      if (col + 1 < gridSize) {
+        g.beginPath();
+        g.moveTo(cx, cy);
+        g.lineTo(cx + step, cy);
+        g.stroke();
+      }
+      if (r + 1 < gridSize) {
+        g.beginPath();
+        g.moveTo(cx, cy);
+        g.lineTo(cx, cy + step);
+        g.stroke();
+      }
+      if (col + 1 < gridSize && r + 1 < gridSize) {
+        g.beginPath();
+        g.moveTo(cx, cy);
+        g.lineTo(cx + step, cy + step);
+        g.stroke();
+      }
+      if (col > 0 && r + 1 < gridSize) {
+        g.beginPath();
+        g.moveTo(cx, cy);
+        g.lineTo(cx - step, cy + step);
+        g.stroke();
+      }
+    }
+  }
+  // Recessed circular pocket well basins at every cube center
+  for (let r = 0; r < gridSize; r++) {
+    for (let col = 0; col < gridSize; col++) {
+      const cx = (col + 0.5) * step;
+      const cy = (r + 0.5) * step;
+      g.fillStyle = '#18120D';
+      g.beginPath();
+      g.arc(cx, cy, step * 0.34, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = 'rgba(90, 70, 52, 0.18)';
+      g.lineWidth = 2;
+      g.stroke();
+    }
+  }
+
+  // 4-8% quartz settling dust strictly tucked into outer corners of each pocket (CD-WF3-07, 0% in center seam path)
   const dustLeg = step * 0.14;
-  g.fillStyle = 'rgba(160, 138, 106, 0.07)';
+  g.fillStyle = 'rgba(160, 138, 106, 0.068)';
   for (let r = 0; r < gridSize; r++) {
     for (let col = 0; col < gridSize; col++) {
       const px = col * step;
@@ -763,10 +1444,43 @@ function buildPocketFloorTex(doc, renderer, gridSize) {
       }
     }
   }
-  return makeTexture(c, renderer, true);
+  return makeTexture(c, renderer, true, anisoCap);
 }
 
-function buildClassicNameplateTex(doc, renderer) {
+function buildPocketFloorBumpTex(doc, renderer, gridSize, anisoCap = 16) {
+  const s = 256;
+  const c = makeCanvas(doc, s, s);
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgb(168,168,168)';
+  g.fillRect(0, 0, s, s);
+  const step = s / gridSize;
+  g.lineCap = 'round';
+  g.strokeStyle = 'rgb(64,64,64)';
+  g.lineWidth = Math.max(5, step * 0.11);
+  for (let r = 0; r < gridSize; r++) {
+    for (let col = 0; col < gridSize; col++) {
+      const cx = (col + 0.5) * step;
+      const cy = (r + 0.5) * step;
+      if (col + 1 < gridSize) { g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + step, cy); g.stroke(); }
+      if (r + 1 < gridSize) { g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx, cy + step); g.stroke(); }
+      if (col + 1 < gridSize && r + 1 < gridSize) { g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + step, cy + step); g.stroke(); }
+      if (col > 0 && r + 1 < gridSize) { g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx - step, cy + step); g.stroke(); }
+    }
+  }
+  for (let r = 0; r < gridSize; r++) {
+    for (let col = 0; col < gridSize; col++) {
+      const cx = (col + 0.5) * step;
+      const cy = (r + 0.5) * step;
+      g.fillStyle = 'rgb(88,88,88)';
+      g.beginPath();
+      g.arc(cx, cy, step * 0.34, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  return makeTexture(c, renderer, false, anisoCap);
+}
+
+function buildClassicNameplateTex(doc, renderer, anisoCap = 16) {
   const c = makeCanvas(doc, 256, 48);
   const g = c.getContext('2d');
   // ERR-02 verified NK-06 plate: #EDEAE2 on #3A2C21 (11.18:1) + #8C7652 matte-brass bevel
@@ -780,105 +1494,75 @@ function buildClassicNameplateTex(doc, renderer) {
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.fillText('CLEAR QUARTZ', 128, 25);
-  return makeTexture(c, renderer, true);
+  return makeTexture(c, renderer, true, anisoCap);
 }
 
-function buildVeilCoverTex(doc, renderer, dailyDateStr = '') {
+// Low-key weathered cedar grain for Blender sluice_lid slats + optional low-key Daily stamp
+// strictly keeping all Pause Veil pixels < 120 gray (CD-WF1-13 / CD-WF4-05).
+function buildVeilCoverTex(doc, renderer, dailyDateStr = '', anisoCap = 16) {
   const s = 512;
   const c = makeCanvas(doc, s, s);
   const g = c.getContext('2d');
+  const rng = createRng('hsg-word-grid:veil-slats:v2');
   const slats = 7;
   const slatH = s / slats;
-  const slatColors = ['#3B2D22', '#403125', '#37291F', '#3F3024', '#392B20', '#413226', '#382A1F'];
+  const slatColors = ['#3B2D22', '#3F3024', '#37291F', '#3E2F23', '#392B20', '#403125', '#382A1F'];
   for (let i = 0; i < slats; i++) {
     g.fillStyle = slatColors[i % slatColors.length];
     g.fillRect(0, i * slatH, s, slatH);
-    g.fillStyle = '#201812';
-    g.fillRect(0, (i + 1) * slatH - 3, s, 3);
-    g.fillStyle = 'rgba(160, 138, 106, 0.08)';
-    g.fillRect(0, i * slatH + 1, s, 2);
   }
-  // Matte-brass runner tracks (burnished dark brass so Veil keeps 0 bright pixels < 120)
-  g.fillStyle = 'rgba(138, 114, 74, 0.55)';
-  g.fillRect(14, 10, 12, s - 20);
-  g.fillRect(s - 26, 10, 12, s - 20);
-  g.fillStyle = 'rgba(164, 138, 92, 0.48)';
-  g.fillRect(16, 10, 4, s - 20);
-  g.fillRect(s - 24, 10, 4, s - 20);
-
-  // Engraved Ouachita compass rose emblem (NK-02 — burnished low-key brass in dark cedar)
-  const cx = s * 0.5;
-  const cy = s * 0.45;
-  const r = 56;
-  g.strokeStyle = 'rgba(162, 136, 92, 0.52)';
-  g.lineWidth = 2.5;
-  g.beginPath();
-  g.arc(cx, cy, r, 0, Math.PI * 2);
-  g.stroke();
-  g.beginPath();
-  g.arc(cx, cy, r * 0.68, 0, Math.PI * 2);
-  g.stroke();
-  g.beginPath();
-  g.moveTo(cx, cy - r * 1.28);
-  g.lineTo(cx, cy + r * 1.28);
-  g.moveTo(cx - r * 1.28, cy);
-  g.lineTo(cx + r * 1.28, cy);
-  g.stroke();
-  // 4-point quartz diamond center
-  g.fillStyle = 'rgba(156, 131, 86, 0.55)';
-  g.beginPath();
-  g.moveTo(cx, cy - 22);
-  g.lineTo(cx + 12, cy);
-  g.lineTo(cx, cy + 22);
-  g.lineTo(cx - 12, cy);
-  g.closePath();
-  g.fill();
-
+  for (let k = 0; k < 320; k++) {
+    const x = rng.float(0, s);
+    const y = rng.float(0, s);
+    g.fillStyle = rng.next() < 0.65 ? 'rgba(20, 14, 9, 0.22)' : 'rgba(130, 106, 78, 0.06)';
+    g.fillRect(x, y, rng.float(28, 120), 1.5);
+  }
   if (dailyDateStr) {
-    g.fillStyle = 'rgba(186, 174, 152, 0.72)';
-    g.font = '700 22px ui-monospace, monospace';
+    // Burned neatly onto flat slat #1 (v ≈ 0.22 -> y ≈ 398, cleanly between 3D compass medallion & pull handle)
+    g.fillStyle = 'rgba(156, 144, 122, 0.66)';
+    g.font = '700 20px ui-monospace, monospace';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.fillText(`DAILY · ${dailyDateStr}`, cx, cy + r + 38);
+    g.fillText(`DAILY · ${dailyDateStr}`, s * 0.5, 396);
   }
-  return makeTexture(c, renderer, true);
+  return makeTexture(c, renderer, true, anisoCap);
 }
 
-function buildNotebookCoverTex(doc, renderer) {
+function buildNotebookCoverTex(doc, renderer, anisoCap = 16) {
   const c = makeCanvas(doc, 256, 384);
   const g = c.getContext('2d');
-  const rng = createRng('hsg-word-grid:notebook:v1');
+  const rng = createRng('hsg-word-grid:notebook:v2');
   const gr = g.createLinearGradient(0, 0, 256, 384);
-  gr.addColorStop(0, '#3D2E22');
-  gr.addColorStop(0.5, '#32251B');
-  gr.addColorStop(1, '#261C14');
+  gr.addColorStop(0, '#443325');
+  gr.addColorStop(0.5, '#37281D');
+  gr.addColorStop(1, '#2B1F16');
   g.fillStyle = gr;
   g.fillRect(0, 0, 256, 384);
-  for (let k = 0; k < 500; k++) {
-    g.fillStyle = rng.next() < 0.5 ? 'rgba(0,0,0,0.08)' : 'rgba(180,150,115,0.05)';
+  for (let k = 0; k < 620; k++) {
+    g.fillStyle = rng.next() < 0.5 ? 'rgba(0,0,0,0.09)' : 'rgba(186,154,116,0.055)';
     g.fillRect(rng.float(0, 256), rng.float(0, 384), 3, 3);
   }
-  // Stitched leather border
-  g.strokeStyle = 'rgba(155, 132, 96, 0.45)';
+  // Stitched saddle-leather perimeter border
+  g.strokeStyle = 'rgba(164, 138, 100, 0.48)';
   g.lineWidth = 2;
   g.setLineDash([7, 5]);
   g.strokeRect(16, 16, 224, 352);
   g.setLineDash([]);
-  // Subtle debossed title
-  g.fillStyle = 'rgba(180, 155, 114, 0.65)';
+  // Subtle foil-debossed field title (seated clear of diagonal pencil across lower cover)
+  g.fillStyle = 'rgba(192, 164, 118, 0.72)';
   g.font = `700 18px ${GLYPH_FONT_STACK}`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  g.fillText('OUACHITA', 128, 120);
+  g.fillText('OUACHITA', 128, 104);
   g.font = `600 13px ${GLYPH_FONT_STACK}`;
-  g.fillText('FIELD ASSAY', 128, 146);
-  g.strokeStyle = 'rgba(180, 155, 114, 0.45)';
+  g.fillText('FIELD ASSAY', 128, 130);
+  g.strokeStyle = 'rgba(192, 164, 118, 0.48)';
   g.lineWidth = 1.5;
   g.beginPath();
-  g.moveTo(68, 166);
-  g.lineTo(188, 166);
+  g.moveTo(68, 148);
+  g.lineTo(188, 148);
   g.stroke();
-  return makeTexture(c, renderer, true);
+  return makeTexture(c, renderer, true, anisoCap);
 }
 
 // ── 5. Quartz Cube Face Painters (256px Top Atlas + 128px Sibling Side Atlas) ─
@@ -944,26 +1628,60 @@ function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
   ctx.restore();
 }
 
+function traceOctagonSlot(ctx, x0, y0, size, cutRatio = 0.111) {
+  const cut = size * cutRatio;
+  ctx.beginPath();
+  ctx.moveTo(x0 + cut, y0);
+  ctx.lineTo(x0 + size - cut, y0);
+  ctx.lineTo(x0 + size, y0 + cut);
+  ctx.lineTo(x0 + size, y0 + size - cut);
+  ctx.lineTo(x0 + size - cut, y0 + size);
+  ctx.lineTo(x0 + cut, y0 + size);
+  ctx.lineTo(x0, y0 + size - cut);
+  ctx.lineTo(x0, y0 + cut);
+  ctx.closePath();
+}
+
 function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
   const state = QUARTZ_STATES[spec.state] ? spec.state : 'idle';
   const mat = QUARTZ_STATES[state];
   const cx = x0 + cellPx * 0.5;
   const cy = y0 + cellPx * 0.5;
   const isDim = state === 'assay_dim';
+  const isTopCrown = Boolean(spec.isTopCrown);
 
   ctx.save();
   ctx.beginPath();
   ctx.rect(x0, y0, cellPx, cellPx);
   ctx.clip();
 
-  // Base chamfered rim bevel gradient (315 deg NW light -> SE shadow; flat-matte on assay_dim)
-  if (isDim) {
+  if (isTopCrown) {
+    // Blender quartz_cube maps quartz_top UVs strictly to the flat octagonal crown [-0.415..+0.415],
+    // while the 45-deg refractive rim is real sculpted 3D quartz_bevel geometry (zero bevel bleed!).
+    ctx.fillStyle = mat.face;
+    ctx.fillRect(x0, y0, cellPx, cellPx);
+    if (!isDim) {
+      // Whisper-subtle frosted NW crown rim catch-light strictly outside 72% glyph safe zone
+      const pad = cellPx * 0.025;
+      const span = cellPx - pad * 2;
+      const cut = span * 0.112;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+      ctx.lineWidth = Math.max(1.2, cellPx * 0.012);
+      ctx.beginPath();
+      ctx.moveTo(x0 + pad, y0 + pad + span - cut);
+      ctx.lineTo(x0 + pad, y0 + pad + cut);
+      ctx.lineTo(x0 + pad + cut, y0 + pad);
+      ctx.lineTo(x0 + pad + span - cut, y0 + pad);
+      ctx.stroke();
+    }
+  } else if (isDim) {
     ctx.fillStyle = mat.face; // 100%-opaque #969B93 (CD-WF2-03, CD-WF3-06)
     ctx.fillRect(x0, y0, cellPx, cellPx);
     ctx.strokeStyle = mat.bevelHighlight; // #9FA49C <= 1.15:1 flat-matte rim
     ctx.lineWidth = Math.max(2, cellPx * 0.03);
     ctx.strokeRect(x0 + cellPx * 0.09, y0 + cellPx * 0.09, cellPx * 0.82, cellPx * 0.82);
   } else {
+    // Sibling vertical side face for mid-air 3D tumble
     const gr = ctx.createLinearGradient(x0, y0, x0 + cellPx, y0 + cellPx);
     gr.addColorStop(0.0, mat.bevelHighlight);
     gr.addColorStop(0.45, mat.bevelMid);
@@ -971,62 +1689,66 @@ function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
     ctx.fillStyle = gr;
     ctx.fillRect(x0, y0, cellPx, cellPx);
 
-    // Flat frosted clear Mount Ida quartz central crown (>= 74% safe zone, 0% cracks inside)
-    const pad = cellPx * 0.11;
-    const crown = cellPx - pad * 2;
-    const cut = crown * 0.12;
+    const pad = cellPx * 0.09;
     ctx.fillStyle = mat.face;
-    ctx.beginPath();
-    ctx.moveTo(x0 + pad + cut, y0 + pad);
-    ctx.lineTo(x0 + pad + crown - cut, y0 + pad);
-    ctx.lineTo(x0 + pad + crown, y0 + pad + cut);
-    ctx.lineTo(x0 + pad + crown, y0 + pad + crown - cut);
-    ctx.lineTo(x0 + pad + crown - cut, y0 + pad + crown);
-    ctx.lineTo(x0 + pad + cut, y0 + pad + crown);
-    ctx.lineTo(x0 + pad, y0 + pad + crown - cut);
-    ctx.lineTo(x0 + pad, y0 + pad + cut);
-    ctx.closePath();
-    ctx.fill();
-
-    // Subtle crisp NW inner crown specular rim (outside 72% safe zone)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-    ctx.lineWidth = Math.max(1.5, cellPx * 0.014);
-    ctx.beginPath();
-    ctx.moveTo(x0 + pad, y0 + pad + crown - cut);
-    ctx.lineTo(x0 + pad, y0 + pad + cut);
-    ctx.lineTo(x0 + pad + cut, y0 + pad);
-    ctx.lineTo(x0 + pad + crown - cut, y0 + pad);
-    ctx.stroke();
+    ctx.fillRect(x0 + pad, y0 + pad, cellPx - pad * 2, cellPx - pad * 2);
   }
 
   // ERR-02 verified dark mineral on-quartz prism rings & collars (strictly >= 4.5:1)
   const rec = typeof spec.recordColor === 'function' ? spec.recordColor : null;
   if (state === 'vein_2x' || state === 'bridge_3x') {
-    const rOut = cellPx * 0.405;
-    const rIn = cellPx * 0.365;
     ctx.strokeStyle = ON_QUARTZ_SIGNALS.veinInnerPrismRing; // #174A54
-    ctx.lineWidth = Math.max(1.5, cellPx * 0.022);
-    ctx.strokeRect(cx - rOut, cy - rOut, rOut * 2, rOut * 2);
-    ctx.lineWidth = Math.max(1.0, cellPx * 0.012);
-    ctx.strokeRect(cx - rIn, cy - rIn, rIn * 2, rIn * 2);
+    if (isTopCrown) {
+      const p1 = cellPx * 0.048;
+      const p2 = cellPx * 0.088;
+      ctx.lineWidth = Math.max(1.5, cellPx * 0.022);
+      traceOctagonSlot(ctx, x0 + p1, y0 + p1, cellPx - p1 * 2, 0.115);
+      ctx.stroke();
+      ctx.lineWidth = Math.max(1.0, cellPx * 0.012);
+      traceOctagonSlot(ctx, x0 + p2, y0 + p2, cellPx - p2 * 2, 0.115);
+      ctx.stroke();
+    } else {
+      const rOut = cellPx * 0.405;
+      const rIn = cellPx * 0.365;
+      ctx.lineWidth = Math.max(1.5, cellPx * 0.022);
+      ctx.strokeRect(cx - rOut, cy - rOut, rOut * 2, rOut * 2);
+      ctx.lineWidth = Math.max(1.0, cellPx * 0.012);
+      ctx.strokeRect(cx - rIn, cy - rIn, rIn * 2, rIn * 2);
+    }
     if (rec) rec(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
   }
   if (state === 'active_head') {
-    const inset = cellPx * 0.095;
+    const inset = cellPx * (isTopCrown ? 0.052 : 0.095);
     ctx.strokeStyle = ON_QUARTZ_SIGNALS.activeHeadCollar; // #174A54
-    ctx.lineWidth = Math.max(2, cellPx * 0.028);
-    ctx.strokeRect(x0 + inset, y0 + inset, cellPx - inset * 2, cellPx - inset * 2);
+    ctx.lineWidth = Math.max(2, cellPx * 0.03);
+    if (isTopCrown) {
+      traceOctagonSlot(ctx, x0 + inset, y0 + inset, cellPx - inset * 2, 0.115);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(x0 + inset, y0 + inset, cellPx - inset * 2, cellPx - inset * 2);
+    }
     if (rec) rec(ON_QUARTZ_SIGNALS.activeHeadCollar);
   }
   if (spec.rimColor) {
-    const inset = cellPx * 0.085;
+    const inset = cellPx * (isTopCrown ? 0.052 : 0.085);
     ctx.strokeStyle = spec.rimColor;
     ctx.lineWidth = Math.max(2, cellPx * 0.032);
-    ctx.strokeRect(x0 + inset, y0 + inset, cellPx - inset * 2, cellPx - inset * 2);
-    if (spec.rimKind === 'already_claimed_double') {
-      const inset2 = cellPx * 0.13;
-      ctx.lineWidth = Math.max(1.5, cellPx * 0.018);
-      ctx.strokeRect(x0 + inset2, y0 + inset2, cellPx - inset2 * 2, cellPx - inset2 * 2);
+    if (isTopCrown) {
+      traceOctagonSlot(ctx, x0 + inset, y0 + inset, cellPx - inset * 2, 0.115);
+      ctx.stroke();
+      if (spec.rimKind === 'already_claimed_double') {
+        const inset2 = cellPx * 0.098;
+        ctx.lineWidth = Math.max(1.5, cellPx * 0.018);
+        traceOctagonSlot(ctx, x0 + inset2, y0 + inset2, cellPx - inset2 * 2, 0.115);
+        ctx.stroke();
+      }
+    } else {
+      ctx.strokeRect(x0 + inset, y0 + inset, cellPx - inset * 2, cellPx - inset * 2);
+      if (spec.rimKind === 'already_claimed_double') {
+        const inset2 = cellPx * 0.13;
+        ctx.lineWidth = Math.max(1.5, cellPx * 0.018);
+        ctx.strokeRect(x0 + inset2, y0 + inset2, cellPx - inset2 * 2, cellPx - inset2 * 2);
+      }
     }
     if (rec) rec(spec.rimColor);
   }
@@ -1049,12 +1771,12 @@ function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
     ctx.textBaseline = 'middle';
 
     if (spec.veinLabel) {
-      const pw = cellPx * (spec.veinLabel.length > 3 ? 0.42 : 0.36);
-      const ph = cellPx * 0.21;
-      const px = half - pw - cellPx * 0.015;
-      const py = -half + cellPx * 0.015;
-      // Compensate warm 0xfff3e2 key light so rendered GPU pixel lands squarely on #174A54 (rgb 23,74,84)
-      ctx.fillStyle = '#0C3E58';
+      const pw = cellPx * (spec.veinLabel.length > 3 ? 0.44 : 0.42);
+      const ph = cellPx * (isTopCrown ? 0.24 : 0.22);
+      const px = half - pw - cellPx * (isTopCrown ? 0.024 : 0.015);
+      const py = -half + cellPx * (isTopCrown ? 0.022 : 0.015);
+      // Compensate warm 0xfff1d8 key light so rendered GPU pixel lands squarely on #174A54 (rgb 23,74,84)
+      ctx.fillStyle = '#063B50';
       ctx.fillRect(px, py, pw, ph);
       ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
       const fpx = Math.max(8, Math.round(ph * 0.56));
@@ -1063,10 +1785,10 @@ function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
     }
 
     if (spec.stepLabel) {
-      const sw = cellPx * 0.19;
-      const sh = cellPx * 0.19;
-      const sx = -half + cellPx * 0.075;
-      const sy = half - sh - cellPx * 0.075;
+      const sw = cellPx * 0.20;
+      const sh = cellPx * 0.20;
+      const sx = -half + cellPx * (isTopCrown ? 0.085 : 0.075);
+      const sy = half - sh - cellPx * (isTopCrown ? 0.085 : 0.075);
       const scx = sx + sw * 0.5;
       const scy = sy + sh * 0.5;
       ctx.fillStyle = spec.stepIsSpecimen
@@ -1147,162 +1869,62 @@ function assignCubeFaceUvs(geo, topSlotIndex, sixFaces, topSpec) {
   uvAttr.needsUpdate = true;
 }
 
-// ── 6. 3D Ambient Workbench Props (Clear Mount Ida Quartz, Brass Loupe, Field Notebook) ─
-function buildAmbientProps(doc, renderer, brassMat) {
+// ── 6. 3D Ambient Workbench Props (Blender 5.2 Sculpted Quartz Cluster, Brass Loupe, Field Journal) ─
+function buildAmbientProps(materials, loadedPieces) {
   const propsGroup = new THREE.Group();
   propsGroup.name = 'workbench-props';
 
-  // 1) Faceted Clear Mount Ida Quartz Crystal Cluster (Left of tray, strictly CLEAR — zero amethyst!)
-  const quartzGroup = new THREE.Group();
+  // 1) Sculpted Clear Mount Ida Quartz Crystal Cluster (11 asymmetric spires on dark Ouachita shale, 0.00% amethyst!)
+  const quartzGroup = buildPieceGroup(
+    'quartz_cluster',
+    (m) => (m.name === 'quartz_crystal' ? materials.clearQuartzCrystalMat : materials.shaleMatrixMat),
+  );
   quartzGroup.name = 'prop-quartz-cluster';
-  const matrixMat = new THREE.MeshStandardMaterial({ color: 0x2f2a24, roughness: 0.92, metalness: 0.04 });
-  const matrixGeo = new THREE.OctahedronGeometry(0.68, 1);
-  const mp = matrixGeo.attributes.position;
-  for (let i = 0; i < mp.count; i++) {
-    const x = mp.getX(i);
-    const y = mp.getY(i);
-    const z = mp.getZ(i);
-    mp.setXYZ(i, x * 1.12, Math.max(0, y * 0.42 + 0.14), z * 0.92);
-  }
-  matrixGeo.computeVertexNormals();
-  const matrixMesh = new THREE.Mesh(matrixGeo, matrixMat);
-  matrixMesh.castShadow = true;
-  matrixMesh.receiveShadow = true;
-  quartzGroup.add(matrixMesh);
-
-  const clearQuartzMat = new THREE.MeshPhysicalMaterial({
-    color: 0xf4f8f7,
-    emissive: 0x162221,
-    emissiveIntensity: 0.28,
-    roughness: 0.14,
-    metalness: 0.04,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
-    reflectivity: 0.92,
-  });
-  const crystalSpecs = [
-    { x: 0.0, z: 0.0, r: 0.19, h: 0.96, tip: 0.34, rx: -0.06, rz: 0.08, ry: 0.2 },
-    { x: -0.26, z: 0.12, r: 0.13, h: 0.66, tip: 0.24, rx: 0.14, rz: 0.34, ry: 0.7 },
-    { x: 0.25, z: -0.08, r: 0.14, h: 0.74, tip: 0.26, rx: -0.18, rz: -0.28, ry: 1.1 },
-    { x: 0.08, z: 0.26, r: 0.11, h: 0.54, tip: 0.20, rx: 0.32, rz: -0.12, ry: 0.4 },
-    { x: -0.16, z: -0.24, r: 0.12, h: 0.62, tip: 0.22, rx: -0.34, rz: 0.22, ry: 1.5 },
-    { x: 0.32, z: 0.22, r: 0.09, h: 0.42, tip: 0.16, rx: 0.28, rz: -0.40, ry: 0.9 },
-  ];
-  for (const cs of crystalSpecs) {
-    const spire = new THREE.Group();
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(cs.r * 0.92, cs.r * 1.08, cs.h, 6), clearQuartzMat);
-    shaft.position.y = cs.h * 0.5;
-    shaft.castShadow = true;
-    shaft.receiveShadow = true;
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(cs.r * 0.92, cs.tip, 6), clearQuartzMat);
-    tip.position.y = cs.h + cs.tip * 0.5;
-    tip.castShadow = true;
-    tip.receiveShadow = true;
-    spire.add(shaft, tip);
-    spire.position.set(cs.x, 0.12, cs.z);
-    spire.rotation.set(cs.rx, cs.ry, cs.rz);
-    quartzGroup.add(spire);
-  }
-  quartzGroup.position.set(-TRAY_3D_METRICS.outerSpan * 0.5 - 0.88, 0, -0.38);
+  quartzGroup.position.set(-TRAY_3D_METRICS.outerSpan * 0.5 - 0.92, 0, -0.38);
   propsGroup.add(quartzGroup);
+  loadedPieces.add('quartz_cluster');
 
-  // 2) Folded Brass Prospector's Loupe (Right-Back of tray)
-  const loupeGroup = new THREE.Group();
+  // 2) Sculpted Folding Brass Prospector's Loupe (teardrop casing, slotted pivot pin, 18-flute barrel, biconvex lens)
+  const loupeGroup = buildPieceGroup(
+    'brass_loupe',
+    (m) => {
+      if (m.name === 'loupe_glass') return materials.loupeGlassMat;
+      if (m.name === 'brass_dark') return materials.brassDarkMat;
+      return materials.loupeBrassMat;
+    },
+    { castShadow: (matName) => matName !== 'loupe_glass', receiveShadow: (matName) => matName !== 'loupe_glass' },
+  );
   loupeGroup.name = 'prop-brass-loupe';
-  const housing = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.24, 24), brassMat);
-  housing.position.set(0, 0.12, 0);
-  housing.scale.set(1.22, 1, 0.94);
-  housing.castShadow = true;
-  housing.receiveShadow = true;
-  loupeGroup.add(housing);
-
-  const swingArm = new THREE.Group();
-  swingArm.position.set(0.24, 0.14, 0.06);
-  swingArm.rotation.y = -0.68;
-  const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.29, 0.048, 12, 24), brassMat);
-  bezel.rotation.x = Math.PI * 0.5;
-  bezel.position.set(0.26, 0, 0);
-  bezel.castShadow = true;
-  bezel.receiveShadow = true;
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xe6f2ef,
-    roughness: 0.06,
-    metalness: 0.0,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.04,
-    transparent: true,
-    opacity: 0.52,
-  });
-  const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.035, 24), glassMat);
-  lens.position.set(0.26, 0, 0);
-  swingArm.add(bezel, lens);
-  loupeGroup.add(swingArm);
-
-  const pivotPin = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.28, 12), brassMat);
-  pivotPin.position.set(0.24, 0.14, 0.06);
-  pivotPin.castShadow = true;
-  loupeGroup.add(pivotPin);
-
-  const lanyardRing = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.022, 8, 18), brassMat);
-  lanyardRing.rotation.x = Math.PI * 0.5;
-  lanyardRing.position.set(-0.46, 0.04, -0.02);
-  lanyardRing.castShadow = true;
-  loupeGroup.add(lanyardRing);
-
-  loupeGroup.position.set(TRAY_3D_METRICS.outerSpan * 0.5 + 0.86, 0, -1.16);
+  loupeGroup.position.set(TRAY_3D_METRICS.outerSpan * 0.5 + 0.86, 0, -1.14);
   loupeGroup.rotation.y = 0.24;
   propsGroup.add(loupeGroup);
+  loadedPieces.add('brass_loupe');
 
-  // 3) Weathered Leather Field Notebook (Right-Front of tray)
-  const notebookGroup = new THREE.Group();
+  // 3) Sculpted Saddle-Leather Field Journal & Hexagonal Cedar Drafting Pencil
+  const notebookGroup = buildPieceGroup(
+    'field_journal',
+    (m) => {
+      switch (m.name) {
+        case 'leather_top': return materials.journalTopMat;
+        case 'leather_cover': return materials.journalLeatherMat;
+        case 'journal_pages': return materials.journalPagesMat;
+        case 'ribbon_teal': return materials.journalRibbonMat;
+        case 'brass_antique': return materials.brassMat;
+        case 'brass_dark': return materials.brassDarkMat;
+        case 'pencil_cedar': return materials.pencilCedarMat;
+        case 'pencil_wood': return materials.pencilWoodMat;
+        case 'pencil_eraser': return materials.pencilEraserMat;
+        case 'pencil_graphite': return materials.pencilGraphiteMat;
+        default: return materials.journalLeatherMat;
+      }
+    },
+  );
   notebookGroup.name = 'prop-field-notebook';
-  const coverTex = buildNotebookCoverTex(doc, renderer);
-  const leatherMat = new THREE.MeshStandardMaterial({ color: 0x34261c, roughness: 0.82, metalness: 0.04 });
-  const coverTopMat = new THREE.MeshStandardMaterial({ map: coverTex, roughness: 0.78, metalness: 0.04 });
-  const paperMat = new THREE.MeshStandardMaterial({ color: 0xd8d0be, roughness: 0.92, metalness: 0 });
-
-  const pages = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.12, 1.76), paperMat);
-  pages.position.set(0.02, 0.08, 0);
-  pages.castShadow = true;
-  pages.receiveShadow = true;
-  const backCover = new THREE.Mesh(new THREE.BoxGeometry(1.34, 0.03, 1.84), leatherMat);
-  backCover.position.set(0, 0.015, 0);
-  backCover.castShadow = true;
-  backCover.receiveShadow = true;
-  const frontCover = new THREE.Mesh(
-    new THREE.BoxGeometry(1.34, 0.03, 1.84),
-    [leatherMat, leatherMat, coverTopMat, leatherMat, leatherMat, leatherMat],
-  );
-  frontCover.position.set(0, 0.155, 0);
-  frontCover.castShadow = true;
-  frontCover.receiveShadow = true;
-  const spine = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.17, 1.84), leatherMat);
-  spine.position.set(-0.65, 0.085, 0);
-  spine.castShadow = true;
-  const clasp = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.18, 0.26), brassMat);
-  clasp.position.set(0.66, 0.09, 0.04);
-  clasp.castShadow = true;
-
-  // Slim cedar-and-brass field pencil resting across notebook corner
-  const pencilShaft = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.032, 0.032, 1.45, 6),
-    new THREE.MeshStandardMaterial({ color: 0x5c4128, roughness: 0.72, metalness: 0.02 }),
-  );
-  pencilShaft.rotation.z = Math.PI * 0.5;
-  pencilShaft.rotation.y = 0.32;
-  pencilShaft.position.set(0.08, 0.205, 0.42);
-  pencilShaft.castShadow = true;
-  const pencilFerrule = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.14, 10), brassMat);
-  pencilFerrule.rotation.z = Math.PI * 0.5;
-  pencilFerrule.rotation.y = 0.32;
-  pencilFerrule.position.set(0.75, 0.205, 0.20);
-  pencilFerrule.castShadow = true;
-
-  notebookGroup.add(backCover, pages, frontCover, spine, clasp, pencilShaft, pencilFerrule);
-  notebookGroup.position.set(TRAY_3D_METRICS.outerSpan * 0.5 + 0.78, 0, 0.62);
+  notebookGroup.position.set(TRAY_3D_METRICS.outerSpan * 0.5 + 0.78, 0, 0.58);
   notebookGroup.scale.setScalar(0.76);
   notebookGroup.rotation.y = -0.18;
   propsGroup.add(notebookGroup);
+  loadedPieces.add('field_journal');
 
   return {
     propsGroup,
@@ -1348,203 +1970,404 @@ export function createBoard3DRenderer(options = {}) {
 
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.toneMappingExposure = 1.06;
+  renderer.toneMappingExposure = 1.05;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
+
+  let currentQualityTier = options.qualityTier === 'high' ? 'high' : 'ultra';
+  const getQualityConfig = () => QUALITY_TIERS[currentQualityTier];
+  const maxGpuAniso = renderer?.capabilities?.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
+  const currentAniso = () => Math.min(getQualityConfig().maxAnisotropy, maxGpuAniso);
 
   const watchdog = createFrameWatchdog();
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x142117); // deep Ouachita pine-shadow outer backdrop
 
+  // Offline Zero-Warning Ouachita Porch Studio Reflection Probe (CubeUV DataTexture — zero PMREM/X4122!)
+  const studioEnvTex = buildOuachitaStudioEnvTexture();
+  scene.environment = studioEnvTex;
+  scene.environmentIntensity = getQualityConfig().envScale;
+
+  // Material & texture registries for live quality switching and leak-free disposal
+  const envMaterialBindings = [];
+  const bumpBindings = [];
+  const anisoTextures = new Set();
+  const loadedPieces = new Set();
+
+  const registerEnvMat = (mat, baseEnv) => {
+    mat.envMap = studioEnvTex;
+    mat.envMapIntensity = baseEnv * getQualityConfig().envScale;
+    envMaterialBindings.push({ mat, baseEnv });
+    return mat;
+  };
+  const registerBumpMat = (mat, getTex, bumpScale) => {
+    const binding = { mat, getTex, bumpScale };
+    bumpBindings.push(binding);
+    mat.bumpScale = bumpScale;
+    mat.bumpMap = getQualityConfig().useBumpMaps ? getTex() : null;
+    return mat;
+  };
+  const trackTex = (tex) => {
+    if (tex) anisoTextures.add(tex);
+    return tex;
+  };
+  const swapTex = (oldTex, newTex) => {
+    if (oldTex) {
+      anisoTextures.delete(oldTex);
+      oldTex.dispose();
+    }
+    if (newTex) anisoTextures.add(newTex);
+    return newTex;
+  };
+
   // Camera
   const camera = new THREE.PerspectiveCamera(CAMERA_CONFIG.fovDesktop, 1, CAMERA_CONFIG.near, CAMERA_CONFIG.far);
 
-  // Balanced 4-Light Studio Rig (zero PMREMGenerator -> zero D3D11 HLSL X4122 warnings, zero glyph glare):
+  // Balanced 4-Light Studio Rig paired with Offline CubeUV Studio Reflection Probe:
   // 1) Warm Ouachita porch sky-to-cedar bounce HemisphereLight
-  const hemiLight = new THREE.HemisphereLight(0xfff4e0, 0x3b2c20, 1.05);
+  const hemiLight = new THREE.HemisphereLight(0xfff4e0, 0x3b2c20, 0.96);
   scene.add(hemiLight);
 
   // 2) Warm 315-deg NW directional SpotLight casting soft PCF shadows SE across cedar tray & pockets
-  const keyLight = new THREE.SpotLight(0xfff1d8, 3.3, 0, 0.66, 0.76, 0);
+  const keyLight = new THREE.SpotLight(0xfff1d8, 3.25, 0, 0.66, 0.76, 0);
   keyLight.position.set(-4.3, 13.6, -4.6);
   keyLight.target.position.set(0.1, 0.1, 0.12);
   keyLight.castShadow = true;
-  const smInit = Math.min(win?.innerWidth || 1280, win?.innerHeight || 800) < 600 ? 1024 : 2048;
+  const smInit = getQualityConfig().shadowMapSize;
   keyLight.shadow.mapSize.set(smInit, smInit);
   keyLight.shadow.camera.near = 4;
   keyLight.shadow.camera.far = 32;
   keyLight.shadow.bias = -0.00035;
-  keyLight.shadow.normalBias = 0.025;
-  keyLight.shadow.radius = 3.5;
+  keyLight.shadow.normalBias = 0.022;
+  keyLight.shadow.radius = getQualityConfig().shadowRadius;
   scene.add(keyLight);
   scene.add(keyLight.target);
 
   // 3) Soft Cool SE Sky Fill (gives clear quartz facets natural thermal-spring highlight depth)
-  const fillLight = new THREE.DirectionalLight(0xd4e6ee, 0.62);
+  const fillLight = new THREE.DirectionalLight(0xd4e6ee, 0.56);
   fillLight.position.set(6.5, 6.2, 6.8);
   scene.add(fillLight);
 
-  // 4) Subtle Warm NE Rim Light (catches matte-brass corner brackets, loupe rim & chamfer bevels)
-  const rimLight = new THREE.DirectionalLight(0xffe6bd, 0.48);
+  // 4) Subtle Warm NE Rim Light (catches brushed antique brass brackets, loupe knurling & chamfer bevels)
+  const rimLight = new THREE.DirectionalLight(0xffe6bd, 0.44);
   rimLight.position.set(4.8, 7.5, -6.2);
   scene.add(rimLight);
 
-  // Shared PBR Materials
-  const cedarRoughTex = buildCedarRoughnessTex(doc, renderer);
-  const cedarWallTex = buildCedarWallDiffuse(doc, renderer);
-  const brassTex = buildMatteBrassTex(doc, renderer);
-  const classicPlateTex = buildClassicNameplateTex(doc, renderer);
+  // Shared Procedural PBR Micro-Textures
+  const aniso0 = currentAniso();
+  const cedarRoughTex = trackTex(buildCedarRoughnessTex(doc, renderer, aniso0));
+  const cedarBumpTex = trackTex(buildCedarBumpTex(doc, renderer, aniso0));
+  const cedarWallTex = trackTex(buildCedarWallDiffuse(doc, renderer, aniso0));
+  const brassTex = trackTex(buildMatteBrassTex(doc, renderer, aniso0));
+  const brassRoughTex = trackTex(buildBrassRoughnessTex(doc, renderer, aniso0));
+  const leatherBumpTex = trackTex(buildLeatherBumpTex(doc, renderer, aniso0));
+  const classicPlateTex = trackTex(buildClassicNameplateTex(doc, renderer, aniso0));
+  const notebookCoverTex = trackTex(buildNotebookCoverTex(doc, renderer, aniso0));
+  let floorBumpTex = trackTex(buildPocketFloorBumpTex(doc, renderer, 4, aniso0));
 
-  const tableMat = new THREE.MeshStandardMaterial({
-    map: buildCedarTableDiffuse(doc, renderer, options.tableArtImage || null),
-    roughnessMap: cedarRoughTex,
-    bumpMap: cedarRoughTex,
-    bumpScale: 0.012,
-    roughness: 0.84,
-    metalness: 0.02,
-  });
+  const tableMat = registerBumpMat(
+    registerEnvMat(
+      new THREE.MeshStandardMaterial({
+        map: trackTex(buildCedarTableDiffuse(doc, renderer, options.tableArtImage || null, aniso0)),
+        roughnessMap: cedarRoughTex,
+        roughness: 0.84,
+        metalness: 0.02,
+      }),
+      ENV_INTENSITIES.tableCedar,
+    ),
+    () => cedarBumpTex,
+    0.012,
+  );
   const tableMesh = new THREE.Mesh(new THREE.PlaneGeometry(20, 14), tableMat);
   tableMesh.rotation.x = -Math.PI * 0.5;
   tableMesh.receiveShadow = true;
   scene.add(tableMesh);
 
-  const cedarWallMat = new THREE.MeshStandardMaterial({
-    map: cedarWallTex,
-    roughnessMap: cedarRoughTex,
-    roughness: 0.78,
-    metalness: 0.02,
+  // Handcrafted Mitered Ouachita Cedar, Brushed Brass & Prop PBR Materials (all vertexColors: true for baked crevice AO!)
+  const cedarFrameMat = registerBumpMat(
+    registerEnvMat(
+      new THREE.MeshStandardMaterial({
+        map: cedarWallTex,
+        roughnessMap: cedarRoughTex,
+        roughness: 0.78,
+        metalness: 0.02,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.cedarFrame,
+    ),
+    () => cedarBumpTex,
+    0.014,
+  );
+  const cedarLipMat = registerBumpMat(
+    registerEnvMat(
+      new THREE.MeshStandardMaterial({
+        map: cedarWallTex,
+        color: 0xdcc4aa,
+        roughnessMap: cedarRoughTex,
+        roughness: 0.70,
+        metalness: 0.02,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.cedarFrame,
+    ),
+    () => cedarBumpTex,
+    0.011,
+  );
+  const feltFootMat = new THREE.MeshStandardMaterial({
+    color: 0x1f1813,
+    roughness: 0.96,
+    metalness: 0.0,
+    vertexColors: true,
   });
-  const cedarBevelMat = new THREE.MeshStandardMaterial({
-    color: 0x574332,
-    roughnessMap: cedarRoughTex,
-    roughness: 0.72,
-    metalness: 0.02,
-  });
-  const brassMat = new THREE.MeshStandardMaterial({
-    map: brassTex,
-    color: 0xe6cf9e,
-    roughness: 0.36,
-    metalness: 0.42,
-  });
-  const darkIronMat = new THREE.MeshStandardMaterial({
-    color: 0x2a2018,
-    roughness: 0.58,
-    metalness: 0.45,
-  });
-  // Warm oiled cedar riffle divider ridge (renders #3A2C21 cedar R=56..66 / gray<=56 without dark shadow occlusion)
-  const cedarDividerMat = new THREE.MeshStandardMaterial({
-    map: cedarWallTex,
-    color: 0x82654c,
-    emissive: 0x160f09,
-    emissiveIntensity: 0.32,
-    roughness: 0.82,
-    metalness: 0.02,
-  });
+  const brassMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      map: brassTex,
+      roughnessMap: brassRoughTex,
+      color: 0xd8c399,
+      roughness: 0.34,
+      metalness: 0.76,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.brassAntique,
+  );
+  const brassEscutcheonMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      map: brassTex,
+      roughnessMap: brassRoughTex,
+      color: 0xd4be94,
+      roughness: 0.34,
+      metalness: 0.76,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.brassAntique,
+  );
+  const brassDarkMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3d3120,
+      roughness: 0.50,
+      metalness: 0.56,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.brassDark,
+  );
+  // Warm oiled cedar riffle divider ridge (renders warm cedar R=54..66 / gray<=58 across 4x4 & 5x5)
+  const cedarDividerMat = registerBumpMat(
+    registerEnvMat(
+      new THREE.MeshStandardMaterial({
+        map: cedarWallTex,
+        color: 0x947458,
+        emissive: 0x261910,
+        emissiveIntensity: 0.54,
+        roughness: 0.80,
+        metalness: 0.02,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.cedarFloor,
+    ),
+    () => cedarBumpTex,
+    0.010,
+  );
+  const cedarDividerLipMat = registerBumpMat(
+    registerEnvMat(
+      new THREE.MeshStandardMaterial({
+        map: cedarWallTex,
+        color: 0x9c7c5e,
+        emissive: 0x22160e,
+        emissiveIntensity: 0.46,
+        roughness: 0.76,
+        metalness: 0.02,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.cedarFloor,
+    ),
+    () => cedarBumpTex,
+    0.008,
+  );
 
-  // Ambient Workbench Props
-  const { propsGroup, quartzGroup, loupeGroup, notebookGroup } = buildAmbientProps(doc, renderer, brassMat);
+  // Ambient Workbench Prop PBR Materials
+  const shaleMatrixMat = registerBumpMat(
+    registerEnvMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x2f2a24,
+        roughness: 0.90,
+        metalness: 0.04,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.cedarFloor,
+    ),
+    () => leatherBumpTex,
+    0.016,
+  );
+  const clearQuartzCrystalMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xf4f8f7,
+      emissive: 0x101c1c,
+      emissiveIntensity: 0.22,
+      roughness: 0.10,
+      metalness: 0.04,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+      reflectivity: 0.95,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.quartzCluster,
+  );
+  const loupeBrassMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      map: brassTex,
+      roughnessMap: brassRoughTex,
+      color: 0xe6d0a2,
+      roughness: 0.26,
+      metalness: 0.84,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.loupeBrass,
+  );
+  const loupeGlassMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xe6f2ef,
+      roughness: 0.04,
+      metalness: 0.0,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.03,
+      reflectivity: 0.96,
+      transparent: true,
+      opacity: 0.46,
+      depthWrite: false,
+    }),
+    ENV_INTENSITIES.loupeGlass,
+  );
+  const journalLeatherMat = registerBumpMat(
+    registerEnvMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x3d2d20,
+        roughness: 0.78,
+        metalness: 0.03,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.leather,
+    ),
+    () => leatherBumpTex,
+    0.018,
+  );
+  const journalTopMat = registerBumpMat(
+    registerEnvMat(
+      new THREE.MeshStandardMaterial({
+        map: notebookCoverTex,
+        roughness: 0.74,
+        metalness: 0.03,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.leather,
+    ),
+    () => leatherBumpTex,
+    0.015,
+  );
+  const journalPagesMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({ color: 0xd8d0be, roughness: 0.92, metalness: 0.0, vertexColors: true }),
+    0.08,
+  );
+  const journalRibbonMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({ color: 0x1f5f6b, roughness: 0.70, metalness: 0.0, vertexColors: true }),
+    0.14,
+  );
+  const pencilCedarMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({ color: 0x754f30, roughness: 0.66, metalness: 0.02, vertexColors: true }),
+    0.18,
+  );
+  const pencilWoodMat = new THREE.MeshStandardMaterial({ color: 0xc8a87e, roughness: 0.82, metalness: 0.0, vertexColors: true });
+  const pencilEraserMat = new THREE.MeshStandardMaterial({ color: 0xa85848, roughness: 0.88, metalness: 0.0, vertexColors: true });
+  const pencilGraphiteMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({ color: 0x232220, roughness: 0.36, metalness: 0.35, vertexColors: true }),
+    0.45,
+  );
+
+  // Ambient Workbench Props (3 Blender pieces: quartz_cluster, brass_loupe, field_journal)
+  const { propsGroup, quartzGroup, loupeGroup, notebookGroup } = buildAmbientProps(
+    {
+      shaleMatrixMat,
+      clearQuartzCrystalMat,
+      loupeBrassMat,
+      loupeGlassMat,
+      brassMat,
+      brassDarkMat,
+      journalLeatherMat,
+      journalTopMat,
+      journalPagesMat,
+      journalRibbonMat,
+      pencilCedarMat,
+      pencilWoodMat,
+      pencilEraserMat,
+      pencilGraphiteMat,
+    },
+    loadedPieces,
+  );
   scene.add(propsGroup);
 
-  // ── Deep 3D Handcrafted Cedar Sluice Container (rotates smoothly on 90 deg turns) ──
+  // ── Deep 3D Handcrafted Cedar Sluice Container (Blender `sluice_tray` + `sluice_hardware`) ──
   const trayGroup = new THREE.Group();
   trayGroup.name = 'cedar-sluice-tray';
   scene.add(trayGroup);
 
   const outerSpan = TRAY_3D_METRICS.outerSpan;
-  const innerSpan = TRAY_3D_METRICS.innerSpan;
-  const wallThick = TRAY_3D_METRICS.wallThick;
   const wallH = TRAY_3D_METRICS.wallHeight;
-  const floorY = TRAY_3D_METRICS.floorY;
-
-  // Base floor slab
-  const floorMat = new THREE.MeshStandardMaterial({
-    map: buildPocketFloorTex(doc, renderer, 4),
-    roughness: 0.88,
-    metalness: 0.0,
-  });
-  const baseSlab = new THREE.Mesh(
-    new THREE.BoxGeometry(outerSpan, floorY, outerSpan),
-    [cedarWallMat, cedarWallMat, floorMat, cedarWallMat, cedarWallMat, cedarWallMat],
-  );
-  baseSlab.position.y = floorY * 0.5;
-  baseSlab.castShadow = true;
-  baseSlab.receiveShadow = true;
-  trayGroup.add(baseSlab);
-
-  // Four mitered outer cedar walls (N, S, W, E) + stepped inner catch-light bevel lip
-  const halfInner = innerSpan * 0.5;
-  const wallOffset = halfInner + wallThick * 0.5;
-  const addWall = (w, h, d, x, y, z, mat = cedarWallMat) => {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-    m.position.set(x, y, z);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    trayGroup.add(m);
-    return m;
-  };
-  const wallBodyH = wallH - floorY;
-  const wallMidY = floorY + wallBodyH * 0.5;
-  addWall(outerSpan, wallBodyH, wallThick, 0, wallMidY, -wallOffset); // North
-  addWall(outerSpan, wallBodyH, wallThick, 0, wallMidY, wallOffset); // South
-  addWall(wallThick, wallBodyH, innerSpan, -wallOffset, wallMidY, 0); // West
-  addWall(wallThick, wallBodyH, innerSpan, wallOffset, wallMidY, 0); // East
-
-  // Subtle top bevel trim around rim catching NW spotlight
-  const lipH = 0.032;
-  const lipY = wallH + lipH * 0.5;
-  addWall(outerSpan - 0.06, lipH, 0.08, 0, lipY, -halfInner - 0.06, cedarBevelMat);
-  addWall(outerSpan - 0.06, lipH, 0.08, 0, lipY, halfInner + 0.06, cedarBevelMat);
-  addWall(0.08, lipH, innerSpan + 0.08, -halfInner - 0.06, lipY, 0, cedarBevelMat);
-  addWall(0.08, lipH, innerSpan + 0.08, halfInner + 0.06, lipY, 0, cedarBevelMat);
-
-  // 4 Brushed Matte-Brass L-shaped Corner Brackets & Recessed Dark-Iron Pins
   const halfOuter = outerSpan * 0.5;
-  const bracketLen = 0.52;
-  const bracketW = 0.08;
-  const bracketH = wallH + 0.04;
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      const bx = new THREE.Mesh(new THREE.BoxGeometry(bracketLen, bracketH, bracketW), brassMat);
-      bx.position.set(sx * (halfOuter - bracketLen * 0.5 + 0.01), bracketH * 0.5, sz * (halfOuter - bracketW * 0.35));
-      bx.castShadow = true;
-      bx.receiveShadow = true;
-      const bz = new THREE.Mesh(new THREE.BoxGeometry(bracketW, bracketH, bracketLen), brassMat);
-      bz.position.set(sx * (halfOuter - bracketW * 0.35), bracketH * 0.5, sz * (halfOuter - bracketLen * 0.5 + 0.01));
-      bz.castShadow = true;
-      bz.receiveShadow = true;
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(wallThick + 0.02, 0.025, wallThick + 0.02), brassMat);
-      cap.position.set(sx * wallOffset, wallH + 0.02, sz * wallOffset);
-      cap.receiveShadow = true;
-      const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.03, 12), darkIronMat);
-      pin.position.set(sx * wallOffset, wallH + 0.035, sz * wallOffset);
-      trayGroup.add(bx, bz, cap, pin);
+
+  // Inner pocket floor slab material (recessed conduit grooves + 4-8% corner settling dust)
+  const floorMat = registerBumpMat(
+    registerEnvMat(
+      new THREE.MeshStandardMaterial({
+        map: trackTex(buildPocketFloorTex(doc, renderer, 4, aniso0)),
+        roughness: 0.88,
+        metalness: 0.0,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.cedarFloor,
+    ),
+    () => floorBumpTex,
+    0.022,
+  );
+
+  // Piece 3: Blender mitered cedar sluice_tray (frame, lip, pocket floor, 4 felt-tipped brass feet)
+  const sluiceTrayMesh = buildPieceGroup('sluice_tray', (m) => {
+    switch (m.name) {
+      case 'cedar_floor': return floorMat;
+      case 'cedar_lip': return cedarLipMat;
+      case 'brass_antique': return brassMat;
+      case 'felt_foot': return feltFootMat;
+      default: return cedarFrameMat;
+    }
+  });
+  trayGroup.add(sluiceTrayMesh);
+  loadedPieces.add('sluice_tray');
+
+  // Piece 4: Blender sluice_hardware (4 corner L-brackets, 8 slotted screws, fluted lid tracks, 8-pt compass, South escutcheon)
+  const sluiceHardwareMesh = buildPieceGroup('sluice_hardware', (m) => {
+    if (m.name === 'brass_dark') return brassDarkMat;
+    if (m.name === 'brass_escutcheon') return brassEscutcheonMat;
+    return brassMat;
+  });
+  let escutcheonMesh = null;
+  for (const ch of sluiceHardwareMesh.children) {
+    if (ch.name === 'brass_escutcheon') {
+      escutcheonMesh = ch;
+      escutcheonMesh.visible = false;
     }
   }
+  trayGroup.add(sluiceHardwareMesh);
+  loadedPieces.add('sluice_hardware');
 
-  // Brushed Matte-Brass Side Lid Tracks (East & West rails)
-  for (const sx of [-1, 1]) {
-    const track = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.032, innerSpan - 0.16), brassMat);
-    track.position.set(sx * (halfInner + wallThick * 0.55), wallH + 0.022, 0);
-    track.receiveShadow = true;
-    trayGroup.add(track);
-  }
-
-  // Brushed Matte-Brass Compass Pip Diamond on North Rail
-  const compassPip = new THREE.Mesh(new THREE.OctahedronGeometry(0.085, 0), brassMat);
-  compassPip.scale.set(1.0, 0.35, 1.0);
-  compassPip.position.set(0, wallH + 0.036, -wallOffset);
-  trayGroup.add(compassPip);
-
-  // NK-06 Pure Classic 'CLEAR QUARTZ' Brass-Trimmed Plate on South Front Rail
-  const classicPlateMat = new THREE.MeshStandardMaterial({
-    map: classicPlateTex,
-    roughness: 0.42,
-    metalness: 0.25,
-  });
-  const classicPlate = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.24, 0.04), [
-    brassMat, brassMat, brassMat, brassMat, classicPlateMat, brassMat,
-  ]);
-  classicPlate.position.set(0, wallH * 0.55, halfOuter + 0.015);
+  // NK-06 Pure Classic 'CLEAR QUARTZ' recessed nameplate seated cleanly inside Blender brass_escutcheon
+  const classicPlateMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      map: classicPlateTex,
+      roughness: 0.44,
+      metalness: 0.20,
+    }),
+    0.25,
+  );
+  const classicPlate = new THREE.Mesh(new THREE.PlaneGeometry(1.54, 0.22), classicPlateMat);
+  classicPlate.position.set(0, 0.315, halfOuter + 0.012);
   classicPlate.visible = false;
   trayGroup.add(classicPlate);
 
@@ -1558,7 +2381,7 @@ export function createBoard3DRenderer(options = {}) {
   const lastLightGroup = new THREE.Group();
   lastLightGroup.visible = false;
   const llThick = 0.045;
-  const llY = wallH + 0.042;
+  const llY = wallH + 0.048;
   for (const [w, d, x, z] of [
     [outerSpan + 0.04, llThick, 0, -halfOuter - 0.01],
     [outerSpan + 0.04, llThick, 0, halfOuter + 0.01],
@@ -1581,86 +2404,201 @@ export function createBoard3DRenderer(options = {}) {
   const pocketEchoGroup = new THREE.Group();
   trayGroup.add(dividersGroup, conduitsGroup, glintBracketGroup, pocketEchoGroup, cubesGroup, focusRingGroup);
 
-  // Sliding/Lifting 100%-Opaque Cedar & Brass Sluice Veil Cover (CD-WF1-13 / CD-WF4-05)
+  // Piece 6: Sliding/Lifting 100%-Opaque Blender `sluice_lid` (7 physical slats, brass glides, compass medallion, arched pull handle)
+  // Low-key roughness & minimal envMapIntensity strictly keep Pause Veil maxGray < 120 (CD-WF1-13 / CD-WF4-05).
   const veilGroup = new THREE.Group();
   veilGroup.name = 'sluice-veil-cover';
-  const veilTopMat = new THREE.MeshStandardMaterial({
-    map: buildVeilCoverTex(doc, renderer, ''),
-    roughnessMap: cedarRoughTex,
-    roughness: 0.84,
-    metalness: 0.04,
-  });
-  const veilLid = new THREE.Mesh(
-    new THREE.BoxGeometry(outerSpan - 0.14, TRAY_3D_METRICS.veilThickness, outerSpan - 0.14),
-    [cedarWallMat, cedarWallMat, veilTopMat, cedarWallMat, cedarWallMat, cedarWallMat],
+  const veilTopMat = registerBumpMat(
+    registerEnvMat(
+      new THREE.MeshStandardMaterial({
+        map: trackTex(buildVeilCoverTex(doc, renderer, '', aniso0)),
+        roughnessMap: cedarRoughTex,
+        roughness: 0.88,
+        metalness: 0.02,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.veilCedar,
+    ),
+    () => cedarBumpTex,
+    0.010,
   );
-  veilLid.castShadow = true;
-  veilLid.receiveShadow = true;
-  const veilBrassMat = new THREE.MeshStandardMaterial({
-    map: brassTex,
-    color: 0x6f5b3d,
-    roughness: 0.76,
-    metalness: 0.18,
+  const veilGrooveMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x201812,
+      roughness: 0.94,
+      metalness: 0.0,
+      vertexColors: true,
+    }),
+    0.05,
+  );
+  const veilBrassMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      map: brassTex,
+      color: 0x6b583b,
+      roughness: 0.72,
+      metalness: 0.22,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.veilBrass,
+  );
+  const veilDarkBrassMat = new THREE.MeshStandardMaterial({
+    color: 0x302618,
+    roughness: 0.78,
+    metalness: 0.25,
+    vertexColors: true,
   });
-  const veilLatch = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 0.24), veilBrassMat);
-  veilLatch.position.set(0, TRAY_3D_METRICS.veilThickness * 0.5 + 0.03, halfInner - 0.16);
-  veilLatch.castShadow = true;
-  veilGroup.add(veilLid, veilLatch);
+  const sluiceLidMesh = buildPieceGroup('sluice_lid', (m) => {
+    switch (m.name) {
+      case 'cedar_lid': return veilTopMat;
+      case 'cedar_lid_groove': return veilGrooveMat;
+      case 'brass_veil': return veilBrassMat;
+      case 'brass_dark': return veilDarkBrassMat;
+      default: return veilTopMat;
+    }
+  });
+  // Seat lid bottom cleanly inside sluice_tray's recessed 0.542 rabbet (veilBaseY 0.61 - 0.065 = 0.545)
+  sluiceLidMesh.position.y = -0.065;
+  veilGroup.add(sluiceLidMesh);
   veilGroup.position.set(0, TRAY_3D_METRICS.veilBaseY, 0);
   trayGroup.add(veilGroup);
+  loadedPieces.add('sluice_lid');
 
-  // 3D Z-Layer Crystalline Shimmer Motes (32-instance pooled InstancedMesh)
-  const moteGeo = new THREE.OctahedronGeometry(0.055, 0);
-  const moteMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 });
+  // Piece 10: 3D Z-Layer Crystalline Shimmer Motes (Blender double-terminated hexagonal `crystal_mote`, 32-instance pool)
+  const moteGeo = buildCenteredMoteGeometry();
+  const moteMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0x243434,
+      emissiveIntensity: 0.45,
+      roughness: 0.14,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.92,
+    }),
+    ENV_INTENSITIES.moteQuartz,
+  );
   const moteInst = new THREE.InstancedMesh(moteGeo, moteMat, PARTICLES.poolSize);
   moteInst.count = 0;
   moteInst.visible = false;
   moteInst.frustumCulled = false;
   trayGroup.add(moteInst);
+  loadedPieces.add('crystal_mote');
 
   // Dual Quartz Face Atlases (2 GPU textures total, strictly <= 2.0 MiB CD-WF3-10!)
   const sideAtlasCanvas = makeCanvas(doc, SIDE_ATLAS_W, SIDE_ATLAS_H);
   const sideAtlasCtx = sideAtlasCanvas.getContext('2d');
-  const sideAtlasTex = makeTexture(sideAtlasCanvas, renderer, true);
+  const sideAtlasTex = trackTex(makeTexture(sideAtlasCanvas, renderer, true, aniso0));
 
   const initGridSize = options.gridSize === 5 ? 5 : 4;
-  const initDpr = getEffectiveDpr(options.dpr ?? (win?.devicePixelRatio || 1));
+  let rawDpr = Number(options.dpr ?? (win?.devicePixelRatio || 1));
+  if (!Number.isFinite(rawDpr) || rawDpr <= 0) rawDpr = 1;
+  const computeQualityDpr = (d) => Math.min(getEffectiveDpr(d), getQualityConfig().dprCap);
+  const initDpr = computeQualityDpr(rawDpr);
+
   let topAtlasSpec = computeTopAtlasSpec(initGridSize, 72, initDpr, false);
   let topAtlasCanvas = makeCanvas(doc, topAtlasSpec.width, topAtlasSpec.height);
   let topAtlasCtx = topAtlasCanvas.getContext('2d');
-  let topAtlasTex = makeTexture(topAtlasCanvas, renderer, true);
+  let topAtlasTex = trackTex(makeTexture(topAtlasCanvas, renderer, true, aniso0));
 
-  const sideQuartzMat = new THREE.MeshPhysicalMaterial({
-    map: sideAtlasTex,
-    roughness: 0.34,
-    metalness: 0.02,
-    clearcoat: 0.48,
-    clearcoatRoughness: 0.22,
-  });
+  // Blender `quartz_cube` 3-material-slot setup:
+  // [0] quartz_sides (5 sibling faces), [1] quartz_bevel (refractive clearcoat rim), [2] quartz_top (glare-free crown)
+  const sideQuartzMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      map: sideAtlasTex,
+      roughness: 0.34,
+      metalness: 0.02,
+      clearcoat: 0.48,
+      clearcoatRoughness: 0.22,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.quartzSides,
+  );
   const sideQuartzDimMat = new THREE.MeshStandardMaterial({
     map: sideAtlasTex,
     color: 0xa4a9a1,
     roughness: 0.94,
     metalness: 0.0,
+    envMap: studioEnvTex,
+    envMapIntensity: ENV_INTENSITIES.matteDim,
+    vertexColors: true,
   });
-  const topQuartzMat = new THREE.MeshPhysicalMaterial({
-    map: topAtlasTex,
-    emissive: 0xffffff,
-    emissiveMap: topAtlasTex,
-    emissiveIntensity: 0.14,
-    roughness: 0.64,
+  const bevelQuartzMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xf4f8f7,
+      roughness: 0.12,
+      metalness: 0.02,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+      reflectivity: 0.95,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.quartzBevel,
+  );
+  // CD-WF2-03 & CD-WF3-06: strictly flat-matte #969B93/#9FA49C Assay-Dim bevel (zero specular rim brightness!)
+  const bevelQuartzDimMat = new THREE.MeshStandardMaterial({
+    color: 0x989d95,
+    roughness: 0.96,
     metalness: 0.0,
-    clearcoat: 0.14,
-    clearcoatRoughness: 0.44,
+    envMap: studioEnvTex,
+    envMapIntensity: ENV_INTENSITIES.matteDim,
   });
-  // Flat-matte 100%-opaque #969B93 inactive Assay top face (CD-WF2-03, <= 1.15:1 rim contrast)
-  // while 5 side walls keep 3D lit shading via sideQuartzDimMat
+  // Ruling 21: quartz_top flat letter crown envMapIntensity <= 0.10 (0.08) -> zero glare washout, >= 7:1 ink contrast!
+  const topQuartzMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      map: topAtlasTex,
+      emissive: 0xffffff,
+      emissiveMap: topAtlasTex,
+      emissiveIntensity: 0.15,
+      roughness: 0.66,
+      metalness: 0.0,
+      clearcoat: 0.10,
+      clearcoatRoughness: 0.48,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.quartzTop,
+  );
+  // Flat-matte 100%-opaque #969B93 inactive Assay top face (CD-WF2-03, exact rgb(150,155,147), no vertex AO tint)
   const topQuartzDimMat = new THREE.MeshBasicMaterial({
     map: topAtlasTex,
     toneMapped: false,
   });
-  const matsActive = [sideQuartzMat, topQuartzMat];
-  const matsDim = [sideQuartzDimMat, topQuartzDimMat];
+  const matsActive = [sideQuartzMat, bevelQuartzMat, topQuartzMat];
+  const matsDim = [sideQuartzDimMat, bevelQuartzDimMat, topQuartzDimMat];
+
+  // Piece 2 (`vein_collar`) PBR Materials: dark satin mineral #174A54 bezel (warm-light compensated) + sparkling clearcoat corner diamond pips
+  const veinMineralMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x044454,
+      emissive: 0x022934,
+      emissiveIntensity: 0.34,
+      roughness: 0.88,
+      metalness: 0.0,
+      clearcoat: 0.0,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.veinMineral,
+  );
+  const veinMineralDimMat = new THREE.MeshStandardMaterial({
+    color: 0x5d6766,
+    roughness: 0.95,
+    metalness: 0.0,
+    envMap: studioEnvTex,
+    envMapIntensity: ENV_INTENSITIES.matteDim,
+  });
+  const veinPipMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xf4f8f7,
+      emissive: 0x183c40,
+      emissiveIntensity: 0.26,
+      roughness: 0.09,
+      metalness: 0.04,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+      reflectivity: 0.96,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.veinPip,
+  );
 
   // ── Internal State ─────────────────────────────────────────────────────────
   const state = {
@@ -1690,7 +2628,9 @@ export function createBoard3DRenderer(options = {}) {
   let sideAtlasUnderlineMode = null;
   const topSlotKeys = new Array(25).fill('');
   let cubeMeshes = [];
+  let veinCollars = [];
   let cubeBaseGeo = null;
+  let veinCollarGeos = null;
   let lastConduitKey = '';
   let lastFocusVIdx = -2;
   let lastGlintIdx = -2;
@@ -1720,7 +2660,7 @@ export function createBoard3DRenderer(options = {}) {
   // Camera framing state
   let viewW = Math.max(1, Number(options.width) || canvas.clientWidth || 640);
   let viewH = Math.max(1, Number(options.height) || canvas.clientHeight || 480);
-  let viewDpr = getEffectiveDpr(options.dpr ?? (win?.devicePixelRatio || 1));
+  let viewDpr = initDpr;
   let camPitchDeg = CAMERA_CONFIG.pitchDesktopDeg;
   let camDist = 12;
   let camTargetZ = 0.08;
@@ -1782,14 +2722,13 @@ export function createBoard3DRenderer(options = {}) {
     topAtlasSpec = nextSpec;
     topAtlasCanvas = makeCanvas(doc, nextSpec.width, nextSpec.height);
     topAtlasCtx = topAtlasCanvas.getContext('2d');
-    topAtlasTex = makeTexture(topAtlasCanvas, renderer, true);
+    topAtlasTex = swapTex(oldTex, makeTexture(topAtlasCanvas, renderer, true, currentAniso()));
 
     topQuartzMat.map = topAtlasTex;
     topQuartzMat.emissiveMap = topAtlasTex;
     topQuartzMat.needsUpdate = true;
     topQuartzDimMat.map = topAtlasTex;
     topQuartzDimMat.needsUpdate = true;
-    oldTex?.dispose();
 
     bakedAtlasSig = sig;
     topSlotKeys.fill('');
@@ -1813,55 +2752,104 @@ export function createBoard3DRenderer(options = {}) {
         face: f,
         state: 'idle',
         isAssay: false,
+        isTopCrown: false,
         showUnderline: showUnderlines && needsOrientationUnderline(f, 'random'),
       });
     }
     sideAtlasTex.needsUpdate = true;
   }
 
+  function applyVeinCollarQuality() {
+    const isUltra = getQualityConfig().veinCollarDetail === 'full';
+    for (const vc of veinCollars) {
+      vc.ringMesh.castShadow = isUltra;
+      vc.pipMesh.castShadow = isUltra;
+    }
+  }
+
   function rebuildGridGeometry() {
     const spec = computeTray3DGridSpec(state.gridSize);
     state.spec = spec;
+    const aniso = currentAniso();
 
-    // 1. Rebuild pocket floor texture for N x N settling dust corners
-    const oldFloorMap = floorMat.map;
-    floorMat.map = buildPocketFloorTex(doc, renderer, state.gridSize);
+    // 1. Rebuild pocket floor diffuse & recessed groove bump textures for N x N grid
+    floorMat.map = swapTex(floorMat.map, buildPocketFloorTex(doc, renderer, state.gridSize, aniso));
+    floorBumpTex = swapTex(floorBumpTex, buildPocketFloorBumpTex(doc, renderer, state.gridSize, aniso));
+    floorMat.bumpMap = getQualityConfig().useBumpMaps ? floorBumpTex : null;
     floorMat.needsUpdate = true;
-    oldFloorMap?.dispose();
 
-    // 2. Rebuild cedar riffle pocket dividers
+    // 2. Piece 5: Rebuild sculpted Blender `riffle_bar` cedar pocket dividers
+    //    Low-profile grid bars preserve recessed floor-groove conduit visibility (floorY + 0.055..0.12),
+    //    while matching wall-mortise cedar end-tenons anchor every divider cleanly into the tall tray frame.
     while (dividersGroup.children.length > 0) {
       const ch = dividersGroup.children.pop();
-      ch.geometry?.dispose();
+      ch.traverse((o) => {
+        if (o.isMesh && o.geometry) o.geometry.dispose();
+      });
     }
-    const divH = 0.42;
-    const divY = spec.floorY + divH * 0.5;
+    const riffleH = spec.gridSize === 5 ? CONDUIT_3D_METRICS.riffleHeight5x5 : CONDUIT_3D_METRICS.riffleHeight4x4;
+    const riffleScaleY = riffleH / BLENDER_RIFFLE_CANON_H;
+    const riffleScaleZ = spec.dividerSpan / BLENDER_RIFFLE_CANON_W;
+    const tenonScaleX = CONDUIT_3D_METRICS.riffleTenonLength / TRAY_3D_METRICS.innerSpan;
+    const tenonScaleY = CONDUIT_3D_METRICS.riffleTenonHeight / BLENDER_RIFFLE_CANON_H;
     const half = spec.innerSpan * 0.5;
+    const tenonInset = half - CONDUIT_3D_METRICS.riffleTenonLength * 0.5;
+    const makeRiffleBar = () => buildPieceGroup(
+      'riffle_bar',
+      (m) => (m.name === 'cedar_lip' ? cedarDividerLipMat : cedarDividerMat),
+      { castShadow: true, receiveShadow: false },
+    );
     for (let i = 1; i < spec.gridSize; i++) {
       const pos = -half + i * spec.stride - spec.dividerSpan * 0.5;
-      const hBar = new THREE.Mesh(new THREE.BoxGeometry(spec.innerSpan, divH, spec.dividerSpan), cedarDividerMat);
-      hBar.position.set(0, divY, pos);
-      hBar.castShadow = true;
-      hBar.receiveShadow = false;
-      const vBar = new THREE.Mesh(new THREE.BoxGeometry(spec.dividerSpan, divH, spec.innerSpan), cedarDividerMat);
-      vBar.position.set(pos, divY, 0);
-      vBar.castShadow = true;
-      vBar.receiveShadow = false;
+      const hBar = makeRiffleBar();
+      hBar.scale.set(1, riffleScaleY, riffleScaleZ);
+      hBar.position.set(0, spec.floorY, pos);
+
+      const vBar = makeRiffleBar();
+      vBar.scale.set(1, riffleScaleY, riffleScaleZ);
+      vBar.rotation.y = Math.PI * 0.5;
+      vBar.position.set(pos, spec.floorY, 0);
+
+      // Handcrafted mortise-and-tenon cedar wall cleats at N/S/W/E rail terminations (all Blender riffle_bar!)
+      const tenonScaleZ = riffleScaleZ * 1.12;
+      for (const side of [-1, 1]) {
+        const vTenon = makeRiffleBar();
+        vTenon.scale.set(tenonScaleX, tenonScaleY, tenonScaleZ);
+        vTenon.rotation.y = Math.PI * 0.5;
+        vTenon.position.set(pos, spec.floorY, side * tenonInset);
+
+        const hTenon = makeRiffleBar();
+        hTenon.scale.set(tenonScaleX, tenonScaleY, tenonScaleZ);
+        hTenon.position.set(side * tenonInset, spec.floorY, pos);
+
+        dividersGroup.add(vTenon, hTenon);
+      }
+
       dividersGroup.add(hBar, vBar);
     }
+    loadedPieces.add('riffle_bar');
 
-    // 3. Rebuild 16 / 25 6-sided chamfered clear-quartz cube meshes
+    // 3. Pieces 1 & 2: Rebuild 16 / 25 Blender `quartz_cube` meshes + child sculpted `vein_collar` inlays
     for (const m of cubeMeshes) {
       cubesGroup.remove(m);
       m.geometry?.dispose();
     }
     cubeBaseGeo?.dispose();
+    if (veinCollarGeos) {
+      for (const g of Object.values(veinCollarGeos)) g?.dispose();
+    }
     cubeMeshes = [];
+    veinCollars = [];
 
-    cubeBaseGeo = createChamferedCubeGeometry(spec.cubeSpan, spec.cubeHeight, spec.cubeSpan, MICRO_ANATOMY.chamferRatio);
-    const baseUvCopy = new Float32Array(cubeBaseGeo.attributes.uv.array);
+    cubeBaseGeo = createBlenderQuartzCubeGeometry(spec.cubeSpan, spec.cubeHeight);
+    veinCollarGeos = buildScaledVeinCollarGeos(spec);
+    loadedPieces.add('quartz_cube');
+    loadedPieces.add('vein_collar');
+
+    const baseUvCopy = cubeBaseGeo.userData.baseUv;
     const faceGroupsCopy = cubeBaseGeo.userData.faceGroups;
     const count = spec.gridSize * spec.gridSize;
+    const isUltra = getQualityConfig().veinCollarDetail === 'full';
 
     for (let i = 0; i < count; i++) {
       const geo = cubeBaseGeo.clone();
@@ -1874,8 +2862,25 @@ export function createBoard3DRenderer(options = {}) {
       mesh.userData.logicalIdx = i;
       const cell = spec.cells[i];
       mesh.position.set(cell.x, spec.restCenterY, cell.z);
+
+      // Attach sculpted 3D `vein_collar` (shown strictly on 2x/3x Vein cubes in Quartz ruleset)
+      const collarGroup = new THREE.Group();
+      collarGroup.name = `vein-collar-${i}`;
+      collarGroup.visible = false;
+      const ringMesh = new THREE.Mesh(veinCollarGeos.vein_mineral, veinMineralMat);
+      ringMesh.name = 'vein_mineral';
+      ringMesh.castShadow = isUltra;
+      ringMesh.receiveShadow = true;
+      const pipMesh = new THREE.Mesh(veinCollarGeos.vein_pip, veinPipMat);
+      pipMesh.name = 'vein_pip';
+      pipMesh.castShadow = isUltra;
+      pipMesh.receiveShadow = true;
+      collarGroup.add(ringMesh, pipMesh);
+      mesh.add(collarGroup);
+
       cubesGroup.add(mesh);
       cubeMeshes.push(mesh);
+      veinCollars.push({ group: collarGroup, ringMesh, pipMesh });
       topSlotKeys[i] = '';
     }
 
@@ -2020,24 +3025,24 @@ export function createBoard3DRenderer(options = {}) {
     // and ultrawide viewports both frame clear Mount Ida quartz, brass loupe & field notebook cleanly
     const halfOuter = TRAY_3D_METRICS.outerSpan * 0.5;
     if (isSplitDesktop) {
-      quartzGroup.position.set(-halfOuter - 0.62, 0, -0.30);
-      quartzGroup.scale.setScalar(0.80);
-      loupeGroup.position.set(halfOuter + 0.62, 0, -1.00);
-      loupeGroup.scale.setScalar(0.82);
-      notebookGroup.position.set(halfOuter + 0.58, 0, 0.40);
-      notebookGroup.scale.setScalar(0.62);
+      quartzGroup.position.set(-halfOuter - 0.72, 0, -0.32);
+      quartzGroup.scale.setScalar(0.76);
+      loupeGroup.position.set(halfOuter + 0.64, 0, -1.00);
+      loupeGroup.scale.setScalar(0.80);
+      notebookGroup.position.set(halfOuter + 0.60, 0, 0.44);
+      notebookGroup.scale.setScalar(0.60);
     } else {
-      quartzGroup.position.set(-halfOuter - 0.88, 0, -0.38);
-      quartzGroup.scale.setScalar(1.0);
-      loupeGroup.position.set(halfOuter + 0.86, 0, -1.16);
-      loupeGroup.scale.setScalar(1.0);
-      notebookGroup.position.set(halfOuter + 0.78, 0, 0.62);
-      notebookGroup.scale.setScalar(0.76);
+      quartzGroup.position.set(-halfOuter - 0.94, 0, -0.38);
+      quartzGroup.scale.setScalar(0.96);
+      loupeGroup.position.set(halfOuter + 0.88, 0, -1.16);
+      loupeGroup.scale.setScalar(0.98);
+      notebookGroup.position.set(halfOuter + 0.82, 0, 0.62);
+      notebookGroup.scale.setScalar(0.74);
     }
 
     // Show 3D ambient workbench props strictly when viewport margins fit cleanly (wide screens)
     const allowProps = !isPortrait && !isCompactSquare && aspect >= 1.18 && viewW >= 540;
-    const ps = isSplitDesktop ? 0.82 : 1.0;
+    const ps = isSplitDesktop ? 0.78 : 0.96;
     propsVisibility = {
       quartz: allowProps && propFitsInView(quartzGroup, 0.44 * ps, 0.44 * ps),
       loupe: allowProps && propFitsInView(loupeGroup, 0.42 * ps, 0.38 * ps),
@@ -2050,11 +3055,17 @@ export function createBoard3DRenderer(options = {}) {
 
   // ── Pocket-Floor Glowing Conduits, Focus Ring, Glint Bracket & Pocket Echo ──
   function clearGroupMeshes(grp) {
+    const uniqueMats = new Set();
     while (grp.children.length > 0) {
       const ch = grp.children.pop();
       ch.geometry?.dispose();
-      ch.material?.dispose();
+      if (Array.isArray(ch.material)) {
+        for (const m of ch.material) if (m) uniqueMats.add(m);
+      } else if (ch.material) {
+        uniqueMats.add(ch.material);
+      }
     }
+    for (const m of uniqueMats) m.dispose?.();
   }
 
   function syncConduits(path, opts = {}) {
@@ -2068,17 +3079,56 @@ export function createBoard3DRenderer(options = {}) {
     const isAssay = opts.kind === 'assay';
     const isBridge = Boolean(opts.isBridge);
     const isSpecimen = Boolean(opts.isSpecimen);
-    const baseY = isAssay
-      ? spec.floorY + 0.38
-      : spec.floorY + 0.36;
+
+    // Strictly seated inside recessed pocket floor grooves (floorY + 0.055..0.12, zero cube corner poke-through!)
+    const padY = spec.floorY + CONDUIT_3D_METRICS.nodePadYOffset;
+    const sheathY = spec.floorY + CONDUIT_3D_METRICS.sheathYOffset;
+    const coreY = spec.floorY + CONDUIT_3D_METRICS.coreYOffset;
+    const chevronY = spec.floorY + CONDUIT_3D_METRICS.chevronYOffset;
+
     const mainHex = isAssay && isSpecimen
       ? 0xc99a92 // Novaculite Rose strictly for Buried Specimens
       : 0x4ce3d0; // Thermal-Water Teal for Traces & Veins
+    const coreHex = isBridge
+      ? 0xffffff
+      : (isAssay && isSpecimen ? 0xf6dcd6 : 0xcdfaf4);
 
-    const glowMat = new THREE.MeshBasicMaterial({ color: mainHex, transparent: true, opacity: 0.92 });
-    const coreMat = isBridge
-      ? new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.98 })
+    // Translucent outer glow sheath + bright emissive inner vein core
+    const sheathMat = new THREE.MeshBasicMaterial({
+      color: mainHex,
+      transparent: true,
+      opacity: isBridge ? 0.58 : 0.46,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: coreHex,
+      emissive: isBridge ? 0xe0fffb : mainHex,
+      emissiveIntensity: isBridge ? 1.55 : 1.15,
+      roughness: 0.22,
+      metalness: 0.04,
+      toneMapped: false,
+    });
+    const padMat = new THREE.MeshBasicMaterial({
+      color: mainHex,
+      transparent: true,
+      opacity: isBridge ? 0.36 : 0.26,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const chevronMat = isAssay
+      ? new THREE.MeshStandardMaterial({
+        color: mainHex,
+        emissive: mainHex,
+        emissiveIntensity: 0.92,
+        roughness: 0.24,
+        metalness: 0.12,
+        toneMapped: false,
+      })
       : null;
+
+    const sheathR = isBridge ? CONDUIT_3D_METRICS.bridgeSheathRadius : CONDUIT_3D_METRICS.sheathRadius;
+    const coreR = isBridge ? CONDUIT_3D_METRICS.bridgeCoreRadius : CONDUIT_3D_METRICS.coreRadius;
 
     for (let i = 0; i < path.length - 1; i++) {
       const a = spec.cells[path[i]];
@@ -2092,43 +3142,50 @@ export function createBoard3DRenderer(options = {}) {
       const midX = (a.x + b.x) * 0.5;
       const midZ = (a.z + b.z) * 0.5;
 
-      const beam = new THREE.Mesh(
-        new THREE.CylinderGeometry(isBridge ? 0.075 : 0.056, isBridge ? 0.075 : 0.056, len, 8),
-        glowMat,
+      // 1. Translucent outer glow sheath ribbon seated in recessed groove
+      const sheath = new THREE.Mesh(
+        new THREE.CylinderGeometry(sheathR, sheathR, len, 8),
+        sheathMat,
       );
-      beam.rotation.order = 'YXZ';
-      beam.rotation.y = angle;
-      beam.rotation.x = Math.PI * 0.5;
-      beam.position.set(midX, baseY, midZ);
-      conduitsGroup.add(beam);
+      sheath.rotation.order = 'YXZ';
+      sheath.rotation.y = angle;
+      sheath.rotation.x = Math.PI * 0.5;
+      sheath.scale.set(1, 1, 0.30);
+      sheath.position.set(midX, sheathY, midZ);
+      conduitsGroup.add(sheath);
 
-      if (coreMat) {
-        const core = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, len, 6), coreMat);
-        core.rotation.order = 'YXZ';
-        core.rotation.y = angle;
-        core.rotation.x = Math.PI * 0.5;
-        core.position.set(midX, baseY + 0.032, midZ);
-        conduitsGroup.add(core);
-      }
+      // 2. Emissive inner vein core beam nested cleanly inside outer sheath
+      const core = new THREE.Mesh(
+        new THREE.CylinderGeometry(coreR, coreR, len, 6),
+        coreMat,
+      );
+      core.rotation.order = 'YXZ';
+      core.rotation.y = angle;
+      core.rotation.x = Math.PI * 0.5;
+      core.scale.set(1, 1, 0.38);
+      core.position.set(midX, coreY, midZ);
+      conduitsGroup.add(core);
 
-      if (isAssay) {
-        // Directional 3D chevron cone at segment midpoint pointing toward next cube
-        const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.16, 4), glowMat);
-        arrow.rotation.order = 'YXZ';
-        arrow.rotation.y = angle;
-        arrow.rotation.x = Math.PI * 0.5;
-        arrow.position.set(midX, baseY + 0.04, midZ);
-        conduitsGroup.add(arrow);
+      // 3. Sculpted low-profile directional Assay chevron centered in pocket junction
+      if (isAssay && chevronMat) {
+        const chevron = new THREE.Mesh(createAssayChevronGeometry(), chevronMat);
+        const chevScale = spec.gridSize === 5 ? 0.86 : 1.0;
+        chevron.scale.set(chevScale, 1, chevScale);
+        chevron.rotation.y = angle;
+        chevron.position.set(midX, chevronY, midZ);
+        conduitsGroup.add(chevron);
       }
     }
 
-    // Glowing node caps at vertices inside pockets
+    // Recessed pocket-floor glow pads under each active/assay path cube
+    const padOuterR = spec.cellSpan * 0.45;
     for (let i = 0; i < path.length; i++) {
       const cell = spec.cells[path[i]];
       if (!cell) continue;
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.03, 12), glowMat);
-      cap.position.set(cell.x, baseY, cell.z);
-      conduitsGroup.add(cap);
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(padOuterR, padOuterR, 0.012, 8), padMat);
+      pad.rotation.y = Math.PI / 8;
+      pad.position.set(cell.x, padY, cell.z);
+      conduitsGroup.add(pad);
     }
   }
 
@@ -2173,7 +3230,7 @@ export function createBoard3DRenderer(options = {}) {
     const half = state.spec.cellSpan * 0.50;
     const leg = state.spec.cellSpan * 0.24;
     const thick = 0.05;
-    const y = state.spec.floorY + 0.435;
+    const y = state.spec.floorY + 0.118;
     const mat = new THREE.MeshBasicMaterial({ color: 0x3ad4c2 });
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
@@ -2196,7 +3253,7 @@ export function createBoard3DRenderer(options = {}) {
     if (!echoIndices.length) return;
     const mat = new THREE.MeshBasicMaterial({ color: 0xedeae2 }); // #EDEAE2 strictly in dark pocket (ERR-02)
     const half = state.spec.cellSpan * 0.49;
-    const y = state.spec.floorY + 0.43;
+    const y = state.spec.floorY + 0.114;
     for (const idx of echoIndices) {
       const cell = state.spec.cells[idx];
       if (!cell) continue;
@@ -2317,6 +3374,7 @@ export function createBoard3DRenderer(options = {}) {
     // Update tray physical 3D rotation around Y (clockwise = negative Y rotation)
     trayGroup.rotation.y = -trayAngleRad;
     classicPlate.visible = state.ruleset === 'classic';
+    if (escutcheonMesh) escutcheonMesh.visible = state.ruleset === 'classic';
 
     // Last-Light off-cube outer rim (CD-WF3-06: zero quartz cube tint)
     const llAlpha = frame && frame.lastLightEnabled ? frame.lastLightRimAlpha : 0;
@@ -2450,6 +3508,7 @@ export function createBoard3DRenderer(options = {}) {
           face,
           state: cubeState,
           isAssay,
+          isTopCrown: true,
           showUnderline,
           veinLabel,
           stepLabel,
@@ -2464,7 +3523,17 @@ export function createBoard3DRenderer(options = {}) {
         topAtlasDirty = true;
       }
 
-      mesh.material = cubeState === 'assay_dim' ? matsDim : matsActive;
+      const isDimCube = cubeState === 'assay_dim';
+      mesh.material = isDimCube ? matsDim : matsActive;
+      const vc = veinCollars[i];
+      if (vc) {
+        const showCollar = hasVein && state.ruleset === 'quartz';
+        vc.group.visible = showCollar;
+        if (showCollar) {
+          vc.ringMesh.material = isDimCube ? veinMineralDimMat : veinMineralMat;
+          vc.pipMesh.visible = !isDimCube && getQualityConfig().veinCollarDetail === 'full';
+        }
+      }
 
       // Local cube orientation inside trayGroup:
       // - 'random': cube sits at its own physical seeded orientation -cubeOrientations[i], rotating with trayGroup!
@@ -2872,7 +3941,11 @@ export function createBoard3DRenderer(options = {}) {
     if (destroyed) return getLayout();
     const w = Math.max(120, Math.round(Number(next.width ?? next.outerPx ?? viewW) || 360));
     const h = Math.max(120, Math.round(Number(next.height ?? next.outerPx ?? viewH) || 360));
-    const dpr = getEffectiveDpr(next.dpr ?? viewDpr);
+    if (next.dpr !== undefined) {
+      const nextRaw = Number(next.dpr);
+      if (Number.isFinite(nextRaw) && nextRaw > 0) rawDpr = nextRaw;
+    }
+    const dpr = computeQualityDpr(rawDpr);
     const gridChanged = (next.gridSize === 4 || next.gridSize === 5) && next.gridSize !== state.gridSize;
     if (gridChanged) state.gridSize = next.gridSize;
 
@@ -2911,6 +3984,83 @@ export function createBoard3DRenderer(options = {}) {
     return getLayout();
   }
 
+  function setQuality(tier) {
+    const norm = typeof tier === 'string' ? tier.toLowerCase() : '';
+    const nextTier = norm === 'high' ? 'high' : norm === 'ultra' ? 'ultra' : null;
+    if (!nextTier || destroyed) return currentQualityTier;
+    if (nextTier === currentQualityTier) return currentQualityTier;
+
+    currentQualityTier = nextTier;
+    const qCfg = getQualityConfig();
+
+    // 1. Live shadow map resolution switch (dispose old render target + depthTexture cleanly -> zero GPU leaks!)
+    if (keyLight.shadow.mapSize.x !== qCfg.shadowMapSize || keyLight.shadow.mapSize.y !== qCfg.shadowMapSize) {
+      if (keyLight.shadow.map) {
+        if (keyLight.shadow.map.depthTexture) {
+          keyLight.shadow.map.depthTexture.dispose();
+          keyLight.shadow.map.depthTexture = null;
+        }
+        keyLight.shadow.map.dispose();
+        keyLight.shadow.map = null;
+      }
+      if (keyLight.shadow.mapPass) {
+        if (keyLight.shadow.mapPass.depthTexture) {
+          keyLight.shadow.mapPass.depthTexture.dispose();
+          keyLight.shadow.mapPass.depthTexture = null;
+        }
+        keyLight.shadow.mapPass.dispose();
+        keyLight.shadow.mapPass = null;
+      }
+      keyLight.shadow.mapSize.set(qCfg.shadowMapSize, qCfg.shadowMapSize);
+      keyLight.shadow.needsUpdate = true;
+    }
+    keyLight.shadow.radius = qCfg.shadowRadius;
+
+    // 2. Anisotropy cap (16x Ultra vs 8x High) across all active surface textures
+    const aniso = currentAniso();
+    for (const tex of anisoTextures) {
+      tex.anisotropy = aniso;
+      tex.needsUpdate = true;
+    }
+
+    // 3. DPR cap (2.0 Ultra vs 1.5 High) & top atlas sizing
+    const nextDpr = computeQualityDpr(rawDpr);
+    if (nextDpr !== viewDpr) {
+      viewDpr = nextDpr;
+      renderer.setPixelRatio(viewDpr);
+      renderer.setSize(viewW, viewH, false);
+      rebuildTopAtlas(false);
+    }
+
+    // 4. Studio reflection probe intensity scaling across all registered PBR materials
+    scene.environmentIntensity = qCfg.envScale;
+    for (let i = 0; i < envMaterialBindings.length; i++) {
+      const b = envMaterialBindings[i];
+      b.mat.envMapIntensity = b.baseEnv * qCfg.envScale;
+    }
+
+    // 5. Procedural bump maps toggle (cedar grain, saddle leather, recessed pocket floor grooves)
+    for (let i = 0; i < bumpBindings.length; i++) {
+      const b = bumpBindings[i];
+      const targetBump = qCfg.useBumpMaps ? b.getTex() : null;
+      if (b.mat.bumpMap !== targetBump) {
+        b.mat.bumpMap = targetBump;
+        b.mat.bumpScale = b.bumpScale;
+        b.mat.needsUpdate = true;
+      }
+    }
+
+    // 6. Sculpted vein_collar detail (full crystal corner pips + shadows on Ultra; clean ring on High)
+    applyVeinCollarQuality();
+
+    renderFrame();
+    return currentQualityTier;
+  }
+
+  function getQuality() {
+    return currentQualityTier;
+  }
+
   function setBoard(next = {}) {
     const nextGrid = next.gridSize === 5 ? 5 : next.gridSize === 4 ? 4 : state.gridSize;
     const gridChanged = nextGrid !== state.gridSize;
@@ -2933,10 +4083,8 @@ export function createBoard3DRenderer(options = {}) {
     }
     if (typeof next.dailyDateStr === 'string' && next.dailyDateStr !== state.dailyDateStr) {
       state.dailyDateStr = next.dailyDateStr;
-      const oldMap = veilTopMat.map;
-      veilTopMat.map = buildVeilCoverTex(doc, renderer, state.dailyDateStr);
+      veilTopMat.map = swapTex(veilTopMat.map, buildVeilCoverTex(doc, renderer, state.dailyDateStr, currentAniso()));
       veilTopMat.needsUpdate = true;
-      oldMap?.dispose();
     }
 
     if (gridChanged || cubeMeshes.length !== state.gridSize * state.gridSize) {
@@ -2977,10 +4125,8 @@ export function createBoard3DRenderer(options = {}) {
 
   function setTableArtImage(img) {
     if (destroyed || !img) return;
-    const oldMap = tableMat.map;
-    tableMat.map = buildCedarTableDiffuse(doc, renderer, img);
+    tableMat.map = swapTex(tableMat.map, buildCedarTableDiffuse(doc, renderer, img, currentAniso()));
     tableMat.needsUpdate = true;
-    oldMap?.dispose();
     tableArtLoaded = true;
     requestRender();
   }
@@ -3108,6 +4254,15 @@ export function createBoard3DRenderer(options = {}) {
       cameraPitchDeg: camPitchDeg,
       cameraFov: camera.fov,
       cameraDistance: +camDist.toFixed(3),
+      qualityTier: currentQualityTier,
+      blenderMeshesLoaded: loadedPieces.size === MESH_PIECE_NAMES.length,
+      meshPieceCount: loadedPieces.size,
+      envMapActive: Boolean(scene.environment),
+      shadowMapSize: getQualityConfig().shadowMapSize,
+      anisotropy: currentAniso(),
+      bumpMapsActive: getQualityConfig().useBumpMaps,
+      veinCollarDetail: getQualityConfig().veinCollarDetail,
+      topQuartzEnvMapIntensity: +topQuartzMat.envMapIntensity.toFixed(3),
       watchdog: watchdog.getStats(),
     };
   }
@@ -3144,25 +4299,71 @@ export function createBoard3DRenderer(options = {}) {
     scene.traverse((obj) => {
       if (obj.geometry && typeof obj.geometry.dispose === 'function') geos.add(obj.geometry);
       if (obj.material) collectMat(obj.material);
-      if (obj.isLight && typeof obj.dispose === 'function') obj.dispose();
+      if (obj.isLight) {
+        if (obj.shadow?.map) {
+          if (obj.shadow.map.depthTexture) {
+            obj.shadow.map.depthTexture.dispose();
+            obj.shadow.map.depthTexture = null;
+          }
+          obj.shadow.map.dispose();
+          obj.shadow.map = null;
+        }
+        if (obj.shadow?.mapPass) {
+          if (obj.shadow.mapPass.depthTexture) {
+            obj.shadow.mapPass.depthTexture.dispose();
+            obj.shadow.mapPass.depthTexture = null;
+          }
+          obj.shadow.mapPass.dispose();
+          obj.shadow.mapPass = null;
+        }
+        if (typeof obj.dispose === 'function') obj.dispose();
+      }
     });
     if (cubeBaseGeo) geos.add(cubeBaseGeo);
+    if (veinCollarGeos) {
+      for (const g of Object.values(veinCollarGeos)) if (g) geos.add(g);
+    }
+    for (const t of anisoTextures) if (t) texs.add(t);
+    if (studioEnvTex) texs.add(studioEnvTex);
+
     collectMat(sideQuartzMat);
     collectMat(sideQuartzDimMat);
+    collectMat(bevelQuartzMat);
+    collectMat(bevelQuartzDimMat);
     collectMat(topQuartzMat);
     collectMat(topQuartzDimMat);
+    collectMat(veinMineralMat);
+    collectMat(veinMineralDimMat);
+    collectMat(veinPipMat);
     collectMat(tableMat);
-    collectMat(cedarWallMat);
-    collectMat(cedarBevelMat);
+    collectMat(cedarFrameMat);
+    collectMat(cedarLipMat);
+    collectMat(feltFootMat);
     collectMat(cedarDividerMat);
+    collectMat(cedarDividerLipMat);
     collectMat(brassMat);
-    collectMat(darkIronMat);
+    collectMat(brassEscutcheonMat);
+    collectMat(brassDarkMat);
     collectMat(floorMat);
     collectMat(veilTopMat);
+    collectMat(veilGrooveMat);
     collectMat(veilBrassMat);
+    collectMat(veilDarkBrassMat);
     collectMat(classicPlateMat);
     collectMat(lastLightRimMat);
     collectMat(moteMat);
+    collectMat(shaleMatrixMat);
+    collectMat(clearQuartzCrystalMat);
+    collectMat(loupeBrassMat);
+    collectMat(loupeGlassMat);
+    collectMat(journalLeatherMat);
+    collectMat(journalTopMat);
+    collectMat(journalPagesMat);
+    collectMat(journalRibbonMat);
+    collectMat(pencilCedarMat);
+    collectMat(pencilWoodMat);
+    collectMat(pencilEraserMat);
+    collectMat(pencilGraphiteMat);
     if (typeof moteInst.dispose === 'function') moteInst.dispose();
 
     scene.environment = null;
@@ -3170,17 +4371,23 @@ export function createBoard3DRenderer(options = {}) {
     for (const m of mats) if (typeof m.dispose === 'function') m.dispose();
     for (const g of geos) g.dispose();
 
+    anisoTextures.clear();
+    envMaterialBindings.length = 0;
+    bumpBindings.length = 0;
+
     renderer.dispose();
     if (!opts.fromContextLoss) {
       try { renderer.forceContextLoss?.(); } catch {}
     }
     cubeMeshes = [];
+    veinCollars = [];
     cubeBaseGeo = null;
+    veinCollarGeos = null;
   }
 
   // Initial setup & first frame
   rebuildGridGeometry();
-  resize({ width: viewW, height: viewH, dpr: viewDpr, gridSize: state.gridSize, immediate: true });
+  resize({ width: viewW, height: viewH, dpr: rawDpr, gridSize: state.gridSize, immediate: true });
 
   return {
     ok: true,
@@ -3190,6 +4397,8 @@ export function createBoard3DRenderer(options = {}) {
     requestRender,
     step,
     resize,
+    setQuality,
+    getQuality,
     setBoard,
     setState,
     setTableArtImage,
