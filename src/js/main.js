@@ -1410,10 +1410,15 @@ export function createGameController(opts = {}) {
     R.assayTab = tab; ui.setAssayForensicsMeta({ forensicsTab: tab }); renderAssayList(); return tab;
   }
 
-  // NK-08 Dimmed-Cube Filter strictly gated to cubeSize >= 44px (CD-WF2-08, ERR-03)
+  // NK-08 Dimmed-Cube Filter strictly gated to projected min cube size >= 44px (CD-WF2-08, ERR-03)
   function toggleCubeFilter(idx) {
     const tl = renderer.getLayout();
-    if (!tl || tl.cubeSize < LAYOUT.minAssayInteractiveCubePx) return { applied: false, reason: 'below_44px', cubeSize: tl?.cubeSize || 0 };
+    const interactiveCubePx = tl && Number.isFinite(tl.projectedMinCubePx)
+      ? Math.min(tl.cubeSize, tl.projectedMinCubePx)
+      : (tl?.cubeSize || 0);
+    if (!tl || interactiveCubePx < LAYOUT.minAssayInteractiveCubePx) {
+      return { applied: false, reason: 'below_44px', cubeSize: interactiveCubePx };
+    }
     if (!R.board || !Number.isInteger(idx) || idx < 0 || idx >= R.board.faces.length) return { applied: false, reason: 'invalid_cube' };
     if (R.filterCube === idx) return clearCubeFilter();
     R.filterCube = idx; R.filterLetter = R.board.faces[idx];
@@ -1637,10 +1642,12 @@ export function createGameController(opts = {}) {
 
   function getLayoutMetrics() {
     const l = ui.getLayout(), tl = renderer.getLayout();
+    const projectedMinCubePx = Number.isFinite(tl.projectedMinCubePx) ? tl.projectedMinCubePx : tl.cubeSize;
+    const interactiveCubePx = Math.min(tl.cubeSize, projectedMinCubePx);
     const m = {
       vpClass: l.vpClass, vw: l.vw, dvh: l.dvh, dpr: l.dpr, uiScale: l.uiScale, handedness: l.handedness,
       activeTrayPx: l.activeTrayPx, assayTrayPx: l.assayTrayPx, activeCubePx: l.activeCubePx, assayCubePx: l.assayCubePx,
-      cubeSize: tl.cubeSize, canAssayCubeFilter: tl.cubeSize >= LAYOUT.minAssayInteractiveCubePx,
+      cubeSize: interactiveCubePx, projectedMinCubePx, canAssayCubeFilter: interactiveCubePx >= LAYOUT.minAssayInteractiveCubePx,
       compactSlot4: l.compactSlot4, portraitAssaySplit: l.portraitAssaySplit, trayLayout: tl, cellRects: renderer.getCellRects(),
     };
     if (doc?.documentElement && win) {

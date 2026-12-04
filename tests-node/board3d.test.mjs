@@ -27,6 +27,7 @@ import {
   probe,
 } from '../src/js/board3d.js';
 import { logicalToVisualCoords, visualToLogicalIndex } from '../src/js/board.js';
+import { createInputController } from '../src/js/input.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -361,6 +362,30 @@ test('W5-B04 computeTopAtlasSpec(): strictly <= 2.0 MiB CD-WF3-10 budget, distin
       assert.ok(s5Assay.totalAtlasBytes < s5.totalAtlasBytes, `Assay 5x5 atlas < active 5x5 at dpr=${dpr} cube=${estCubePx}`);
     }
   }
+});
+
+test('W5-OD-01B hotfix: board3d getLayout reports true projectedMinCubePx and gates NK-08 Assay < 44px (CD-WF2-08)', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src/js/board3d.js'), 'utf8');
+  assert.equal(/\bcubeSize\s*:\s*lay2d\.cubeSize\b/.test(src), false, 'board3d.js must never overwrite cubeSize with unprojected lay2d.cubeSize');
+  assert.match(src, /if\s*\(isSquareTray\)\s*\{[\s\S]*?cubeSize:\s*projectedMinCubePx/);
+
+  // Even if flat cubeSize >= 44 (e.g. 44.8px on 256px 5x5), projectedMinCubePx < 44 MUST block NK-08 tap filtering
+  const filtered = [];
+  const ctrl = createInputController({
+    layout: { gridSize: 5, outerPx: 256, cubeSize: 44.8, projectedMinCubePx: 36.94, bezelPx: 8, dividerPx: 4, cellStride: 48.8, pivotX: 128, pivotY: 128 },
+    faces: new Array(25).fill('A'),
+    isAssay: true,
+    veiled: false,
+    callbacks: { onAssayCubeFilter: (idx) => filtered.push(idx) },
+  });
+  assert.equal(ctrl.tapCube(0).action, 'assay_filter_below_44px');
+  assert.equal(filtered.length, 0);
+
+  // When projectedMinCubePx >= 44 (e.g. 45.6px on 320px 5x5 Assay), NK-08 stays enabled
+  ctrl.setLayout({ gridSize: 5, outerPx: 320, cubeSize: 45.6, projectedMinCubePx: 45.6, bezelPx: 12, dividerPx: 4, cellStride: 60, pivotX: 160, pivotY: 160 });
+  assert.equal(ctrl.tapCube(2).action, 'assay_filter');
+  assert.deepEqual(filtered, [2]);
+  ctrl.destroy();
 });
 
 test('W5-OD-01B static hygiene: inline.mjs compatible, deterministic PRNG, zero remote URLs, clear quartz only', () => {

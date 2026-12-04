@@ -595,7 +595,10 @@ export function createInputController(options = {}) {
     }
 
     if (isAssay) {
-      if (layout.cubeSize < LAYOUT.minAssayInteractiveCubePx) {
+      const interactiveCubePx = Number.isFinite(layout.projectedMinCubePx)
+        ? Math.min(layout.cubeSize, layout.projectedMinCubePx)
+        : layout.cubeSize;
+      if (interactiveCubePx < LAYOUT.minAssayInteractiveCubePx) {
         return { action: 'assay_filter_below_44px' };
       }
       if (typeof callbacks.onAssayCubeFilter === 'function') {

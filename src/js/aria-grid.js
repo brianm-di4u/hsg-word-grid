@@ -579,7 +579,10 @@ export function createAriaGridOverlay(options = {}) {
     for (let i = 0; i < tracePath.length; i++) tracePosMap.set(tracePath[i], i + 1);
     const assayPosMap = new Map();
     for (let i = 0; i < assayPath.length; i++) assayPosMap.set(assayPath[i], i + 1);
-    const canAssayFilter = isAssayMode && layout.cubeSize >= LAYOUT.minAssayInteractiveCubePx;
+    const interactiveCubePx = Number.isFinite(layout.projectedMinCubePx)
+      ? Math.min(layout.cubeSize, layout.projectedMinCubePx)
+      : layout.cubeSize;
+    const canAssayFilter = isAssayMode && interactiveCubePx >= LAYOUT.minAssayInteractiveCubePx;
 
     for (let vr = 0; vr < n; vr++) {
       for (let vc = 0; vc < n; vc++) {

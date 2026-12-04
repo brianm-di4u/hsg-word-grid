@@ -3022,7 +3022,8 @@ export function createBoard3DRenderer(options = {}) {
         width: viewW,
         height: viewH,
         dpr: viewDpr,
-        cubeSize: lay2d.cubeSize,
+        cubeSize: projectedMinCubePx,
+        flatCubeSize: lay2d.cubeSize,
         projectedMinCubePx,
         projectedAvgCubePx,
         innerSize: lay2d.innerSize,
@@ -3031,8 +3032,8 @@ export function createBoard3DRenderer(options = {}) {
         bezelPx: lay2d.bezelPx,
         dividerPx: lay2d.dividerPx,
         cellStride: lay2d.cellStride,
-        microDebossEnabled: lay2d.microDebossEnabled,
-        compactAssay: lay2d.compactAssay,
+        microDebossEnabled: projectedMinCubePx >= KINEMATICS.microDebossMinCubePx,
+        compactAssay: projectedMinCubePx < MICRO_ANATOMY.compactAssayMaxCubePx,
       });
     }
 
@@ -3045,6 +3046,7 @@ export function createBoard3DRenderer(options = {}) {
       height: viewH,
       dpr: viewDpr,
       cubeSize,
+      flatCubeSize: cubeSize,
       projectedMinCubePx,
       projectedAvgCubePx,
       innerSize: Math.max(40, Math.min(maxX - minX, maxY - minY)),
