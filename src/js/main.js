@@ -138,13 +138,8 @@ export function createGameController(opts = {}) {
   let resolveDict = null;
   const dictPromise = dictReady ? Promise.resolve(dict) : new Promise((res) => { resolveDict = res; });
 
-  const canUploadTableArtToCanvas = () => {
-    try {
-      return !win?.location || win.location.protocol !== 'file:';
-    } catch {
-      return false;
-    }
-  };
+  // OD-W6-01 / W6-S6-04: Both http:// and file:// (via classic-script assets/art-data.js data URIs)
+  // deliver untainted table & Cycles PBR images directly to WebGL/2.5D with 1:1 parity.
   let tableArtImg = null;
   let pbrImages = null;
   const art = createArtLoader({
@@ -153,12 +148,12 @@ export function createGameController(opts = {}) {
     manifest: artManifest,
     Image: opts.Image,
     onTableArtLoaded: (imgEl) => {
-      if (!imgEl || !canUploadTableArtToCanvas()) return;
+      if (!imgEl) return;
       tableArtImg = imgEl;
       renderer?.setTableArtImage?.(imgEl);
     },
     onPbrTexturesLoaded: (imgs) => {
-      if (!imgs || !canUploadTableArtToCanvas()) return;
+      if (!imgs) return;
       pbrImages = imgs;
       renderer?.setPbrImages?.(imgs);
     },

@@ -684,6 +684,11 @@ export const tests = [
         t.equal(boot.renderStats.blenderMeshesLoaded, true, 'file:// loads all Blender 5.2 meshes offline');
         t.equal(boot.renderStats.meshPieceCount, 10, 'file:// decodes all 10 sculpted pieces offline');
         t.equal(boot.renderStats.envMapActive, true, 'file:// builds offline CubeUV studio reflection probe');
+        t.equal(boot.renderStats.tableArtLoaded, true, 'W6-S6-04: file:// uploads untainted bg-table-cedar into WebGL');
+        t.equal(boot.renderStats.pbrTexturesLoaded, true, 'W6-S6-04: file:// hydrates Cycles PBR textures');
+        t.equal(boot.renderStats.pbrTextureCount, 18, 'W6-S6-04: file:// hydrates all 18 Cycles PBR textures');
+        t.equal(boot.renderStats.artDataBundleActive, true, 'W6-S6-04: window.__HSG_ART_DATA loaded under file://');
+        t.equal(boot.renderStats.meshesDataBundleActive, true, 'W6-S6-04: window.__HSG_MESHES_DATA loaded under file://');
         t.equal(boot.renderStats.resolvedQualityTier, t.viewport === 'desktop' ? 'ultra' : 'high', 'file:// Auto resolves expected GPU tier');
       }
       t.equal(boot.dataArt, 'painted', 'file:// boots into painted art mode');

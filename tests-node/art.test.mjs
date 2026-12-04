@@ -11,11 +11,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 import { ASSET_BUDGETS, RIVAL_IDS } from '../src/js/config.js';
 import {
+  ART_DATA_SCRIPT_SRC,
   ASSETS_BASE_PATH,
+  MESHES_DATA_SCRIPT_SRC,
   createArtLoader,
   indexArtManifest,
   isArtDisabled,
@@ -24,6 +27,7 @@ import {
 import { AI_ART_CREDIT_LINE } from '../src/js/ui.js';
 import { createSpecimenCaseController } from '../src/js/specimen-ui.js';
 import {
+  ART_DATA_REL,
   ART_SPEC_REL,
   DEFAULT_AUDIT_THRESHOLDS,
   EXPECTED_ASSET_IDS,
@@ -518,4 +522,118 @@ test('W6-S6-03: specimen-ui connects tray banner to DOM before invoking onVignet
   assert.equal(bannerImg.hasAttribute('hidden'), false, 'prefetched vignette is unhidden');
   art.destroy();
   specimenUi.destroy();
+});
+
+test('W6-S6-04: classic-script assets/art-data.js parity & file:// untainted data-URI hydration with zero fetch()', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, MANIFEST_REL), 'utf8'));
+  const artDataPath = path.join(ROOT, ART_DATA_REL);
+  assert.equal(fs.existsSync(artDataPath), true, 'assets/art-data.js exists');
+  const raw = fs.readFileSync(artDataPath, 'utf8');
+  const code = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+  assert.equal(raw.includes('\r'), false, 'assets/art-data.js uses strict LF line endings');
+  assert.equal(/https?:\/\//i.test(code), false, 'assets/art-data.js has zero http(s) URLs');
+  assert.equal(/\bfetch\s*\(/.test(code), false, 'assets/art-data.js has zero fetch() calls');
+
+  const sandbox = { window: {} };
+  vm.runInNewContext(raw, sandbox, { filename: ART_DATA_REL });
+  const dataMap = sandbox.window.__HSG_ART_DATA;
+  assert.ok(dataMap && typeof dataMap === 'object', 'window.__HSG_ART_DATA populated');
+
+  const allEntries = [...manifest.files, ...manifest.pbrFiles];
+  assert.equal(Object.keys(dataMap).length, allEntries.length, 'art-data.js covers all 28 painted + PBR assets');
+  for (const entry of allEntries) {
+    const uri = dataMap[entry.id];
+    assert.ok(typeof uri === 'string' && uri.startsWith('data:image/webp;base64,'), `${entry.id} has valid WebP data URI`);
+    const decoded = Buffer.from(uri.slice('data:image/webp;base64,'.length), 'base64');
+    const disk = fs.readFileSync(path.join(ROOT, 'assets', entry.file));
+    assert.equal(decoded.equals(disk), true, `${entry.id} data URI matches disk WebP byte-for-byte`);
+  }
+
+  // Verify createArtLoader under file:// dynamically injects classic <script defer> tags & resolves data URIs
+  const doc = makeArtMockDom();
+  const injectedScripts = [];
+  const fileWin = { location: { protocol: 'file:', search: '' } };
+  doc.head = {
+    children: [],
+    appendChild(node) {
+      this.children.push(node);
+      if (node.tagName === 'SCRIPT') injectedScripts.push(node);
+      if (node.src === ART_DATA_SCRIPT_SRC) {
+        fileWin.__HSG_ART_DATA = dataMap;
+      } else if (node.src === MESHES_DATA_SCRIPT_SRC) {
+        fileWin.__HSG_MESHES_DATA = { quartz_cube: { g: [] } };
+      }
+      queueMicrotask(() => node.onload && node.onload());
+      return node;
+    },
+  };
+
+  const decodedSrcs = [];
+  class FileMockImg {
+    constructor() { this._src = ''; this.complete = false; this.naturalWidth = 0; }
+    get src() { return this._src; }
+    set src(v) { this._src = String(v); decodedSrcs.push(this._src); }
+    decode() { this.complete = true; this.naturalWidth = 512; return Promise.resolve(); }
+  }
+  fileWin.Image = FileMockImg;
+
+  let tableCallbackImg = null;
+  let pbrCallbackMap = null;
+  const art = createArtLoader({
+    document: doc,
+    window: fileWin,
+    manifest,
+    Image: FileMockImg,
+    onTableArtLoaded: (img) => { tableCallbackImg = img; },
+    onPbrTexturesLoaded: (imgs) => { pbrCallbackMap = imgs; },
+  });
+
+  await art.loadHeadingFont();
+  const summary = await art.loadBootArt();
+  assert.equal(summary.mode, 'painted');
+  assert.equal(summary.loadedCount, 2);
+  assert.equal(summary.pbrLoadedCount, EXPECTED_PBR_SPECS.length);
+  assert.equal(art.isIdle(), true);
+  assert.deepEqual(
+    injectedScripts.map((s) => ({ src: s.src, defer: s.defer })),
+    [
+      { src: ART_DATA_SCRIPT_SRC, defer: true },
+      { src: MESHES_DATA_SCRIPT_SRC, defer: true },
+    ],
+    'file:// injects classic deferred assets/art-data.js & assets/meshes-data.js scripts',
+  );
+  assert.ok(decodedSrcs.length >= 20, 'decoded boot backdrops + 18 PBR maps');
+  assert.ok(decodedSrcs.every((s) => s.startsWith('data:image/webp;base64,')), 'every file:// WebGL/DOM decode uses untainted data:image/webp URI');
+  assert.ok(tableCallbackImg && tableCallbackImg.getAttribute('src').startsWith('data:image/webp;base64,'), 'onTableArtLoaded fires on file:// with untainted data URI');
+  assert.ok(pbrCallbackMap && Object.keys(pbrCallbackMap).length === EXPECTED_PBR_SPECS.length, 'onPbrTexturesLoaded fires on file:// with all 18 untainted PBR maps');
+  assert.equal(art.getState().fileArtDataReady, true);
+  assert.equal(art.getState().fileMeshesDataReady, true);
+  art.destroy();
+
+  // Safety guard: if assets/art-data.js fails to load on file://, raw file paths are NEVER uploaded to WebGL (zero canvas taint)
+  const docFail = makeArtMockDom();
+  const failWin = { location: { protocol: 'file:', search: '' }, Image: FileMockImg };
+  docFail.head = {
+    children: [],
+    appendChild(node) {
+      this.children.push(node);
+      queueMicrotask(() => node.onerror && node.onerror());
+      return node;
+    },
+  };
+  let failTableCalled = false;
+  let failPbrCalled = false;
+  const artFail = createArtLoader({
+    document: docFail,
+    window: failWin,
+    manifest,
+    Image: FileMockImg,
+    onTableArtLoaded: () => { failTableCalled = true; },
+    onPbrTexturesLoaded: () => { failPbrCalled = true; },
+  });
+  await artFail.loadHeadingFont();
+  await artFail.loadBootArt();
+  assert.equal(failTableCalled, false, 'file:// never uploads non-data-URI bg-table-cedar into WebGL');
+  assert.equal(failPbrCalled, false, 'file:// never uploads non-data-URI PBR images into WebGL');
+  artFail.destroy();
 });

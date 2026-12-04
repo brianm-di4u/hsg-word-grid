@@ -8,6 +8,8 @@ export const FONT_HEADING_HREF = 'vendor/font-heading.css';
 export const FONT_HEADING_FAMILY = 'Arvo';
 export const FONT_HEADING_SPEC = '700 16px "Arvo"';
 export const ASSETS_BASE_PATH = 'assets/';
+export const ART_DATA_SCRIPT_SRC = 'assets/art-data.js';
+export const MESHES_DATA_SCRIPT_SRC = 'assets/meshes-data.js';
 
 export function normalizeArtFilePath(rawFile) {
   const s = String(rawFile || '').trim().replace(/\\/g, '/');
@@ -132,6 +134,15 @@ export function createArtLoader(opts = {}) {
   const onPbrTexturesLoaded = typeof opts.onPbrTexturesLoaded === 'function' ? opts.onPbrTexturesLoaded : null;
 
   const artOff = isArtDisabled(win, manifest);
+  const isFileOrigin = (() => {
+    try {
+      return win?.location?.protocol === 'file:';
+    } catch {
+      return false;
+    }
+  })();
+  const artDataHref = typeof opts.artDataHref === 'string' && opts.artDataHref ? opts.artDataHref : ART_DATA_SCRIPT_SRC;
+  const meshesDataHref = typeof opts.meshesDataHref === 'string' && opts.meshesDataHref ? opts.meshesDataHref : MESHES_DATA_SCRIPT_SRC;
   let fontRequested = false;
   let fontLoaded = false;
   let fontSettled = false;
@@ -140,6 +151,10 @@ export function createArtLoader(opts = {}) {
   let linkEl = null;
   let settleTimer = null;
   let rafHandle = null;
+
+  let fileDataPromise = null;
+  let fileArtDataReady = Boolean(win?.__HSG_ART_DATA && typeof win.__HSG_ART_DATA === 'object');
+  let fileMeshesDataReady = Boolean(win?.__HSG_MESHES_DATA && typeof win.__HSG_MESHES_DATA === 'object');
 
   let bootArtRequested = false;
   let bootArtSettled = artOff || idx.boot.length === 0;
@@ -305,23 +320,100 @@ export function createArtLoader(opts = {}) {
     return fontPromise;
   }
 
+  // OD-W6-01 / W6-S6-04: On file://, dynamically inject classic <script defer src="assets/art-data.js">
+  // (and assets/meshes-data.js) so painted + Cycles PBR WebP data URIs hydrate untainted into WebGL with zero fetch().
+  function injectClassicScript(src, dataAttr, checkReady) {
+    if (checkReady()) return Promise.resolve(true);
+    if (destroyed || !doc || !doc.head || typeof doc.createElement !== 'function') {
+      return Promise.resolve(false);
+    }
+    const existing = typeof doc.querySelector === 'function'
+      ? doc.querySelector(`script[${dataAttr}="1"]`)
+      : null;
+    if (existing) {
+      if (checkReady()) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          dropTimer(tId);
+          resolve(Boolean(checkReady()));
+        };
+        const tId = addTimer(finish, Math.min(settleTimeoutMs, 1500));
+        existing.addEventListener?.('load', finish, { once: true });
+        existing.addEventListener?.('error', finish, { once: true });
+      });
+    }
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        dropTimer(tId);
+        resolve(Boolean(checkReady()));
+      };
+      const tId = addTimer(finish, Math.min(settleTimeoutMs, 1500));
+      const sc = doc.createElement('script');
+      sc.defer = true;
+      sc.src = src;
+      sc.setAttribute?.(dataAttr, '1');
+      sc.onload = finish;
+      sc.onerror = finish;
+      doc.head.appendChild(sc);
+    });
+  }
+
+  function ensureFileDataBundles() {
+    if (!isFileOrigin || artOff || destroyed) {
+      fileArtDataReady = Boolean(win?.__HSG_ART_DATA && typeof win.__HSG_ART_DATA === 'object');
+      fileMeshesDataReady = Boolean(win?.__HSG_MESHES_DATA && typeof win.__HSG_MESHES_DATA === 'object');
+      return Promise.resolve({ artDataReady: fileArtDataReady, meshesDataReady: fileMeshesDataReady });
+    }
+    if (fileDataPromise) return fileDataPromise;
+    const artReadyCheck = () => Boolean(win?.__HSG_ART_DATA && typeof win.__HSG_ART_DATA === 'object');
+    const meshesReadyCheck = () => Boolean(win?.__HSG_MESHES_DATA && typeof win.__HSG_MESHES_DATA === 'object');
+    fileDataPromise = Promise.all([
+      injectClassicScript(artDataHref, 'data-hsg-art-data', artReadyCheck),
+      injectClassicScript(meshesDataHref, 'data-hsg-meshes-data', meshesReadyCheck),
+    ]).then(([artOk, meshesOk]) => {
+      fileArtDataReady = Boolean(artOk || artReadyCheck());
+      fileMeshesDataReady = Boolean(meshesOk || meshesReadyCheck());
+      return { artDataReady: fileArtDataReady, meshesDataReady: fileMeshesDataReady };
+    });
+    return fileDataPromise;
+  }
+
+  function resolveEntrySrc(entry) {
+    if (!entry) return '';
+    if (isFileOrigin) {
+      const data = win?.__HSG_ART_DATA;
+      if (data && typeof data === 'object') {
+        const uri = data[entry.id] || data[entry.file];
+        if (typeof uri === 'string' && uri.startsWith('data:image/')) return uri;
+      }
+    }
+    return entry.src;
+  }
+
   // Manifest-gated Image().decode() preloader (zero fetch(), 100% file://-safe, 3s error-safe timeout)
   function decodeManifestEntry(entry) {
     if (!entry) return Promise.resolve({ id: null, loaded: false, skipped: true });
+    const targetSrc = resolveEntrySrc(entry);
     if (destroyed || artOff) {
-      return Promise.resolve({ id: entry.id, file: entry.file, src: entry.src, loaded: false, skipped: true });
+      return Promise.resolve({ id: entry.id, file: entry.file, src: entry.src, resolvedSrc: targetSrc, loaded: false, skipped: true });
     }
 
     const existing = cache.get(entry.id);
     if (existing) return existing.promise;
 
     if (!ImgCtor) {
-      const res = { id: entry.id, file: entry.file, src: entry.src, loaded: false, skipped: true, error: 'no_image_ctor' };
-      cache.set(entry.id, { status: 'error', entry, src: entry.src, error: res.error, promise: Promise.resolve(res) });
+      const res = { id: entry.id, file: entry.file, src: entry.src, resolvedSrc: targetSrc, loaded: false, skipped: true, error: 'no_image_ctor' };
+      cache.set(entry.id, { status: 'error', entry, src: targetSrc, error: res.error, promise: Promise.resolve(res) });
       return cache.get(entry.id).promise;
     }
 
-    const record = { status: 'loading', entry, src: entry.src, error: null, promise: null };
+    const record = { status: 'loading', entry, src: targetSrc, error: null, promise: null };
     pendingDecodes++;
 
     record.promise = new Promise((resolve) => {
@@ -344,6 +436,7 @@ export function createArtLoader(opts = {}) {
           id: entry.id,
           file: entry.file,
           src: entry.src,
+          resolvedSrc: targetSrc,
           loaded: Boolean(ok),
           image: ok ? pre : null,
           error: record.error,
@@ -359,7 +452,7 @@ export function createArtLoader(opts = {}) {
       }
 
       try {
-        pre.src = entry.src;
+        pre.src = targetSrc;
       } catch (e) {
         finish(false, e?.message || 'image_src_error');
         return;
@@ -403,9 +496,10 @@ export function createArtLoader(opts = {}) {
   function applyDecodedToImg(imgEl, entry, fallbackEl = null) {
     if (!imgEl || !entry || destroyed || imgEl.isConnected === false) return Promise.resolve(false);
     reserveDimensions(imgEl, entry);
+    const targetSrc = resolveEntrySrc(entry);
 
     const alreadySame =
-      imgEl.getAttribute?.('src') === entry.src &&
+      imgEl.getAttribute?.('src') === targetSrc &&
       imgEl.getAttribute?.('data-art-loaded') === 'true' &&
       !imgEl.hasAttribute?.('hidden');
     if (alreadySame) {
@@ -413,9 +507,9 @@ export function createArtLoader(opts = {}) {
       return Promise.resolve(true);
     }
 
-    if (imgEl.getAttribute?.('src') !== entry.src) {
-      imgEl.setAttribute?.('src', entry.src);
-      try { if (imgEl.src !== entry.src) imgEl.src = entry.src; } catch {}
+    if (imgEl.getAttribute?.('src') !== targetSrc) {
+      imgEl.setAttribute?.('src', targetSrc);
+      try { if (imgEl.src !== targetSrc) imgEl.src = targetSrc; } catch {}
     }
 
     const reveal = () => {
@@ -476,52 +570,65 @@ export function createArtLoader(opts = {}) {
       return bootArtPromise;
     }
 
-    const tasks = idx.boot.map((entry) =>
-      decodeManifestEntry(entry).then(async (res) => {
-        if (destroyed) return res;
-        if (res.loaded) {
-          if (entry.id === 'bg-table-cedar') {
-            const tableEl = $('art-bg-table');
-            const ok = await applyDecodedToImg(tableEl, entry, null);
-            if (ok && tableEl && !destroyed && onTableArtLoaded) {
-              try { onTableArtLoaded(tableEl); } catch {}
-            }
-          } else if (entry.id === 'bg-title-ouachita') {
-            await applyDecodedToImg($('art-bg-title'), entry, $('title-hero-svg'));
-          }
-        } else {
-          if (entry.id === 'bg-table-cedar') showFallback($('art-bg-table'), null);
-          else if (entry.id === 'bg-title-ouachita') showFallback($('art-bg-title'), $('title-hero-svg'));
-        }
-        return res;
-      }),
-    );
-
-    // Decode Cycles PBR texture suite in parallel with boot backdrops so loadBootArt() & isIdle() settle cleanly together
-    const pbrTask = idx.pbr.length > 0 ? loadPbrTextures() : Promise.resolve({ loadedCount: 0, total: 0, images: null });
-
-    bootArtPromise = Promise.all([Promise.all(tasks), pbrTask]).then(([results, pbrSummary]) => {
-      const loadedCount = results.filter((r) => r && r.loaded).length;
-      const mode = loadedCount > 0 ? 'painted' : 'procedural';
-      if (!destroyed) setRootArtAttr(mode);
-      bootArtSettled = true;
-      const summary = {
-        loadedCount,
-        total: idx.boot.length,
-        pbrLoadedCount: pbrSummary?.loadedCount || 0,
-        artDisabled: artOff,
-        mode,
-      };
-      if (!destroyed && onArtSettled) {
-        try { onArtSettled(summary); } catch {}
+    bootArtPromise = ensureFileDataBundles().then(() => {
+      if (destroyed) {
+        bootArtSettled = true;
+        return {
+          loadedCount: 0,
+          total: idx.boot.length,
+          pbrLoadedCount: 0,
+          artDisabled: artOff,
+          mode: 'procedural',
+        };
       }
-      return summary;
+      const tasks = idx.boot.map((entry) =>
+        decodeManifestEntry(entry).then(async (res) => {
+          if (destroyed) return res;
+          if (res.loaded) {
+            if (entry.id === 'bg-table-cedar') {
+              const tableEl = $('art-bg-table');
+              const ok = await applyDecodedToImg(tableEl, entry, null);
+              const untainted = !isFileOrigin || String(res.resolvedSrc || '').startsWith('data:');
+              if (ok && untainted && tableEl && !destroyed && onTableArtLoaded) {
+                try { onTableArtLoaded(tableEl); } catch {}
+              }
+            } else if (entry.id === 'bg-title-ouachita') {
+              await applyDecodedToImg($('art-bg-title'), entry, $('title-hero-svg'));
+            }
+          } else {
+            if (entry.id === 'bg-table-cedar') showFallback($('art-bg-table'), null);
+            else if (entry.id === 'bg-title-ouachita') showFallback($('art-bg-title'), $('title-hero-svg'));
+          }
+          return res;
+        }),
+      );
+
+      // Decode Cycles PBR texture suite in parallel with boot backdrops so loadBootArt() & isIdle() settle cleanly together
+      const pbrTask = idx.pbr.length > 0 ? loadPbrTextures() : Promise.resolve({ loadedCount: 0, total: 0, images: null });
+
+      return Promise.all([Promise.all(tasks), pbrTask]).then(([results, pbrSummary]) => {
+        const loadedCount = results.filter((r) => r && r.loaded).length;
+        const mode = loadedCount > 0 ? 'painted' : 'procedural';
+        if (!destroyed) setRootArtAttr(mode);
+        bootArtSettled = true;
+        const summary = {
+          loadedCount,
+          total: idx.boot.length,
+          pbrLoadedCount: pbrSummary?.loadedCount || 0,
+          artDisabled: artOff,
+          mode,
+        };
+        if (!destroyed && onArtSettled) {
+          try { onArtSettled(summary); } catch {}
+        }
+        return summary;
+      });
     });
 
     return bootArtPromise;
   }
 
-  // OD-W6-01 / W6-S4-01: Decode manifest.pbrFiles (assets/pbr/*.webp) via Image().decode() with zero fetch()
+  // OD-W6-01 / W6-S4-01 / W6-S6-04: Decode manifest.pbrFiles (assets/pbr/*.webp or data URIs on file://) via Image().decode() with zero fetch()
   function loadPbrTextures() {
     if (pbrPromise) return pbrPromise;
     pbrRequested = true;
@@ -531,21 +638,28 @@ export function createArtLoader(opts = {}) {
       return pbrPromise;
     }
 
-    pbrPromise = Promise.all(idx.pbr.map((entry) => decodeManifestEntry(entry))).then((results) => {
-      const map = {};
-      let loadedCount = 0;
-      for (const r of results) {
-        if (r && r.loaded && r.image) {
-          map[r.id] = r.image;
-          loadedCount++;
+    pbrPromise = ensureFileDataBundles().then(() => {
+      if (destroyed) {
+        pbrSettled = true;
+        return { loadedCount: 0, total: idx.pbr.length, images: null };
+      }
+      return Promise.all(idx.pbr.map((entry) => decodeManifestEntry(entry))).then((results) => {
+        const map = {};
+        let loadedCount = 0;
+        for (const r of results) {
+          const untainted = !isFileOrigin || String(r?.resolvedSrc || '').startsWith('data:');
+          if (r && r.loaded && r.image && untainted) {
+            map[r.id] = r.image;
+            loadedCount++;
+          }
         }
-      }
-      pbrSettled = true;
-      pbrImages = loadedCount > 0 ? map : null;
-      if (!destroyed && pbrImages && onPbrTexturesLoaded) {
-        try { onPbrTexturesLoaded(pbrImages); } catch {}
-      }
-      return { loadedCount, total: idx.pbr.length, images: pbrImages };
+        pbrSettled = true;
+        pbrImages = loadedCount > 0 ? map : null;
+        if (!destroyed && pbrImages && onPbrTexturesLoaded) {
+          try { onPbrTexturesLoaded(pbrImages); } catch {}
+        }
+        return { loadedCount, total: idx.pbr.length, images: pbrImages };
+      });
     });
     return pbrPromise;
   }
@@ -701,6 +815,9 @@ export function createArtLoader(opts = {}) {
       pbrRequested,
       pbrSettled,
       pbrLoadedCount: pbrImages ? Object.keys(pbrImages).length : 0,
+      isFileOrigin,
+      fileArtDataReady,
+      fileMeshesDataReady,
       pendingDecodes,
       loadedIds: getLoadedIds(),
       failedIds: getFailedIds(),

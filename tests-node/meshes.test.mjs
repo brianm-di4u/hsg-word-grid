@@ -9,13 +9,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 import { MESHES, MESH_PIECE_NAMES } from '../src/js/pieces-mesh.js';
 import { ASSET_BUDGETS } from '../src/js/config.js';
-import { TRAY_3D_METRICS } from '../src/js/board3d.js';
-import { resolveBlenderBin, buildBlenderEnv } from '../tools/build-meshes.mjs';
+import { TRAY_3D_METRICS, decodePiece } from '../src/js/board3d.js';
+import { MESHES_DATA_REL, resolveBlenderBin, buildBlenderEnv } from '../tools/build-meshes.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -303,4 +304,38 @@ test('W6-BL-01: pieces-mesh.js ESM hygiene, byte budgets, OD-W6-01 limits & buil
   const env = buildBlenderEnv({});
   assert.ok(env.OPTIX_CACHE_PATH && !path.resolve(env.OPTIX_CACHE_PATH).startsWith(ROOT), 'OPTIX_CACHE_PATH outside repo');
   assert.ok(env.BLENDER_USER_RESOURCES && !path.resolve(env.BLENDER_USER_RESOURCES).startsWith(ROOT), 'BLENDER_USER_RESOURCES outside repo');
+});
+
+test('W6-S6-04: classic-script assets/meshes-data.js parity, LF hygiene, zero fetch/URLs, and decodePiece fallback', () => {
+  const dataPath = path.join(ROOT, MESHES_DATA_REL);
+  assert.equal(fs.existsSync(dataPath), true, 'assets/meshes-data.js exists');
+  const raw = fs.readFileSync(dataPath, 'utf8');
+  const code = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+  assert.equal(raw.includes('\r'), false, 'assets/meshes-data.js uses strict LF line endings');
+  assert.equal(/https?:\/\//i.test(code), false, 'assets/meshes-data.js has zero http(s) URLs');
+  assert.equal(/\bfetch\s*\(/.test(code), false, 'assets/meshes-data.js has zero fetch() calls');
+
+  const sandbox = { window: {} };
+  vm.runInNewContext(raw, sandbox, { filename: MESHES_DATA_REL });
+  assert.deepEqual([...sandbox.window.__HSG_MESH_PIECE_NAMES], MESH_PIECE_NAMES, '__HSG_MESH_PIECE_NAMES matches pieces-mesh.js');
+  assert.deepEqual(
+    Object.keys(sandbox.window.__HSG_MESHES_DATA).sort(),
+    Object.keys(MESHES).sort(),
+    '__HSG_MESHES_DATA covers all 10 pieces',
+  );
+  for (const name of MESH_PIECE_NAMES) {
+    assert.equal(sandbox.window.__HSG_MESHES_DATA[name].tris, MESHES[name].tris, `${name} tri count matches`);
+    assert.equal(sandbox.window.__HSG_MESHES_DATA[name].g.length, MESHES[name].g.length, `${name} group count matches`);
+  }
+
+  // Verify decodePiece reads cleanly with classic window.__HSG_MESHES_DATA present
+  const prevWin = globalThis.window;
+  try {
+    globalThis.window = sandbox.window;
+    const dec = decodePiece('quartz_cube');
+    assert.equal(dec.tris, MESHES.quartz_cube.tris);
+  } finally {
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+  }
 });

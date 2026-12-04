@@ -576,11 +576,18 @@ export const tests = [
     },
   },
   {
-    name: 'tabletop3d: file:// WebGL 3D safety (untainted gl.readPixels/toDataURL, zero fetch/CORS)',
+    name: 'tabletop3d: file:// WebGL 3D PBR parity & safety (untainted gl.readPixels/toDataURL, tableArtLoaded + 18 PBR maps, zero fetch/CORS)',
     viewports: ['desktop', 'mobile'],
     fileUrl: true,
     initScript: attachFetchAndClsAudit,
     async run(t) {
+      const webglWarnings = [];
+      t.page.on('console', (msg) => {
+        if (msg.type() === 'warning' && /webgl|three|gl_|shader|framebuffer|hlsl|d3d11|x4122|angle/i.test(msg.text())) {
+          if (!t.gpu && /GPU stall due to ReadPixels/i.test(msg.text())) return;
+          webglWarnings.push(msg.text());
+        }
+      });
       await waitBootReady(t);
       const proto = await t.page.evaluate(() => location.protocol);
       t.equal(proto, 'file:', 'Running under true file:// protocol');
@@ -594,7 +601,7 @@ export const tests = [
         gridSize: 4,
         durationSec: 180,
       });
-      await t.waitFrames(2);
+      await t.waitFrames(3);
 
       const audit = await t.page.evaluate(() => {
         const canvas = document.getElementById('sluice-canvas');
@@ -614,8 +621,15 @@ export const tests = [
           const g = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
           if (g > maxGray) maxGray = g;
         }
+        const rs = window.__game.getRenderStats();
         return {
-          renderer: window.__game.getRenderStats().renderer,
+          renderer: rs.renderer,
+          tableArtLoaded: rs.tableArtLoaded,
+          pbrTexturesLoaded: rs.pbrTexturesLoaded,
+          pbrTextureCount: rs.pbrTextureCount,
+          artDataBundleActive: rs.artDataBundleActive,
+          meshesDataBundleActive: rs.meshesDataBundleActive,
+          estimatedTotalGpuVramBytes: rs.estimatedTotalGpuVramBytes,
           dataUrlOk,
           maxGray: +maxGray.toFixed(1),
           fetchCount: window.__FETCH_CALLS__.length,
@@ -623,11 +637,25 @@ export const tests = [
         };
       });
 
-      if (t.gpu) t.equal(audit.renderer, 'webgl3d', 'file:// runs real-GPU WebGL 3D without falling back');
+      if (t.gpu) {
+        t.equal(audit.renderer, 'webgl3d', 'file:// runs real-GPU WebGL 3D without falling back');
+        t.equal(audit.tableArtLoaded, true, 'W6-S6-04: file:// uploads untainted bg-table-cedar into WebGL');
+        t.equal(audit.pbrTexturesLoaded, true, 'W6-S6-04: file:// hydrates Cycles PBR textures into WebGL');
+        t.equal(audit.pbrTextureCount, 18, 'W6-S6-04: file:// hydrates all 18 Cycles PBR textures');
+        t.equal(audit.artDataBundleActive, true, 'W6-S6-04: window.__HSG_ART_DATA active under file://');
+        t.equal(audit.meshesDataBundleActive, true, 'W6-S6-04: window.__HSG_MESHES_DATA active under file://');
+        const gpuCap = t.viewport === 'desktop' ? 48 * 1024 * 1024 : 32 * 1024 * 1024;
+        t.expect(
+          audit.estimatedTotalGpuVramBytes > 0 && audit.estimatedTotalGpuVramBytes <= gpuCap,
+          `file:// GPU VRAM ${(audit.estimatedTotalGpuVramBytes / (1024 * 1024)).toFixed(2)} MiB <= ${(gpuCap / (1024 * 1024)).toFixed(0)} MiB`,
+        );
+        if (t.viewport === 'desktop') await t.shot('fileurl-3d-active-4x4');
+      }
       t.equal(audit.dataUrlOk, true, 'file:// canvas.toDataURL() succeeds untainted');
       t.expect(audit.maxGray >= 210, `file:// live framebuffer shows bright clear-quartz cubes (maxGray=${audit.maxGray})`);
       t.equal(audit.fetchCount, 0, 'file:// performs zero fetch() calls');
       t.equal(Number(audit.cls.toFixed(4)), 0, `file:// CLS === 0.000 (got ${audit.cls})`);
+      t.equal(webglWarnings.length, 0, `file:// zero WebGL/D3D11/HLSL warnings (${webglWarnings.join(' | ')})`);
     },
   },
   {

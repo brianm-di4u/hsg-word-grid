@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
@@ -488,6 +489,85 @@ export function checkPipeline(opts = {}) {
     }
     if (/https?:\/\//i.test(meshCode) || /\bfetch\s*\(/.test(meshCode)) {
       errors.push('src/js/pieces-mesh.js must be 100% offline/file://-safe (zero URLs or fetch)');
+    }
+  }
+
+  // 6e. Classic-script file:// parity bundles (OD-W6-01 / W6-S6-04)
+  const artDataPath = path.join(assetsDir, 'art-data.js');
+  if (!fs.existsSync(artDataPath)) {
+    errors.push('assets/art-data.js missing — run node tools/build-art.mjs');
+  } else {
+    const artDataSrc = fs.readFileSync(artDataPath, 'utf8');
+    metrics.artDataBytes = Buffer.byteLength(artDataSrc, 'utf8');
+    if (artDataSrc.includes('\r')) {
+      errors.push('assets/art-data.js must use LF line endings');
+    }
+    const artDataCode = stripCommentsForScan(artDataSrc);
+    if (/https?:\/\//i.test(artDataCode) || /\bfetch\s*\(/.test(artDataCode)) {
+      errors.push('assets/art-data.js must be 100% offline/file://-safe (zero URLs or fetch)');
+    }
+    try {
+      const sandbox = { window: {} };
+      vm.runInNewContext(artDataSrc, sandbox, { filename: 'assets/art-data.js' });
+      const dataMap = sandbox.window.__HSG_ART_DATA;
+      if (!dataMap || typeof dataMap !== 'object') {
+        errors.push('assets/art-data.js must populate window.__HSG_ART_DATA');
+      } else if (manifestData) {
+        for (const entry of [...(manifestData.files || []), ...(manifestData.pbrFiles || [])]) {
+          const uri = dataMap[entry.id];
+          if (typeof uri !== 'string' || !uri.startsWith('data:image/webp;base64,')) {
+            errors.push(`assets/art-data.js missing valid WebP data URI for "${entry.id}"`);
+          }
+        }
+      }
+    } catch (e) {
+      errors.push(`assets/art-data.js failed to evaluate: ${e.message}`);
+    }
+  }
+
+  const meshesDataPath = path.join(assetsDir, 'meshes-data.js');
+  if (!fs.existsSync(meshesDataPath)) {
+    errors.push('assets/meshes-data.js missing — run npm run build:meshes');
+  } else {
+    const meshesDataSrc = fs.readFileSync(meshesDataPath, 'utf8');
+    metrics.meshesDataBytes = Buffer.byteLength(meshesDataSrc, 'utf8');
+    if (meshesDataSrc.includes('\r')) {
+      errors.push('assets/meshes-data.js must use LF line endings');
+    }
+    const meshesDataCode = stripCommentsForScan(meshesDataSrc);
+    if (/https?:\/\//i.test(meshesDataCode) || /\bfetch\s*\(/.test(meshesDataCode)) {
+      errors.push('assets/meshes-data.js must be 100% offline/file://-safe (zero URLs or fetch)');
+    }
+    try {
+      const sandbox = { window: {} };
+      vm.runInNewContext(meshesDataSrc, sandbox, { filename: 'assets/meshes-data.js' });
+      const names = sandbox.window.__HSG_MESH_PIECE_NAMES;
+      const data = sandbox.window.__HSG_MESHES_DATA;
+      if (!Array.isArray(names) || names.length !== 10 || !data || typeof data !== 'object') {
+        errors.push('assets/meshes-data.js must populate window.__HSG_MESH_PIECE_NAMES (10) & window.__HSG_MESHES_DATA');
+      } else {
+        for (const n of names) {
+          if (!data[n] || !Array.isArray(data[n].g)) {
+            errors.push(`assets/meshes-data.js missing piece "${n}"`);
+          }
+        }
+      }
+    } catch (e) {
+      errors.push(`assets/meshes-data.js failed to evaluate: ${e.message}`);
+    }
+  }
+
+  if (fs.existsSync(srcIndexPath)) {
+    const srcHtml = fs.readFileSync(srcIndexPath, 'utf8');
+    if (/(?:art-data|meshes-data)\.js/i.test(srcHtml)) {
+      errors.push('src/index.html must not statically link assets/art-data.js or assets/meshes-data.js (inline.mjs would double-ship them; load dynamically in src/js/art.js)');
+    }
+  }
+  const mainJsPath = path.join(rootDir, 'src', 'js', 'main.js');
+  if (fs.existsSync(mainJsPath)) {
+    const mainCode = stripCommentsForScan(fs.readFileSync(mainJsPath, 'utf8'));
+    if (/protocol\s*!==\s*['"]file:['"]/.test(mainCode)) {
+      errors.push('src/js/main.js must not bypass WebGL table/PBR texture upload under file:// (W6-S6-04)');
     }
   }
 

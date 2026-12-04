@@ -429,7 +429,11 @@ export function decodePiece(name) {
   if (_decodedPieceCache.has(name)) {
     return _decodedPieceCache.get(name);
   }
-  const piece = MESHES[name];
+  const classicCatalog =
+    typeof window !== 'undefined' && window.__HSG_MESHES_DATA && typeof window.__HSG_MESHES_DATA === 'object'
+      ? window.__HSG_MESHES_DATA
+      : null;
+  const piece = (classicCatalog && classicCatalog[name]) || MESHES[name];
   if (!piece || !Array.isArray(piece.g)) {
     throw new Error(`Unknown Blender mesh piece: ${name}`);
   }
@@ -4901,6 +4905,8 @@ export function createBoard3DRenderer(options = {}) {
       tableArtLoaded,
       pbrTexturesLoaded,
       pbrTextureCount,
+      artDataBundleActive: Boolean(typeof window !== 'undefined' && window.__HSG_ART_DATA),
+      meshesDataBundleActive: Boolean(typeof window !== 'undefined' && window.__HSG_MESHES_DATA),
       propsVisible: { ...propsVisibility },
       cameraPitchDeg: camPitchDeg,
       cameraFov: camera.fov,
