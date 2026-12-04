@@ -359,7 +359,8 @@ export const tests = [
       await t.game('act', 'tracePath', { path: [12, 6, 1], submit: false }); // NEA chain
       await t.game('act', 'rotate', 1);
       // W6-S4-05 (CD-WF2-06): Verify 45-deg mid-rotation dynamic s(theta) scale & 0px cube clipping on mobile/desktop!
-      await stepMs(t, 80, 40);
+      // easeSluiceRotate(22/160) ~= 0.519 -> 46.7 deg (true mid-rotation apex where s(theta) hits ~0.68-0.71)
+      await stepMs(t, 22, 22);
       const midRotStats = await t.game('getRenderStats');
       const midRotLay = await t.game('getLayoutMetrics');
       if (midRotStats.renderer === 'webgl3d') {
@@ -383,7 +384,7 @@ export const tests = [
       }, 0);
       t.equal(clip45, 0, `[${t.viewport}] 45-deg mid-rotation has 0 clipped 5x5 quartz cubes (CD-WF2-06)`);
       await t.shot('tt3d-05b-rot45-mid');
-      await stepMs(t, 160, 40);
+      await stepMs(t, 220, 44);
       const rotState = await t.state();
       t.equal(rotState.rotation, 1, '90° CW 3D tray rotation settles cleanly at rotation === 1');
       t.equal(rotState.activeWord, 'NEA', 'HA-3: 90° 3D tray rotation preserves active chain NEA');
