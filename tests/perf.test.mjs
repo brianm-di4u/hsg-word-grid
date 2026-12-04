@@ -972,4 +972,66 @@ export const tests = [
       );
     },
   },
+  {
+    name: 'perf: W6-S6-05 deferred 3D boot keeps cold DOMContentLoaded <= 300ms, warms 3D post-paint & materializes on demand',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      const webglWarnings = [];
+      t.page.on('console', (msg) => {
+        const txt = msg.text();
+        if (/WebGL|D3D11|HLSL|warning|shader|context lost/i.test(txt)) webglWarnings.push(`${msg.type()}: ${txt}`);
+      });
+
+      // 1. Fresh cold reload -> measure real DOMContentLoaded & load before deferred 3D warmup completes
+      await t.page.reload({ waitUntil: 'load' });
+      const nav = await t.page.evaluate(() => {
+        const n = performance.getEntriesByType('navigation')[0];
+        const st = window.__game?.getState?.() || null;
+        return {
+          domContentLoadedMs: n ? Math.round(n.domContentLoadedEventEnd) : null,
+          loadEventMs: n ? Math.round(n.loadEventEnd) : null,
+          ready: Boolean(st?.ready),
+          screen: st?.screen || null,
+          rendererDeferredAtBoot: Boolean(st?.rendererDeferredAtBoot),
+          rendererInitializedAtLoad: Boolean(st?.rendererInitialized),
+        };
+      });
+
+      t.equal(nav.ready, true, `[${t.viewport}] window.__game ready at load`);
+      t.equal(nav.screen, 'S02_TITLE_BENCH', `[${t.viewport}] cold load paints S02_TITLE_BENCH immediately`);
+      t.equal(nav.rendererDeferredAtBoot, true, `[${t.viewport}] cold load defers 3D scene construction (W6-S6-05)`);
+      t.expect(
+        typeof nav.domContentLoadedMs === 'number' && nav.domContentLoadedMs <= 300,
+        `[${t.viewport}] cold DOMContentLoaded ${nav.domContentLoadedMs}ms <= 300ms target`,
+      );
+
+      // 2. Post-paint deferred warmup completes cleanly & settles at 0 Hz idle rAF
+      await waitBootReady(t);
+      const settled = await t.state();
+      t.equal(settled.rendererInitialized, true, `[${t.viewport}] deferred warmup initializes renderer post-paint`);
+      if (t.gpu) {
+        t.equal(settled.renderer, 'webgl3d', `[${t.viewport}] GPU warmup settles on webgl3d`);
+        t.equal(settled.blenderMeshesLoaded, true, `[${t.viewport}] GPU warmup loads Blender meshes`);
+      }
+
+      const idleA = await t.game('getRenderStats');
+      await t.waitFrames(20);
+      const idleB = await t.game('getRenderStats');
+      t.equal(idleB.rafArmed, false, `[${t.viewport}] post-warmup Title Bench sleeps at 0 Hz rAF`);
+      t.equal(idleB.rafTicks - idleA.rafTicks, 0, `[${t.viewport}] zero idle rAF ticks after deferred warmup`);
+
+      // 3. Immediate round launch right after domcontentloaded materializes renderer synchronously on demand
+      await t.page.reload({ waitUntil: 'domcontentloaded' });
+      await t.page.waitForFunction(() => Boolean(window.__game && window.__game.getState().dictReady), null, { timeout: WAIT_TIMEOUT });
+      await t.game('act', 'startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 605, skipVeil: true });
+      const active = await t.state();
+      t.equal(active.screen, 'S07_ACTIVE_PLAY', `[${t.viewport}] early Quick Dig reaches S07_ACTIVE_PLAY cleanly`);
+      t.equal(active.rendererInitialized, true, `[${t.viewport}] early Quick Dig materializes renderer synchronously`);
+      t.equal(webglWarnings.length, 0, `[${t.viewport}] zero WebGL/D3D11 warnings (${webglWarnings.join(' | ')})`);
+      t.log(
+        `W6-S6-05 (${t.viewport}, gpu=${t.gpu}): DCL=${nav.domContentLoadedMs}ms, load=${nav.loadEventMs}ms, ` +
+        `initAtLoad=${nav.rendererInitializedAtLoad}, settledRenderer=${settled.renderer}`,
+      );
+    },
+  },
 ];

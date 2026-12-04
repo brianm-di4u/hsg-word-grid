@@ -152,12 +152,12 @@ export function createGameController(opts = {}) {
     onTableArtLoaded: (imgEl) => {
       if (!imgEl) return;
       tableArtImg = imgEl;
-      if (dictReady) renderer?.setTableArtImage?.(imgEl);
+      if (dictReady && rendererInitialized) renderer?.setTableArtImage?.(imgEl);
     },
     onPbrTexturesLoaded: (imgs) => {
       if (!imgs) return;
       pbrImages = imgs;
-      if (dictReady) renderer?.setPbrImages?.(imgs);
+      if (dictReady && rendererInitialized) renderer?.setPbrImages?.(imgs);
     },
   });
   const artOff = art.isArtDisabled();
@@ -216,7 +216,7 @@ export function createGameController(opts = {}) {
     };
   };
   const currentMusicMeta = () => ({ rivalId: R.mode === 'rival' ? R.rivalId : null, ruleset: R.ruleset });
-  const openSet = (p = {}) => { syncSettingsUi(); const st = storage.getStatus(); ui.openSettings({ ...p, newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable }); };
+  const openSet = (p = {}) => { ensureRendererReady({ renderInitial: true }); syncSettingsUi(); const st = storage.getStatus(); ui.openSettings({ ...p, newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable }); };
   const setRotateNudge = (on) => { $('btn-rotate-cw')?.classList?.toggle('is-rotate-nudge', Boolean(on)); };
   const cancelAll = () => { cancelExpTimer(); setRotateNudge(false); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
 
@@ -314,8 +314,16 @@ export function createGameController(opts = {}) {
     opts.forceWebGL === 'on' || opts.forceWebGL === '1' || opts.forceWebGL === '3d' || opts.forceWebGL === true ||
     /(?:^|[?&])gl=(?:1|3d|on)(?:&|$)/i.test(urlSearch);
 
+  const deferRendererInit =
+    opts.deferRenderer !== undefined
+      ? Boolean(opts.deferRenderer)
+      : (!opts.syncBoot && allow3DInEnv && !opts.dict);
   let activeCanvas = opts.canvas !== undefined ? opts.canvas : $('sluice-canvas');
   let activeRenderer = null;
+  let rendererInitialized = false;
+  let deferredWarmupRaf = null;
+  let deferredWarmupIdle = null;
+  let deferredWarmupTimer = null;
   let activeRendererType = 'canvas25d';
   let activeQualityTier = '25d';
   let fallbackReason = null;
@@ -502,6 +510,21 @@ export function createGameController(opts = {}) {
     activeRenderer.renderFrame();
   }
 
+  function clearDeferredWarmup() {
+    if (deferredWarmupRaf !== null && win && typeof win.cancelAnimationFrame === 'function') {
+      try { win.cancelAnimationFrame(deferredWarmupRaf); } catch {}
+      deferredWarmupRaf = null;
+    }
+    if (deferredWarmupIdle !== null && win && typeof win.cancelIdleCallback === 'function') {
+      try { win.cancelIdleCallback(deferredWarmupIdle); } catch {}
+      deferredWarmupIdle = null;
+    }
+    if (deferredWarmupTimer !== null) {
+      try { globalThis.clearTimeout(deferredWarmupTimer); } catch {}
+      deferredWarmupTimer = null;
+    }
+  }
+
   function initActiveRenderer() {
     const stage = computeStageDimensions(ui.getLayout(), ui.getScreen());
     const initSetting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
@@ -540,9 +563,90 @@ export function createGameController(opts = {}) {
     return activeRendererType;
   }
 
+  function ensureRendererReady({ renderInitial = true } = {}) {
+    if (destroyed) return activeRendererType;
+    if (rendererInitialized && activeRenderer) return activeRendererType;
+    clearDeferredWarmup();
+    initActiveRenderer();
+    rendererInitialized = true;
+    if (activeRenderer) {
+      activeRenderer.setState?.({
+        ...lastViewState,
+        veiled: rig.isVeiled(),
+        orientationMode: R.orientationMode,
+        motionProfile: getMotion(),
+      });
+      if (input) {
+        input.setLayout(activeRenderer.getLayout());
+        input.setGeometryProvider({
+          hitTestCell: (x, y) => activeRenderer.hitTestCell(x, y),
+          getCellRects: () => activeRenderer.projectCellRects(),
+        });
+      }
+      if (ariaGrid) {
+        if (rig.isVeiled()) ariaGrid.stripForVeil();
+        else if (R.board) syncAria();
+        else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
+      }
+      if (typeof syncQualityStatusUi === 'function') syncQualityStatusUi();
+      if (renderInitial) activeRenderer.renderFrame();
+    }
+    return activeRendererType;
+  }
+
+  // W6-S6-05: Warm hidden 3D sluice incrementally after S02_TITLE_BENCH first paint & DAWG unpack
+  // so cold desktop DOMContentLoaded/load stay snappy (<= 300ms target) while keeping isIdle() faithful.
+  function scheduleDeferredRendererWarmup() {
+    if (destroyed || rendererInitialized) return;
+    clearDeferredWarmup();
+    const runSlice2 = () => {
+      deferredWarmupIdle = null;
+      deferredWarmupTimer = null;
+      if (destroyed || rendererInitialized) return;
+      ensureRendererReady({ renderInitial: true });
+    };
+    const runSlice1 = () => {
+      deferredWarmupIdle = null;
+      deferredWarmupTimer = null;
+      if (destroyed || rendererInitialized) return;
+      const initSetting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
+      const effBeforeProbe = initialQueryQuality || (initialQueryGlOff ? '25d' : initSetting);
+      if (effBeforeProbe === 'auto' && !hardwareProbed) {
+        ensureHardwareProbe();
+      }
+      if (win && typeof win.requestIdleCallback === 'function') {
+        deferredWarmupIdle = win.requestIdleCallback(runSlice2, { timeout: 80 });
+      } else if (typeof globalThis.setTimeout === 'function') {
+        deferredWarmupTimer = globalThis.setTimeout(runSlice2, 0);
+      } else {
+        runSlice2();
+      }
+    };
+    const afterPaint = () => {
+      deferredWarmupRaf = null;
+      if (destroyed || rendererInitialized) return;
+      if (win && typeof win.requestIdleCallback === 'function') {
+        deferredWarmupIdle = win.requestIdleCallback(runSlice1, { timeout: 50 });
+      } else if (typeof globalThis.setTimeout === 'function') {
+        deferredWarmupTimer = globalThis.setTimeout(runSlice1, 0);
+      } else {
+        runSlice1();
+      }
+    };
+    if (win && typeof win.requestAnimationFrame === 'function' && !doc?.hidden) {
+      deferredWarmupRaf = win.requestAnimationFrame(afterPaint);
+    } else if (typeof globalThis.setTimeout === 'function') {
+      deferredWarmupTimer = globalThis.setTimeout(afterPaint, 0);
+    } else {
+      afterPaint();
+    }
+  }
+
   function downgradeTo25D(reason = 'fallback') {
-    if (destroyed || activeRendererType === 'canvas25d') {
-      if (activeRendererType === 'canvas25d' && reason) fallbackReason = String(reason);
+    if (destroyed) return false;
+    clearDeferredWarmup();
+    if (rendererInitialized && activeRendererType === 'canvas25d') {
+      if (reason) fallbackReason = String(reason);
       activeQualityTier = '25d';
       stampRendererAttr('canvas25d', '25d');
       return false;
@@ -552,11 +656,12 @@ export function createGameController(opts = {}) {
     const prev = activeRenderer;
     fallbackReason = String(reason || 'fallback');
     try { prev?.destroy?.({ fromContextLoss: reason === 'context_lost' }); } catch {}
-    const freshCanvas = replaceSluiceCanvas();
+    const freshCanvas = prev ? replaceSluiceCanvas() : activeCanvas;
     const stage = computeStageDimensions(ui.getLayout(), ui.getScreen());
     activeRenderer = create25DInstance(freshCanvas, stage);
     activeRendererType = 'canvas25d';
     activeQualityTier = '25d';
+    rendererInitialized = true;
     stampRendererAttr('canvas25d', '25d');
     rehydrateSwappedRenderer(wasVeiled);
     return true;
@@ -564,12 +669,13 @@ export function createGameController(opts = {}) {
 
   function switchRenderer(target = 'canvas25d', swOpts = {}) {
     if (destroyed) return activeRendererType;
+    clearDeferredWarmup();
     const want = target === 'webgl3d' ? 'webgl3d' : 'canvas25d';
     const desiredTier =
       swOpts.qualityTier === 'high' || swOpts.qualityTier === 'ultra'
         ? swOpts.qualityTier
         : (computeQualityPlan().qualityTier === 'high' ? 'high' : 'ultra');
-    if (want === activeRendererType) {
+    if (rendererInitialized && want === activeRendererType) {
       if (want === 'webgl3d' && activeRenderer?.setQuality) {
         const applied = activeRenderer.setQuality(desiredTier);
         activeQualityTier = applied || desiredTier;
@@ -590,7 +696,7 @@ export function createGameController(opts = {}) {
     if (activeRenderer?.isTumbling?.()) skipActiveTumble({ silent: true });
     const wasVeiled = rig.isVeiled();
     const prev = activeRenderer;
-    const freshCanvas = replaceSluiceCanvas();
+    const freshCanvas = prev ? replaceSluiceCanvas() : activeCanvas;
     const stage = computeStageDimensions(ui.getLayout(), ui.getScreen());
     const b3 = create3DInstance(freshCanvas, stage, swOpts.forceWebGL !== undefined ? swOpts.forceWebGL : 'on', desiredTier);
     if (!b3 || !b3.ok) {
@@ -598,6 +704,7 @@ export function createGameController(opts = {}) {
       activeRenderer = create25DInstance(activeCanvas, stage);
       activeRendererType = 'canvas25d';
       activeQualityTier = '25d';
+      rendererInitialized = true;
       fallbackReason = b3?.reason || 'webgl-switch-failed';
       stampRendererAttr('canvas25d', '25d');
       rehydrateSwappedRenderer(wasVeiled);
@@ -607,6 +714,7 @@ export function createGameController(opts = {}) {
     activeRenderer = b3;
     activeRendererType = 'webgl3d';
     activeQualityTier = b3.getQuality?.() || desiredTier;
+    rendererInitialized = true;
     if (b3.probeResult) webglProbeResult = b3.probeResult;
     fallbackReason = null;
     stampRendererAttr('webgl3d', activeQualityTier);
@@ -616,6 +724,7 @@ export function createGameController(opts = {}) {
 
   function applyGraphicsQualityLive({ fromUser = false } = {}) {
     if (destroyed) return getResolvedQualityTier();
+    clearDeferredWarmup();
     const setting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
     if (fromUser) {
       explicitQualitySwitch = true;
@@ -627,14 +736,14 @@ export function createGameController(opts = {}) {
       plan = computeQualityPlan(setting);
     }
     if (plan.rendererType === 'canvas25d') {
-      if (activeRendererType !== 'canvas25d') {
+      if (!rendererInitialized || activeRendererType !== 'canvas25d') {
         downgradeTo25D(plan.fallbackReason || webglProbeResult.why || 'manual-25d');
       } else {
         fallbackReason = plan.fallbackReason || webglProbeResult.why || fallbackReason;
         activeQualityTier = '25d';
         stampRendererAttr('canvas25d', '25d');
       }
-    } else if (activeRendererType === 'webgl3d') {
+    } else if (rendererInitialized && activeRendererType === 'webgl3d') {
       if (activeRenderer?.setQuality) {
         const applied = activeRenderer.setQuality(plan.qualityTier);
         activeQualityTier = applied || plan.qualityTier;
@@ -655,14 +764,40 @@ export function createGameController(opts = {}) {
     return getResolvedQualityTier();
   }
 
-  initActiveRenderer();
+  if (!deferRendererInit) {
+    initActiveRenderer();
+    rendererInitialized = true;
+  }
+
+  function buildRenderStatsSnapshot() {
+    const base = activeRenderer?.getRenderStats?.() || {};
+    const setting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
+    const resolvedTier = rendererInitialized ? getResolvedQualityTier() : computeQualityPlan(setting).qualityTier;
+    return {
+      renderer: activeRendererType,
+      rendererInitialized,
+      rendererDeferredAtBoot: deferRendererInit,
+      fallbackReason,
+      probeResult: { ...webglProbeResult },
+      blenderMeshesLoaded: rendererInitialized && activeRendererType === 'webgl3d' ? Boolean(base.blenderMeshesLoaded) : false,
+      meshPieceCount: rendererInitialized && activeRendererType === 'webgl3d' ? (Number(base.meshPieceCount) || 0) : 0,
+      envMapActive: rendererInitialized && activeRendererType === 'webgl3d' ? Boolean(base.envMapActive) : false,
+      ...base,
+      graphicsQualitySetting: setting,
+      resolvedQualityTier: resolvedTier,
+      qualityTier: resolvedTier,
+      qualityQueryOverride: !explicitQualitySwitch ? initialQueryQuality : null,
+    };
+  }
 
   const renderer = {
     getType: () => activeRendererType,
+    isInitialized: () => rendererInitialized,
+    ensureReady: ensureRendererReady,
     fallbackTo25D: downgradeTo25D,
     switchRenderer,
     setQuality: (tier) => {
-      if (activeRendererType === 'webgl3d' && activeRenderer?.setQuality) {
+      if (rendererInitialized && activeRendererType === 'webgl3d' && activeRenderer?.setQuality) {
         const applied = activeRenderer.setQuality(tier);
         activeQualityTier = applied || activeQualityTier;
         stampRendererAttr('webgl3d', activeQualityTier);
@@ -673,7 +808,7 @@ export function createGameController(opts = {}) {
     renderFrame: () => activeRenderer?.renderFrame?.(),
     requestRender: () => activeRenderer?.requestRender?.(),
     step: (dtMs) => activeRenderer?.step?.(dtMs),
-    resize: (next = {}) => activeRenderer?.resize?.(next),
+    resize: (next = {}) => activeRenderer?.resize?.(next) || initLay.activeTrayLayout,
     setBoard: (next = {}) => {
       lastBoardSpec = { ...lastBoardSpec, ...next };
       return activeRenderer?.setBoard?.(next);
@@ -693,31 +828,21 @@ export function createGameController(opts = {}) {
     snapVeilClosed: () => activeRenderer?.snapVeilClosed?.(),
     openFromPause: () => activeRenderer?.openFromPause?.(),
     rotate: (dir, rOpts) => activeRenderer?.rotate?.(dir, rOpts),
-    projectCellRects: () => activeRenderer?.projectCellRects?.() || [],
-    getCellRects: () => activeRenderer?.projectCellRects?.() || [],
+    projectCellRects: () => (activeRenderer?.projectCellRects ? activeRenderer.projectCellRects() : getCellRects(initLay.activeTrayLayout)),
+    getCellRects: () => (activeRenderer?.projectCellRects ? activeRenderer.projectCellRects() : getCellRects(initLay.activeTrayLayout)),
     hitTestCell: (x, y) => activeRenderer?.hitTestCell?.(x, y) || null,
     raycastCell: (cx, cy) => activeRenderer?.raycastCell?.(cx, cy) || null,
-    isIdle: () => (activeRenderer?.isIdle ? activeRenderer.isIdle() : true),
+    isIdle: () => (rendererInitialized && activeRenderer?.isIdle ? activeRenderer.isIdle() : rendererInitialized),
     getLayout: () => activeRenderer?.getLayout?.() || initLay.activeTrayLayout,
+    peekRenderStats: buildRenderStatsSnapshot,
     getRenderStats: () => {
-      const base = activeRenderer?.getRenderStats?.() || {};
-      const setting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
-      const resolvedTier = getResolvedQualityTier();
-      return {
-        renderer: activeRendererType,
-        fallbackReason,
-        probeResult: { ...webglProbeResult },
-        blenderMeshesLoaded: activeRendererType === 'webgl3d' ? Boolean(base.blenderMeshesLoaded) : false,
-        meshPieceCount: activeRendererType === 'webgl3d' ? (Number(base.meshPieceCount) || 0) : 0,
-        envMapActive: activeRendererType === 'webgl3d' ? Boolean(base.envMapActive) : false,
-        ...base,
-        graphicsQualitySetting: setting,
-        resolvedQualityTier: resolvedTier,
-        qualityTier: resolvedTier,
-        qualityQueryOverride: !explicitQualitySwitch ? initialQueryQuality : null,
-      };
+      ensureRendererReady({ renderInitial: true });
+      return buildRenderStatsSnapshot();
     },
-    destroy: () => activeRenderer?.destroy?.(),
+    destroy: () => {
+      clearDeferredWarmup();
+      activeRenderer?.destroy?.();
+    },
   };
 
   const ariaGrid = createAriaGridOverlay({
@@ -738,7 +863,7 @@ export function createGameController(opts = {}) {
     tapOnly: Boolean(initSt.tapOnly), controls: initSt.controls,
     callbacks: {
       isTumbling: () => Boolean(renderer.isTumbling && renderer.isTumbling()),
-      getTumbleElapsedMs: () => Number(renderer.getRenderStats?.().tumbleElapsedMs) || 0,
+      getTumbleElapsedMs: () => Number(renderer.peekRenderStats?.().tumbleElapsedMs) || 0,
       onSkipTumble: () => skipActiveTumble(),
       onHoverCell: (idx) => {
         if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && !rig.isVeiled()) {
@@ -893,6 +1018,13 @@ export function createGameController(opts = {}) {
   function syncLayoutAll(opt = {}) {
     const st = storage.getState().settings;
     const lay = ui.applyViewportLayout({ gridSize: R.gridSize, uiScale: st.uiScale, handedness: st.handedness });
+    if (!rendererInitialized) {
+      input.setLayout(lay.activeTrayLayout);
+      if (rig.isVeiled()) ariaGrid.stripForVeil();
+      else ariaGrid.syncLayout(lay.activeTrayLayout, getCellRects(lay.activeTrayLayout));
+      if (inAssayScreen()) syncAssayBar();
+      return lay;
+    }
     if (activeRendererType === 'webgl3d') {
       const plan = computeQualityPlan(st.graphicsQuality);
       if (plan.effectiveMode === 'auto' && plan.rendererType === 'webgl3d' && plan.qualityTier !== activeQualityTier) {
@@ -1205,6 +1337,7 @@ export function createGameController(opts = {}) {
       }
     }
     const lay = ui.applyViewportLayout({ gridSize: R.gridSize, uiScale: storage.getState().settings.uiScale, handedness: storage.getState().settings.handedness });
+    ensureRendererReady({ renderInitial: false });
     const stage = computeStageDimensions(lay, S.S07_ACTIVE_PLAY);
     renderer.resize({ outerPx: stage.outerPx, width: stage.width, height: stage.height, gridSize: R.gridSize, dpr: lay.dpr, immediate: true });
     renderer.setBoard({
@@ -1851,8 +1984,8 @@ export function createGameController(opts = {}) {
   function returnToTitle() {
     cancelAll(); scheduler.stop(); R.active = false; hideRelaxedConfirm(); clrFoc();
     input.abortActiveDrag('return_title'); input.setAssayMode(false); input.setVeiled(true);
-    rig.snapVeilClosed(); renderer.snapVeilClosed(); ariaGrid.stripForVeil(); ui.focus.closeLayer('replaced');
-    ui.setScreen(S.S02_TITLE_BENCH); refreshTitle(); renderer.renderFrame();
+    rig.snapVeilClosed(); if (rendererInitialized) renderer.snapVeilClosed(); ariaGrid.stripForVeil(); ui.focus.closeLayer('replaced');
+    ui.setScreen(S.S02_TITLE_BENCH); refreshTitle(); if (rendererInitialized) renderer.renderFrame();
     audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
     audio.setAmbience('title_bench');
     audio.clearPauseState();
@@ -2007,20 +2140,20 @@ export function createGameController(opts = {}) {
   }
 
   function isIdle() {
-    return dictReady && art.isIdle() && !queuedStart && expiryTimerId === null && rig.isIdle() && (!renderer.isIdle || renderer.isIdle()) && particles.getActiveCount() === 0 && ui.isIdle();
+    return dictReady && art.isIdle() && !queuedStart && expiryTimerId === null && rig.isIdle() && rendererInitialized && (!renderer.isIdle || renderer.isIdle()) && particles.getActiveCount() === 0 && ui.isIdle();
   }
 
   function getState() {
     const sv = storage.getState(), st = storage.getStatus();
     const sp = computeSpecimenCounts(sv.specimens, SPECIMEN_CONFIG.totalCards);
-    const ins = input.getState(), rf = rig.getFrameState(), rs = renderer.getRenderStats();
+    const ins = input.getState(), rf = rig.getFrameState(), rs = renderer.peekRenderStats();
     return {
       ready: true, dictReady, dictDecodeMs: dict && Number.isFinite(dict.decodeMs) ? dict.decodeMs : null, bootDecodeSettled: dictReady && art.isBootSettled(),
       bootArtSettled: art.isBootArtSettled(),
       artState: art.getState(),
       headingFontLoaded: art.isHeadingFontLoaded(), headingFontSettled: art.isFontSettled(),
       screen: ui.getScreen(), mode: R.mode, ruleset: R.ruleset, gridSize: R.gridSize, durationSec: R.durationSec,
-      renderer: activeRendererType, tumbleActive: renderer.isTumbling(),
+      renderer: activeRendererType, rendererInitialized, rendererDeferredAtBoot: deferRendererInit, tumbleActive: renderer.isTumbling(),
       graphicsQualitySetting: rs.graphicsQualitySetting,
       resolvedQualityTier: rs.resolvedQualityTier,
       qualityQueryOverride: rs.qualityQueryOverride,
@@ -2087,6 +2220,7 @@ export function createGameController(opts = {}) {
   }
 
   function step(ms) {
+    ensureRendererReady({ renderInitial: false });
     if (!clk.isDeterministic()) { clk.freeze(); rig.setClockMode('frozen_deterministic'); }
     const res = clk.step(ms);
     if (res.dt > 0) {
@@ -2153,7 +2287,7 @@ export function createGameController(opts = {}) {
       case 'toggleAssayView': return ui.toggleAssayView(typeof payload === 'string' ? payload : (p.screen || null));
       case 'setSeed': explicitSeed = normalizeSeed(typeof payload === 'number' || typeof payload === 'string' ? payload : p.seed); return explicitSeed;
       case 'setForcedBoard': return setForcedBoard(p);
-      case 'animAt': { const f = rig.animAt(p.sequence || 'VEIL_OPEN_AND_TUMBLE', Number(p.tMs) || 0, p); renderer.setState({ veiled: Boolean(f.veiled) }); renderer.renderFrame(); return f; }
+      case 'animAt': { ensureRendererReady({ renderInitial: false }); const f = rig.animAt(p.sequence || 'VEIL_OPEN_AND_TUMBLE', Number(p.tMs) || 0, p); renderer.setState({ veiled: Boolean(f.veiled) }); renderer.renderFrame(); return f; }
       case 'freezeFx': {
         const on = typeof payload === 'boolean' ? payload : Boolean(p.frozen ?? true);
         if (on) { clk.freeze(); rig.setClockMode('frozen_deterministic'); } else { clk.unfreeze(); rig.setClockMode('realtime'); }
@@ -2218,8 +2352,8 @@ export function createGameController(opts = {}) {
   hooks = createGameHooks(api, { clock: clk, audioEngine: audio });
   api.hooks = hooks;
 
-  // Immediate S02_TITLE_BENCH first paint (OQ-WF6-06, CD-WF6-08), then post-paint heading font & boot WebP load (CD-WF3-11, W6-S6-03)
-  bindAll(); ui.setScreen(S.S02_TITLE_BENCH); syncSettingsUi(); refreshTitle(); renderer.renderFrame();
+  // Immediate S02_TITLE_BENCH first paint (OQ-WF6-06, CD-WF6-08), then post-paint heading font & boot WebP load (CD-WF3-11, W6-S6-03, W6-S6-05)
+  bindAll(); ui.setScreen(S.S02_TITLE_BENCH); syncSettingsUi(); refreshTitle(); if (rendererInitialized) renderer.renderFrame();
   art.loadHeadingFont();
   art.loadBootArt();
   audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
@@ -2227,8 +2361,10 @@ export function createGameController(opts = {}) {
 
   function flushPendingArtToRenderer() {
     if (destroyed) return;
-    if (tableArtImg) renderer?.setTableArtImage?.(tableArtImg);
-    if (pbrImages) renderer?.setPbrImages?.(pbrImages);
+    if (rendererInitialized) {
+      if (tableArtImg) renderer?.setTableArtImage?.(tableArtImg);
+      if (pbrImages) renderer?.setPbrImages?.(pbrImages);
+    }
     if (deferPbrUntilDict) art.loadPbrTextures();
   }
 
@@ -2241,6 +2377,7 @@ export function createGameController(opts = {}) {
     refreshTitle();
     if (resolveDict) { resolveDict(dict); resolveDict = null; }
     if (queuedStart) { const fn = queuedStart; queuedStart = null; fn(); }
+    else if (deferRendererInit && !rendererInitialized) scheduleDeferredRendererWarmup();
   }
 
   if (!dictReady && typeof dictB64 === 'string' && dictB64.length > 0) {
@@ -2250,6 +2387,7 @@ export function createGameController(opts = {}) {
         dictErr = e;
         flushPendingArtToRenderer();
         if (resolveDict) { resolveDict(null); resolveDict = null; }
+        if (deferRendererInit && !rendererInitialized) scheduleDeferredRendererWarmup();
       });
     };
     if (typeof globalThis.setTimeout === 'function' && !opts.syncBoot) globalThis.setTimeout(go, 0);
@@ -2257,6 +2395,9 @@ export function createGameController(opts = {}) {
   } else if (dictReady) {
     const cp = storage.resolveDailyCheckpointOnLoad(getLocalDateString(clk.epochNow()), clk.epochNow());
     if (cp.action === 'finalize_stale' && cp.checkpoint) { finalizeStaleDaily(cp.checkpoint); refreshTitle(); }
+    if (deferRendererInit && !rendererInitialized) scheduleDeferredRendererWarmup();
+  } else if (deferRendererInit && !rendererInitialized) {
+    scheduleDeferredRendererWarmup();
   }
   return api;
 }

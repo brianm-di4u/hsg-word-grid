@@ -2299,3 +2299,183 @@ test('W6-S5-12: main controller wires bare A-Z tumble skip-and-type end-to-end w
 
   ctrl.destroy();
 });
+
+test('W6-S6-05: deferred 3D boot skips WebGL init at first paint, warms via rAF/rIC slices, and materializes synchronously on demand', async () => {
+  const dict = await getDict();
+
+  function makeSchedulableWindow(w = 1280, h = 800) {
+    const win = makeMockWindow(w, h);
+    win.location = { search: '', protocol: 'http:' };
+    let seq = 0;
+    const rafQueue = new Map();
+    const idleQueue = new Map();
+    win.requestAnimationFrame = (fn) => { const id = ++seq; rafQueue.set(id, fn); return id; };
+    win.cancelAnimationFrame = (id) => { rafQueue.delete(id); };
+    win.requestIdleCallback = (fn) => { const id = ++seq; idleQueue.set(id, fn); return id; };
+    win.cancelIdleCallback = (id) => { idleQueue.delete(id); };
+    win._flushOneRaf = () => {
+      const entry = rafQueue.entries().next();
+      if (entry.done) return false;
+      const [id, fn] = entry.value;
+      rafQueue.delete(id);
+      fn(16);
+      return true;
+    };
+    win._flushOneIdle = () => {
+      const entry = idleQueue.entries().next();
+      if (entry.done) return false;
+      const [id, fn] = entry.value;
+      idleQueue.delete(id);
+      fn({ didTimeout: false, timeRemaining: () => 16 });
+      return true;
+    };
+    win._pendingCounts = () => ({ raf: rafQueue.size, idle: idleQueue.size });
+    return win;
+  }
+
+  function makeSpy3D() {
+    const stats = { creates: 0, destroys: 0, renders: 0, setBoardCalls: 0 };
+    const factory = (opts3d) => {
+      stats.creates++;
+      let veiled = Boolean(opts3d.startVeiled);
+      let gridSize = opts3d.gridSize === 5 ? 5 : 4;
+      const inst = {
+        ok: true,
+        rendererType: 'webgl3d',
+        probeResult: { ok: true, why: 'ok', name: 'Mock GPU', forced: false },
+        getQuality: () => (opts3d.qualityTier === 'high' ? 'high' : 'ultra'),
+        setQuality: (t) => t,
+        renderFrame() { stats.renders++; },
+        requestRender() {},
+        step() {},
+        resize(n = {}) { if (n.gridSize) gridSize = n.gridSize; return inst.getLayout(); },
+        setBoard(b = {}) { stats.setBoardCalls++; if (b.gridSize) gridSize = b.gridSize; },
+        setState(s = {}) { if (typeof s.veiled === 'boolean') veiled = s.veiled; },
+        setTableArtImage() {},
+        setPbrImages() {},
+        startTumble(tOpts = {}) {
+          if (typeof tOpts.onComplete === 'function') tOpts.onComplete({ instant: true, skipped: false, landingTimestampsMs: [] });
+          return { durationMs: 0, landingTimestampsMs: [] };
+        },
+        skipTumble: () => false,
+        isTumbling: () => false,
+        snapVeilClosed() { veiled = true; },
+        openFromPause() { veiled = false; },
+        rotate: () => 0,
+        projectCellRects: () => [],
+        hitTestCell: () => null,
+        raycastCell: () => null,
+        isIdle: () => true,
+        getLayout: () => ({
+          renderer: 'webgl3d', gridSize, outerPx: 500, width: 960, height: 800,
+          dpr: 2, cubeSize: 80, projectedMinCubePx: 80, pivotX: 480, pivotY: 400, bezelPx: 16, dividerPx: 4, cellStride: 84,
+        }),
+        getRenderStats: () => ({
+          renderer: 'webgl3d', qualityTier: opts3d.qualityTier || 'ultra',
+          blenderMeshesLoaded: true, meshPieceCount: 10, envMapActive: true,
+          veiled, cubesVisible: !veiled, shadowBlurCalls: 0,
+          atlasVramBytes: 1000000, totalCanvasVramBytes: 3000000, rafTicks: 0, rafArmed: false,
+        }),
+        destroy() { stats.destroys++; },
+      };
+      return inst;
+    };
+    return { factory, stats };
+  }
+
+  // 1. Default deferred boot: ZERO GPU probe & ZERO WebGL context at construction; warms cleanly across rAF -> rIC1 -> rIC2
+  let probeCalls = 0;
+  const hwProbe = () => { probeCalls++; return { ok: true, why: 'ok', name: 'Mock GPU', forced: false }; };
+  const doc1 = makeWorkbenchMockDoc();
+  const win1 = makeSchedulableWindow(1280, 800);
+  const spy1 = makeSpy3D();
+  const ctrl1 = createGameController({
+    document: doc1, window: win1, clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC }),
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    probeWebGL: hwProbe, create3DRenderer: spy1.factory, deferRenderer: true,
+  });
+
+  const bootState = ctrl1.hooks.getState();
+  assert.equal(bootState.ready, true, 'window.__game is immediately ready at first paint');
+  assert.equal(bootState.screen, 'S02_TITLE_BENCH', 'boots straight into S02_TITLE_BENCH');
+  assert.equal(bootState.rendererDeferredAtBoot, true, 'records rendererDeferredAtBoot === true');
+  assert.equal(bootState.rendererInitialized, false, 'WebGL renderer is NOT yet initialized at first paint');
+  assert.equal(ctrl1.hooks.isIdle(), false, 'isIdle stays false while deferred 3D warmup is pending');
+  assert.equal(probeCalls, 0, 'GPU probe does not block initial script evaluation');
+  assert.equal(spy1.stats.creates, 0, '3D renderer is not created synchronously at first paint');
+
+  // Polling getState() & resizing Title bench do NOT force synchronous WebGL init
+  ctrl1.hooks.getState();
+  win1.innerWidth = 1200;
+  win1.dispatchEvent({ type: 'resize' });
+  assert.equal(spy1.stats.creates, 0, 'getState() and Title resize keep 3D deferred');
+
+  // Slice 0 (rAF after first paint) -> queues slice 1 idle probe
+  assert.equal(win1._flushOneRaf(), true, 'post-paint rAF scheduled');
+  assert.equal(probeCalls, 0, 'rAF hands off to idle slice 1');
+  assert.equal(spy1.stats.creates, 0);
+
+  // Slice 1 (rIC) -> probes GPU and queues slice 2 WebGL scene construction
+  assert.equal(win1._flushOneIdle(), true, 'idle slice 1 scheduled');
+  assert.equal(probeCalls, 1, 'slice 1 executes GPU hardware probe');
+  assert.equal(spy1.stats.creates, 0, 'slice 1 yields before WebGL scene construction');
+
+  // Slice 2 (rIC) -> builds 3D scene & renders initial veiled frame, then settles idle
+  assert.equal(win1._flushOneIdle(), true, 'idle slice 2 scheduled');
+  assert.equal(spy1.stats.creates, 1, 'slice 2 creates 3D renderer exactly once');
+  assert.equal(spy1.stats.renders, 1, 'slice 2 renders initial veiled frame');
+  const warmState = ctrl1.hooks.getState();
+  assert.equal(warmState.rendererInitialized, true);
+  assert.equal(warmState.renderer, 'webgl3d');
+  assert.equal(warmState.blenderMeshesLoaded, true);
+  assert.equal(ctrl1.hooks.isIdle(), true, 'isIdle flips true once deferred 3D finishes warming');
+  ctrl1.destroy();
+
+  // 2. On-demand synchronous materialization when player launches a round before idle slices fire
+  const doc2 = makeWorkbenchMockDoc();
+  const win2 = makeSchedulableWindow(1280, 800);
+  const spy2 = makeSpy3D();
+  const ctrl2 = createGameController({
+    document: doc2, window: win2, clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC }),
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    probeWebGL: hwProbe, create3DRenderer: spy2.factory, deferRenderer: true,
+  });
+  assert.equal(spy2.stats.creates, 0);
+  ctrl2.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 505, skipVeil: true });
+  assert.equal(spy2.stats.creates, 1, 'startSolo materializes 3D renderer synchronously on demand');
+  assert.equal(ctrl2.hooks.getState().rendererInitialized, true);
+  assert.equal(ctrl2.hooks.getState().screen, 'S07_ACTIVE_PLAY');
+  assert.deepEqual(win2._pendingCounts(), { raf: 0, idle: 0 }, 'on-demand init cancels pending warmup callbacks');
+  ctrl2.destroy();
+
+  // 3. On-demand materialization on openSettings & getRenderStats, plus clean cancel on destroy()
+  const doc3 = makeWorkbenchMockDoc();
+  const win3 = makeSchedulableWindow(1280, 800);
+  const spy3 = makeSpy3D();
+  const ctrl3 = createGameController({
+    document: doc3, window: win3, clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC }),
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    probeWebGL: hwProbe, create3DRenderer: spy3.factory, deferRenderer: true,
+  });
+  const rs3 = ctrl3.hooks.getRenderStats();
+  assert.equal(spy3.stats.creates, 1, 'getRenderStats() materializes 3D renderer synchronously');
+  assert.equal(rs3.rendererInitialized, true);
+  assert.equal(rs3.renderer, 'webgl3d');
+  ctrl3.destroy();
+
+  const doc4 = makeWorkbenchMockDoc();
+  const win4 = makeSchedulableWindow(1280, 800);
+  const spy4 = makeSpy3D();
+  const ctrl4 = createGameController({
+    document: doc4, window: win4, clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC }),
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    probeWebGL: hwProbe, create3DRenderer: spy4.factory, deferRenderer: true,
+  });
+  ctrl4.destroy();
+  assert.deepEqual(win4._pendingCounts(), { raf: 0, idle: 0 }, 'destroy() cancels pending deferred warmup handles');
+  assert.equal(spy4.stats.creates, 0, 'destroyed controller never constructs WebGL');
+});
