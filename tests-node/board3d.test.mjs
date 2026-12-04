@@ -32,6 +32,8 @@ import {
   createFrameWatchdog,
   createTumblePlan,
   decodePiece,
+  estimateTextureGpuBytes,
+  estimateWebglGpuVram,
   evaluateTumbleCube,
   evaluateVeilLift,
   probe,
@@ -462,7 +464,10 @@ test('W6-BL-02 decodePiece(): converts all 10 Blender Z-up meshes to Three.js Y-
       for (let i = 0; i < pos.count; i++) {
         const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
         assert.ok(Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz), `${name}.${grp.name}: finite pos`);
-        assert.ok(py >= dec.boundsMin[1] - 0.002 && py <= dec.boundsMax[1] + 0.002, `${name}.${grp.name}: Y inside Z-up->Y-up bounds`);
+        // Ruling 23: full 3-axis Z-up -> Y-up bounds verification (px, py, pz)
+        assert.ok(px >= dec.boundsMin[0] - 0.002 && px <= dec.boundsMax[0] + 0.002, `${name}.${grp.name}: X (${px.toFixed(4)}) inside Z-up->Y-up bounds [${dec.boundsMin[0]}, ${dec.boundsMax[0]}]`);
+        assert.ok(py >= dec.boundsMin[1] - 0.002 && py <= dec.boundsMax[1] + 0.002, `${name}.${grp.name}: Y (${py.toFixed(4)}) inside Z-up->Y-up bounds [${dec.boundsMin[1]}, ${dec.boundsMax[1]}]`);
+        assert.ok(pz >= dec.boundsMin[2] - 0.002 && pz <= dec.boundsMax[2] + 0.002, `${name}.${grp.name}: Z (${pz.toFixed(4)}) inside Z-up->Y-up bounds [${dec.boundsMin[2]}, ${dec.boundsMax[2]}]`);
         const nx = nrm.getX(i), ny = nrm.getY(i), nz = nrm.getZ(i);
         const nLen = Math.hypot(nx, ny, nz);
         assert.ok(nLen > 0.96 && nLen < 1.04, `${name}.${grp.name}: unit normal (len=${nLen})`);
@@ -592,6 +597,55 @@ test('W6-S4-04 buildVeilCoverTex() stays strictly unlettered & buildDailyLidPlat
   const emptyTex = buildDailyLidPlateTex(emptyMock.doc, fakeRenderer, '', 8);
   assert.equal(emptyMock.textCalls.length, 0, 'W6-S4-04: non-Daily plate renders 0 text');
   emptyTex.dispose();
+});
+
+test('W6-S6-03 estimateTextureGpuBytes() & estimateWebglGpuVram(): accurate mipmaps, HalfFloat, shadow map, renderbuffer & OQ-WF6-09 caps', () => {
+  // RGBA8 with mipmaps (512x512 * 4 * 4/3 = 1,398,101 B)
+  const rgbaMip = { image: { width: 512, height: 512 }, generateMipmaps: true, type: 1009 };
+  assert.equal(estimateTextureGpuBytes(rgbaMip), Math.round(512 * 512 * 4 * (4 / 3)));
+
+  // HalfFloat16 without mipmaps (336x256 * 8 * 1 = 688,128 B — HDR CubeUV studio envMap)
+  const hfNoMip = { image: { width: 336, height: 256 }, generateMipmaps: false, type: 1016 };
+  assert.equal(estimateTextureGpuBytes(hfNoMip), 336 * 256 * 8);
+
+  // Float32 without mipmaps (64x64 * 16 = 65,536 B)
+  const f32NoMip = { image: { width: 64, height: 64 }, generateMipmaps: false, type: 1015 };
+  assert.equal(estimateTextureGpuBytes(f32NoMip), 64 * 64 * 16);
+
+  // Deduplication: atlas textures passed in both arrays are NOT double counted
+  const topAtlas = { image: { width: 512, height: 512 }, generateMipmaps: true, type: 1009 };
+  const sideAtlas = { image: { width: 256, height: 256 }, generateMipmaps: true, type: 1009 };
+  const pbrTex = { image: { width: 1024, height: 512 }, generateMipmaps: true, type: 1009 };
+
+  const desktop = estimateWebglGpuVram({
+    textures: [topAtlas, sideAtlas, pbrTex, pbrTex, hfNoMip],
+    atlasTextures: [topAtlas, sideAtlas],
+    shadowMapSize: 2048,
+    drawingWidth: 960,
+    drawingHeight: 800,
+    transmissionScale: 0.5,
+  });
+  assert.equal(desktop.trackedTextureCount, 4, 'deduplicates shared & atlas textures');
+  assert.equal(desktop.shadowMapVramBytes, 2048 * 2048 * 4, '2048x2048 shadow map = 16 MiB');
+  assert.equal(desktop.renderbufferVramBytes, 960 * 800 * 12, 'backbuffer + depth/stencil + MSAA');
+  assert.ok(desktop.transmissionVramBytes > 0, 'accounts for physical transmission render target when enabled');
+  assert.equal(
+    desktop.estimatedTotalGpuVramBytes,
+    desktop.atlasGpuVramBytes + desktop.pbrTextureVramBytes + desktop.shadowMapVramBytes
+      + desktop.renderbufferVramBytes + desktop.transmissionVramBytes,
+  );
+  assert.ok(desktop.estimatedTotalGpuVramBytes <= 48 * 1024 * 1024, 'Desktop Ultra <= 48 MiB (OQ-WF6-09)');
+
+  const mobile = estimateWebglGpuVram({
+    textures: [topAtlas, sideAtlas, pbrTex, hfNoMip],
+    atlasTextures: [topAtlas, sideAtlas],
+    shadowMapSize: 1024,
+    drawingWidth: 609,
+    drawingHeight: 609,
+    transmissionScale: 0.4,
+  });
+  assert.equal(mobile.shadowMapVramBytes, 1024 * 1024 * 4, '1024x1024 shadow map = 4 MiB');
+  assert.ok(mobile.estimatedTotalGpuVramBytes <= 32 * 1024 * 1024, 'Mobile High <= 32 MiB (OQ-WF6-09)');
 });
 
 test('W6-BL-02 QUALITY_TIERS, ENV_INTENSITIES, CONDUIT_3D_METRICS & sculpted Assay chevron contract', () => {

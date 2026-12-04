@@ -28,6 +28,8 @@ export const RENDER_BUDGETS = deepFreeze({
   maxDpr: 2,
   maxAtlasVramBytes: 2 * 1024 * 1024, // 2.0 MiB
   maxTotalCanvasVramBytes: 8 * 1024 * 1024, // 8.0 MiB
+  maxGpuVramDesktopUltraBytes: 48 * 1024 * 1024, // 48 MiB (OQ-WF6-09)
+  maxGpuVramMobileHighBytes: 32 * 1024 * 1024, // 32 MiB (OQ-WF6-09)
   frameBudgetMs: 16.67,
   steadyTaskMs: 4.0,
   peakTaskMs: 8.0,

@@ -1081,6 +1081,69 @@ function makeCanvas(doc, w, h) {
   return c;
 }
 
+// ── 4B. WebGL GPU VRAM Telemetry Helpers (W6-S6-03 / OQ-WF6-09) ─────────────
+const THREE_FLOAT_TYPE = 1015;
+const THREE_HALF_FLOAT_TYPE = 1016;
+
+export function estimateTextureGpuBytes(tex) {
+  if (!tex || !tex.image) return 0;
+  const img = tex.image;
+  const w = Math.max(0, Math.round(Number(img.naturalWidth || img.width) || 0));
+  const h = Math.max(0, Math.round(Number(img.naturalHeight || img.height) || 0));
+  if (w <= 0 || h <= 0) return 0;
+  const bpp = tex.type === THREE_FLOAT_TYPE
+    ? 16
+    : tex.type === THREE_HALF_FLOAT_TYPE
+      ? 8
+      : 4;
+  const mipMul = tex.generateMipmaps === false ? 1 : (4 / 3);
+  return Math.round(w * h * bpp * mipMul);
+}
+
+export function estimateWebglGpuVram({
+  textures = [],
+  atlasTextures = [],
+  shadowMapSize = 0,
+  drawingWidth = 0,
+  drawingHeight = 0,
+  transmissionScale = 0,
+} = {}) {
+  const atlasSet = new Set();
+  let atlasGpuVramBytes = 0;
+  for (const t of atlasTextures) {
+    if (!t || atlasSet.has(t)) continue;
+    atlasSet.add(t);
+    atlasGpuVramBytes += estimateTextureGpuBytes(t);
+  }
+  const seen = new Set(atlasSet);
+  let pbrTextureVramBytes = 0;
+  for (const t of textures) {
+    if (!t || seen.has(t)) continue;
+    seen.add(t);
+    pbrTextureVramBytes += estimateTextureGpuBytes(t);
+  }
+  const sm = Math.max(0, Math.round(Number(shadowMapSize) || 0));
+  const shadowMapVramBytes = sm > 0 ? sm * sm * 4 : 0;
+  const dw = Math.max(0, Math.round(Number(drawingWidth) || 0));
+  const dh = Math.max(0, Math.round(Number(drawingHeight) || 0));
+  // Backbuffer RGBA8 (4B) + Depth24/Stencil8 (4B) + MSAA resolve working attachment (4B) = 12 B/px
+  const renderbufferVramBytes = dw > 0 && dh > 0 ? dw * dh * 12 : 0;
+  const tScale = Math.max(0, Number(transmissionScale) || 0);
+  const transmissionVramBytes = tScale > 0 && dw > 0 && dh > 0
+    ? Math.round(Math.max(1, Math.round(dw * tScale)) * Math.max(1, Math.round(dh * tScale)) * 8 * (4 / 3))
+    : 0;
+  return {
+    atlasGpuVramBytes,
+    pbrTextureVramBytes,
+    shadowMapVramBytes,
+    renderbufferVramBytes,
+    transmissionVramBytes,
+    trackedTextureCount: seen.size,
+    estimatedTotalGpuVramBytes:
+      atlasGpuVramBytes + pbrTextureVramBytes + shadowMapVramBytes + renderbufferVramBytes + transmissionVramBytes,
+  };
+}
+
 function makeTexture(canvas, renderer, srgb = true, maxAnisoCap = 16) {
   const t = new THREE.CanvasTexture(canvas);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
@@ -4300,7 +4363,24 @@ export function createBoard3DRenderer(options = {}) {
     const ren = renderer.info?.render || { calls: 0, triangles: 0 };
     const topAtlasBytes = topAtlasSpec.bytes;
     const sideAtlasBytes = SIDE_ATLAS_BYTES;
-    const mainBytes = Math.round(viewW * viewDpr) * Math.round(viewH * viewDpr) * 4;
+    const canvasAtlasVramBytes = topAtlasBytes + sideAtlasBytes;
+    const drawW = Math.round(viewW * viewDpr);
+    const drawH = Math.round(viewH * viewDpr);
+    const mainBytes = drawW * drawH * 4;
+    const smSize = keyLight.shadow?.mapSize?.x || getQualityConfig().shadowMapSize;
+    const hasTransmission = Boolean(
+      (clearQuartzCrystalMat && clearQuartzCrystalMat.transmission > 0)
+      || (loupeGlassMat && loupeGlassMat.transmission > 0)
+      || (bevelQuartzMat && bevelQuartzMat.transmission > 0),
+    );
+    const gpuVram = estimateWebglGpuVram({
+      textures: [...anisoTextures, studioEnvTex],
+      atlasTextures: [topAtlasTex, sideAtlasTex],
+      shadowMapSize: smSize,
+      drawingWidth: drawW,
+      drawingHeight: drawH,
+      transmissionScale: hasTransmission ? (renderer.transmissionResolutionScale ?? 1) : 0,
+    });
     return {
       renderer: 'webgl3d',
       webglRendererName: probeResult.name || '',
@@ -4311,9 +4391,17 @@ export function createBoard3DRenderer(options = {}) {
       triangles: ren.triangles,
       gpuTextures: mem.textures,
       gpuGeometries: mem.geometries,
-      atlasVramBytes: topAtlasBytes + sideAtlasBytes,
+      atlasVramBytes: canvasAtlasVramBytes,
+      canvasAtlasVramBytes,
+      atlasGpuVramBytes: gpuVram.atlasGpuVramBytes,
+      pbrTextureVramBytes: gpuVram.pbrTextureVramBytes,
+      shadowMapVramBytes: gpuVram.shadowMapVramBytes,
+      renderbufferVramBytes: gpuVram.renderbufferVramBytes,
+      transmissionVramBytes: gpuVram.transmissionVramBytes,
+      estimatedTotalGpuVramBytes: gpuVram.estimatedTotalGpuVramBytes,
+      trackedTextureCount: gpuVram.trackedTextureCount,
       mainVramBytes: mainBytes,
-      totalCanvasVramBytes: topAtlasBytes + sideAtlasBytes + mainBytes,
+      totalCanvasVramBytes: canvasAtlasVramBytes + mainBytes,
       topAtlasWidth: topAtlasSpec.width,
       topAtlasHeight: topAtlasSpec.height,
       atlasRebuilds: stats.atlasRebuilds,

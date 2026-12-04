@@ -137,6 +137,8 @@ export function checkStaticConfigAndMaterials() {
   expect(RENDER_BUDGETS.maxDpr === 2, 'RENDER_BUDGETS.maxDpr must be 2');
   expect(RENDER_BUDGETS.maxAtlasVramBytes === 2 * 1024 * 1024, 'maxAtlasVramBytes must be 2.0 MiB');
   expect(RENDER_BUDGETS.maxTotalCanvasVramBytes === 8 * 1024 * 1024, 'maxTotalCanvasVramBytes must be 8.0 MiB');
+  expect(RENDER_BUDGETS.maxGpuVramDesktopUltraBytes === 48 * 1024 * 1024, 'maxGpuVramDesktopUltraBytes must be 48 MiB (OQ-WF6-09)');
+  expect(RENDER_BUDGETS.maxGpuVramMobileHighBytes === 32 * 1024 * 1024, 'maxGpuVramMobileHighBytes must be 32 MiB (OQ-WF6-09)');
   expect(RENDER_BUDGETS.idleRafHz === 0, 'idleRafHz must be 0');
   expect(RENDER_BUDGETS.shadowBlurAllowed === false, 'shadowBlurAllowed must be false');
   expect(RENDER_BUDGETS.imageSmoothingHighAllowed === false, 'imageSmoothingHighAllowed must be false');

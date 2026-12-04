@@ -451,6 +451,22 @@ export const tests = [
           st.totalCanvasVramBytes > 0 && st.totalCanvasVramBytes <= RENDER_BUDGETS.maxTotalCanvasVramBytes,
           `${label}: totalCanvasVramBytes ${st.totalCanvasVramBytes} <= ${RENDER_BUDGETS.maxTotalCanvasVramBytes} (8.0 MiB)`,
         );
+        if (st.renderer === 'webgl3d') {
+          const isHigh = st.resolvedQualityTier === 'high' || st.qualityTier === 'high';
+          const gpuCap = isHigh ? RENDER_BUDGETS.maxGpuVramMobileHighBytes : RENDER_BUDGETS.maxGpuVramDesktopUltraBytes;
+          t.expect(
+            st.canvasAtlasVramBytes > 0 && st.canvasAtlasVramBytes <= RENDER_BUDGETS.maxAtlasVramBytes,
+            `${label}: W6-S6-03 canvasAtlasVramBytes ${st.canvasAtlasVramBytes} <= 2.0 MiB`,
+          );
+          t.expect(
+            st.pbrTextureVramBytes > 0 && st.shadowMapVramBytes > 0 && st.renderbufferVramBytes > 0,
+            `${label}: W6-S6-03 GPU breakdown active (pbr=${st.pbrTextureVramBytes}, shadow=${st.shadowMapVramBytes}, rb=${st.renderbufferVramBytes})`,
+          );
+          t.expect(
+            st.estimatedTotalGpuVramBytes > st.totalCanvasVramBytes && st.estimatedTotalGpuVramBytes <= gpuCap,
+            `${label}: W6-S6-03/OQ-WF6-09 estimatedTotalGpuVramBytes ${(st.estimatedTotalGpuVramBytes / (1024 * 1024)).toFixed(2)} MiB <= ${(gpuCap / (1024 * 1024)).toFixed(0)} MiB (${isHigh ? 'Mobile High' : 'Desktop Ultra'})`,
+          );
+        }
         t.equal(st.shadowBlurCalls, 0, `${label}: shadowBlurCalls === 0`);
         return st;
       };
