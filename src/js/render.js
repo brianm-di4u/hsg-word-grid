@@ -3102,6 +3102,7 @@ export function createTrayRenderer(options = {}) {
       tumbleActive: tumble.active,
       tumbleElapsedMs: Math.round(tumble.elapsedMs),
       tumbleDurationMs: tumble.durationMs,
+      tumbleProgress: tumble.durationMs > 0 ? +(Math.min(1, Math.max(0, tumble.elapsedMs / tumble.durationMs))).toFixed(3) : 1,
       orientationMode: board.orientationMode,
       topTaper: stageMetrics.topTaper,
       tableArtLoaded: Boolean(tableArtImage),

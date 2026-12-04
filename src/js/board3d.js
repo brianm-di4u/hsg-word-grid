@@ -1596,7 +1596,13 @@ export function createBoard3DRenderer(options = {}) {
   );
   veilLid.castShadow = true;
   veilLid.receiveShadow = true;
-  const veilLatch = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 0.24), brassMat);
+  const veilBrassMat = new THREE.MeshStandardMaterial({
+    map: brassTex,
+    color: 0x6f5b3d,
+    roughness: 0.76,
+    metalness: 0.18,
+  });
+  const veilLatch = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 0.24), veilBrassMat);
   veilLatch.position.set(0, TRAY_3D_METRICS.veilThickness * 0.5 + 0.03, halfInner - 0.16);
   veilLatch.castShadow = true;
   veilGroup.add(veilLid, veilLatch);
@@ -2568,14 +2574,16 @@ export function createBoard3DRenderer(options = {}) {
     const cSE = toScreenPoint(cell.x + half, topY, cell.z + half);
     const cSW = toScreenPoint(cell.x - half, topY, cell.z + half);
 
-    // Compute clean inscribed/tight screen rect centered on projected top face so adjacent ARIA
-    // gridcell buttons align 1:1 over every angled cube without overlapping neighbors.
+    // Compute clean inscribed/tight screen rect centered on projected top face across ALL 4 rotations
+    // (pair screen-topmost & screen-bottommost corners so 90/270 deg rotations measure horizontal X span!)
+    const corners = [cNW, cNE, cSE, cSW];
     const minX = Math.min(cNW.x, cNE.x, cSE.x, cSW.x);
     const maxX = Math.max(cNW.x, cNE.x, cSE.x, cSW.x);
     const minY = Math.min(cNW.y, cNE.y, cSE.y, cSW.y);
     const maxY = Math.max(cNW.y, cNE.y, cSE.y, cSW.y);
-    const topSpanX = Math.hypot(cNE.x - cNW.x, cNE.y - cNW.y);
-    const botSpanX = Math.hypot(cSE.x - cSW.x, cSE.y - cSW.y);
+    const byY = corners.slice().sort((a, b) => a.y - b.y);
+    const topSpanX = Math.abs(byY[1].x - byY[0].x);
+    const botSpanX = Math.abs(byY[3].x - byY[2].x);
     const width = Math.max(1, (topSpanX + botSpanX) * 0.5);
     const height = Math.max(1, maxY - minY);
     const x = center.x - width * 0.5;
@@ -3149,6 +3157,7 @@ export function createBoard3DRenderer(options = {}) {
     collectMat(darkIronMat);
     collectMat(floorMat);
     collectMat(veilTopMat);
+    collectMat(veilBrassMat);
     collectMat(classicPlateMat);
     collectMat(lastLightRimMat);
     collectMat(moteMat);

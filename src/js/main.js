@@ -999,6 +999,7 @@ export function createGameController(opts = {}) {
     gFoc = false;
     renderer.setState({ tracePath: [], assayPath: [], glintCellIndex: -1, focusedVisualIndex: -1, hoverLogicalIndex: -1, isAssay: false, motionProfile: getMotion() });
     rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: 0 });
+    rig.setTraceChain([]); rig.clearLeadStub();
     rig.setRenderMode(RENDER_MODES.VEILED); rig.snapVeilClosed(); renderer.snapVeilClosed();
     input.setLayout(renderer.getLayout());
     input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: 0 });
