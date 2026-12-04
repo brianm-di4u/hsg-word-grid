@@ -547,7 +547,7 @@ export function createGameController(opts = {}) {
       stampRendererAttr('canvas25d', '25d');
       return false;
     }
-    if (activeRenderer?.isTumbling?.()) skipActiveTumble();
+    if (activeRenderer?.isTumbling?.()) skipActiveTumble({ silent: true });
     const wasVeiled = rig.isVeiled();
     const prev = activeRenderer;
     fallbackReason = String(reason || 'fallback');
@@ -587,7 +587,7 @@ export function createGameController(opts = {}) {
       downgradeTo25D(swOpts.reason || 'manual-switch');
       return activeRendererType;
     }
-    if (activeRenderer?.isTumbling?.()) skipActiveTumble();
+    if (activeRenderer?.isTumbling?.()) skipActiveTumble({ silent: true });
     const wasVeiled = rig.isVeiled();
     const prev = activeRenderer;
     const freshCanvas = replaceSluiceCanvas();
@@ -1234,8 +1234,9 @@ export function createGameController(opts = {}) {
     return true;
   }
 
-  function skipActiveTumble() {
+  function skipActiveTumble(opts = {}) {
     if (renderer.isTumbling && renderer.isTumbling()) {
+      audio.cancelTumble(25, { silent: Boolean(opts.silent) });
       renderer.skipTumble();
       return true;
     }

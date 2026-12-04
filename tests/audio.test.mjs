@@ -587,4 +587,62 @@ export const tests = [
       t.equal(afterZeroReset.audioState.schedulerActive, true, 'Second Reset Save restarts music scheduler from 0%');
     },
   },
+  {
+    name: 'audio: W6-S5-04 3D/2.5D tumble Vein chime syncs to max landing + 60ms & skipTumble cancels future clatters cleanly',
+    viewports: ['desktop'],
+    async run(t) {
+      await waitBootReady(t);
+
+      // Unlock WebAudio with a real Title click
+      await t.page.click('#btn-quick-dig');
+      await t.page.waitForFunction(
+        () => window.__game.getState().screen === 'S07_ACTIVE_PLAY' && window.__game.getState().audioState.unlocked,
+        null,
+        { timeout: 5000 },
+      );
+      await t.game('act', 'freezeFx', true);
+      await t.game('act', 'skipTumble');
+
+      // Launch fresh Quartz 4x4 round and inspect tumble audio scheduling mid-air
+      await t.game('clearAudioLog');
+      await t.game('act', 'startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 20261204 });
+      await stepMs(t, 120, 60);
+
+      const midSt = await t.state();
+      const midLog = await t.game('getAudioLog');
+      const tumbleEv = midLog.find((e) => e.cue === 'tray_tumble');
+      t.equal(midSt.tumbleActive, true, 'Tumble is active at 120ms');
+      t.expect(Boolean(tumbleEv), 'tray_tumble cue logged');
+      t.equal(
+        tumbleEv.meta.veinChimeDelayMs,
+        tumbleEv.meta.maxLandingMs + 60,
+        `Vein chime anchored to maxLandingMs (${tumbleEv.meta.maxLandingMs}ms) + 60ms === ${tumbleEv.meta.veinChimeDelayMs}ms`,
+      );
+      t.expect(
+        tumbleEv.meta.veinChimeDelayMs > 340,
+        `Vein chime (${tumbleEv.meta.veinChimeDelayMs}ms) fires after cube landings, never at premature 240ms`,
+      );
+      t.expect(
+        midSt.audioState.activeTumbleVoiceCount >= 16,
+        `Active tumble envelopes tracked (${midSt.audioState.activeTumbleVoiceCount} >= 16)`,
+      );
+
+      // Skip tumble via real Space keypress -> cancels future clatters (25ms fade) + plays single 30ms settle click
+      await t.game('clearAudioLog');
+      await t.page.keyboard.press('Space');
+      await t.waitFrames(1);
+
+      const postSkipSt = await t.state();
+      const skipLog = await t.game('getAudioLog');
+      const cancelEv = skipLog.find((e) => e.cue === 'tumble_cancel');
+      const clickEv = skipLog.find((e) => e.cue === 'tumble_settle_click');
+      t.equal(postSkipSt.tumbleActive, false, 'Space skips active tumble immediately');
+      t.equal(postSkipSt.audioState.activeTumbleVoiceCount, 0, 'Zero phantom tumble voice envelopes remain after skip');
+      t.expect(
+        Boolean(cancelEv && cancelEv.meta?.fadeMs === 25 && cancelEv.meta?.cancelledEnvs >= 16),
+        `tumble_cancel cancelled ${cancelEv?.meta?.cancelledEnvs} envelopes over ${cancelEv?.meta?.fadeMs}ms`,
+      );
+      t.expect(Boolean(clickEv && clickEv.gain > 0), 'Single 30ms cedar-settle click emitted on skip');
+    },
+  },
 ];

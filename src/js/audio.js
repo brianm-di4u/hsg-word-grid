@@ -1200,28 +1200,40 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.16, pan: 0 };
   }
 
-  // 17. tray_tumble (<= 8 pooled micro-panned quartz-on-cedar clatters locked to rig.js landing timestamps)
+  // 17. tray_tumble (<= 8 pooled micro-panned quartz-on-cedar clatters locked to landing timestamps; W6-S5-04)
   if (id === 'tray_tumble') {
     const j = jitter(rng, 12);
     if (reduced) {
       [74, 78, 81].forEach((m, i) => quartzPing(m, t + i * 0.025, 4, 90, 90, 0.14, { bus: 'gameplay', pan: (i - 1) * 0.2, wetSend: 0.16 }));
-      return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.18, pan: 0 };
+      return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.18, pan: 0, maxLandingMs: 50, veinChimeDelayMs: 0 };
     }
-    const rawTs = Array.isArray(opts.landingTimestampsMs) && opts.landingTimestampsMs.length
+    const rawTs = (Array.isArray(opts.landingTimestampsMs) && opts.landingTimestampsMs.length
       ? opts.landingTimestampsMs.slice(0, AUDIO.maxTumbleClatterVoices)
-      : [42, 66, 92, 118, 145, 172, 198, 224];
+      : [42, 66, 92, 118, 145, 172, 198, 224]
+    ).map((v) => Math.max(0, Number(v) || 0));
+    let maxLandingMs = 0;
     for (let i = 0; i < rawTs.length; i++) {
-      const at = t + Math.max(0, Number(rawTs[i]) || 0) / 1000;
+      if (rawTs[i] > maxLandingMs) maxLandingMs = rawTs[i];
+      const at = t + rawTs[i] / 1000;
       const cj = jitter(rng, 18);
       const cp = ((i / Math.max(1, rawTs.length - 1)) * 2 - 1) * 0.30;
       const m = TRACE_PENTATONIC_MIDI[i % 5];
       tone(midiToHz(m) * cj.f, at, 1, 24 * cj.dec, 18, 0.11 * cj.g, 'sine', { bus: 'gameplay', pan: cp, wetSend: 0.12 });
       noiseHit(at, 1, 16 * cj.dec, 12, 0.13 * cj.g, 'bandpass', 1100 * cj.flt, 2.0, { bus: 'gameplay', pan: cp, wetSend: 0.10 }, null, cj.off);
     }
+    const veinChimeDelayMs = maxLandingMs + 60;
     if (opts.ruleset !== 'classic') {
-      quartzPing(98, t + 0.24, 4, 95, 90, 0.09, { bus: 'gameplay', wetSend: 0.20 });
+      quartzPing(98, t + veinChimeDelayMs / 1000, 4, 95, 90, 0.09, { bus: 'gameplay', wetSend: 0.20 });
     }
-    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.22, pan: 0 };
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.22, pan: 0, maxLandingMs, veinChimeDelayMs };
+  }
+
+  // W6-S5-04: Crisp 30ms cedar-settle click played when skipping an active tumble
+  if (id === 'tumble_settle_click') {
+    const j = jitter(rng, 14);
+    tone(240 * j.f, t, 1, 18 * j.dec, 11, 0.14 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.08 }, 165, 950);
+    noiseHit(t, 1, 12 * j.dec, 8, 0.10 * j.g, 'bandpass', 1450 * j.flt, 2.2, { bus: 'gameplay', wetSend: 0.08 }, null, j.off);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.14, pan: 0 };
   }
 
   // 18. tray_rotate (110ms dry cedar pivot slide 260-580 Hz + 145ms matte-brass compass detent 2.1 kHz)
@@ -1662,6 +1674,7 @@ export function createAudioEngine(options = {}) {
   // Partitioned voice & throttle state (<= 4 music + <= 8 SFX = <= 12 total)
   const sfxVoiceEnds = [];
   const traceVoiceEnds = [];
+  const activeTumbleVoices = [];
   let lastTraceStepMs = -Infinity;
   let lastTraceVeinMs = -Infinity;
   let lastRivalPipMs = -Infinity;
@@ -1823,6 +1836,34 @@ export function createAudioEngine(options = {}) {
     }
   }
 
+  function silenceTumbleVoices(nowSec, fadeSec = 0.025) {
+    let cancelledEnvs = 0;
+    for (const entry of activeTumbleVoices) {
+      if (!entry || !entry.envs) continue;
+      for (const env of entry.envs) {
+        const g = env && env.gain;
+        if (!g || !g.linearRampToValueAtTime) continue;
+        let held = false;
+        if (typeof g.cancelAndHoldAtTime === 'function') {
+          try {
+            g.cancelAndHoldAtTime(nowSec);
+            held = true;
+          } catch {}
+        }
+        if (!held && typeof g.cancelScheduledValues === 'function') {
+          g.cancelScheduledValues(nowSec);
+          const cur = Number.isFinite(g.value) ? Math.max(0.0001, g.value) : 0.0001;
+          if (typeof g.setValueAtTime === 'function') g.setValueAtTime(cur, nowSec);
+        }
+        g.linearRampToValueAtTime(0.0001, nowSec + fadeSec);
+        if (typeof g.setValueAtTime === 'function') g.setValueAtTime(0, nowSec + fadeSec + 0.001);
+        cancelledEnvs++;
+      }
+    }
+    activeTumbleVoices.length = 0;
+    return cancelledEnvs;
+  }
+
   function playCue(rawName, cueOpts = {}) {
     const target = resolveAudioTarget(rawName);
     const id = target.id;
@@ -1885,7 +1926,12 @@ export function createAudioEngine(options = {}) {
     const nowSec = c.currentTime;
     pruneVoices(sfxVoiceEnds, nowSec);
     pruneVoices(traceVoiceEnds, nowSec);
+    pruneVoices(activeTumbleVoices, nowSec);
     const voiceEnvs = [];
+
+    if (id === 'tray_tumble' && activeTumbleVoices.length > 0) {
+      silenceTumbleVoices(nowSec, 0.012);
+    }
 
     if (id === 'trace_step' || id === 'trace_step_vein') {
       if (traceVoiceEnds.length >= AUDIO.maxTraceStepVoices) stealOldestVoice(traceVoiceEnds, nowSec);
@@ -1895,7 +1941,8 @@ export function createAudioEngine(options = {}) {
     if (sfxVoiceEnds.length >= AUDIO.maxSfxVoices && !id.startsWith('claim_') && id !== 'round_end_resolve') {
       stealOldestVoice(sfxVoiceEnds, nowSec);
     }
-    sfxVoiceEnds.push({ end: nowSec + 0.30, envs: voiceEnvs });
+    const voiceEntry = { end: nowSec + 0.30, envs: voiceEnvs };
+    sfxVoiceEnds.push(voiceEntry);
 
     // Dynamic -3.5 dB music duck during active trace / claim / rank-up
     if (id.startsWith('trace_step') || id === 'trace_bridge_lock' || id.startsWith('claim_') || id === 'assay_rank_up') {
@@ -1911,6 +1958,12 @@ export function createAudioEngine(options = {}) {
       cosmeticRng,
       modalRef,
     );
+    if (id === 'tray_tumble') {
+      const spanMs = Math.max(240, Number(res.veinChimeDelayMs) || Number(res.maxLandingMs) || 284);
+      const tumbleEnd = nowSec + (spanMs + 260) / 1000;
+      voiceEntry.end = tumbleEnd;
+      activeTumbleVoices.push({ end: tumbleEnd, envs: voiceEnvs });
+    }
     emitLog(target.raw, id, { ...res, vfxDriftMs: Number(cueOpts.vfxDriftMs) || 0 });
     return { played: true, id, ...res };
   }
@@ -1974,14 +2027,37 @@ export function createAudioEngine(options = {}) {
     emitLog('beat1b_cancel_fade', 'beat1b_cancel_fade', { fadeMs });
   }
 
+  // W6-S5-04: Cancel future-scheduled tray_tumble clatters/Vein chime and play crisp 30ms cedar-settle click
+  function cancelTumble(fadeMs = 25, cancelOpts = {}) {
+    const clampedMs = Math.max(5, Number(fadeMs) || 25);
+    const fadeSec = clampedMs / 1000;
+    const cancelledEnvs = ctx ? silenceTumbleVoices(ctx.currentTime, fadeSec) : (activeTumbleVoices.length = 0, 0);
+    const emitClick = cancelOpts.silent !== true && cancelOpts.settleClick !== false;
+    emitLog('tumble_cancel', 'tumble_cancel', {
+      bus: 'sfxGameplayBus',
+      fadeMs: Math.round(clampedMs),
+      cancelledEnvs,
+      settleClick: emitClick,
+      gain: 0,
+    });
+    if (emitClick) {
+      playCue('tumble_settle_click', { reason: 'skip_tumble' });
+    }
+    return { cancelled: cancelledEnvs > 0, cancelledEnvs, fadeMs: Math.round(clampedMs) };
+  }
+
   function cancelAllCeremonies() {
     cancelBeat1B(AUDIO.beat1BCancelFadeMs);
+    if (activeTumbleVoices.length > 0 && ctx) silenceTumbleVoices(ctx.currentTime, 0.015);
+    else activeTumbleVoices.length = 0;
   }
 
   // Voluntary Pause: 0% idle CPU hibernation + non-blocking 55ms shut foley (ERR-07)
   function suspendForPause(reason = 'manual') {
     paused = true;
     haltContinuousLoop();
+    if (activeTumbleVoices.length > 0 && ctx) silenceTumbleVoices(ctx.currentTime, 0.015);
+    else activeTumbleVoices.length = 0;
     playCue('sluice_veil_pause_shut', { reason });
     return true;
   }
@@ -2007,6 +2083,8 @@ export function createAudioEngine(options = {}) {
   function suspendForHidden(reason = 'hidden') {
     hidden = true;
     haltContinuousLoop();
+    if (activeTumbleVoices.length > 0 && ctx) silenceTumbleVoices(ctx.currentTime, 0.015);
+    else activeTumbleVoices.length = 0;
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
     if (graph && ctx) {
       graph.setMuted(true, ctx.currentTime, AUDIO.suspendRampMs / 1000);
@@ -2071,6 +2149,9 @@ export function createAudioEngine(options = {}) {
   }
 
   function getDebugState() {
+    if (ctx) pruneVoices(activeTumbleVoices, ctx.currentTime);
+    let activeTumbleVoiceCount = 0;
+    for (const entry of activeTumbleVoices) activeTumbleVoiceCount += entry.envs ? entry.envs.length : 0;
     return {
       unlocked,
       muted,
@@ -2086,6 +2167,7 @@ export function createAudioEngine(options = {}) {
       ruleset: musicMeta.ruleset,
       schedulerActive: schedulerTimer !== null,
       activeAmbienceNodeCount: activeAmbNodes.length,
+      activeTumbleVoiceCount,
       ctxState: ctx ? ctx.state : 'uninitialized',
       beat1BTicksThisWave,
     };
@@ -2095,6 +2177,8 @@ export function createAudioEngine(options = {}) {
     destroyed = true;
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
     haltContinuousLoop();
+    if (activeTumbleVoices.length > 0 && ctx) silenceTumbleVoices(ctx.currentTime, 0.01);
+    else activeTumbleVoices.length = 0;
     while (unbinds.length) { try { unbinds.pop()(); } catch {} }
     if (ctx) {
       try { ctx.onstatechange = null; } catch {}
@@ -2114,6 +2198,7 @@ export function createAudioEngine(options = {}) {
     setMotionProfile,
     resetBeat1BWave,
     cancelBeat1B,
+    cancelTumble,
     cancelAllCeremonies,
     suspendForPause,
     resumeFromPause,

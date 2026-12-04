@@ -1513,9 +1513,14 @@ export function createTumblePlan(opts = {}) {
   rawLandings.sort((a, b) => a - b);
   const maxClatters = 8;
   const landingTimestampsMs = [];
-  const stride = Math.max(1, Math.floor(rawLandings.length / maxClatters));
-  for (let k = 0; k < rawLandings.length && landingTimestampsMs.length < maxClatters; k += stride) {
-    landingTimestampsMs.push(rawLandings[k]);
+  if (rawLandings.length <= maxClatters) {
+    for (let k = 0; k < rawLandings.length; k++) landingTimestampsMs.push(rawLandings[k]);
+  } else {
+    // Span inclusively from first to last touchdown so audio Vein chime anchors after every cube lands (W6-S5-04)
+    for (let j = 0; j < maxClatters; j++) {
+      const idx = Math.round((j * (rawLandings.length - 1)) / (maxClatters - 1));
+      landingTimestampsMs.push(rawLandings[idx]);
+    }
   }
 
   return {

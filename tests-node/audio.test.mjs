@@ -14,6 +14,7 @@ import { AUDIO, ASSET_BUDGETS, KINEMATICS, RIVAL_IDS } from '../src/js/config.js
 import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
 import { createGameHooks, CANONICAL_AUDIO_LIST, GAME_HOOKS_VERSION } from '../src/js/hooks.js';
 import { createGameController } from '../src/js/main.js';
+import { createTumblePlan } from '../src/js/board3d.js';
 import { loadDict } from '../src/js/dict.js';
 import {
   AUDIO_MANIFEST,
@@ -1011,4 +1012,154 @@ test('W6-S6-02 hotfix: Pause -> Quit/Restart/Daily exits clear audio pause and R
   } finally {
     safeDestroy();
   }
+});
+
+test('W6-S5-04: tray_tumble anchors Vein chime to (max(landingTimestampsMs)+60)/1000 & cancelTumble(25) silences future clatters with 30ms cedar-settle click', async (t) => {
+  // 1. Verify board3d createTumblePlan landingTimestampsMs spans inclusively to the true last cube landing (4x4 & 5x5)
+  for (const gridSize of [4, 5]) {
+    const plan = createTumblePlan({ gridSize, seed: 20261204, veinIndices: [1, 10], ruleset: 'quartz' });
+    const trueMaxLand = Math.max(...plan.cubes.map((c) => c.landMs));
+    const sampledMax = Math.max(...plan.landingTimestampsMs);
+    assert.equal(sampledMax, trueMaxLand, `${gridSize}x${gridSize} 3D landingTimestampsMs includes true final landing (${trueMaxLand}ms)`);
+    assert.ok(trueMaxLand > 350, `${gridSize}x${gridSize} 3D last landing (${trueMaxLand}ms) is well past legacy 240ms`);
+  }
+
+  // 2. Verify tray_tumble schedules Vein chime at t + (max(rawTs) + 60) / 1000 (NOT hardcoded t + 0.24)
+  const landings3d = [358, 385, 412, 440, 468, 492, 510, 520];
+  const ctx1 = makeMockAudioContext({ currentTime: 1.0 });
+  const graph1 = createAudioGraph(ctx1, { sfxVolume: 0.85, musicVolume: 0.55, seed: 11 });
+  const res1 = playCueOnGraph(ctx1, graph1, 'tray_tumble', 1.0, {
+    landingTimestampsMs: landings3d,
+    ruleset: 'quartz',
+    seed: 11,
+  });
+  assert.equal(res1.maxLandingMs, 520);
+  assert.equal(res1.veinChimeDelayMs, 580);
+  const expectedChimeAt = 1.0 + 0.58;
+  const chimeOscs = ctx1.created.oscillators.filter((o) => Math.abs(o.startedAt - expectedChimeAt) < 0.002);
+  const prematureOscs = ctx1.created.oscillators.filter((o) => o.startedAt >= 1.20 && o.startedAt <= 1.30);
+  assert.ok(chimeOscs.length >= 2, `Vein chime oscillators scheduled at ${expectedChimeAt}s (found ${chimeOscs.length})`);
+  assert.equal(prematureOscs.length, 0, 'ZERO premature Vein chime oscillators around legacy t+0.24s');
+
+  // Verify Pure Classic omits Vein chime while still returning maxLandingMs
+  const ctxClassic = makeMockAudioContext({ currentTime: 1.0 });
+  const graphClassic = createAudioGraph(ctxClassic, { seed: 11 });
+  playCueOnGraph(ctxClassic, graphClassic, 'tray_tumble', 1.0, {
+    landingTimestampsMs: landings3d,
+    ruleset: 'classic',
+    seed: 11,
+  });
+  assert.equal(
+    ctxClassic.created.oscillators.filter((o) => Math.abs(o.startedAt - expectedChimeAt) < 0.002).length,
+    0,
+    'Pure Classic omits Vein chime',
+  );
+
+  // 3. Verify live audio engine tracks tray_tumble voice envelopes & cancelTumble(25) cancels all future clatters + emits 30ms settle click
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 5000 });
+  let mockCtx = null;
+  const logs = [];
+  const engine = createAudioEngine({
+    clock: clk,
+    window: null,
+    document: null,
+    onLog: (ev, meta) => logs.push({ ev, ...meta }),
+    createAudioContext: () => {
+      mockCtx = makeMockAudioContext({ currentTime: 2.0 });
+      return mockCtx;
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  });
+  engine.unlock();
+  const gainsBeforeTumble = mockCtx.created.gains.length;
+  const playRes = engine.playCue('tray_tumble', { landingTimestampsMs: landings3d, ruleset: 'quartz' });
+  assert.equal(playRes.played, true);
+  assert.equal(playRes.veinChimeDelayMs, 580);
+  const tumbleEnvCount = engine.getDebugState().activeTumbleVoiceCount;
+  assert.ok(tumbleEnvCount >= 18, `tracks all tray_tumble voice envelopes (got ${tumbleEnvCount})`);
+
+  const tumbleCreatedGains = mockCtx.created.gains.slice(gainsBeforeTumble);
+  mockCtx.currentTime = 2.12; // 120ms into tumble — well before 358ms..580ms landings/chime!
+  const oscCountBeforeCancel = mockCtx.created.oscillators.length;
+  const cancelRes = engine.cancelTumble(25);
+  assert.equal(cancelRes.cancelled, true);
+  assert.equal(cancelRes.fadeMs, 25);
+  assert.equal(cancelRes.cancelledEnvs, tumbleEnvCount);
+  assert.equal(engine.getDebugState().activeTumbleVoiceCount, 0, 'activeTumbleVoiceCount cleared after cancelTumble');
+
+  // Every tracked tumble gain envelope with scheduled ramps must be cancelled & ramped to 0 at 2.12 + 0.025s
+  const cancelledGains = tumbleCreatedGains.filter((g) => g.gain.events.some((e) => e.op === 'cancel' && Math.abs(e.t - 2.12) < 0.001));
+  assert.equal(cancelledGains.length, tumbleEnvCount, 'every tracked tumble voice envelope receives cancelScheduledValues at skip time');
+  for (const g of cancelledGains) {
+    const linZero = g.gain.events.find((e) => e.op === 'lin' && Math.abs(e.t - 2.145) < 0.002 && e.v <= 0.0002);
+    const hardZero = g.gain.events.find((e) => e.op === 'set' && Math.abs(e.t - 2.146) < 0.002 && e.v === 0);
+    assert.ok(linZero, 'envelope ramps to 0.0001 over 25ms');
+    assert.ok(hardZero, 'envelope reaches exact 0 silence right after 25ms fade');
+  }
+
+  // Single 30ms cedar-settle click scheduled cleanly
+  const settleOscs = mockCtx.created.oscillators.slice(oscCountBeforeCancel);
+  assert.equal(settleOscs.length, 1, 'cancelTumble emits single cedar-settle click tone');
+  assert.ok(settleOscs[0].stoppedAt - settleOscs[0].startedAt <= 0.06, 'cedar-settle click is brief (~30ms + 20ms tail)');
+  assert.ok(logs.some((e) => e.cue === 'tumble_cancel' && e.fadeMs === 25 && e.cancelledEnvs === tumbleEnvCount));
+  assert.ok(logs.some((e) => e.cue === 'tumble_settle_click' && e.gain > 0));
+
+  // 4. Full main.js controller wiring: skipActiveTumble() invokes audio.cancelTumble(25)
+  const dictB64 = fs.readFileSync(path.join(ROOT, 'data/dict.b64.txt'), 'utf8').trim();
+  const cubesData = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/cubes.json'), 'utf8'));
+  const specimensData = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/specimens.json'), 'utf8'));
+  const dict = await loadDict(dictB64);
+  const noop = () => {};
+  const grad = { addColorStop: noop };
+  const c2d = {
+    save: noop, restore: noop, translate: noop, scale: noop, rotate: noop, transform: noop, setTransform: noop,
+    beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop, arc: noop, arcTo: noop, quadraticCurveTo: noop,
+    rect: noop, fill: noop, stroke: noop, clip: noop, clearRect: noop, fillRect: noop, strokeRect: noop,
+    drawImage: noop, fillText: noop, strokeText: noop, setLineDash: noop,
+    measureText: (txt) => ({ width: String(txt || '').length * 10 }),
+    createLinearGradient: () => grad, createRadialGradient: () => grad,
+    globalAlpha: 1, globalCompositeOperation: 'source-over', fillStyle: '#000', strokeStyle: '#000',
+    lineWidth: 1, lineJoin: 'miter', lineCap: 'butt', font: '16px sans-serif', textAlign: 'center', textBaseline: 'middle',
+    imageSmoothingEnabled: true, imageSmoothingQuality: 'medium', shadowBlur: 0,
+  };
+  const mockCanvas = { width: 336, height: 336, style: {}, getContext: () => c2d };
+  const doc = {
+    hidden: false,
+    documentElement: { setAttribute: noop, removeAttribute: noop, style: { setProperty: noop }, scrollWidth: 1280, scrollHeight: 800 },
+    body: { classList: { add: noop, remove: noop, toggle: noop } },
+    getElementById: () => null, querySelectorAll: () => [], addEventListener: noop, removeEventListener: noop,
+  };
+  const win = {
+    innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, __TEST__: true,
+    location: { search: '?art=0' },
+    matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
+    addEventListener: noop, removeEventListener: noop,
+  };
+  const map = new Map();
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk, dict, cubesData, specimensData,
+    storageBackend: { getItem: (k) => (map.has(k) ? map.get(k) : null), setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k), clear: () => map.clear() },
+    canvas: mockCanvas, createCanvas: () => ({ ...mockCanvas }),
+    createAudioContext: () => makeMockAudioContext({ currentTime: 3.0 }),
+  });
+  t.after(() => ctrl.destroy());
+  ctrl.audio.unlock();
+  ctrl.hooks.clearAudioLog();
+  ctrl.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 42 });
+  assert.equal(ctrl.hooks.getState().tumbleActive, true, 'round starts tumbling');
+  const tumbleLogEv = ctrl.hooks.getAudioLog().find((e) => e.cue === 'tray_tumble');
+  assert.ok(tumbleLogEv, 'tray_tumble logged');
+  assert.equal(tumbleLogEv.meta.veinChimeDelayMs, tumbleLogEv.meta.maxLandingMs + 60, 'Vein chime anchored to maxLandingMs + 60');
+  assert.ok(tumbleLogEv.meta.veinChimeDelayMs > 300, `Vein chime delay (${tumbleLogEv.meta.veinChimeDelayMs}ms) > legacy 240ms`);
+  assert.ok(ctrl.audio.getDebugState().activeTumbleVoiceCount >= 16, 'live tumble voices tracked');
+
+  ctrl.hooks.clearAudioLog();
+  assert.equal(ctrl.hooks.act('skipTumble'), true, 'skipTumble cancels active tumble');
+  assert.equal(ctrl.hooks.getState().tumbleActive, false);
+  assert.equal(ctrl.audio.getDebugState().activeTumbleVoiceCount, 0, 'zero active tumble voices remain after skip');
+  const skipLog = ctrl.hooks.getAudioLog();
+  assert.ok(skipLog.some((e) => e.cue === 'tumble_cancel' && e.meta?.fadeMs === 25 && e.meta?.cancelledEnvs >= 16), 'skipActiveTumble invokes audio.cancelTumble(25)');
+  assert.ok(skipLog.some((e) => e.cue === 'tumble_settle_click' && e.gain > 0), 'skipActiveTumble plays 30ms cedar-settle click');
+  engine.destroy();
 });
