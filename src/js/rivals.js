@@ -142,7 +142,7 @@ function pickWeightedIndex(pool, weights, rng) {
   return pool.length - 1;
 }
 
-function assignDiscoveryTimestamps(pickedEntries, rival, meta, durationSec, rng) {
+function assignDiscoveryTimestamps(pickedEntries, rival, meta, durationSec, rng, ruleset = 'quartz') {
   const n = pickedEntries.length;
   if (n === 0) return [];
 
@@ -159,7 +159,7 @@ function assignDiscoveryTimestamps(pickedEntries, rival, meta, durationSec, rng)
       idx,
       score:
         (entry.length >= 5 ? 10 + entry.length * 2 : 0) +
-        entry.maxVeinHits * (rival.tier >= 3 ? 8 : 4),
+        (ruleset === 'classic' ? 0 : entry.maxVeinHits * (rival.tier >= 3 ? 8 : 4)),
     }))
     .filter((x) => x.score >= 10)
     .sort((a, b) => b.score - a.score || a.idx - b.idx);
@@ -238,6 +238,17 @@ function assignDiscoveryTimestamps(pickedEntries, rival, meta, durationSec, rng)
   return scheduled;
 }
 
+// W6-S3-03: Duration-scaled rival word bounds (full dScale ceiling scaling for 300s, mild taper for 120s).
+export function computeRivalWordBounds(rival, gridSize = 4, durationSec = SCORING.defaultDurationSec) {
+  const g = gridSize === 5 ? 5 : 4;
+  const dScale = rival?.durationScale?.[durationSec] ?? 1.0;
+  const [minW, maxW] = rival?.wordBounds?.[g] || rival?.wordBounds?.[4] || [10, 28];
+  const minBound = Math.max(1, Math.round(minW * Math.min(1, dScale)));
+  const maxScale = dScale >= 1 ? dScale : 1 - (1 - dScale) * 0.5;
+  const maxBound = Math.max(minBound, Math.round(maxW * maxScale));
+  return { minBound, maxBound, dScale, maxScale };
+}
+
 // Pre-commits an AI Rival's complete word list and discovery timestamps deterministically from
 // (boardSeed, rivalId, durationSec, ruleset) strictly BEFORE input #1 (zero rubber-banding, CD-WF1-08).
 export function precommitRivalPlan(boardOrSolved, rivalId, opts = {}) {
@@ -279,14 +290,13 @@ export function precommitRivalPlan(boardOrSolved, rivalId, opts = {}) {
   extraPool.sort(byWord);
   specimenPool.sort(byWord);
 
-  // Quota anchored to tray SCOWL-35 count, scaled by duration, bounded by human (minWords, maxWords) ceilings (ERR-09)
+  // Quota anchored to tray SCOWL-35 count, scaled by duration, bounded by duration-scaled human ceilings (ERR-09, W6-S3-03)
   const commonCount = solved.commonCount;
-  const captureRate = rng.float(rival.captureMin, rival.captureMax);
-  const dScale = rival.durationScale[durationSec] ?? 1.0;
-  const [minW, maxW] = rival.wordBounds[gridSize] || rival.wordBounds[4];
+  const [captureMin, captureMax] = rival.captureByGrid?.[gridSize] || [rival.captureMin, rival.captureMax];
+  const captureRate = rng.float(captureMin, captureMax);
+  const { minBound, maxBound, dScale } = computeRivalWordBounds(rival, gridSize, durationSec);
   const rawQuota = Math.round(commonCount * captureRate * dScale);
-  const minBound = Math.max(1, Math.round(minW * Math.min(1, dScale)));
-  const maxBound = maxW;
+  const ceilingClamped = rawQuota > maxBound;
   const desiredQuota = Math.max(minBound, Math.min(maxBound, rawQuota));
 
   const picked = [];
@@ -337,7 +347,7 @@ export function precommitRivalPlan(boardOrSolved, rivalId, opts = {}) {
   }
 
   // 4. Schedule discovery timestamps and score in chronological discovery order
-  const scheduled = assignDiscoveryTimestamps(picked, rival, meta, durationSec, rng);
+  const scheduled = assignDiscoveryTimestamps(picked, rival, meta, durationSec, rng, ruleset);
   const awardedSpecimenCards = new Set();
   const claims = [];
   let grossScore = 0;
@@ -388,6 +398,10 @@ export function precommitRivalPlan(boardOrSolved, rivalId, opts = {}) {
     durationSec,
     ruleset,
     quota: desiredQuota,
+    rawQuota,
+    minBound,
+    maxBound,
+    ceilingClamped,
     hotSpringsRollsUsed,
     claims,
     totalWords: claims.length,

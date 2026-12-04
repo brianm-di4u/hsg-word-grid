@@ -76,6 +76,7 @@ import {
   getRivalProfile,
   listRivals,
   rootStem,
+  computeRivalWordBounds,
   precommitRivalPlan,
   getRivalClaimsUpTo,
   settleRivalMatch,
@@ -1290,4 +1291,71 @@ test('W5-OD-03: difficulty-linked Cube Orientation resolution, tray rotation mat
     [true, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false],
   );
   assert.deepEqual(generateCubeOrientations(99, 4, 0), forced.cubeOrientations);
+});
+
+test('W6-S3-03: AI Rival maxBound scales proportionally with duration, keeps saturation <20% across 120s/180s/300s & enforces calibration parity gates', async () => {
+  const dict = await getDict();
+  const cubes = getCubes();
+  const specData = JSON.parse(fs.readFileSync(path.join(root, 'data/specimens.json'), 'utf8'));
+  const specMap = buildSpecimenWordMap(specData);
+  const { calibrateRivalDurations, evaluateM4Gates, runCalibration } = await import('../tools/calibrate-cubes.mjs');
+
+  // 1. computeRivalWordBounds scales 300s ceiling by dScale (1.35x) and mildly tapers 120s ceiling
+  for (const id of RIVAL_IDS) {
+    const cfg = RIVALS[id];
+    for (const gridSize of [4, 5]) {
+      const b120 = computeRivalWordBounds(cfg, gridSize, 120);
+      const b180 = computeRivalWordBounds(cfg, gridSize, 180);
+      const b300 = computeRivalWordBounds(cfg, gridSize, 300);
+      assert.equal(b180.maxBound, cfg.wordBounds[gridSize][1], `${id} ${gridSize}x${gridSize} 180s maxBound equals wordBounds[1]`);
+      assert.ok(b120.maxBound < b180.maxBound, `${id} ${gridSize}x${gridSize} 120s tapers maxBound below 180s`);
+      assert.ok(b300.maxBound > b180.maxBound, `${id} ${gridSize}x${gridSize} 300s scales maxBound above 180s`);
+      assert.equal(b300.maxBound, Math.round(cfg.wordBounds[gridSize][1] * cfg.durationScale[300]));
+    }
+  }
+
+  // 2. Across 60 boards/grid on 4x4 & 5x5, 300s rivals scale cleanly above 180s word averages & respect duration-scaled ceilings with <20% saturation
+  for (const gridSize of [4, 5]) {
+    const durRes = calibrateRivalDurations(dict, cubes, specData, gridSize, 60);
+    for (const dur of [120, 180, 300]) {
+      const tiers = durRes.byDuration[dur].tiers;
+      for (const id of RIVAL_IDS) {
+        assert.equal(tiers[id].boundsViolations, 0, `${gridSize}x${gridSize} ${dur}s ${id} zero duration-scaled boundsViolations`);
+        assert.ok(
+          tiers[id].ceilingSaturationRate < 0.2,
+          `${gridSize}x${gridSize} ${dur}s ${id} ceilingSaturationRate ${(tiers[id].ceilingSaturationRate * 100).toFixed(1)}% < 20%`,
+        );
+      }
+      assert.ok(tiers.boone.avgRivalWords < tiers.holloway.avgRivalWords && tiers.holloway.avgRivalWords < tiers.vance.avgRivalWords && tiers.vance.avgRivalWords < tiers.mercer.avgRivalWords);
+    }
+    for (const id of RIVAL_IDS) {
+      const w120 = durRes.byDuration[120].tiers[id].avgRivalWords;
+      const w180 = durRes.byDuration[180].tiers[id].avgRivalWords;
+      const w300 = durRes.byDuration[300].tiers[id].avgRivalWords;
+      assert.ok(w120 < w180 && w180 < w300, `${gridSize}x${gridSize} ${id} words scale strictly with duration (${w120.toFixed(1)} < ${w180.toFixed(1)} < ${w300.toFixed(1)})`);
+      assert.ok(w300 / w180 >= 1.2, `${gridSize}x${gridSize} ${id} 300s words grow meaningfully vs 180s (ratio ${(w300 / w180).toFixed(2)})`);
+    }
+  }
+
+  // 3. evaluateM4Gates catches >=20% ceiling saturation and >18pp duration win-rate parity drift
+  const baseOut = await runCalibration({
+    dict,
+    cubes,
+    specData,
+    seedsPerGrid: 60,
+    rivalMatchesPerTier: 40,
+    durationMatchesPerTier: 40,
+    dailyDays: 5,
+    samplingTrials: 20,
+    checkPerCardFloor: false,
+    checkNaturalEnvelope: false,
+  });
+  const satCopy = structuredClone(baseOut.results);
+  satCopy.rivalDurations[5].byDuration[300].tiers.mercer.ceilingSaturationRate = 0.25;
+  assert.ok(evaluateM4Gates(satCopy, { checkPerCardFloor: false, checkNaturalEnvelope: false }).some((m) => /ceiling saturation/.test(m)));
+
+  const driftCopy = structuredClone(baseOut.results);
+  driftCopy.rivalDurations[5].byDuration[300].tiers.mercer.humanWinRate =
+    Math.min(1, driftCopy.rivalDurations[5].byDuration[180].tiers.mercer.humanWinRate + 0.35);
+  assert.ok(evaluateM4Gates(driftCopy, { checkPerCardFloor: false, checkNaturalEnvelope: false }).some((m) => /win-rate parity drift/.test(m)));
 });

@@ -46,7 +46,7 @@ import {
   selectVeinIndices,
   solveBoard,
 } from '../src/js/board.js';
-import { precommitRivalPlan, rootStem, settleRivalMatch } from '../src/js/rivals.js';
+import { computeRivalWordBounds, precommitRivalPlan, rootStem, settleRivalMatch } from '../src/js/rivals.js';
 import { lookupSpecimenCardId } from '../src/js/scoring.js';
 
 export const M4_THRESHOLDS = Object.freeze({
@@ -57,14 +57,16 @@ export const M4_THRESHOLDS = Object.freeze({
   natural4x4SpecimenMax: SPECIMEN_CONFIG.natural4x4MaxRate, // 0.55
   minPerCardRate: SPECIMEN_CONFIG.perCardMinAppearanceRate, // 0.02
   maxAvgSolveMs: ASSET_BUDGETS.maxSyncDfsMs, // 1.5 ms
+  maxRivalCeilingSaturation: 0.2, // W6-S3-03: < 20% ceiling clamping across 120s/180s/300s
+  maxDurationWinRateDrift: 0.18, // W6-S3-03: <= 18pp human win-rate drift between 180s and 120s/300s
 });
 
 // Deterministic skill-distributed human benchmark population simulator (casual -> expert)
 // for evaluating strictly monotonic AI Rival win-rate curves & Contested-Claim overlap across 500 matches/tier.
-export function simulateHumanClaims(board, specimenMap, seedKey) {
+export function simulateHumanClaims(board, specimenMap, seedKey, durationSec = 180) {
   const solved = board.solved;
   const gridSize = board.gridSize;
-  const rng = createRng(deriveSeed(board.baseSeed, 'm4-human-bench', gridSize, seedKey));
+  const rng = createRng(deriveSeed(board.baseSeed, 'm4-human-bench', gridSize, seedKey, durationSec));
 
   // Draw a simulated human skill percentile s in [0, 1] (triangular-like blend centered at intermediate skill)
   const skill = (rng.next() + rng.next()) * 0.5;
@@ -76,10 +78,12 @@ export function simulateHumanClaims(board, specimenMap, seedKey) {
   }
   pool.sort((a, b) => (a.word < b.word ? -1 : a.word > b.word ? 1 : 0));
 
-  const minBound = gridSize === 5 ? 14 : 12;
-  const maxBound = gridSize === 5 ? 62 : 58;
-  const captureRate = 0.24 + skill * 0.48; // 24% (casual) .. 72% (expert) of tray SCOWL-35 count
-  const desired = Math.max(minBound, Math.min(maxBound, Math.round(solved.commonCount * captureRate)));
+  const dScale = durationSec === 120 ? 0.72 : durationSec === 300 ? 1.35 : 1.0;
+  const maxScale = dScale >= 1 ? dScale : 1 - (1 - dScale) * 0.5;
+  const minBound = Math.max(4, Math.round((gridSize === 5 ? 14 : 12) * Math.min(1, dScale)));
+  const maxBound = Math.round((gridSize === 5 ? 72 : 64) * maxScale);
+  const captureRate = gridSize === 5 ? (0.16 + skill * 0.34) : (0.22 + skill * 0.46);
+  const desired = Math.max(minBound, Math.min(maxBound, Math.round(solved.commonCount * captureRate * dScale)));
   const veinBias = 0.15 + skill * 0.65;
   const len5Boost = 0.7 + skill * 1.8;
   const len6Boost = 0.25 + skill * 2.4;
@@ -225,19 +229,21 @@ export function calibrateGrid(dict, cubes, specData, gridSize, seedsCount = 1000
   };
 }
 
-export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier = 500) {
+export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier = 500, durationSec = 180) {
   const specMap = buildSpecimenWordMap(specData);
   const stats = {};
   for (const id of RIVAL_IDS) {
     stats[id] = {
       rivalId: id,
       tier: RIVALS[id].tier,
+      durationSec,
       matches: matchesPerTier,
       humanWins: 0,
       humanLosses: 0,
       ties: 0,
       totalRivalWords: 0,
       maxRivalWords: 0,
+      ceilingClamps: 0,
       boundsViolations: 0,
       unauthorizedRawEnableWords: 0,
       hotSpringsRollsTotal: 0,
@@ -257,20 +263,22 @@ export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier 
       seed: `m4-rival-${gridSize}x${gridSize}-${m}`,
       specimens: specMap,
     });
-    const humanClaims = simulateHumanClaims(board, specMap, m);
+    const humanClaims = simulateHumanClaims(board, specMap, m, durationSec);
 
     for (const rivalId of RIVAL_IDS) {
       const cfg = RIVALS[rivalId];
       const st = stats[rivalId];
+      const { maxBound } = computeRivalWordBounds(cfg, gridSize, durationSec);
       const plan = precommitRivalPlan(board, rivalId, {
-        durationSec: 180,
+        durationSec,
         ruleset: 'quartz',
         specimenMap: specMap,
       });
 
       st.totalRivalWords += plan.totalWords;
       if (plan.totalWords > st.maxRivalWords) st.maxRivalWords = plan.totalWords;
-      if (plan.totalWords > cfg.wordBounds[gridSize][1]) st.boundsViolations++;
+      if (plan.ceilingClamped) st.ceilingClamps++;
+      if (plan.totalWords > maxBound) st.boundsViolations++;
       st.hotSpringsRollsTotal += plan.hotSpringsRollsUsed;
       if (plan.hotSpringsRollsUsed > cfg.maxHotSpringsRolls) st.hotSpringsRollViolations++;
 
@@ -285,7 +293,7 @@ export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier 
       const settled = settleRivalMatch(humanClaims, plan, {
         board,
         gridSize,
-        durationSec: 180,
+        durationSec,
         ruleset: 'quartz',
         specimenMap: specMap,
       });
@@ -318,6 +326,7 @@ export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier 
       humanLossRate: s.humanLosses / s.matches,
       tieRate: s.ties / s.matches,
       avgRivalWords: s.totalRivalWords / s.matches,
+      ceilingSaturationRate: s.ceilingClamps / s.matches,
       avgRivalGross: s.totalRivalGross / s.matches,
       avgRivalNet: s.totalRivalNet / s.matches,
       avgHumanGross: s.totalHumanGross / s.matches,
@@ -326,7 +335,16 @@ export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier 
     };
   }
 
-  return { gridSize, matchesPerTier, tiers: summary };
+  return { gridSize, durationSec, matchesPerTier, tiers: summary };
+}
+
+export function calibrateRivalDurations(dict, cubes, specData, gridSize, matchesPerTier = 300, precomputed180 = null) {
+  const byDuration = {
+    120: calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier, 120),
+    180: precomputed180 || calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier, 180),
+    300: calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier, 300),
+  };
+  return { gridSize, matchesPerTier, byDuration };
 }
 
 export function calibrateDailyAndSampling(dict, cubes, specData, opts = {}) {
@@ -474,6 +492,11 @@ export function evaluateM4Gates(results, opts = {}) {
       if (r[id].boundsViolations > 0) {
         failures.push(`${gridKey}x${gridKey} rival ${id} exceeded human wordBounds ${r[id].boundsViolations} times`);
       }
+      if (typeof r[id].ceilingSaturationRate === 'number' && r[id].ceilingSaturationRate >= M4_THRESHOLDS.maxRivalCeilingSaturation) {
+        failures.push(
+          `${gridKey}x${gridKey} 180s rival ${id} ceiling saturation ${(r[id].ceilingSaturationRate * 100).toFixed(1)}% >= 20%`,
+        );
+      }
       if (r[id].unauthorizedRawEnableWords > 0) {
         failures.push(`${gridKey}x${gridKey} rival ${id} played ${r[id].unauthorizedRawEnableWords} unauthorized raw-ENABLE words`);
       }
@@ -482,6 +505,46 @@ export function evaluateM4Gates(results, opts = {}) {
       }
       if (r[id].ledgerMismatches > 0) {
         failures.push(`${gridKey}x${gridKey} rival ${id} had ${r[id].ledgerMismatches} Gross-Contested!=Net mismatches`);
+      }
+    }
+
+    // W6-S3-03: 120s / 300s rival ceiling saturation (<20%), monotonicity, and win-rate parity checks
+    const durSet = results.rivalDurations?.[gridKey]?.byDuration;
+    if (durSet) {
+      const ref180 = durSet[180]?.tiers || r;
+      for (const dur of [120, 300]) {
+        const dt = durSet[dur]?.tiers;
+        if (!dt) continue;
+        for (let i = 0; i < RIVAL_IDS.length - 1; i++) {
+          const a = RIVAL_IDS[i];
+          const b = RIVAL_IDS[i + 1];
+          if (!(dt[a].humanWinRate > dt[b].humanWinRate)) {
+            failures.push(
+              `${gridKey}x${gridKey} ${dur}s rival win-rate curve not strictly monotonic: ${a}=${(dt[a].humanWinRate * 100).toFixed(1)}% <= ${b}=${(dt[b].humanWinRate * 100).toFixed(1)}%`,
+            );
+          }
+          if (!(dt[a].avgRivalGross < dt[b].avgRivalGross)) {
+            failures.push(
+              `${gridKey}x${gridKey} ${dur}s rival avgGross not strictly monotonic: ${a}=${dt[a].avgRivalGross.toFixed(1)} >= ${b}=${dt[b].avgRivalGross.toFixed(1)}`,
+            );
+          }
+        }
+        for (const id of RIVAL_IDS) {
+          if (dt[id].boundsViolations > 0) {
+            failures.push(`${gridKey}x${gridKey} ${dur}s rival ${id} exceeded duration-scaled wordBounds ${dt[id].boundsViolations} times`);
+          }
+          if (dt[id].ceilingSaturationRate >= M4_THRESHOLDS.maxRivalCeilingSaturation) {
+            failures.push(
+              `${gridKey}x${gridKey} ${dur}s rival ${id} ceiling saturation ${(dt[id].ceilingSaturationRate * 100).toFixed(1)}% >= 20%`,
+            );
+          }
+          const drift = Math.abs(dt[id].humanWinRate - ref180[id].humanWinRate);
+          if (drift > M4_THRESHOLDS.maxDurationWinRateDrift) {
+            failures.push(
+              `${gridKey}x${gridKey} ${dur}s vs 180s rival ${id} win-rate parity drift ${(drift * 100).toFixed(1)}pp > ${(M4_THRESHOLDS.maxDurationWinRateDrift * 100).toFixed(0)}pp`,
+            );
+          }
+        }
       }
     }
   }
@@ -516,8 +579,11 @@ export async function runCalibration(opts = {}) {
 
   const grid4 = calibrateGrid(dict, cubes, specData, 4, seedsPerGrid);
   const grid5 = calibrateGrid(dict, cubes, specData, 5, seedsPerGrid);
-  const rivals4 = calibrateRivals(dict, cubes, specData, 4, rivalMatchesPerTier);
-  const rivals5 = calibrateRivals(dict, cubes, specData, 5, rivalMatchesPerTier);
+  const rivals4 = calibrateRivals(dict, cubes, specData, 4, rivalMatchesPerTier, 180);
+  const rivals5 = calibrateRivals(dict, cubes, specData, 5, rivalMatchesPerTier, 180);
+  const durationMatches = Math.min(rivalMatchesPerTier, opts.durationMatchesPerTier ?? 300);
+  const rivalDurations4 = calibrateRivalDurations(dict, cubes, specData, 4, durationMatches, rivals4);
+  const rivalDurations5 = calibrateRivalDurations(dict, cubes, specData, 5, durationMatches, rivals5);
   const sampling = calibrateDailyAndSampling(dict, cubes, specData, { dailyDays, samplingTrials });
 
   const results = {
@@ -527,6 +593,7 @@ export async function runCalibration(opts = {}) {
     samplingTrials,
     grids: { 4: grid4, 5: grid5 },
     rivals: { 4: rivals4, 5: rivals5 },
+    rivalDurations: { 4: rivalDurations4, 5: rivalDurations5 },
     sampling,
     elapsedMs: +(performance.now() - t0).toFixed(1),
   };
@@ -575,11 +642,14 @@ if (isMain) {
       );
     }
     for (const gKey of [4, 5]) {
-      const t = results.rivals[gKey].tiers;
-      const line = RIVAL_IDS.map(
-        (id) => `${id}:win=${pct(t[id].humanWinRate)},w=${t[id].avgRivalWords.toFixed(1)}/${RIVALS[id].wordBounds[gKey][1]},gross=${t[id].avgRivalGross.toFixed(1)},net=${t[id].avgRivalNet.toFixed(1)},ovlp=${pct(t[id].avgOverlapRate)},rawE=${t[id].unauthorizedRawEnableWords}`,
-      ).join(' | ');
-      console.log(`  [Rivals ${gKey}x${gKey}] ${line}`);
+      for (const dur of [120, 180, 300]) {
+        const t = results.rivalDurations?.[gKey]?.byDuration?.[dur]?.tiers || (dur === 180 ? results.rivals[gKey].tiers : null);
+        if (!t) continue;
+        const line = RIVAL_IDS.map(
+          (id) => `${id}:win=${pct(t[id].humanWinRate)},w=${t[id].avgRivalWords.toFixed(1)}/${computeRivalWordBounds(RIVALS[id], gKey, dur).maxBound},sat=${pct(t[id].ceilingSaturationRate || 0)},gross=${t[id].avgRivalGross.toFixed(1)}`,
+        ).join(' | ');
+        console.log(`  [Rivals ${gKey}x${gKey} ${dur}s] ${line}`);
+      }
     }
     const d = results.sampling.daily;
     const v1 = results.sampling.visit1;
