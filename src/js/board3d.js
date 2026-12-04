@@ -2011,6 +2011,37 @@ export function buildSettledQuartzSideCanvas(doc) {
   return c;
 }
 
+export function computeAssayStepBadgeMetrics(cellPx, stepLabel, stepIsEnd = false, isTopCrown = true) {
+  const label = String(stepLabel || '');
+  const twoDigits = label.length >= 2;
+  // W6-S4-06: Expand End-Diamond radius (1.22x single-digit; elongated chamfered pill-diamond 0.31x0.244 for 2-digit)
+  // so 2-digit step labels ('15', '16') never clip against a narrow diamond waist at 44.8px while clearing Qu (+2px).
+  const sw = cellPx * (stepIsEnd ? (twoDigits ? 0.31 : 0.244) : (twoDigits ? 0.245 : 0.20));
+  const sh = cellPx * (stepIsEnd ? 0.244 : 0.205);
+  const pad = cellPx * (stepIsEnd ? 0.044 : (isTopCrown ? 0.082 : 0.072));
+  const half = cellPx * 0.5;
+  const sx = -half + pad;
+  const sy = half - sh - pad;
+  const scx = sx + sw * 0.5;
+  const scy = sy + sh * 0.5;
+  const usableMidWidth = stepIsEnd && !twoDigits ? sw * 0.72 : sw * 0.90;
+  return {
+    sx,
+    sy,
+    sw,
+    sh,
+    scx,
+    scy,
+    twoDigits,
+    shape: stepIsEnd ? (twoDigits ? 'chamfer_pill_diamond' : 'diamond') : 'standard',
+    usableMidWidth,
+    minX: sx,
+    maxX: sx + sw,
+    minY: sy,
+    maxY: sy + sh,
+  };
+}
+
 export function computeAssayStepDirection(fromIdx, toIdx, gridSize = 4, baseRot = 0) {
   const n = gridSize === 5 ? 5 : 4;
   if (!Number.isInteger(fromIdx) || !Number.isInteger(toIdx) || fromIdx === toIdx) return null;
@@ -2226,12 +2257,8 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
     }
 
     if (spec.stepLabel) {
-      const sw = cellPx * 0.20;
-      const sh = cellPx * 0.20;
-      const sx = -half + cellPx * (isTopCrown ? 0.085 : 0.075);
-      const sy = half - sh - cellPx * (isTopCrown ? 0.085 : 0.075);
-      const scx = sx + sw * 0.5;
-      const scy = sy + sh * 0.5;
+      const bm = computeAssayStepBadgeMetrics(cellPx, spec.stepLabel, Boolean(spec.stepIsEnd), isTopCrown);
+      const { sx, sy, sw, sh, scx, scy, twoDigits } = bm;
       const badgeBg = spec.stepIsSpecimen
         ? SEMANTIC_CHANNELS.novaculiteRose.pillBg // #7A3B34
         : SEMANTIC_CHANNELS.thermalTeal.pillBg; // #174A54
@@ -2254,24 +2281,42 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
         ctx.fillStyle = badgeBg;
         ctx.fill();
       }
-      ctx.fillStyle = badgeBg;
       if (spec.stepNum === 1) {
+        ctx.fillStyle = badgeBg;
         ctx.beginPath();
-        ctx.arc(scx, scy, sw * 0.5, 0, Math.PI * 2);
+        ctx.arc(scx, scy, Math.min(sw, sh) * 0.5, 0, Math.PI * 2);
         ctx.fill();
       } else if (spec.stepIsEnd) {
         ctx.beginPath();
-        ctx.moveTo(scx, sy);
-        ctx.lineTo(sx + sw, scy);
-        ctx.lineTo(scx, sy + sh);
-        ctx.lineTo(sx, scy);
+        if (twoDigits) {
+          // Elongated chamfered pill-diamond / octagon with full horizontal lane for 2-digit labels (W6-S4-06)
+          const cut = Math.min(sw, sh) * 0.30;
+          ctx.moveTo(sx + cut, sy);
+          ctx.lineTo(sx + sw - cut, sy);
+          ctx.lineTo(sx + sw, sy + cut);
+          ctx.lineTo(sx + sw, sy + sh - cut);
+          ctx.lineTo(sx + sw - cut, sy + sh);
+          ctx.lineTo(sx + cut, sy + sh);
+          ctx.lineTo(sx, sy + sh - cut);
+          ctx.lineTo(sx, sy + cut);
+        } else {
+          ctx.moveTo(scx, sy);
+          ctx.lineTo(sx + sw, scy);
+          ctx.lineTo(scx, sy + sh);
+          ctx.lineTo(sx, scy);
+        }
         ctx.closePath();
+        ctx.strokeStyle = 'rgba(20, 15, 11, 0.58)';
+        ctx.lineWidth = Math.max(1.5, cellPx * 0.016);
+        ctx.stroke();
+        ctx.fillStyle = badgeBg;
         ctx.fill();
       } else {
+        ctx.fillStyle = badgeBg;
         ctx.fillRect(sx, sy, sw, sh);
       }
       ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
-      const fpx = Math.max(8, Math.round(sh * (spec.stepLabel.length >= 2 ? 0.56 : 0.66)));
+      const fpx = Math.max(8, Math.round(sh * (twoDigits ? 0.56 : 0.64)));
       ctx.font = `800 ${fpx}px ${GLYPH_FONT_STACK}`;
       ctx.fillText(spec.stepLabel, scx, scy + 0.5);
     }

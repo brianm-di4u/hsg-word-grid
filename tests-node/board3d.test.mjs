@@ -26,6 +26,7 @@ import {
   buildSettledQuartzSideCanvas,
   buildVeilCoverTex,
   compute3DTopCrownLayout,
+  computeAssayStepBadgeMetrics,
   computeAssayStepDirection,
   computeConduitSegmentSpan,
   computeTargetCubeQuaternion,
@@ -1015,4 +1016,44 @@ test('W6-S4-12: Assay crown step badges compute exact outgoing direction across 
   });
   const endHalos = ctxEnd.ops.filter((o) => o.op === 'stroke' && o.strokeStyle === '#F4F6F5');
   assert.equal(endHalos.length, 0, 'terminal Assay End badge omits outgoing caret');
+});
+
+test('W6-S4-06: 2-digit Assay End-Diamond expands into chamfered pill-diamond with dark halo & clears Qu at 44.8px', () => {
+  // Single-digit End Diamond expands 1.22x; 2-digit End badge ('16') widens into chamfered pill-diamond
+  const singleEnd = computeAssayStepBadgeMetrics(100, '6', true, true);
+  const doubleEnd = computeAssayStepBadgeMetrics(100, '16', true, true);
+  assert.equal(singleEnd.shape, 'diamond');
+  assert.equal(doubleEnd.shape, 'chamfer_pill_diamond');
+  assert.ok(doubleEnd.sw >= 30, `2-digit End pill-diamond width (${doubleEnd.sw}) >= 0.30 * cellPx`);
+  assert.ok(doubleEnd.usableMidWidth >= 27, `2-digit End usable mid-height width (${doubleEnd.usableMidWidth.toFixed(1)}) prevents waist clipping`);
+
+  // Verify 0px overlap with Assay Qu glyph and top-right ◇2 Vein pill at 44.8px cell size
+  const cellPx = 44.8;
+  const crown = compute3DTopCrownLayout(cellPx, {
+    face: 'Qu',
+    isAssay: true,
+    showUnderline: false,
+    isTopCrown: true,
+    veinLabel: '◇2',
+    effAngleDeg: 0,
+  });
+  const end16 = computeAssayStepBadgeMetrics(cellPx, '16', true, true);
+  assert.ok(!boxesOverlap(crown.glyphBox, end16, 0), '2-digit End badge clears Assay Qu glyph box at 44.8px');
+  assert.ok(end16.minY - crown.glyphBox.maxY >= 1.5, `vertical clearance vs Qu (${(end16.minY - crown.glyphBox.maxY).toFixed(2)}px) >= 1.5px`);
+  assert.ok(!boxesOverlap(crown.veinPill, end16, 0), '2-digit End badge clears top-right ◇2 Vein pill');
+
+  // Verify subtle dark halo stroke is painted on End badges
+  const ctx = createRecordingCanvasCtx();
+  paintQuartzFaceSlot(ctx, 0, 0, 128, {
+    face: 'Qu',
+    state: 'assay_path_lit',
+    isAssay: true,
+    isTopCrown: true,
+    veinLabel: '◇2',
+    stepLabel: '16',
+    stepNum: 16,
+    stepIsEnd: true,
+  });
+  const darkHalos = ctx.ops.filter((o) => o.op === 'stroke' && o.strokeStyle === 'rgba(20, 15, 11, 0.58)');
+  assert.equal(darkHalos.length, 1, 'End-Diamond / chamfered pill-diamond paints subtle dark halo outline');
 });

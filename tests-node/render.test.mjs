@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { KINEMATICS, MICRO_ANATOMY, PARTICLES, RENDER_BUDGETS, RIVAL_IDS } from '../src/js/config.js';
 import { BANNED_TOKENS, BRASS_DECORATIVE, CEDAR, LIGHTING, ON_QUARTZ_SIGNALS, QUARTZ_STATES, SEMANTIC_CHANNELS, contrastRatio, rotationScale } from '../src/js/materials.js';
+import { PROP_SPRITES_25D } from '../src/js/prop-sprites-data.js';
 import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
 import {
   POOL_SIZE,
@@ -1050,5 +1051,45 @@ test('W5-OD-01C: deterministic 2.5D pre-round tumble, sibling flips, skipTumble,
   assert.equal(st.lastFrameCubeDraws, 0);
   assert.equal(sharedLog.shadowBlurWrites, 0);
 
+  renderer.destroy();
+});
+
+test('W6-S4-06: 2.5D fallback embeds valid Cycles alpha WebP prop sprites & composites them on wide desktop bench', () => {
+  // Verify all 3 Cycles alpha WebP data URIs decode to valid RIFF/WEBP binaries
+  for (const key of ['quartzCluster', 'brassLoupe', 'fieldJournal']) {
+    const uri = PROP_SPRITES_25D[key];
+    assert.ok(typeof uri === 'string' && uri.startsWith('data:image/webp;base64,'), `${key} has WebP data URI`);
+    const buf = Buffer.from(uri.slice('data:image/webp;base64,'.length), 'base64');
+    assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF', `${key} has RIFF header`);
+    assert.equal(buf.subarray(8, 12).toString('ascii'), 'WEBP', `${key} has WEBP magic`);
+    assert.ok(buf.length > 1000 && buf.length < 16384, `${key} WebP size (${buf.length} B) compact`);
+  }
+
+  // Verify 2.5D desktop renderer composites all 3 prop sprites via drawImage onto trayBaseCanvas
+  const sharedLog = { shadowBlurWrites: 0, highSmoothingWrites: 0, drawImages: 0, compositeOps: new Set(), texts: [] };
+  const { createCanvas, canvases } = makeMockCanvasFactory(sharedLog);
+  const mockSprites = {
+    quartzCluster: { naturalWidth: 208, naturalHeight: 208, tag: 'quartz' },
+    brassLoupe: { naturalWidth: 208, naturalHeight: 208, tag: 'loupe' },
+    fieldJournal: { naturalWidth: 208, naturalHeight: 208, tag: 'journal' },
+  };
+  const mainCanvas = createCanvas(960, 800);
+  const renderer = createTrayRenderer({
+    canvas: mainCanvas,
+    createCanvas,
+    width: 960,
+    height: 800,
+    gridSize: 4,
+    dpr: 1,
+    propSpriteImages: mockSprites,
+    faces: Array(16).fill('A'),
+    veinIndices: [1, 5],
+  });
+  assert.equal(renderer.getRenderStats().propSpritesLoaded, true);
+  // trayBaseCanvas is created right after mainCanvas during rebuildAtlases()
+  const trayBase = canvases[1];
+  const drawImgOps = trayBase._ctx.ops.filter((o) => o.op === 'drawImage');
+  assert.ok(drawImgOps.length >= 3, `desktop 2.5D trayBase composites all 3 Cycles prop sprites (got ${drawImgOps.length} drawImage calls)`);
+  assert.equal(sharedLog.shadowBlurWrites, 0);
   renderer.destroy();
 });

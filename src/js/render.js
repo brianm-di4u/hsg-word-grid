@@ -35,6 +35,7 @@ import {
 import { createRng, deriveSeed, normalizeSeed } from './rng.js';
 import { gameClock } from './clock.js';
 import { EASING, RENDER_MODES, inverseGridPivotPoint } from './rig.js';
+import { PROP_SPRITES_25D } from './prop-sprites-data.js';
 
 export const GLYPH_FACES = Object.freeze([
   'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
@@ -1311,19 +1312,25 @@ function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale
       ctx.arc(pcx, pcy, Math.min(pw, ph) * 0.5, 0, Math.PI * 2);
       ctx.fill();
     } else if (isEndStep) {
-      const hw = pw * 0.5;
-      const hh = ph * 0.5;
-      const cut = Math.min(hw, hh) * 0.55;
+      const twoDigits = sp.label.length >= 2;
+      const ew = twoDigits ? pw * 1.16 : pw * 1.08;
+      const eh = ph * 1.08;
+      const hw = ew * 0.5;
+      const hh = eh * 0.5;
+      const cut = Math.min(hw, hh) * (twoDigits ? 0.44 : 0.55);
       ctx.beginPath();
-      ctx.moveTo(pcx - hw + cut, py);
-      ctx.lineTo(pcx + hw - cut, py);
-      ctx.lineTo(px + pw, pcy - hh + cut);
-      ctx.lineTo(px + pw, pcy + hh - cut);
-      ctx.lineTo(pcx + hw - cut, py + ph);
-      ctx.lineTo(pcx - hw + cut, py + ph);
-      ctx.lineTo(px, pcy + hh - cut);
-      ctx.lineTo(px, pcy - hh + cut);
+      ctx.moveTo(pcx - hw + cut, pcy - hh);
+      ctx.lineTo(pcx + hw - cut, pcy - hh);
+      ctx.lineTo(pcx + hw, pcy - hh + cut);
+      ctx.lineTo(pcx + hw, pcy + hh - cut);
+      ctx.lineTo(pcx + hw - cut, pcy + hh);
+      ctx.lineTo(pcx - hw + cut, pcy + hh);
+      ctx.lineTo(pcx - hw, pcy + hh - cut);
+      ctx.lineTo(pcx - hw, pcy - hh + cut);
       ctx.closePath();
+      ctx.strokeStyle = 'rgba(20, 15, 11, 0.58)';
+      ctx.lineWidth = Math.max(1.25, 1.5 * s);
+      ctx.stroke();
       ctx.fill();
     } else {
       ctx.fillRect(px, py, pw, ph);
@@ -1415,15 +1422,34 @@ function drawWorkbenchBackdrop25D(ctx, layout, m, opts = {}) {
     );
     ctx.fillRect(0, 0, stageW, stageH);
 
-    // Subtle tabletop ambient workbench accents on wide margins (left clear Mount Ida quartz point + right brass loupe)
+    // Tabletop ambient workbench props on wide margins (Cycles-rendered alpha sprites with procedural fallback)
+    const sprites = opts.propSpriteImages || null;
     const leftMargin = (m.centerX - m.bottomW * 0.5);
     if (leftMargin >= 108) {
-      draw25DAmbientQuartzCluster(ctx, leftMargin * 0.48, m.topY + m.planeH * 0.52, Math.min(54, leftMargin * 0.34));
+      draw25DAmbientQuartzCluster(
+        ctx,
+        leftMargin * 0.48,
+        m.topY + m.planeH * 0.52,
+        Math.min(54, leftMargin * 0.34),
+        sprites?.quartzCluster || null,
+      );
     }
     const rightMargin = stageW - (m.centerX + m.bottomW * 0.5);
     if (rightMargin >= 108) {
-      draw25DAmbientBrassLoupe(ctx, stageW - rightMargin * 0.48, m.topY + m.planeH * 0.30, Math.min(34, rightMargin * 0.24));
-      draw25DAmbientFieldNotebook(ctx, stageW - rightMargin * 0.46, m.topY + m.planeH * 0.72, Math.min(62, rightMargin * 0.42));
+      draw25DAmbientBrassLoupe(
+        ctx,
+        stageW - rightMargin * 0.48,
+        m.topY + m.planeH * 0.30,
+        Math.min(34, rightMargin * 0.24),
+        sprites?.brassLoupe || null,
+      );
+      draw25DAmbientFieldNotebook(
+        ctx,
+        stageW - rightMargin * 0.46,
+        m.topY + m.planeH * 0.72,
+        Math.min(62, rightMargin * 0.42),
+        sprites?.fieldJournal || null,
+      );
     }
   } else {
     // Square fallback stage: warm deep cedar shadow backdrop behind angled trapezoid
@@ -1443,8 +1469,17 @@ function drawWorkbenchBackdrop25D(ctx, layout, m, opts = {}) {
   }
 }
 
-// Clear Mount Ida quartz crystal cluster accent on left bench margin (strictly clear quartz — 0% amethyst!)
-function draw25DAmbientQuartzCluster(ctx, cx, cy, scale) {
+function isSpriteReady(img) {
+  return Boolean(img && ((img.naturalWidth || img.width) > 0) && ((img.naturalHeight || img.height) > 0));
+}
+
+// Clear Mount Ida quartz crystal cluster accent on left bench margin (Cycles alpha sprite per W6-S4-06, procedural fallback on ?art=0)
+function draw25DAmbientQuartzCluster(ctx, cx, cy, scale, spriteImg = null) {
+  if (isSpriteReady(spriteImg)) {
+    const drawSz = scale * 2.95;
+    ctx.drawImage(spriteImg, cx - drawSz * 0.5, cy - drawSz * 0.5, drawSz, drawSz);
+    return;
+  }
   ctx.save();
   ctx.translate(cx, cy);
   // Soft tabletop shadow
@@ -1502,7 +1537,12 @@ function draw25DAmbientQuartzCluster(ctx, cx, cy, scale) {
   ctx.restore();
 }
 
-function draw25DAmbientBrassLoupe(ctx, cx, cy, r) {
+function draw25DAmbientBrassLoupe(ctx, cx, cy, r, spriteImg = null) {
+  if (isSpriteReady(spriteImg)) {
+    const drawSz = r * 3.45;
+    ctx.drawImage(spriteImg, cx - drawSz * 0.5, cy - drawSz * 0.5, drawSz, drawSz);
+    return;
+  }
   ctx.save();
   ctx.translate(cx, cy);
   ctx.fillStyle = 'rgba(12, 8, 5, 0.42)';
@@ -1530,7 +1570,12 @@ function draw25DAmbientBrassLoupe(ctx, cx, cy, r) {
   ctx.restore();
 }
 
-function draw25DAmbientFieldNotebook(ctx, cx, cy, s) {
+function draw25DAmbientFieldNotebook(ctx, cx, cy, s, spriteImg = null) {
+  if (isSpriteReady(spriteImg)) {
+    const drawSz = s * 2.45;
+    ctx.drawImage(spriteImg, cx - drawSz * 0.5, cy - drawSz * 0.5, drawSz, drawSz);
+    return;
+  }
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(0.11);
@@ -2234,6 +2279,16 @@ export function createTrayRenderer(options = {}) {
   let bakedPlan = plan;
   let bakedLayout = layout;
   let tableArtImage = options.tableArtImage || null;
+  let propSpriteImages = options.propSpriteImages || null;
+  let propSpritesLoaded = Boolean(
+    propSpriteImages &&
+    isSpriteReady(propSpriteImages.quartzCluster) &&
+    isSpriteReady(propSpriteImages.brassLoupe) &&
+    isSpriteReady(propSpriteImages.fieldJournal),
+  );
+  const artDisabled =
+    options.artDisabled === true ||
+    (typeof window !== 'undefined' && /(?:^|[?&])art=0(?:&|$)/i.test(window?.location?.search || ''));
 
   const initCount = layout.gridSize * layout.gridSize;
   let board = {
@@ -2348,6 +2403,7 @@ export function createTrayRenderer(options = {}) {
       ruleset: board.ruleset,
       seed: board.seed,
       tableArtImage,
+      propSpriteImages,
     });
     tbCtx.restore();
 
@@ -3170,6 +3226,7 @@ export function createTrayRenderer(options = {}) {
       orientationMode: board.orientationMode,
       topTaper: stageMetrics.topTaper,
       tableArtLoaded: Boolean(tableArtImage),
+      propSpritesLoaded,
       lastFrameOnQuartzColors: [...stats.lastFrameOnQuartzColors],
       microDebossEnabled: layout.microDebossEnabled,
     };
@@ -3199,6 +3256,38 @@ export function createTrayRenderer(options = {}) {
 
   // Initial atlas bake
   rebuildAtlases();
+
+  // Lazily decode embedded Cycles alpha prop sprites (0 network, 100% file:// untainted, skipped under ?art=0)
+  if (!artDisabled && !propSpriteImages && typeof Image === 'function') {
+    const keys = ['quartzCluster', 'brassLoupe', 'fieldJournal'];
+    const loaded = {};
+    let remaining = keys.length;
+    const onSettle = () => {
+      remaining--;
+      if (remaining > 0 || destroyed) return;
+      if (keys.every((k) => isSpriteReady(loaded[k]))) {
+        propSpriteImages = loaded;
+        propSpritesLoaded = true;
+        rebuildAtlases();
+        renderFrame();
+      }
+    };
+    for (const k of keys) {
+      const uri = PROP_SPRITES_25D[k];
+      if (typeof uri !== 'string' || !uri.startsWith('data:image/webp;base64,')) {
+        onSettle();
+        continue;
+      }
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        loaded[k] = img;
+        onSettle();
+      };
+      img.onerror = () => onSettle();
+      img.src = uri;
+    }
+  }
 
   return {
     ok: true,

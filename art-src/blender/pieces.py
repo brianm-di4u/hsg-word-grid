@@ -2757,10 +2757,77 @@ def render_previews(outdir, samples=48, only_set=None):
         print(f'stitched 2x5 contact sheet: {sheet_path} ({sheet_w}x{sheet_h})')
 
 
+def render_prop_sprites(outdir, samples=48, size_px=256):
+    """Render transparent-alpha 2.5D tabletop prop sprites matching the 58-deg bench camera (W6-S4-06)."""
+    os.makedirs(outdir, exist_ok=True)
+    sc = _setup_cycles(samples=samples, res_x=size_px, res_y=size_px)
+    sc.render.film_transparent = True
+    sc.render.image_settings.color_mode = 'RGBA'
+
+    prop_specs = [
+        # (piece_name, az_rad, el_rad, margin, key_mult)
+        ('quartz_cluster', -0.28, math.radians(52.0), 0.14, 1.45),
+        ('brass_loupe',    -0.38, math.radians(58.0), 0.14, 1.15),
+        ('field_journal',  -0.16, math.radians(58.0), 0.13, 1.10),
+    ]
+    piece_map = dict(PIECES)
+
+    for name, az, el, margin, key_mult in prop_specs:
+        clear_scene()
+        piece_map[name]()
+        objs = [o for o in bpy.data.objects if o.type == 'MESH']
+        pts = [o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
+        lo = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
+        hi = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
+        ctr = (lo + hi) * 0.5
+        radius = max(0.08, max((p - ctr).length for p in pts))
+
+        # Transparent Cycles shadow-catcher plane so genuine soft tabletop shadows bake into alpha
+        ped_bm = bmesh.new()
+        ped_s = max(radius * 10.0, 6.0)
+        bmesh.ops.create_grid(ped_bm, x_segments=1, y_segments=1, size=ped_s)
+        for v in ped_bm.verts:
+            v.co.z = lo.z - 0.001
+        ped_mat = make_mat('_shadow_catcher_mat', '#242A25', metal=0.0, rough=0.90)
+        ped_me = bpy.data.meshes.new('_shadow_catcher')
+        ped_bm.to_mesh(ped_me)
+        ped_bm.free()
+        ped_me.materials.append(ped_mat)
+        ped_obj = link_obj(bpy.data.objects.new('_shadow_catcher', ped_me))
+        ped_obj.is_shadow_catcher = True
+
+        _setup_studio_world(sc)
+        for lname, pos_off, energy, sz, col in (
+            ('_key', Vector((-1.9, 1.6, 2.9)) * radius, 44.0 * key_mult * (radius ** 2), radius * 1.4, (1.0, 0.94, 0.85)),
+            ('_fill', Vector((2.2, -1.8, 1.8)) * radius, 18.0 * key_mult * (radius ** 2), radius * 2.4, (0.84, 0.93, 1.0)),
+            ('_rim', Vector((1.5, 2.2, 1.6)) * radius, 26.0 * key_mult * (radius ** 2), radius * 1.1, (1.0, 0.92, 0.78)),
+        ):
+            ld = bpy.data.lights.new(lname, 'AREA')
+            ld.energy = max(0.8, energy)
+            ld.size = max(0.2, sz)
+            ld.color = col
+            lo_obj = link_obj(bpy.data.objects.new(lname, ld))
+            lo_obj.location = ctr + pos_off
+            lo_obj.rotation_euler = (ctr - lo_obj.location).to_track_quat('-Z', 'Y').to_euler()
+
+        cam_d = bpy.data.cameras.new('_cam')
+        cam_d.lens = 46.0
+        cam_d.clip_start = max(0.005, radius * 0.02)
+        cam_d.clip_end = max(100.0, radius * 60.0)
+        cam = link_obj(bpy.data.objects.new('_cam', cam_d))
+        sc.camera = cam
+        _fit_studio_camera(sc, cam, ctr, pts, az, el, margin=margin)
+
+        out_png = os.path.join(outdir, f'{name}.png')
+        sc.render.filepath = out_png
+        bpy.ops.render.render(write_still=True)
+        print(f'rendered transparent sprite {out_png} ({size_px}x{size_px})')
+
+
 # ================================================================== CLI ENTRY
 def main():
     if not ARGS:
-        print('usage: pieces.py -- export <out.js> | render <outdir> [--samples N] [--only a,b]')
+        print('usage: pieces.py -- export <out.js> | render <outdir> | render-sprites <outdir> [--samples N]')
         sys.exit(2)
 
     cmd = ARGS[0]
@@ -2805,6 +2872,16 @@ def main():
         if '--only' in ARGS:
             only_set = set(ARGS[ARGS.index('--only') + 1].split(',')) - {''}
         render_previews(outdir, samples=samples, only_set=only_set)
+
+    elif cmd == 'render-sprites':
+        outdir = os.path.abspath(ARGS[1] if len(ARGS) > 1 else os.path.join(os.path.dirname(__file__), 'renders'))
+        samples = 48
+        size_px = 256
+        if '--samples' in ARGS:
+            samples = int(ARGS[ARGS.index('--samples') + 1])
+        if '--size' in ARGS:
+            size_px = int(ARGS[ARGS.index('--size') + 1])
+        render_prop_sprites(outdir, samples=samples, size_px=size_px)
 
     else:
         print(f'unknown command: {cmd}')
