@@ -39,7 +39,8 @@ html[data-contrast="high"] :is(button,a,input,[tabindex]):focus-visible{outline:
 .btn--hero,.btn--daily.is-co-hero{width:100%;min-height:52px;font-size:calc(16px * var(--ui-scale))}
 .btn--daily{width:100%;min-height:48px}
 .btn--compact{width:100%;min-height:44px}
-.btn--footer{flex:1 1 0;min-height:44px;font-size:calc(13px * var(--ui-scale))}.btn--footer .btn__surface{padding:6px 8px}
+.btn--footer{flex:1 1 auto;min-height:44px;font-size:calc(13px * var(--ui-scale))}.btn--footer .btn__surface{padding:6px 6px;white-space:nowrap}
+.btn--footer-help{width:44px;min-width:44px;min-height:44px;flex:none;font-weight:800}.btn--footer-help .btn__surface{padding:0}
 .btn--icon{width:44px;height:44px;flex:none}.btn--icon .btn__surface{padding:0;gap:2px;flex-direction:column}
 .btn.is-rotate-nudge{--b-d:var(--bd1)}
 .btn.is-rotate-nudge .btn__surface::after{content:"";position:absolute;top:4px;right:4px;width:7px;height:7px;border-radius:999px;background:var(--bd1);pointer-events:none}
@@ -74,7 +75,7 @@ html[data-contrast="high"] .bench-art-img{opacity:.38}
 .title-lockup{text-align:center;padding-bottom:6px;border-bottom:1px solid rgba(140,118,82,.35)}
 .title-lockup__h1{margin:0;font-family:var(--f-hd);font-size:clamp(1.375rem,5.8vw,2.2rem);font-weight:700;line-height:1.1;letter-spacing:.015em;color:var(--ink0)}
 .title-lockup__sub{margin:3px 0 0;font-size:calc(11.5px * var(--ui-scale));letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
-.title-ctas{display:flex;flex-direction:column;gap:8px}.title-quick-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.title-footer{display:flex;align-items:stretch;gap:8px}
+.title-ctas{display:flex;flex-direction:column;gap:8px}.title-quick-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.title-footer{display:flex;align-items:stretch;gap:6px}
 .btn--quick{min-width:0}.btn--quick .btn__surface{flex-direction:column;gap:2px;padding:6px 8px;text-align:center}.btn--quick .btn__main{font-size:calc(14.5px * var(--ui-scale));line-height:1.15;white-space:nowrap}.btn--quick .btn__meta{font-size:calc(11.5px * var(--ui-scale));line-height:1.15;white-space:nowrap}
 .view--workbench{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto auto 1fr;grid-template-areas:"hudtop" "trace" "tray" "deck" "rail";justify-items:center;align-content:start;height:100dvh;padding:max(6px,var(--st)) max(12px,var(--sr)) max(6px,var(--sb)) max(12px,var(--sl-i));gap:4px;width:100%;max-width:920px;margin:0 auto}
 .assay-s11-bar{grid-area:s11bar;width:100%;max-width:520px;display:flex;align-items:center;gap:6px;height:44px;flex:none}
@@ -220,7 +221,14 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .assay-word-row[aria-current="true"]{background:var(--cta);color:var(--ink0);border-color:var(--bd1)}
 .assay-word-row--contested{color:var(--canc);border-style:dashed;border-color:var(--canc)}
 .assay-word-row--contested .assay-word-row__word{text-decoration:line-through;text-decoration-thickness:1.5px}
-.assay-word-row__meta{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-variant-numeric:tabular-nums}
+.assay-word-row--specimen-claimed{border-color:var(--spec2)}
+.assay-word-row--specimen-buried{border-style:dashed;border-color:var(--spec2)}
+.assay-word-row__meta{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-variant-numeric:tabular-nums;flex-wrap:wrap;justify-content:flex-end}
+.assay-spec-badge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;white-space:nowrap}
+.assay-spec-badge--claimed{background:var(--spec);color:var(--ink0);border:1px solid var(--spec2)}
+.assay-spec-badge--buried{background:var(--scrim);color:var(--ink);border:1px dashed var(--spec2)}
+.assay-empty-state{grid-column:1/-1;display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 10px;text-align:center;color:var(--ink2);font-size:13px}
+.assay-empty-state__text{margin:0}
 .next-dig-card{flex:none;display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:44px;padding:4px 8px;background:var(--folio);border:1px solid var(--br2);border-radius:6px;font-size:12px}
 .next-dig-card__text{flex:1 1 auto;min-width:0;line-height:1.2}
 .next-dig-card .btn--mini{flex:none;white-space:nowrap}

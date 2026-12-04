@@ -1196,3 +1196,10 @@ test('W6-S2-04: Mode Drawer Rival bio stays synced with selected card on program
   assert.match(CSS, /#sheet-modes \.sheet__body\{gap:6px/, 'Desktop #sheet-modes compacts vertical spacing above 800px fold');
   ui.destroy();
 });
+
+test('W6-S2-05: Title footer mounts compact #btn-nav-howto (?) button & CSS differentiates Claimed vs dashed Novaculite Rose Buried Specimen rows', () => {
+  assert.match(HTML, /id="btn-nav-howto"[^>]*aria-label="How to Play"/, 'Title footer mounts accessible How to Play ? button');
+  assert.match(CSS, /\.assay-word-row--specimen-claimed\{[^}]*border-color:var\(--spec2\)/, 'Claimed Specimen row uses solid Novaculite Rose border');
+  assert.match(CSS, /\.assay-word-row--specimen-buried\{[^}]*border-style:dashed;[^}]*border-color:var\(--spec2\)/, 'Buried Specimen row uses dashed Novaculite Rose border');
+  assert.match(CSS, /\.assay-empty-state\{/, '0-row empty-state container styled cleanly');
+});

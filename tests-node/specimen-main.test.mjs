@@ -501,6 +501,7 @@ function makeWorkbenchMockDoc() {
     'set-sfx-val', 'pause-sfx-val', 'set-music-val', 'pause-music-val',
     'btn-set-contrast', 'btn-pause-contrast', 'btn-set-taponly', 'btn-pause-taponly',
     'btn-rotate-ccw', 'btn-rotate-cw', 'btn-assay-nearmiss', 'assay-nearmiss-text',
+    'btn-nav-howto', 'rtab-howto', 'rtab-settings', 'rpanel-howto', 'rpanel-settings',
   ];
   for (const id of ids) {
     const el = doc.createElement(id.startsWith('btn-') ? 'button' : 'div');
@@ -2223,6 +2224,57 @@ test('W6-S2-02: State-aware Next-Dig routing honors CD-WF6-07 direct S07 Rival l
     assert.equal(ctrl.hooks.getState().screen, 'S07_ACTIVE_PLAY', 'CD-WF6-07: Next Rival launches directly into S07_ACTIVE_PLAY (never S06 veil)');
     assert.equal(ctrl.hooks.getState().rivalId, 'holloway');
   }
+
+  ctrl.destroy();
+});
+
+test('W6-S2-05: Assay Finds differentiates Claimed vs Buried Specimens, renders 0-row empty state & #btn-nav-howto opens How to Play tab directly', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // 1. Clicking #btn-nav-howto on Title opens S05 directly on How to Play tab
+  doc.getElementById('btn-nav-howto').click();
+  assert.equal(ctrl.hooks.getState().screen, 'S05_RULES_AND_SETTINGS', '#btn-nav-howto opens Rules & Settings');
+  assert.equal(doc.getElementById('rpanel-howto').hasAttribute('hidden'), false, 'How to Play panel is active');
+  ctrl.hooks.act('closeSheet');
+
+  // 2. 0-word round with zero Specimens renders helpful 0-row empty state in Finds tab
+  const noSpecFaces = [
+    'Z', 'X', 'V', 'J',
+    'K', 'W', 'B', 'F',
+    'Z', 'X', 'V', 'J',
+    'K', 'W', 'B', 'F',
+  ];
+  ctrl.hooks.act('setForcedBoard', { faces: noSpecFaces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  assert.equal(ctrl.hooks.getState().traySpecimens.length, 0, 'Forced tray has 0 Specimens for 0-row Finds empty check');
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  const emptyPrompt = doc.getElementById('assay-word-list').querySelectorAll('.assay-empty-state');
+  assert.equal(emptyPrompt.length, 1, '0-row Finds tab renders helpful empty-state prompt');
+
+  // 3. Board with both a Claimed Specimen (QUARTZ) and a Buried Specimen (PINE) differentiates row classes & badges
+  const dualSpecFaces = [
+    'Qu', 'A', 'R', 'T',
+    'S',  'E', 'Z', 'O',
+    'P',  'I', 'N', 'E',
+    'C',  'L', 'A', 'S',
+  ];
+  ctrl.hooks.act('setForcedBoard', { faces: dualSpecFaces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true }); // Claim QUARTZ; leave PINE buried
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  const rows = doc.getElementById('assay-word-list').querySelectorAll('.assay-word-row');
+  const quartzRow = rows.find((r) => r.getAttribute('data-word') === 'QUARTZ');
+  const pineRow = rows.find((r) => r.getAttribute('data-word') === 'PINE');
+  assert.ok(quartzRow && quartzRow.classList.contains('assay-word-row--specimen-claimed'), 'Claimed Specimen row uses .assay-word-row--specimen-claimed');
+  assert.match(quartzRow.textContent, /Claimed/i);
+  assert.ok(pineRow && pineRow.classList.contains('assay-word-row--specimen-buried'), 'Buried Specimen row uses .assay-word-row--specimen-buried');
+  assert.match(pineRow.textContent, /Buried · Claim Live/i);
 
   ctrl.destroy();
 });

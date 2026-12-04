@@ -1696,19 +1696,65 @@ export function createGameController(opts = {}) {
     if (box.replaceChildren) box.replaceChildren(); else box.textContent = '';
     const items = filteredAssay();
     if (R.filterCube >= 0) { R.filterCount = items.length; syncAssayBar(); }
+    if (!items.length) {
+      const emp = doc.createElement('div');
+      emp.className = 'assay-empty-state';
+      emp.setAttribute('role', 'status');
+      const p = doc.createElement('p');
+      p.className = 'assay-empty-state__text';
+      p.textContent = R.filterCube >= 0
+        ? 'No words in this tab use that cube — clear filter or check All.'
+        : 'No finds claimed yet — check Near or Veins to trace high-value words on this tray.';
+      emp.appendChild(p);
+      if (R.assayTab === 'finds' && R.filterCube < 0) {
+        const go = doc.createElement('button');
+        go.id = 'btn-assay-empty-near';
+        go.type = 'button';
+        go.className = 'btn btn--secondary btn--mini';
+        const surf = doc.createElement('span');
+        surf.className = 'btn__surface';
+        surf.textContent = 'Check Near & Veins';
+        go.appendChild(surf);
+        go.addEventListener('click', () => selectAssayTab('near'));
+        emp.appendChild(go);
+      }
+      box.appendChild(emp);
+      return;
+    }
     const PAGE_LIMIT = 120;
     const shown = R.assayShowAll || items.length <= PAGE_LIMIT ? items : items.slice(0, PAGE_LIMIT);
     for (const it of shown) {
       const btn = doc.createElement('button'); btn.type = 'button';
-      btn.className = it.status === 'contested' ? 'assay-word-row assay-word-row--contested' : 'assay-word-row';
+      const isBuriedSpec = it.isSpecimen && it.status !== 'claimed' && it.status !== 'contested';
+      const isClaimedSpec = it.isSpecimen && it.status === 'claimed';
+      btn.className = it.status === 'contested'
+        ? 'assay-word-row assay-word-row--contested'
+        : isClaimedSpec
+          ? 'assay-word-row assay-word-row--specimen-claimed'
+          : isBuriedSpec
+            ? 'assay-word-row assay-word-row--specimen-buried'
+            : 'assay-word-row';
       btn.setAttribute('data-word', it.word); btn.setAttribute('data-status', it.status);
       if (it.word === R.assayWord) btn.setAttribute('aria-current', 'true');
       const ws = doc.createElement('span'); ws.className = 'assay-word-row__word'; ws.textContent = it.isSpecimen ? `✦ ${it.word}` : it.word;
       const ms = doc.createElement('span'); ms.className = 'assay-word-row__meta';
+      if (isClaimedSpec) {
+        const sb = doc.createElement('span');
+        sb.className = 'assay-spec-badge assay-spec-badge--claimed';
+        sb.textContent = 'Claimed';
+        ms.appendChild(sb);
+      } else if (isBuriedSpec) {
+        const sb = doc.createElement('span');
+        sb.className = 'assay-spec-badge assay-spec-badge--buried';
+        sb.textContent = 'Buried · Claim Live';
+        ms.appendChild(sb);
+      }
       const tags = [];
       if (it.isBridge) tags.push('3×'); else if (it.veinHits === 1) tags.push('2×');
       tags.push(it.status === 'claimed' ? `+${it.points}` : it.status === 'contested' ? '✕ 0' : it.status === 'rival' ? `Rival +${it.grossPoints}` : `(${it.grossPoints})`);
-      ms.textContent = tags.join(' · ');
+      const ptsSpan = doc.createElement('span');
+      ptsSpan.textContent = tags.join(' · ');
+      ms.appendChild(ptsSpan);
       btn.appendChild(ws); btn.appendChild(ms);
       btn.addEventListener('click', () => selectAssayWord(it.word));
       box.appendChild(btn);
@@ -1847,6 +1893,7 @@ export function createGameController(opts = {}) {
       click(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id }); art.prefetchSpecimenVignettes(); });
     }
     click('btn-nav-settings', () => openSet({ tab: 'settings' }));
+    click('btn-nav-howto', () => openSet({ tab: 'howto', returnFocusId: 'btn-nav-howto' }));
     click('btn-nav-about', () => ui.openAbout({}));
     click('btn-s06-latch', () => openSluiceFromS06());
     click('btn-s06-back', () => returnToTitle());
