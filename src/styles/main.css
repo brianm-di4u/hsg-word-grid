@@ -215,7 +215,7 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .specimen-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:4px;background:var(--spec);color:var(--ink0);font-size:12px;font-weight:700}
 .assay-forensics{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:4px}
 .assay-hint-line{margin:0;font-size:12px;color:var(--ink2);text-align:center}
-@media (max-height: 600px){.assay-hint-line{display:none}}
+@media (max-height: 600px){.assay-hint-line{display:none}.bench-root[data-screen^="S11"] .view--workbench{padding-top:max(2px,var(--st));padding-bottom:max(2px,var(--sb));gap:2px}.assay-forensics{gap:2px}.assay-word-list{padding:2px 4px;gap:2px}.next-dig-card{padding:1px 6px}.assay-replay-bar{height:44px}}
 .assay-word-list{flex:1;min-height:0;overflow-y:auto;padding:4px;display:flex;flex-direction:column;gap:4px;background:var(--scrim);border:1px solid var(--ced2);border-radius:6px}
 .assay-word-row{flex:none;width:100%;min-height:44px;padding:6px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--folio);color:var(--ink);border:1.5px solid var(--bd);border-radius:6px;font-family:var(--f-ui);font-size:14px;font-weight:700;text-align:left;cursor:pointer}
 .assay-word-row[aria-current="true"]{background:var(--cta);color:var(--ink0);border-color:var(--bd1)}
