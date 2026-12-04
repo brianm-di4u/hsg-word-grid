@@ -160,6 +160,61 @@ export const CAMERA_CONFIG = Object.freeze({
   marginLandscapeCompact: 0.045,
 });
 
+export const DESKTOP_PROP_MIN_ASPECT = 1.08;
+
+// Responsive 3D ambient prop layout across split-desktop S07/S08/S10/S11 (aspect >= 1.08) & wide screens (W6-S1-06)
+export function computeDesktopPropLayout(viewW, viewH) {
+  const aspect = viewW / Math.max(1, viewH);
+  const isPortrait = aspect < 0.94;
+  const isCompactSquare = !isPortrait && aspect <= 1.08 && Math.min(viewW, viewH) <= 640;
+  const isCompactLandscape = !isPortrait && !isCompactSquare && viewH <= 460;
+  const isSplitDesktop =
+    !isPortrait &&
+    !isCompactSquare &&
+    !isCompactLandscape &&
+    aspect >= DESKTOP_PROP_MIN_ASPECT &&
+    aspect < 1.48 &&
+    viewW >= 540;
+  const allowProps = !isPortrait && !isCompactSquare && aspect >= DESKTOP_PROP_MIN_ASPECT && viewW >= 540;
+  const halfOuter = TRAY_3D_METRICS.outerSpan * 0.5;
+  const tightT = isSplitDesktop ? clamp01((1.24 - aspect) / (1.24 - DESKTOP_PROP_MIN_ASPECT)) : 0;
+  const margin = isCompactSquare
+    ? 0.006
+    : isPortrait
+      ? CAMERA_CONFIG.marginPortrait
+      : isCompactLandscape
+        ? CAMERA_CONFIG.marginLandscapeCompact
+        : isSplitDesktop
+          ? +(0.215 + tightT * 0.055).toFixed(4)
+          : CAMERA_CONFIG.marginDesktop;
+
+  const props = isSplitDesktop
+    ? {
+      quartz: { x: -(halfOuter + 0.72 - tightT * 0.14), z: -0.32, scale: +(0.76 - tightT * 0.10).toFixed(3) },
+      loupe: { x: halfOuter + 0.64 - tightT * 0.12, z: -1.00, scale: +(0.80 - tightT * 0.12).toFixed(3) },
+      notebook: { x: halfOuter + 0.60 - tightT * 0.10, z: 0.44, scale: +(0.60 - tightT * 0.08).toFixed(3) },
+      fitScale: +(0.78 - tightT * 0.12).toFixed(3),
+    }
+    : {
+      quartz: { x: -(halfOuter + 0.94), z: -0.38, scale: 0.96 },
+      loupe: { x: halfOuter + 0.88, z: -1.16, scale: 0.98 },
+      notebook: { x: halfOuter + 0.82, z: 0.62, scale: 0.74 },
+      fitScale: 0.96,
+    };
+
+  return {
+    aspect,
+    isPortrait,
+    isCompactSquare,
+    isCompactLandscape,
+    isSplitDesktop,
+    allowProps,
+    tightT,
+    margin,
+    props,
+  };
+}
+
 export const TRAY_3D_METRICS = Object.freeze({
   innerSpan: 4.0,
   wallThick: 0.36,
@@ -3664,11 +3719,8 @@ export function createBoard3DRenderer(options = {}) {
   }
 
   function updateCameraFraming() {
-    const aspect = viewW / Math.max(1, viewH);
-    const isPortrait = aspect < 0.94;
-    const isCompactSquare = !isPortrait && aspect <= 1.08 && Math.min(viewW, viewH) <= 640;
-    const isCompactLandscape = !isPortrait && !isCompactSquare && viewH <= 460;
-    const isSplitDesktop = !isPortrait && !isCompactSquare && !isCompactLandscape && aspect >= 1.18 && aspect < 1.48 && viewW >= 540;
+    const framing = computeDesktopPropLayout(viewW, viewH);
+    const { aspect, isPortrait, isCompactSquare, isCompactLandscape, isSplitDesktop, allowProps, margin, props } = framing;
 
     camera.aspect = aspect;
     camera.fov = isCompactSquare ? 18 : isPortrait ? CAMERA_CONFIG.fovPortrait : CAMERA_CONFIG.fovDesktop;
@@ -3681,15 +3733,6 @@ export function createBoard3DRenderer(options = {}) {
         : isCompactLandscape
           ? CAMERA_CONFIG.pitchLandscapeCompactDeg
           : CAMERA_CONFIG.pitchDesktopDeg;
-    const margin = isCompactSquare
-      ? 0.006
-      : isPortrait
-        ? CAMERA_CONFIG.marginPortrait
-        : isCompactLandscape
-          ? CAMERA_CONFIG.marginLandscapeCompact
-          : isSplitDesktop
-            ? 0.215
-            : CAMERA_CONFIG.marginDesktop;
     camTargetZ = isPortrait || isCompactSquare ? 0.01 : 0.14;
 
     if (isCompactSquare) {
@@ -3708,28 +3751,16 @@ export function createBoard3DRenderer(options = {}) {
     }
     applyCameraPose(camDist, camPitchDeg, camTargetZ);
 
-    // Position 3D ambient workbench props responsively so desktop split-pane (1280x800 -> 960x800)
-    // and ultrawide viewports both frame clear Mount Ida quartz, brass loupe & field notebook cleanly
-    const halfOuter = TRAY_3D_METRICS.outerSpan * 0.5;
-    if (isSplitDesktop) {
-      quartzGroup.position.set(-halfOuter - 0.72, 0, -0.32);
-      quartzGroup.scale.setScalar(0.76);
-      loupeGroup.position.set(halfOuter + 0.64, 0, -1.00);
-      loupeGroup.scale.setScalar(0.80);
-      notebookGroup.position.set(halfOuter + 0.60, 0, 0.44);
-      notebookGroup.scale.setScalar(0.60);
-    } else {
-      quartzGroup.position.set(-halfOuter - 0.94, 0, -0.38);
-      quartzGroup.scale.setScalar(0.96);
-      loupeGroup.position.set(halfOuter + 0.88, 0, -1.16);
-      loupeGroup.scale.setScalar(0.98);
-      notebookGroup.position.set(halfOuter + 0.82, 0, 0.62);
-      notebookGroup.scale.setScalar(0.74);
-    }
+    // W6-S1-06: Position 3D ambient workbench props responsively across S07, S08 & S10/S11 (aspect >= 1.08)
+    quartzGroup.position.set(props.quartz.x, 0, props.quartz.z);
+    quartzGroup.scale.setScalar(props.quartz.scale);
+    loupeGroup.position.set(props.loupe.x, 0, props.loupe.z);
+    loupeGroup.scale.setScalar(props.loupe.scale);
+    notebookGroup.position.set(props.notebook.x, 0, props.notebook.z);
+    notebookGroup.scale.setScalar(props.notebook.scale);
 
-    // Show 3D ambient workbench props strictly when viewport margins fit cleanly (wide screens)
-    const allowProps = !isPortrait && !isCompactSquare && aspect >= 1.18 && viewW >= 540;
-    const ps = isSplitDesktop ? 0.78 : 0.96;
+    // Show 3D ambient workbench props strictly when viewport margins fit cleanly (split-desktop >= 1.08 & wide)
+    const ps = props.fitScale;
     propsVisibility = {
       quartz: allowProps && propFitsInView(quartzGroup, 0.44 * ps, 0.44 * ps),
       loupe: allowProps && propFitsInView(loupeGroup, 0.42 * ps, 0.38 * ps),

@@ -1070,6 +1070,13 @@ export const tests = [
       await stepMs(t, 450, 90);
       await t.waitFrames(2);
       t.equal((await t.state()).assaySelectedWord, 'QUARTZ', `[${t.viewport}] Ultra Assay highlights diagonal QUARTZ path`);
+      if (t.viewport === 'desktop') {
+        const rsAssay = await t.game('getRenderStats');
+        t.expect(
+          rsAssay.propsVisible.quartz && rsAssay.propsVisible.loupe && rsAssay.propsVisible.notebook,
+          `Desktop S11 Assay keeps all 3 Blender workbench props visible (W6-S1-06): ${JSON.stringify(rsAssay.propsVisible)}`,
+        );
+      }
       await t.shot('ultra-05-assay-reveal', { wait: false });
 
       // 6. Pause Veil (S08): Blender 7-slat cedar sluice_lid with 0-leak gl.readPixels verification

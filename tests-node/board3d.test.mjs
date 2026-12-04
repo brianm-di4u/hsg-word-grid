@@ -14,6 +14,7 @@ import { MESHES, MESH_PIECE_NAMES } from '../src/js/pieces-mesh.js';
 import {
   CAMERA_CONFIG,
   CONDUIT_3D_METRICS,
+  DESKTOP_PROP_MIN_ASPECT,
   ENV_INTENSITIES,
   QUALITY_TIERS,
   SETTLED_SIDE_QUARTZ,
@@ -29,6 +30,7 @@ import {
   computeAssayStepBadgeMetrics,
   computeAssayStepDirection,
   computeConduitSegmentSpan,
+  computeDesktopPropLayout,
   computeTargetCubeQuaternion,
   computeTopAtlasSpec,
   computeTray3DGridSpec,
@@ -1056,4 +1058,71 @@ test('W6-S4-06: 2-digit Assay End-Diamond expands into chamfered pill-diamond wi
   });
   const darkHalos = ctx.ops.filter((o) => o.op === 'stroke' && o.strokeStyle === 'rgba(20, 15, 11, 0.58)');
   assert.equal(darkHalos.length, 1, 'End-Diamond / chamfered pill-diamond paints subtle dark halo outline');
+});
+
+test('W6-S1-06: Desktop Assay Workbench keeps all 3 signature 3D props fitted & visible down to aspect >= 1.08', () => {
+  assert.equal(DESKTOP_PROP_MIN_ASPECT, 1.08);
+  const halfOuter = TRAY_3D_METRICS.outerSpan * 0.5;
+  const viewports = [
+    { name: '1280x800 S07 Active (960x800)', w: 960, h: 800 },
+    { name: '1280x800 S10/S11 Assay (925x800, aspect 1.156)', w: 925, h: 800 },
+    { name: 'Tight split-desktop (870x800, aspect 1.0875)', w: 870, h: 800 },
+    { name: '1440x900 Wide (1080x900)', w: 1080, h: 900 },
+  ];
+
+  for (const vp of viewports) {
+    const f = computeDesktopPropLayout(vp.w, vp.h);
+    assert.equal(f.allowProps, true, `${vp.name}: allowProps === true`);
+    assert.equal(f.isSplitDesktop, true, `${vp.name}: split desktop layout active`);
+
+    // Solve exact camera distance using the same PerspectiveCamera & verify every prop corner fits inside |ndc| <= 0.96
+    const cam = new THREE.PerspectiveCamera(CAMERA_CONFIG.fovDesktop, f.aspect, CAMERA_CONFIG.near, CAMERA_CONFIG.far);
+    const pitchRad = ((90 - CAMERA_CONFIG.pitchDesktopDeg) * Math.PI) / 180;
+    const tz = 0.14;
+    const fitHalf = halfOuter + 0.08;
+    const topY = TRAY_3D_METRICS.wallHeight + 0.12;
+    const trayCorners = [
+      [-fitHalf, 0, -fitHalf], [fitHalf, 0, -fitHalf], [-fitHalf, 0, fitHalf], [fitHalf, 0, fitHalf],
+      [-fitHalf, topY, -fitHalf], [fitHalf, topY, -fitHalf], [-fitHalf, topY, fitHalf], [fitHalf, topY, fitHalf],
+    ];
+    const tmp = new THREE.Vector3();
+    let lo = 4;
+    let hi = 40;
+    for (let k = 0; k < 28; k++) {
+      const mid = (lo + hi) * 0.5;
+      cam.position.set(0, Math.cos(pitchRad) * mid, tz + Math.sin(pitchRad) * mid);
+      cam.lookAt(0, TRAY_3D_METRICS.floorY + 0.22, tz);
+      cam.updateMatrixWorld(true);
+      let ok = true;
+      for (const c of trayCorners) {
+        tmp.set(c[0], c[1], c[2]).project(cam);
+        if (Math.abs(tmp.x) > 1 - f.margin || Math.abs(tmp.y) > 1 - f.margin) { ok = false; break; }
+      }
+      if (ok) hi = mid; else lo = mid;
+    }
+    cam.position.set(0, Math.cos(pitchRad) * hi, tz + Math.sin(pitchRad) * hi);
+    cam.lookAt(0, TRAY_3D_METRICS.floorY + 0.22, tz);
+    cam.updateMatrixWorld(true);
+
+    const ps = f.props.fitScale;
+    const checks = [
+      ['quartz', f.props.quartz, 0.44 * ps, 0.44 * ps],
+      ['loupe', f.props.loupe, 0.42 * ps, 0.38 * ps],
+      ['notebook', f.props.notebook, 0.44 * ps, 0.56 * ps],
+    ];
+    for (const [label, p, hw, hd] of checks) {
+      assert.ok(Math.abs(p.x) - hw > halfOuter - 0.12, `${vp.name} ${label} stays outside tray outer rim`);
+      for (const [px, py, pz] of [
+        [p.x - hw, 0, p.z - hd], [p.x + hw, 0, p.z - hd],
+        [p.x - hw, 0.3, p.z + hd], [p.x + hw, 0.3, p.z + hd],
+      ]) {
+        tmp.set(px, py, pz).project(cam);
+        assert.ok(Math.abs(tmp.x) <= 0.96 && Math.abs(tmp.y) <= 0.96, `${vp.name} ${label} fits in view (ndc=${tmp.x.toFixed(3)},${tmp.y.toFixed(3)})`);
+      }
+    }
+  }
+
+  // Portrait mobile (360x360 compact square / 390x520 portrait) still hides side props cleanly
+  assert.equal(computeDesktopPropLayout(360, 360).allowProps, false);
+  assert.equal(computeDesktopPropLayout(390, 520).allowProps, false);
 });
