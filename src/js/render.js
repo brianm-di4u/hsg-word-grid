@@ -2111,7 +2111,13 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
     leftBevel = '#878C84';
     rightBevel = '#6E736C';
     rimEdge = '#5B605A';
-  } else if (state === 'vein_2x' || state === 'active_body' || state === 'active_head' || state === 'bridge_3x') {
+  } else if (
+    state === 'vein_2x' ||
+    state === 'active_body' ||
+    state === 'active_head' ||
+    state === 'bridge_3x' ||
+    state === 'bridge_3x_head'
+  ) {
     frontTop = '#C5E0DB';
     frontBot = '#96BCB6';
     leftBevel = '#D9ECE8';
@@ -2348,11 +2354,13 @@ export function createTrayRenderer(options = {}) {
       return assaySet.has(logicalIdx) ? 'assay_path_lit' : 'assay_dim';
     }
     if (traceSet.has(logicalIdx)) {
-      if (logicalIdx === frame.headIdx) return 'active_head';
       const veinHitsInChain =
         board.ruleset === 'classic'
           ? 0
           : frame.tracePath.reduce((acc, idx) => acc + (veinSet.has(idx) ? 1 : 0), 0);
+      if (logicalIdx === frame.headIdx) {
+        return veinHitsInChain >= 2 ? 'bridge_3x_head' : 'active_head';
+      }
       if (veinHitsInChain >= 2) return 'bridge_3x';
       return 'active_body';
     }
@@ -2394,8 +2402,8 @@ export function createTrayRenderer(options = {}) {
 
     // 2. Frosted octagonal top crown (cubeAtlasCanvas blit at rest -> preserves drawImage Z-order!)
     const isCompressed = Math.abs(pose.bevelScaleX - 1) > 1e-4 || Math.abs(pose.bevelScaleY - 1) > 1e-4;
-    if (Math.abs(thetaRad) < 1e-5 && !isCompressed && !tumblePose && cubeAtlasCanvas) {
-      const stIdx = CUBE_STATE_INDEX[state] ?? 0;
+    if (Math.abs(thetaRad) < 1e-5 && !isCompressed && !tumblePose && cubeAtlasCanvas && CUBE_STATE_INDEX[state] != null) {
+      const stIdx = CUBE_STATE_INDEX[state];
       const sx = stIdx * bakedPlan.cubeTilePx;
       ctx.drawImage(
         cubeAtlasCanvas,
@@ -2715,8 +2723,12 @@ export function createTrayRenderer(options = {}) {
       const i = drawOrder[k];
       const st = resolveCubeState(i, frame, veinSet, traceSet, assaySet);
       cubeStatesFrame[i] = st;
-      if (st === 'vein_2x' || st === 'bridge_3x') recordOnQuartzColor(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
-      if (st === 'active_head') recordOnQuartzColor(ON_QUARTZ_SIGNALS.activeHeadCollar);
+      if (st === 'vein_2x' || st === 'bridge_3x' || st === 'bridge_3x_head') {
+        recordOnQuartzColor(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
+      }
+      if (st === 'active_head' || st === 'bridge_3x_head') {
+        recordOnQuartzColor(ON_QUARTZ_SIGNALS.activeHeadCollar);
+      }
 
       const cellProj = byLogical[i];
       const pose = poses[i];
@@ -2762,7 +2774,9 @@ export function createTrayRenderer(options = {}) {
         if (!hasVein && stepNum == null) continue;
         const drawn = drawnPos[i];
         const isBridgeCube =
-          (cubeStatesFrame[i] === 'bridge_3x' || (isAssay && assayVeinHits >= 2 && assaySet.has(i))) && hasVein;
+          (cubeStatesFrame[i] === 'bridge_3x' ||
+            cubeStatesFrame[i] === 'bridge_3x_head' ||
+            (isAssay && assayVeinHits >= 2 && assaySet.has(i))) && hasVein;
         drawCornerRigPills(ctx, drawn.cubeDrawX, drawn.cubeDrawY, drawn.drawW, drawn.drawH, layout.cubeSize, gridScale, cornerAlpha, {
           isAssay,
           isQu: normalizeFace(board.faces[i] || 'A') === 'Qu',

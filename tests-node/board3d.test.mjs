@@ -36,8 +36,11 @@ import {
   estimateWebglGpuVram,
   evaluateTumbleCube,
   evaluateVeilLift,
+  paintQuartzFaceSlot,
   probe,
+  resolve3DCubeState,
 } from '../src/js/board3d.js';
+import { QUARTZ_STATES, ON_QUARTZ_SIGNALS, contrastRatio, drawOctagonBevel } from '../src/js/materials.js';
 import { logicalToVisualCoords, visualToLogicalIndex } from '../src/js/board.js';
 import { createInputController } from '../src/js/input.js';
 
@@ -730,4 +733,92 @@ test('W6-BL-02 QUALITY_TIERS, ENV_INTENSITIES, CONDUIT_3D_METRICS & sculpted Ass
   assert.ok(botDownVerts >= 12, `Assay chevron bottom face (y<0) has outward -Y normals (got ${botDownVerts})`);
   assert.ok(maxZ > 0.08, `Assay chevron apex points along +Z (maxZ=${maxZ})`);
   chev.dispose();
+});
+
+function createRecordingCanvasCtx() {
+  const ops = [];
+  const ctx = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    globalAlpha: 1,
+    save() { ops.push({ op: 'save' }); },
+    restore() { ops.push({ op: 'restore' }); },
+    beginPath() { ops.push({ op: 'beginPath' }); },
+    closePath() { ops.push({ op: 'closePath' }); },
+    rect(x, y, w, h) { ops.push({ op: 'rect', x, y, w, h }); },
+    clip() { ops.push({ op: 'clip' }); },
+    translate(x, y) { ops.push({ op: 'translate', x, y }); },
+    rotate(a) { ops.push({ op: 'rotate', a }); },
+    moveTo(x, y) { ops.push({ op: 'moveTo', x, y }); },
+    lineTo(x, y) { ops.push({ op: 'lineTo', x, y }); },
+    arc(x, y, r, s, e) { ops.push({ op: 'arc', x, y, r, s, e }); },
+    fill() { ops.push({ op: 'fill', fillStyle: ctx.fillStyle }); },
+    stroke() { ops.push({ op: 'stroke', strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth }); },
+    fillRect(x, y, w, h) { ops.push({ op: 'fillRect', x, y, w, h, fillStyle: ctx.fillStyle }); },
+    strokeRect(x, y, w, h) { ops.push({ op: 'strokeRect', x, y, w, h, strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth }); },
+    fillText(text, x, y) { ops.push({ op: 'fillText', text, x, y, fillStyle: ctx.fillStyle, font: ctx.font }); },
+    createLinearGradient() { return { addColorStop() {} }; },
+    ops,
+  };
+  return ctx;
+}
+
+test('W6-S4-13: 3x Emerald Bridge preserves active cursor head via composite bridge_3x_head state', () => {
+  // Active head inside a 2-vein 3x Bridge chain MUST resolve to bridge_3x_head (never overwritten by bridge_3x)
+  assert.equal(
+    resolve3DCubeState({ activeVeinHits: 2, inTrace: true, isHead: true, hasVein: true }),
+    'bridge_3x_head',
+  );
+  assert.equal(
+    resolve3DCubeState({ activeVeinHits: 2, inTrace: true, isHead: true, hasVein: false }),
+    'bridge_3x_head',
+  );
+  assert.equal(
+    resolve3DCubeState({ activeVeinHits: 2, inTrace: true, isHead: false, hasVein: true }),
+    'bridge_3x',
+  );
+  assert.equal(
+    resolve3DCubeState({ activeVeinHits: 1, inTrace: true, isHead: true, hasVein: true }),
+    'active_head',
+  );
+  assert.equal(
+    resolve3DCubeState({ activeVeinHits: 1, inTrace: true, isHead: false, hasVein: false }),
+    'active_body',
+  );
+  assert.equal(
+    resolve3DCubeState({ isAssay: true, assayHit: true, activeVeinHits: 2, inTrace: true, isHead: true }),
+    'assay_path_lit',
+  );
+
+  // Material token meets WCAG >= 4.5:1 on glyph & dark on-quartz signals
+  assert.ok(QUARTZ_STATES.bridge_3x_head, 'QUARTZ_STATES.bridge_3x_head defined');
+  assert.ok(contrastRatio(QUARTZ_STATES.bridge_3x_head.glyphInk, QUARTZ_STATES.bridge_3x_head.face) >= 7.0);
+  assert.ok(contrastRatio(ON_QUARTZ_SIGNALS.activeHeadCollar, QUARTZ_STATES.bridge_3x_head.face) >= 4.5);
+
+  // Top crown paint emits both emerald prism rings AND bold active-head collar strokes
+  const recorded = [];
+  const ctx = createRecordingCanvasCtx();
+  paintQuartzFaceSlot(ctx, 0, 0, 256, {
+    face: 'R',
+    state: 'bridge_3x_head',
+    isTopCrown: true,
+    recordColor: (c) => recorded.push(c),
+  });
+  const collarStrokes = ctx.ops.filter((o) => o.op === 'stroke' && o.strokeStyle === ON_QUARTZ_SIGNALS.activeHeadCollar);
+  const altStrokes = ctx.ops.filter((o) => o.op === 'stroke' && o.strokeStyle === ON_QUARTZ_SIGNALS.activeHeadCollarAlt);
+  assert.ok(collarStrokes.length >= 3, `bridge_3x_head draws prism rings + active-head collar (got ${collarStrokes.length} strokes)`);
+  assert.ok(altStrokes.length >= 1, 'bridge_3x_head draws distinct inner active-head anchor ring');
+  assert.ok(recorded.includes(ON_QUARTZ_SIGNALS.activeHeadCollar));
+
+  // Analytic 2.5D bevel painter also supports bridge_3x_head with both prism ring and inset head collar
+  const ctx2 = createRecordingCanvasCtx();
+  const res = drawOctagonBevel(ctx2, 50, 50, 80, 0, 'bridge_3x_head');
+  assert.equal(res.state, 'bridge_3x_head');
+  assert.equal(res.face, QUARTZ_STATES.bridge_3x_head.face);
+  const headBevelStrokes = ctx2.ops.filter((o) => o.op === 'stroke' && o.strokeStyle === ON_QUARTZ_SIGNALS.activeHeadCollar);
+  assert.ok(headBevelStrokes.length >= 4, 'drawOctagonBevel renders prism rings + ticks + activeHeadCollar for bridge_3x_head');
 });

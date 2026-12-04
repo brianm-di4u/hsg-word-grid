@@ -1854,7 +1854,29 @@ function traceOctagonSlot(ctx, x0, y0, size, cutRatio = 0.111) {
   ctx.closePath();
 }
 
-function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
+export function resolve3DCubeState({
+  isAssay = false,
+  assayHit = false,
+  tumbleActive = false,
+  activeVeinHits = 0,
+  inTrace = false,
+  isHead = false,
+  hasVein = false,
+} = {}) {
+  if (isAssay) return assayHit ? 'assay_path_lit' : 'assay_dim';
+  if (!tumbleActive) {
+    if (activeVeinHits >= 2 && inTrace) {
+      return isHead ? 'bridge_3x_head' : 'bridge_3x';
+    }
+    if (isHead) return 'active_head';
+    if (inTrace) return 'active_body';
+    if (hasVein) return 'vein_2x';
+    return 'idle';
+  }
+  return hasVein ? 'vein_2x' : 'idle';
+}
+
+export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
   const state = QUARTZ_STATES[spec.state] ? spec.state : 'idle';
   const mat = QUARTZ_STATES[state];
   const cx = x0 + cellPx * 0.5;
@@ -1908,7 +1930,7 @@ function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
 
   // ERR-02 verified dark mineral on-quartz prism rings & collars (strictly >= 4.5:1)
   const rec = typeof spec.recordColor === 'function' ? spec.recordColor : null;
-  if (state === 'vein_2x' || state === 'bridge_3x') {
+  if (state === 'vein_2x' || state === 'bridge_3x' || state === 'bridge_3x_head') {
     ctx.strokeStyle = ON_QUARTZ_SIGNALS.veinInnerPrismRing; // #174A54
     if (isTopCrown) {
       const p1 = cellPx * 0.048;
@@ -1929,13 +1951,23 @@ function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
     }
     if (rec) rec(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
   }
-  if (state === 'active_head') {
-    const inset = cellPx * (isTopCrown ? 0.052 : 0.095);
+  if (state === 'active_head' || state === 'bridge_3x_head') {
+    const isBridgeHead = state === 'bridge_3x_head';
+    const inset = cellPx * (isTopCrown ? (isBridgeHead ? 0.036 : 0.052) : 0.095);
     ctx.strokeStyle = ON_QUARTZ_SIGNALS.activeHeadCollar; // #174A54
-    ctx.lineWidth = Math.max(2, cellPx * 0.03);
+    ctx.lineWidth = Math.max(2, cellPx * (isBridgeHead ? 0.042 : 0.034));
     if (isTopCrown) {
       traceOctagonSlot(ctx, x0 + inset, y0 + inset, cellPx - inset * 2, 0.115);
       ctx.stroke();
+      if (isBridgeHead) {
+        // Distinct crisp head anchor highlight separating the active cursor head from bridge_3x body tiles
+        const innerInset = cellPx * 0.118;
+        ctx.strokeStyle = ON_QUARTZ_SIGNALS.activeHeadCollarAlt; // #1F5F6B
+        ctx.lineWidth = Math.max(1.5, cellPx * 0.018);
+        traceOctagonSlot(ctx, x0 + innerInset, y0 + innerInset, cellPx - innerInset * 2, 0.115);
+        ctx.stroke();
+        if (rec) rec(ON_QUARTZ_SIGNALS.activeHeadCollarAlt);
+      }
     } else {
       ctx.strokeRect(x0 + inset, y0 + inset, cellPx - inset * 2, cellPx - inset * 2);
     }
@@ -3854,20 +3886,22 @@ export function createBoard3DRenderer(options = {}) {
       const pose = rig ? rig.getCubePose(i) : null;
       if (pose?.pocketEcho) echoIndices.push(i);
 
-      let cubeState = 'idle';
-      if (isAssay) {
-        cubeState = assaySet.has(i) ? 'assay_path_lit' : 'assay_dim';
-      } else if (!tumble.active) {
-        if (activeVeinHits >= 2 && traceSet.has(i)) cubeState = 'bridge_3x';
-        else if (headIdx === i) cubeState = 'active_head';
-        else if (traceSet.has(i)) cubeState = 'active_body';
-        else if (hasVein) cubeState = 'vein_2x';
-      } else if (hasVein) {
-        cubeState = 'vein_2x';
-      }
+      const cubeState = resolve3DCubeState({
+        isAssay,
+        assayHit: assaySet.has(i),
+        tumbleActive: tumble.active,
+        activeVeinHits,
+        inTrace: traceSet.has(i),
+        isHead: headIdx === i,
+        hasVein,
+      });
 
       const stepNum = isAssay && assayStepMap.has(i) ? assayStepMap.get(i) : null;
-      const isBridgeCube = hasVein && (cubeState === 'bridge_3x' || (isAssay && assayVeinHits >= 2 && assaySet.has(i)));
+      const isBridgeCube = hasVein && (
+        cubeState === 'bridge_3x' ||
+        cubeState === 'bridge_3x_head' ||
+        (isAssay && assayVeinHits >= 2 && assaySet.has(i))
+      );
       const veinLabel = hasVein ? (isBridgeCube ? '◇3x' : (state.gridSize === 5 ? '◇2' : '◇ 2x')) : '';
       const stepLabel = stepNum != null ? String(stepNum) : '';
       const showUnderline = needsOrientationUnderline(face, state.orientationMode);
@@ -3937,8 +3971,8 @@ export function createBoard3DRenderer(options = {}) {
           if (assaySet.has(i)) liftY += 0.085;
         } else {
           if (headIdx === i) {
-            liftY += 0.115;
-            tiltX = 0.055; // crisp subtle 3 deg tilt toward player on active head
+            liftY += cubeState === 'bridge_3x_head' ? 0.132 : 0.115;
+            tiltX = cubeState === 'bridge_3x_head' ? 0.062 : 0.055; // crisp subtle tilt toward player on active head
           } else if (traceSet.has(i)) {
             liftY += 0.062;
           } else if (state.hoverLogicalIndex === i) {

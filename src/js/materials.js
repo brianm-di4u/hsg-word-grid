@@ -87,6 +87,14 @@ export const QUARTZ_STATES = deepFreeze({
     glyphInk: '#2B2A27',
     globalAlpha: 1.0,
   },
+  bridge_3x_head: {
+    face: '#E6F7F2',
+    bevelHighlight: '#FFFFFF',
+    bevelMid: '#C7ECE4',
+    bevelShadow: '#7AB8AE',
+    glyphInk: '#2B2A27',
+    globalAlpha: 1.0,
+  },
   assay_dim: {
     // CD-WF2-03 & CD-WF3-06: 100%-opaque #969B93 (5.06:1 AA), flat-matte bevel max #9FA49C (<= 1.15:1)
     face: '#969B93',
@@ -414,7 +422,7 @@ export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', p
   ctx.fill();
 
   // Glowing 2x Vein & 3x Bridge: dark mineral inner prism ring + 4 diagonal corner ticks (ERR-02)
-  if (state === 'vein_2x' || state === 'bridge_3x') {
+  if (state === 'vein_2x' || state === 'bridge_3x' || state === 'bridge_3x_head') {
     const prismOuter = octagonVertices(cx, cy, size * 0.84, theta, chamferRatio);
     const prismInner = octagonVertices(cx, cy, size * 0.76, theta, chamferRatio);
     ctx.strokeStyle = signals.veinInnerPrismRing;
@@ -439,8 +447,8 @@ export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', p
     ctx.stroke();
   }
 
-  // Active-Head: strictly inset 2px dark mineral collar inside outer chamfer rim (RC-03, ERR-02)
-  if (state === 'active_head') {
+  // Active-Head (including composite 3x Bridge Head): strictly inset 2px dark mineral collar inside outer chamfer rim (RC-03, ERR-02, W6-S4-13)
+  if (state === 'active_head' || state === 'bridge_3x_head') {
     const collarWidth = signals.activeHeadCollarWidthPx || 2;
     const insetSize = Math.max(0, size - collarWidth);
     const collarPoly = octagonVertices(cx, cy, insetSize, theta, chamferRatio);
