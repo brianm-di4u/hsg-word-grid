@@ -155,6 +155,7 @@ export function formatTracePreviewModel(i = {}) {
   }
   const text = i.glintActive
     ? (Number(i.glintWordLen) >= 5 ? 'Glint: 5+ letter word starts here' : 'Glint: word starts here')
+    : i.showRivalRuleCue ? 'Contested words cancel to 0 pts — find unique veins!'
     : i.showRound1Cue ? formatAdaptiveOnboardingCue(g, i.primaryInput || 'hybrid') : '';
   return Object.freeze({ phase: 'empty', text, isLongWord: false, veinBadge: null, showTabChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
 }
@@ -326,6 +327,7 @@ export function createLayoutHudController(o = {}) {
       ['sheet-about', n === S.S12_ABOUT_PROVENANCE],
     ];
     for (const [id, show] of vis) hide(id, !show);
+    if (n !== S.S10_ASSAY_BEAT1_2_SUMMARY && n !== S.S11_ASSAY_BEAT3_FORENSICS) hide('assay-next-dig', true);
     return cur;
   }
 
@@ -750,15 +752,27 @@ export function createUiController(o = {}) {
       rotation: p.rotation || 0, filterLetter: null, filterCount: 0,
       newerVersionBlocked: Boolean(p.newerVersionBlocked), statelessReadOnly: Boolean(p.statelessReadOnly),
     };
-    txt('assay-total-score', String(snap.score)); txt('assay-rank-crest', p.rank ? p.rank.label : 'Pebble');
+    txt('assay-total-score', String(snap.score)); txt('assay-rank-crest', p.rank ? p.rank.label : 'Prospector');
     if (p.modeBadge) txt('assay-mode-badge', p.modeBadge);
-    txt('btn-s10-inspect-label', res.inspectCtaLabel); txt('btn-assay-replay-label', p.mode === 'rival' ? 'Rematch' : 'Tumble Again');
+    txt('btn-s10-inspect-label', res.inspectCtaLabel);
+    txt('btn-assay-replay-label', p.mode === 'rival' ? 'Rematch' : p.mode === 'daily' ? 'Practice Today’s Tray' : 'Tumble Again');
     hide('btn-copy-daily', p.mode !== 'daily');
     $('assay-rank-fill')?.style?.setProperty?.('--rank-ratio', Math.max(0, Math.min(1, Number(p.rankRatio) || 0)).toFixed(4));
     if (p.rankMetaText) txt('assay-rank-meta', p.rankMetaText);
     const ha = p.autoBankedPoints > 0, ro = snap.newerVersionBlocked || snap.statelessReadOnly;
     txt('assay-autobank-note', ha ? `+${p.autoBankedPoints} Auto-Banked at 0:00.0` : ''); hide('assay-autobank-note', !ha);
     txt('assay-best-note', !ro && p.bestNote ? p.bestNote : ''); hide('assay-best-note', ro || !p.bestNote);
+    const nm = p.nearMiss && p.nearMiss.pointsToNext > 0 && p.nearMiss.nextRankLabel ? p.nearMiss : null;
+    if (nm) {
+      txt('assay-nearmiss-text', nm.word
+        ? `Just ${nm.pointsToNext} pts to ${nm.nextRankLabel} — trace ${nm.word} (+${nm.wordPoints})`
+        : `Just ${nm.pointsToNext} pts to ${nm.nextRankLabel} — inspect Near-Miss words`);
+      atr('btn-assay-nearmiss', 'data-word', nm.word || '');
+      hide('btn-assay-nearmiss', false);
+    } else {
+      atr('btn-assay-nearmiss', 'data-word', '');
+      hide('btn-assay-nearmiss', true);
+    }
 
     layoutHud.setScreen(res.initialScreen); syncS11(res.summaryExpanded);
     if (p.rivalSettlement) ceremony.startShowdown(p.rivalSettlement, { expiryAtMs: p.expiryAtMs ?? clk.now() });

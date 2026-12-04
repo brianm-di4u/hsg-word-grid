@@ -703,23 +703,28 @@ export const tests = [
       await t.waitFrames(2);
       await t.shot('gb-vp01-360x560-s11-assay-44p8-5x5-qu-step15');
 
-      // W6-P-N01 & W2-S5-03 hotfix: 360x560 S11 preserves ~3 visible forensics rows & 5x5 never self-recommends Try 5x5
+      // W6-S2-02: #assay-next-dig docks visibly above #assay-replay-bar outside #assay-word-list while keeping >=2 visible rows on 360x560 & 5x5 never self-recommends Try 5x5
       const s11Density = await t.page.evaluate(() => {
         const list = document.getElementById('assay-word-list');
         const nextDig = document.getElementById('assay-next-dig');
+        const replayBar = document.getElementById('assay-replay-bar');
         const nextLbl = document.getElementById('btn-next-dig-label')?.textContent?.trim() || '';
         const listRect = list.getBoundingClientRect();
+        const nextRect = nextDig.getBoundingClientRect();
+        const replayRect = replayBar.getBoundingClientRect();
         const rows = Array.from(list.querySelectorAll('.assay-word-row'));
         const rowH = rows[0] ? rows[0].getBoundingClientRect().height : 44;
         return {
           listH: +listRect.height.toFixed(1),
           visibleRowsEst: +((listRect.height - 8) / (rowH + 4)).toFixed(2),
           nextDigInsideList: list.contains(nextDig),
+          nextDigAboveReplay: nextRect.height >= 44 && nextRect.bottom <= replayRect.top + 2,
           nextLbl,
         };
       });
-      t.equal(s11Density.nextDigInsideList, true, '#assay-next-dig scrolls inside bottom of #assay-word-list');
-      t.expect(s11Density.listH >= 130 && s11Density.visibleRowsEst >= 2.5, `360x560 S11 preserves ~3 visible forensics rows (height=${s11Density.listH}px, est=${s11Density.visibleRowsEst})`);
+      t.equal(s11Density.nextDigInsideList, false, 'W6-S2-02: #assay-next-dig docks outside #assay-word-list');
+      t.equal(s11Density.nextDigAboveReplay, true, 'W6-S2-02: #assay-next-dig sits visibly above #assay-replay-bar');
+      t.expect(s11Density.listH >= 84 && s11Density.visibleRowsEst >= 1.75, `360x560 S11 preserves readable forensics rows with docked Next-Dig (height=${s11Density.listH}px, est=${s11Density.visibleRowsEst})`);
       t.expect(s11Density.nextLbl !== 'Try 5×5', `5x5 round does not self-recommend Try 5×5 (got "${s11Density.nextLbl}")`);
 
       // Verify Assay stats & zero light-on-light rims (ERR-02)

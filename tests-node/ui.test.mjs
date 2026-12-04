@@ -290,7 +290,7 @@ test('W6-P-N01: Non-Oracle Trace Preview (CD-WF5-02), Slot 2/4 fit (ERR-03) & S1
   assert.match(CSS, /\.trace-pill\.has-badges\[data-phase="specimen"\]\s+\.trace-pill__text\{[^}]*margin-right:\s*16\dpx/);
   assert.match(CSS, /\.micro-badge--specimen\{[^}]*width:\s*(?:9[4-9]|1[0-1]\d)px[^}]*translate3d\(-38px,0,0\)/);
   assert.match(CSS, /\.trace-pill\[data-phase="specimen"\]\s+\.micro-badge--vein\{[^}]*translate3d\(-38px,0,0\)/);
-  assert.ok(HTML.includes('id="assay-word-list" class="assay-word-list" role="tabpanel" aria-label="Tray word list"><div id="assay-next-dig"'), '#assay-next-dig must sit inside #assay-word-list for 360x560 S11 ~3 visible rows');
+  assert.ok(HTML.includes('id="assay-word-list" class="assay-word-list" role="tabpanel" aria-label="Tray word list"></div>\n</div>\n<div id="assay-next-dig"'), '#assay-next-dig docks visibly above #assay-replay-bar outside #assay-word-list (W6-S2-02)');
   const td = makeFakeDom();
   for (const id of ['trace-pill', 'trace-text', 'trace-vein-badge', 'trace-tab-badge', 'trace-result-badge', 'hud-specimen-pip']) td.makeNode('span', id);
   const tui = createUiController({ document: td });
@@ -1124,4 +1124,45 @@ test('W6-S2-01: #rpanel-howto Pan & Trace card explains engraved base-lines on r
 test('W6-S2-03: .btn.is-rotate-nudge highlights Rotate button in #4CE3D0 with zero infinite CSS animations (CD-WF5-09)', () => {
   assert.match(CSS, /\.btn\.is-rotate-nudge\{--b-d:var\(--bd1\)\}/, '.btn.is-rotate-nudge highlights chamfer border in #4CE3D0');
   assert.equal(/@keyframes\b/i.test(CSS), false, 'Zero infinite CSS keyframes in main.css (CD-WF5-09)');
+});
+
+test('W6-S2-02: #assay-next-dig docks above #assay-replay-bar outside list, openAssay uses Prospector fallback, Practice Today’s Tray & Near-Miss chip', () => {
+  // 1. #assay-next-dig is outside #assay-word-list and directly above #assay-replay-bar
+  const listIdx = HTML.indexOf('id="assay-word-list"');
+  const nextDigIdx = HTML.indexOf('id="assay-next-dig"');
+  const replayIdx = HTML.indexOf('id="assay-replay-bar"');
+  const forensicsEnd = HTML.indexOf('</div>\n<div id="assay-next-dig"');
+  assert.ok(listIdx > 0 && nextDigIdx > listIdx && nextDigIdx < replayIdx, '#assay-next-dig sits between #assay-word-list and #assay-replay-bar');
+  assert.ok(forensicsEnd > listIdx, '#assay-next-dig is outside #assay-forensics / #assay-word-list');
+  assert.ok(HTML.includes('id="btn-assay-nearmiss"'), '#btn-assay-nearmiss mounts inside .assay-score-card');
+
+  // 2. openAssay null rank fallback is Prospector (not Pebble), Daily replay says Practice Today’s Tray, Near-Miss chip renders
+  const doc = makeFakeDom();
+  for (const id of [
+    'app', 'screen-workbench', 'assay-summary', 'assay-forensics', 'assay-s11-bar', 'assay-replay-bar',
+    'assay-next-dig', 'assay-heading', 'assay-total-score', 'assay-rank-crest', 'assay-mode-badge',
+    'btn-s10-inspect-label', 'btn-assay-replay-label', 'btn-copy-daily', 'assay-rank-fill', 'assay-rank-meta',
+    'assay-autobank-note', 'assay-best-note', 'btn-assay-nearmiss', 'assay-nearmiss-text', 'assay-rival-box',
+    'assay-specimen-box', 'btn-assay-open-case', 'assay-word-list', 'btn-assay-toggle', 'assay-s11-label',
+    'btn-nk08-clear', 'nk08-filter-text', 'assay-od1-pill', 'assay-od1-footer',
+  ]) doc.makeNode(id.startsWith('btn-') ? 'button' : 'div', id);
+  const ui = createUiController({ document: doc });
+
+  ui.openAssay({
+    mode: 'daily',
+    rank: null,
+    score: 4,
+    nearMiss: { pointsToNext: 6, nextRankLabel: 'Pebble', word: 'QUARTZ', wordPoints: 19, isBridge: true },
+  });
+  assert.equal(doc.getElementById('assay-rank-crest').textContent, 'Prospector', 'Null rank falls back to Prospector');
+  assert.equal(doc.getElementById('btn-assay-replay-label').textContent, 'Practice Today’s Tray', 'Daily replay relabeled Practice Today’s Tray');
+  assert.equal(doc.getElementById('btn-assay-nearmiss').hasAttribute('hidden'), false, 'Near-Miss chip visible when pointsToNext > 0');
+  assert.match(doc.getElementById('assay-nearmiss-text').textContent, /Just 6 pts to Pebble.*QUARTZ/);
+  assert.equal(doc.getElementById('btn-assay-nearmiss').getAttribute('data-word'), 'QUARTZ');
+
+  // 3. First Rival match inline empty Trace Preview cue
+  const cue = formatTracePreviewModel({ phase: 'empty', gridSize: 4, ruleset: 'quartz', showRivalRuleCue: true });
+  assert.match(cue.text, /cancel to 0 pts/i, 'First Rival match shows one-time non-blocking Contested-Claim cue');
+
+  ui.destroy();
 });

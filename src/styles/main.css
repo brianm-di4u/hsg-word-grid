@@ -191,6 +191,8 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .assay-big-score{font-size:2rem;font-weight:800;font-variant-numeric:tabular-nums;color:var(--ink0)}
 .rank-crest{padding:3px 9px;border-radius:4px;background:var(--scrim);border:1.5px solid var(--och);color:var(--och);font-weight:700;font-size:13px}
 .assay-note{margin:0;font-size:12px;color:var(--ink2)}
+.nearmiss-chip{width:100%;min-height:44px;padding:6px 10px;display:flex;align-items:center;gap:6px;background:var(--scrim);color:var(--och);border:1.5px solid var(--och);border-radius:6px;font-family:var(--f-ui);font-size:12.5px;font-weight:700;text-align:left;cursor:pointer}
+.nearmiss-chip:hover{background:var(--ch-p)}
 .rival-showdown__id{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
 .rival-showdown__avatar{width:36px;height:36px}
 .rival-showdown__name{font-weight:700;color:var(--ink0)}
@@ -219,7 +221,10 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .assay-word-row--contested{color:var(--canc);border-style:dashed;border-color:var(--canc)}
 .assay-word-row--contested .assay-word-row__word{text-decoration:line-through;text-decoration-thickness:1.5px}
 .assay-word-row__meta{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-variant-numeric:tabular-nums}
-.next-dig-card{flex:none;grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:var(--folio);border:1px solid var(--br2);border-radius:6px;font-size:12px}
+.next-dig-card{flex:none;display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:44px;padding:4px 8px;background:var(--folio);border:1px solid var(--br2);border-radius:6px;font-size:12px}
+.next-dig-card__text{flex:1 1 auto;min-width:0;line-height:1.2}
+.next-dig-card .btn--mini{flex:none;white-space:nowrap}
+.assay-show-all-btn{flex:none;grid-column:1/-1}
 .assay-replay-bar{height:48px;flex:none;display:flex;align-items:center;gap:8px}
 .btn--replay{flex:1;min-height:44px}.btn--replay-sub{flex:0 0 auto;min-width:76px;min-height:44px}
 .sheet-backdrop{position:fixed;inset:0;z-index:20;background:rgba(20,33,23,.78)}

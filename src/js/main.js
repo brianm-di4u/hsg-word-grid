@@ -179,7 +179,7 @@ export function createGameController(opts = {}) {
     glintsLeft: RELAXED_CONFIG.maxGlints, glintCube: -1, glintLen: 0,
     rivalId: 'boone', rivalPlan: null, rivalClaims: 0, rivalSettlement: null,
     dailyDate: null, isPracticeDaily: false, isLastLight: false, midwayFired: false, autoBanked: 0,
-    unlockedSpecs: [], buriedSpec: null, assayEntries: [], assayTab: 'finds',
+    unlockedSpecs: [], buriedSpec: null, assayEntries: [], assayTab: 'finds', assayShowAll: false,
     assayWord: null, filterCube: -1, filterLetter: null, filterCount: 0,
     nextDig: null, lastDailySummary: null, primaryInput: 'hybrid',
     prevChainVeinHits: 0, lastEscapementSec: -1, orientationMode: 'random', manualPaused: false,
@@ -976,9 +976,11 @@ export function createGameController(opts = {}) {
   }
 
   function showEmptyPreview() {
+    const ob = storage.getState().onboarding;
     ui.updateTracePreview({
       phase: 'empty', gridSize: R.gridSize, ruleset: R.ruleset, primaryInput: R.primaryInput,
-      showRound1Cue: !storage.getState().onboarding.round1CueDismissed && R.claims.length === 0,
+      showRivalRuleCue: R.mode === 'rival' && !ob.rivalRuleSeen && R.claims.length === 0,
+      showRound1Cue: !ob.round1CueDismissed && R.claims.length === 0,
       glintActive: R.mode === 'relaxed' && R.glintCube >= 0, glintWordLen: R.glintLen,
     });
   }
@@ -1076,6 +1078,7 @@ export function createGameController(opts = {}) {
     const isRes = Boolean(opt.isResume || source === 'resume');
     if (!isRes) {
       if (R.claims.length === 1) storage.updateOnboarding({ round1CueDismissed: true });
+      if (R.mode === 'rival' && !storage.getState().onboarding.rivalRuleSeen) storage.updateOnboarding({ rivalRuleSeen: true });
       storage.recordCareerWord({ word: sc.word, bridgeScore: sc.isBridge ? sc.totalPoints : 0 });
     }
 
@@ -1561,7 +1564,28 @@ export function createGameController(opts = {}) {
     const buried = R.assayEntries.find((e) => e.isSpecimen && e.status !== 'claimed');
     R.buriedSpec = buried ? { word: buried.word, cardId: buried.specimenCardId, habitatWhisper: cardById.get(buried.specimenCardId)?.habitatWhisper || '' } : null;
     const autoW = pickCuriosityWord(R.assayEntries, R.rankInfo);
-    R.assayWord = autoW?.word || null; R.assayPath = autoW ? [...autoW.path] : []; R.assayTab = 'finds'; R.filterCube = -1; R.filterLetter = null; R.filterCount = 0;
+    R.assayWord = autoW?.word || null; R.assayPath = autoW ? [...autoW.path] : []; R.assayTab = 'finds'; R.assayShowAll = false; R.filterCube = -1; R.filterLetter = null; R.filterCount = 0;
+
+    if (R.mode === 'rival' && !storage.getState().onboarding.rivalRuleSeen) storage.updateOnboarding({ rivalRuleSeen: true });
+
+    let nearMiss = null;
+    if (R.mode !== 'relaxed' && R.rankInfo && !R.rankInfo.isCrown && R.rankInfo.nextRank && R.rankInfo.pointsToNext > 0) {
+      const need = R.rankInfo.pointsToNext;
+      const missedPool = R.assayEntries.filter((e) => e.status === 'missed' || e.status === 'rival');
+      const pick = missedPool.find((e) => e.isBridge && e.grossPoints >= need)
+        || missedPool.find((e) => e.veinHits >= 1 && e.grossPoints >= need)
+        || missedPool.find((e) => e.isCommon && e.grossPoints >= need)
+        || missedPool.find((e) => e.grossPoints >= need)
+        || missedPool.find((e) => e.isBridge)
+        || missedPool[0] || null;
+      nearMiss = {
+        pointsToNext: need,
+        nextRankLabel: R.rankInfo.nextRank.label,
+        word: pick?.word || null,
+        wordPoints: pick?.grossPoints || 0,
+        isBridge: Boolean(pick?.isBridge),
+      };
+    }
 
     ui.cancelAllCeremonies();
     rig.cancelAllCeremonies();
@@ -1585,7 +1609,7 @@ export function createGameController(opts = {}) {
       score: R.score, modeBadge: badge,
       rankRatio: R.mode === 'relaxed' && R.harvestInfo ? R.harvestInfo.ratio : R.rankInfo.overallProgress,
       rankMetaText: R.mode === 'relaxed' && R.harvestInfo ? `${R.harvestInfo.pct}% of everyday tray words (${R.harvestInfo.foundCommonCount}/${R.harvestInfo.totalCommonCount})` : `${R.rankInfo.pctOfCCommon}% of common tray haul`,
-      autoBankedPoints: R.autoBanked, bestNote, rivalSettlement: R.rivalSettlement,
+      autoBankedPoints: R.autoBanked, bestNote, nearMiss, rivalSettlement: R.rivalSettlement,
       unlockedSpecimens: R.unlockedSpecs, buriedSpecimen: R.buriedSpec,
       missedCount: R.assayEntries.filter((e) => e.status === 'missed' || e.status === 'rival').length,
       rotation: R.rotation, forensicsTab: R.assayTab, selectedWord: R.assayWord,
@@ -1595,14 +1619,51 @@ export function createGameController(opts = {}) {
     const trayVis = res.initialScreen === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A';
     input.setAssayMode(true); input.setVeiled(!trayVis);
 
-    const nIdx = RIVAL_IDS.indexOf(R.rivalId), nextRid = nIdx >= 0 && nIdx + 1 < RIVAL_IDS.length ? RIVAL_IDS[nIdx + 1] : null;
-    R.nextDig = R.mode === 'rival' && nextRid && R.rivalSettlement?.outcome === 'win'
-      ? { text: `Ready for Tier ${RIVALS[nextRid].tier}: ${RIVALS[nextRid].name}?`, label: 'Next Rival', action: () => startMode({ mode: 'rival', rivalId: nextRid, gridSize: R.gridSize, durationSec: R.durationSec, ruleset: R.ruleset, openPreStartVeil: true }) }
-      : R.mode !== 'rival' && (R.gridSize === 5 || R.mode === 'solo')
-        ? { text: 'Ready to face Caleb "Creekside" Boone in AI Rivals?', label: 'Try Rivals', action: () => startMode({ mode: 'rival', rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: R.ruleset }) }
-        : R.gridSize === 5
-          ? { text: 'Try today’s 4×4 Daily Dig for one official shot.', label: 'Daily Dig', action: () => openDailyFlow({ ruleset: R.ruleset }) }
-          : { text: 'Explore 5×5 Big Vein (4+ letters) for deeper bridges.', label: 'Try 5×5', action: () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: R.ruleset }) };
+    // W6-S2-02: State-aware Next-Dig progression honoring CD-WF6-07 (direct S07 Rival launch across all tiers)
+    const todayStr = getLocalDateString(clk.epochNow());
+    const dailyDone = storage.getDailyStatus(todayStr).completed;
+    const rivalRecs = storage.getState().rivals || {};
+    const curRivalIdx = RIVAL_IDS.indexOf(R.rivalId);
+    const nextTierId = curRivalIdx >= 0 && curRivalIdx + 1 < RIVAL_IDS.length ? RIVAL_IDS[curRivalIdx + 1] : null;
+    const nextUndefeatedRival = RIVAL_IDS.find((id) => !((rivalRecs[id]?.wins || 0) > 0)) || null;
+    if (R.mode === 'rival' && nextTierId && R.rivalSettlement?.outcome === 'win') {
+      R.nextDig = {
+        text: `Ready for Tier ${RIVALS[nextTierId].tier}: ${RIVALS[nextTierId].name}?`,
+        label: 'Next Rival',
+        action: () => startMode({ mode: 'rival', rivalId: nextTierId, gridSize: R.gridSize, durationSec: R.durationSec, ruleset: R.ruleset }),
+      };
+    } else if (!dailyDone && R.mode !== 'daily') {
+      R.nextDig = {
+        text: 'Try today’s shared 4×4 Daily Dig — 1 official shot.',
+        label: 'Daily Dig',
+        action: () => openDailyFlow({ ruleset: R.ruleset }),
+      };
+    } else if (R.gridSize !== 5) {
+      R.nextDig = {
+        text: 'Explore 5×5 Big Vein (4+ letters) for deeper bridges.',
+        label: 'Try 5×5',
+        action: () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: R.ruleset }),
+      };
+    } else if (nextUndefeatedRival && !(R.mode === 'rival' && R.rivalId === nextUndefeatedRival)) {
+      R.nextDig = {
+        text: `Face Tier ${RIVALS[nextUndefeatedRival].tier} ${RIVALS[nextUndefeatedRival].name} in AI Rivals.`,
+        label: 'Try Rivals',
+        action: () => startMode({ mode: 'rival', rivalId: nextUndefeatedRival, gridSize: 4, durationSec: 180, ruleset: R.ruleset }),
+      };
+    } else if (R.mode !== 'relaxed') {
+      R.nextDig = {
+        text: 'Unwind on an untimed Relaxed study tray with 3 Glints.',
+        label: 'Relaxed Tray',
+        action: () => startMode({ mode: 'relaxed', gridSize: R.gridSize, ruleset: R.ruleset }),
+      };
+    } else {
+      R.nextDig = {
+        text: 'Challenge Tier 4 Arthur Mercer on a timed tray.',
+        label: 'Try Rivals',
+        action: () => startMode({ mode: 'rival', rivalId: 'mercer', gridSize: 4, durationSec: 180, ruleset: R.ruleset }),
+      };
+    }
+    const nextDigCard = $('assay-next-dig');
     if (nextDigCard) {
       nextDigCard.removeAttribute('hidden');
       if ($('next-dig-text')) $('next-dig-text').textContent = R.nextDig.text;
@@ -1635,7 +1696,9 @@ export function createGameController(opts = {}) {
     if (box.replaceChildren) box.replaceChildren(); else box.textContent = '';
     const items = filteredAssay();
     if (R.filterCube >= 0) { R.filterCount = items.length; syncAssayBar(); }
-    for (const it of items.slice(0, 120)) {
+    const PAGE_LIMIT = 120;
+    const shown = R.assayShowAll || items.length <= PAGE_LIMIT ? items : items.slice(0, PAGE_LIMIT);
+    for (const it of shown) {
       const btn = doc.createElement('button'); btn.type = 'button';
       btn.className = it.status === 'contested' ? 'assay-word-row assay-word-row--contested' : 'assay-word-row';
       btn.setAttribute('data-word', it.word); btn.setAttribute('data-status', it.status);
@@ -1650,7 +1713,18 @@ export function createGameController(opts = {}) {
       btn.addEventListener('click', () => selectAssayWord(it.word));
       box.appendChild(btn);
     }
-    if (nextDigCard && !nextDigCard.hasAttribute('hidden')) box.appendChild(nextDigCard);
+    if (!R.assayShowAll && items.length > PAGE_LIMIT) {
+      const more = doc.createElement('button');
+      more.id = 'btn-assay-show-all';
+      more.type = 'button';
+      more.className = 'btn btn--secondary btn--compact assay-show-all-btn';
+      const surf = doc.createElement('span');
+      surf.className = 'btn__surface';
+      surf.textContent = `Showing ${PAGE_LIMIT} of ${items.length} words — Show All`;
+      more.appendChild(surf);
+      more.addEventListener('click', () => { R.assayShowAll = true; renderAssayList(); });
+      box.appendChild(more);
+    }
   }
 
   function selectAssayWord(raw) {
@@ -1681,7 +1755,7 @@ export function createGameController(opts = {}) {
 
   function selectAssayTab(tab) {
     if (!['finds', 'near', 'veins', 'all'].includes(tab)) return R.assayTab;
-    R.assayTab = tab; ui.setAssayForensicsMeta({ forensicsTab: tab }); renderAssayList(); return tab;
+    R.assayTab = tab; R.assayShowAll = false; ui.setAssayForensicsMeta({ forensicsTab: tab }); renderAssayList(); return tab;
   }
 
   // NK-08 Dimmed-Cube Filter strictly gated to projected min cube size >= 44px (CD-WF2-08, ERR-03)
@@ -1695,7 +1769,7 @@ export function createGameController(opts = {}) {
     }
     if (!R.board || !Number.isInteger(idx) || idx < 0 || idx >= R.board.faces.length) return { applied: false, reason: 'invalid_cube' };
     if (R.filterCube === idx) return clearCubeFilter();
-    R.filterCube = idx; R.filterLetter = R.board.faces[idx];
+    R.filterCube = idx; R.filterLetter = R.board.faces[idx]; R.assayShowAll = false;
     const bit = 1 << idx;
     R.filterCount = R.assayEntries.filter((e) => (e.unionMask & bit) !== 0).length;
     ui.setAssayForensicsMeta({ filterLetter: R.filterLetter, filterCount: R.filterCount });
@@ -1705,7 +1779,7 @@ export function createGameController(opts = {}) {
   }
 
   function clearCubeFilter() {
-    R.filterCube = -1; R.filterLetter = null; R.filterCount = 0;
+    R.filterCube = -1; R.filterLetter = null; R.filterCount = 0; R.assayShowAll = false;
     ui.setAssayForensicsMeta({ filterLetter: null, filterCount: 0 }); syncAssayBar(); renderAssayList();
     return { applied: false, cleared: true };
   }
@@ -1788,6 +1862,12 @@ export function createGameController(opts = {}) {
     click('btn-assay-title', () => returnToTitle());
     click('btn-copy-daily', () => { if (R.lastDailySummary) { specimenUi.copyDailySummary(R.lastDailySummary); ariaGrid.getAnnouncer().announcePolite('Daily Dig summary copied.'); } });
     click('btn-heartbreaker', () => { const w = $('btn-heartbreaker')?.getAttribute('data-word'); if (w) { ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); selectAssayWord(w); } });
+    click('btn-assay-nearmiss', () => {
+      const w = $('btn-assay-nearmiss')?.getAttribute('data-word');
+      ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS);
+      selectAssayTab('near');
+      if (w) selectAssayWord(w);
+    });
     click('btn-nk08-clear', () => clearCubeFilter());
     click('btn-next-dig', () => R.nextDig?.action?.());
     for (const b of $('assay-tabs')?.querySelectorAll?.('[data-tab]') || []) on(b, 'click', () => selectAssayTab(b.getAttribute('data-tab')));

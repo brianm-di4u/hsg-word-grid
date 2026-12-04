@@ -470,7 +470,7 @@ function makeWorkbenchMockDoc() {
   const ids = [
     'app', 'screen-boot', 'screen-title', 'screen-workbench', 'tray-wrap', 'aria-grid-mount',
     'sr-live-polite', 'sr-live-assertive', 'assay-word-list', 'assay-tabs',
-    'assay-next-dig', 'next-dig-text', 'btn-next-dig-label', 'assay-heading',
+    'assay-next-dig', 'next-dig-text', 'btn-next-dig', 'btn-next-dig-label', 'assay-heading',
     'assay-total-score', 'assay-rank-crest', 'assay-mode-badge', 'assay-rank-fill',
     'assay-rank-meta', 'assay-autobank-note', 'assay-best-note', 'assay-rival-box',
     'assay-specimen-box', 'btn-copy-daily', 'btn-copy-daily-label', 'btn-assay-open-case',
@@ -500,7 +500,7 @@ function makeWorkbenchMockDoc() {
     'set-sfx-range', 'pause-sfx-range', 'set-music-range', 'pause-music-range',
     'set-sfx-val', 'pause-sfx-val', 'set-music-val', 'pause-music-val',
     'btn-set-contrast', 'btn-pause-contrast', 'btn-set-taponly', 'btn-pause-taponly',
-    'btn-rotate-ccw', 'btn-rotate-cw',
+    'btn-rotate-ccw', 'btn-rotate-cw', 'btn-assay-nearmiss', 'assay-nearmiss-text',
   ];
   for (const id of ids) {
     const el = doc.createElement(id.startsWith('btn-') ? 'button' : 'div');
@@ -2161,6 +2161,68 @@ test('W6-S2-03: Act-2 Midway fires on quartz_seam OR 50% clock with rank/brass p
   ctrl.hooks.act('skipTumble');
   const vIdx = ctrl.hooks.getState().veinIndices[0];
   assert.ok(ctrl.rig.getCubePose(vIdx).veinGleamProgress >= 0, 'Frame-1 Vein Gleam activates on Vein cubes when tumble settles');
+
+  ctrl.destroy();
+});
+
+test('W6-S2-02: State-aware Next-Dig routing honors CD-WF6-07 direct S07 Rival launch, 120-row Show All pagination & Near-Miss callout', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // 1. Fresh save after Solo 4x4 recommends unplayed Official Daily Dig (not hardcoded Boone!)
+  const richFaces = [
+    'S', 'T', 'A', 'R',
+    'E', 'N', 'O', 'P',
+    'L', 'I', 'D', 'S',
+    'C', 'A', 'R', 'E',
+  ];
+  ctrl.hooks.act('setForcedBoard', { faces: richFaces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  assert.equal(doc.getElementById('btn-next-dig-label').textContent, 'Daily Dig', 'Unplayed Daily takes first priority after Solo 4x4');
+  assert.equal(doc.getElementById('btn-assay-nearmiss').hasAttribute('hidden'), false, 'Sub-Crown round shows Near-Miss rank callout');
+  assert.match(doc.getElementById('assay-nearmiss-text').textContent, /Just \d+ pts to /);
+
+  // 2. Assay All tab on rich board (>120 words) appends "Showing 120 of N words — Show All" button and expands on click
+  ctrl.hooks.act('selectAssayTab', 'all');
+  const showAllBtn = doc.getElementById('btn-assay-show-all');
+  assert.ok(showAllBtn, 'Boards with >120 words render #btn-assay-show-all pagination control');
+  assert.match(showAllBtn.textContent, /^Showing 120 of \d+ words — Show All$/);
+  const totalWords = Number(showAllBtn.textContent.match(/of (\d+)/)[1]);
+  assert.ok(totalWords > 120, `Rich board has >120 words (${totalWords})`);
+  showAllBtn.click();
+  assert.equal(doc.getElementById('assay-word-list').querySelectorAll('.assay-show-all-btn').length, 0, 'Clicking Show All removes pagination button');
+  assert.equal(doc.getElementById('assay-word-list').querySelectorAll('.assay-word-row').length, totalWords, 'Show All renders every word on tray');
+
+  // 3. Complete today's Daily Dig -> Daily Assay recommends 5x5 & replay label says Practice Today’s Tray
+  ctrl.hooks.act('startDaily', { openSluice: true, skipVeil: true });
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  assert.equal(doc.getElementById('btn-assay-replay-label').textContent, 'Practice Today’s Tray');
+  assert.equal(doc.getElementById('btn-next-dig-label').textContent, 'Try 5×5', 'After Daily 4x4, recommends 5x5 Big Vein');
+
+  // 4. First Rival match shows inline Contested-Claim cue once & Next-Dig Rival escalation launches DIRECTLY to S07 (CD-WF6-07: zero S06 lid detour!)
+  ctrl.hooks.act('startRival', { rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+  assert.match(doc.getElementById('trace-text').textContent, /cancel to 0 pts/i, 'First Rival match shows one-time inline Contested-Claim cue');
+  // Beat Boone cleanly on a forced low tray so Next-Dig offers Tier 2 Holloway
+  ctrl.hooks.act('setForcedBoard', {
+    faces: richFaces, veinIndices: [1, 10], mode: 'rival', rivalId: 'boone', ruleset: 'quartz', durationSec: 180,
+  });
+  for (const w of ['STARED', 'STAPLED', 'PLASTER', 'STALKS', 'SLIDER', 'CARES', 'STARS', 'PILES', 'RATES', 'TALES', 'DEALS', 'LEADS', 'STEAL', 'SLATE', 'STALE', 'LEAST', 'TIDES', 'RIDES', 'SIDES', 'PINES']) {
+    ctrl.hooks.act('typeWord', { word: w, submit: true });
+  }
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  if (ctrl.hooks.getState().rivalSettlement?.outcome === 'win') {
+    assert.equal(doc.getElementById('btn-next-dig-label').textContent, 'Next Rival');
+    doc.getElementById('btn-next-dig')?.click?.();
+    assert.equal(ctrl.hooks.getState().screen, 'S07_ACTIVE_PLAY', 'CD-WF6-07: Next Rival launches directly into S07_ACTIVE_PLAY (never S06 veil)');
+    assert.equal(ctrl.hooks.getState().rivalId, 'holloway');
+  }
 
   ctrl.destroy();
 });

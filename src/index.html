@@ -206,6 +206,7 @@
 <div class="rank-meter"><div class="rank-meter__track"><div id="assay-rank-fill" class="rank-meter__fill"></div></div><span id="assay-rank-meta" class="rank-meter__label">0% of common tray haul</span></div>
 <p id="assay-autobank-note" class="assay-note" hidden></p>
 <p id="assay-best-note" class="assay-note" hidden></p>
+<button id="btn-assay-nearmiss" type="button" class="nearmiss-chip" hidden><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-bridge"/></svg><span id="assay-nearmiss-text"></span></button>
 </div>
 <div id="assay-rival-box" class="rival-showdown" hidden>
 <div class="rival-showdown__head"><span class="rival-showdown__id"><span class="rival-pip__avatar rival-showdown__avatar" aria-hidden="true"><img id="rival-showdown-img" class="rival-pip__img" width="256" height="256" decoding="async" alt="" hidden><span id="rival-showdown-monogram" class="rival-pip__mono">CB</span></span><span id="rival-showdown-name" class="rival-showdown__name">Caleb "Creekside" Boone</span></span><span id="rival-outcome-seal" class="outcome-seal">Claim Won</span><button id="btn-beat1-skip" type="button" class="btn btn--ghost btn--mini" hidden><span class="btn__surface">Skip</span></button></div>
@@ -233,8 +234,9 @@
 <button id="ftab-all" type="button" role="tab" aria-selected="false" aria-controls="assay-word-list" data-tab="all" class="tab-btn" tabindex="-1">All</button>
 </div>
 <p id="assay-hint-line" class="assay-hint-line">Tap any word to trace on the tray</p>
-<div id="assay-word-list" class="assay-word-list" role="tabpanel" aria-label="Tray word list"><div id="assay-next-dig" class="next-dig-card" hidden><span id="next-dig-text" class="next-dig-card__text"></span><button id="btn-next-dig" type="button" class="btn btn--secondary btn--mini"><span class="btn__surface" id="btn-next-dig-label">Try Next</span></button></div></div>
+<div id="assay-word-list" class="assay-word-list" role="tabpanel" aria-label="Tray word list"></div>
 </div>
+<div id="assay-next-dig" class="next-dig-card" hidden><span id="next-dig-text" class="next-dig-card__text"></span><button id="btn-next-dig" type="button" class="btn btn--secondary btn--mini"><span class="btn__surface" id="btn-next-dig-label">Try Next</span></button></div>
 <div id="assay-replay-bar" class="assay-replay-bar" hidden>
 <button id="btn-assay-replay" type="button" class="btn btn--primary btn--replay"><span class="btn__surface"><span id="btn-assay-replay-label">Tumble Again</span></span></button>
 <button id="btn-assay-title" type="button" class="btn btn--secondary btn--replay-sub"><span class="btn__surface">Title</span></button>
