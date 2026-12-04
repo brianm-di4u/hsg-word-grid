@@ -98,6 +98,28 @@ export const AMBIENCE_BED_GAINS = Object.freeze({
   title_bench: Object.freeze([1.46, 1.16]),
 });
 
+// W6-S5-06: Acoustic folk-string pick transient (-18 dB, 3 ms bandpass) & cedar/spruce wood-body formants
+export const FOLK_STRING_VOICING = Object.freeze({
+  pickGainDb: -18,
+  pickGainLinear: 0.126, // ~-18 dB relative to string body
+  pickDurationSec: 0.003,
+  pickBandpassHz: Object.freeze({
+    dulcimer: 3000,
+    guitar: 2600,
+    staccato_guitar: 2750,
+    clawhammer: 2350,
+    crosspick: 2500,
+  }),
+  pickQ: 1.6,
+  bodyLowHz: 210,
+  bodyLowQ: 1.5,
+  bodyLowGainDb: 2.4,
+  bodyMidHz: 480,
+  bodyMidQ: 1.8,
+  bodyMidGainDb: 1.8,
+  bodyCompGain: 0.90,
+});
+
 const MUSIC_SET = new Set(AUDIO_MANIFEST.music);
 const AMBIENCE_SET = new Set(AUDIO_MANIFEST.ambience);
 
@@ -301,6 +323,10 @@ export function createAudioGraph(ctx, opts = {}) {
   const musicHighShelf = makeFilter(ctx, 'highshelf', 6000, 0.707, -4.0, musicDuckFilter);
   const musicScoop = makeFilter(ctx, 'peaking', 2600, 0.9, -3.0, musicHighShelf);
   const musicBus = makeGain(ctx, 1.0, musicScoop);
+  // W6-S5-06: Shared acoustic wood-body resonance formants (~210 Hz & ~480 Hz) for stringed folk voices
+  const stringBodyMid = makeFilter(ctx, 'peaking', FOLK_STRING_VOICING.bodyMidHz, FOLK_STRING_VOICING.bodyMidQ, FOLK_STRING_VOICING.bodyMidGainDb, musicBus);
+  const stringBodyLow = makeFilter(ctx, 'peaking', FOLK_STRING_VOICING.bodyLowHz, FOLK_STRING_VOICING.bodyLowQ, FOLK_STRING_VOICING.bodyLowGainDb, stringBodyMid);
+  const musicStringBus = makeGain(ctx, FOLK_STRING_VOICING.bodyCompGain, stringBodyLow);
 
   // 2. ambienceBus (0.14): HPF 180 Hz + LPF 750 Hz (zero overlap with 850-3200 Hz gameplay corridor)
   const ambOutGain = makeGain(ctx, AUDIO.buses.ambience * ambVol, busSummer);
@@ -403,6 +429,7 @@ export function createAudioGraph(ctx, opts = {}) {
   function routeVoice(sourceNode, opt = {}) {
     const destBus = opt.bus === 'ui' ? sfxUiBus
       : opt.bus === 'beat1b' ? beat1bBus
+      : opt.bus === 'music_string' ? musicStringBus
       : opt.bus === 'music' ? musicBus
       : opt.bus === 'ambience' ? ambienceBus
       : sfxGameplayBus;
@@ -425,7 +452,7 @@ export function createAudioGraph(ctx, opts = {}) {
     tail.connect(destBus);
 
     const wet = Number(opt.wetSend) || 0;
-    if (wet > 0 && opt.bus !== 'music' && opt.bus !== 'ambience') {
+    if (wet > 0 && opt.bus !== 'music' && opt.bus !== 'music_string' && opt.bus !== 'ambience') {
       const wetTarget = opt.bus === 'ui' || opt.bus === 'beat1b' ? sfxUiWetMaster : sfxGameplayWetMaster;
       const send = makeGain(ctx, wet, wetTarget);
       tail.connect(send);
@@ -437,6 +464,7 @@ export function createAudioGraph(ctx, opts = {}) {
     ctx,
     buses: {
       music: musicBus,
+      musicString: musicStringBus,
       musicOut: musicOutGain,
       ambience: ambienceBus,
       ambienceOut: ambOutGain,
@@ -452,6 +480,8 @@ export function createAudioGraph(ctx, opts = {}) {
       musicScoop,
       musicHighShelf,
       musicDuckFilter,
+      stringBodyLow,
+      stringBodyMid,
       ambHpf,
       ambLpf,
       sfxGameplayLpf,
@@ -701,28 +731,49 @@ function playMusicVoice(ctx, graph, inst, t, midi, dur, level, pan = 0) {
     return;
   }
 
-  // Stringed folk voices: dulcimer, guitar, staccato_guitar, clawhammer, crosspick
+  // Stringed folk voices: dulcimer, guitar, staccato_guitar, clawhammer, crosspick (W6-S5-06)
   const isStaccato = inst === 'staccato_guitar';
   const isClaw = inst === 'clawhammer' || inst === 'crosspick';
   const decay = isStaccato ? 0.16 : isClaw ? 0.24 : inst === 'dulcimer' ? 0.44 : 0.34;
   const end = t + Math.max(0.09, Math.min(dur * 0.95, decay));
-  const lpStart = inst === 'dulcimer' ? 2300 : isClaw ? 1950 : 2100;
-  const lpEnd = isStaccato ? 520 : 640;
+  const lpStart = inst === 'dulcimer' ? 2200 : isClaw ? 1850 : 2000;
+  const lpEnd = isStaccato ? 520 : 620;
 
   g.setValueAtTime(0.0001, t);
   g.linearRampToValueAtTime(level, t + 0.003);
   g.exponentialRampToValueAtTime(0.0001, end);
 
-  const lpf = makeFilter(ctx, 'lowpass', lpStart, 0.8, 0, null);
+  const voiceSum = makeGain(ctx, 1.0, null);
+  const lpf = makeFilter(ctx, 'lowpass', lpStart, 0.8, 0, voiceSum);
   lpf.frequency.setValueAtTime(lpStart, t);
   lpf.frequency.exponentialRampToValueAtTime(lpEnd, end);
   env.connect(lpf);
-  graph.routeVoice(lpf, { bus: 'music', pan });
+
+  // Restrained (-18 dB) 3ms bandpass-filtered pick/nail attack transient (W6-S5-06)
+  if (graph.noiseBuffer && typeof ctx.createBufferSource === 'function') {
+    const pickHz = FOLK_STRING_VOICING.pickBandpassHz[inst] || 2600;
+    const pickLevel = Math.max(0.0005, level * FOLK_STRING_VOICING.pickGainLinear);
+    const pickSrc = ctx.createBufferSource();
+    pickSrc.buffer = graph.noiseBuffer;
+    pickSrc.loop = true;
+    const pickBp = makeFilter(ctx, 'bandpass', pickHz, FOLK_STRING_VOICING.pickQ, 0, null);
+    const pickEnv = makeGain(ctx, 0.0001, voiceSum);
+    pickEnv.gain.setValueAtTime(0.0001, t);
+    pickEnv.gain.linearRampToValueAtTime(pickLevel, t + 0.0008);
+    pickEnv.gain.exponentialRampToValueAtTime(0.0001, t + 0.0008 + FOLK_STRING_VOICING.pickDurationSec);
+    pickSrc.connect(pickBp);
+    pickBp.connect(pickEnv);
+    const pickOff = (((t * 1.37 + safeMidi * 0.13) % 1.4) + 1.4) % 1.4;
+    pickSrc.start(t, pickOff);
+    pickSrc.stop(t + 0.012);
+  }
+
+  graph.routeVoice(voiceSum, { bus: 'music_string', pan });
 
   const o1 = ctx.createOscillator();
   o1.type = inst === 'dulcimer' ? 'triangle' : 'sawtooth';
   o1.frequency.setValueAtTime(f, t);
-  const g1 = makeGain(ctx, inst === 'dulcimer' ? 0.85 : 0.45, env);
+  const g1 = makeGain(ctx, inst === 'dulcimer' ? 0.85 : 0.38, env);
   o1.connect(g1);
   o1.start(t);
   o1.stop(end + 0.03);
@@ -731,7 +782,7 @@ function playMusicVoice(ctx, graph, inst, t, midi, dur, level, pan = 0) {
   o2.type = 'triangle';
   o2.frequency.setValueAtTime(inst === 'dulcimer' ? f * 2 : f, t);
   if (o2.detune) o2.detune.setValueAtTime(inst === 'dulcimer' ? 3 : -4, t);
-  const g2 = makeGain(ctx, inst === 'dulcimer' ? 0.22 : 0.55, env);
+  const g2 = makeGain(ctx, inst === 'dulcimer' ? 0.22 : 0.62, env);
   o2.connect(g2);
   o2.start(t);
   o2.stop(end + 0.03);

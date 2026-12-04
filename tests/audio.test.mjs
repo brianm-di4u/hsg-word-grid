@@ -755,4 +755,52 @@ export const tests = [
       t.expect(live.maxPeak <= 0.72, `Live default-volume peak ${live.maxPeak} <= 0.72 (strictly linear below 0.78 WaveShaper knee, down from 0.811/0.822)`);
     },
   },
+  {
+    name: 'audio: W6-S5-06 folk-string pick transient & wood-body warmth preserve OfflineAudioContext determinism & < 0.92 headroom',
+    viewports: ['desktop'],
+    async run(t) {
+      await waitBootReady(t);
+      const res = await t.page.evaluate(async () => {
+        const states = [
+          { id: 'STATE_TITLE_PORCH', rivalId: null },
+          { id: 'STATE_SURFACE_PANNING', rivalId: 'boone' },
+          { id: 'STATE_SURFACE_PANNING', rivalId: 'vance' },
+          { id: 'STATE_VEIN_DRIVE', rivalId: 'mercer' },
+          { id: 'STATE_LAST_LIGHT', rivalId: null },
+        ];
+        const rows = [];
+        for (const s of states) {
+          const a = await window.__game.audioRender(s.id, 3.0, false, {
+            seed: 77,
+            rivalId: s.rivalId,
+            sfxVolume: 1.0,
+            musicVolume: 1.0,
+            ambienceVolume: 1.0,
+          });
+          const b = await window.__game.audioRender(s.id, 3.0, false, {
+            seed: 77,
+            rivalId: s.rivalId,
+            sfxVolume: 1.0,
+            musicVolume: 1.0,
+            ambienceVolume: 1.0,
+          });
+          rows.push({
+            label: `${s.id}/${s.rivalId || 'solo'}`,
+            ok: a.ok && b.ok,
+            peak: a.peak,
+            rms: a.rms,
+            deterministic: a.peak === b.peak && a.rms === b.rms && a.stereo === b.stereo,
+            notes: a.built?.notes || 0,
+          });
+        }
+        return rows;
+      });
+      for (const r of res) {
+        t.log(`W6-S5-06 ${r.label}: peak=${r.peak}, rms=${r.rms}, notes=${r.notes}, det=${r.deterministic}`);
+        t.equal(r.ok, true, `${r.label} renders cleanly`);
+        t.equal(r.deterministic, true, `${r.label} pick transient + wood-body render is deterministic`);
+        t.expect(r.peak >= 0.05 && r.peak < 0.92, `${r.label} peak ${r.peak} in [0.05, 0.92)`);
+      }
+    },
+  },
 ];

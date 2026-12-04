@@ -20,6 +20,7 @@ import {
   AMBIENCE_BED_GAINS,
   AUDIO_MANIFEST,
   CUE_TONE_GAIN_SCALE,
+  FOLK_STRING_VOICING,
   NAMED_MIXES,
   NK07_ARPEGGIO_MIDI,
   TRACE_PENTATONIC_MIDI,
@@ -1231,4 +1232,66 @@ test('W6-S6-06: cue tone() & ambience bed gains are trimmed ~2-3 dB and mix:act3
   assert.equal(stacked.resolvedName, 'mix:act3-stacked-showdown');
   assert.ok(scheduledOscs >= 60, `mix:act3-stacked-showdown exercises dense voice overlap (${scheduledOscs} oscillators)`);
   assert.ok(scheduledBufs >= 18, `mix:act3-stacked-showdown stacks ambience + Beat 1B + bridge noise (${scheduledBufs} buffer sources)`);
+});
+
+test('W6-S5-06: all 5 stringed folk voices add restrained (-18 dB) 3ms bandpass pick transient & 210/480 Hz wood-body formants', () => {
+  // 1. Verify FOLK_STRING_VOICING parameters
+  assert.equal(FOLK_STRING_VOICING.pickGainDb, -18);
+  assert.ok(Math.abs(20 * Math.log10(FOLK_STRING_VOICING.pickGainLinear) - (-18)) < 0.2, 'pickGainLinear matches -18 dB');
+  assert.equal(FOLK_STRING_VOICING.pickDurationSec, 0.003, '3ms pick transient duration');
+  assert.equal(FOLK_STRING_VOICING.bodyLowHz, 210);
+  assert.equal(FOLK_STRING_VOICING.bodyMidHz, 480);
+  for (const inst of ['dulcimer', 'guitar', 'staccato_guitar', 'clawhammer', 'crosspick']) {
+    assert.ok(FOLK_STRING_VOICING.pickBandpassHz[inst] >= 2200 && FOLK_STRING_VOICING.pickBandpassHz[inst] <= 3200, `${inst} pick bandpass frequency set`);
+  }
+
+  // 2. Verify shared acoustic wood-body resonance chain in createAudioGraph()
+  const ctx0 = makeMockAudioContext();
+  const g0 = createAudioGraph(ctx0, { sfxVolume: 0.85, musicVolume: 0.55, seed: 9 });
+  assert.equal(g0.filters.stringBodyLow.type, 'peaking');
+  assert.equal(g0.filters.stringBodyLow.frequency.value, 210);
+  assert.ok(g0.filters.stringBodyLow.gain.value > 0 && g0.filters.stringBodyLow.gain.value <= 3.5);
+  assert.equal(g0.filters.stringBodyMid.type, 'peaking');
+  assert.equal(g0.filters.stringBodyMid.frequency.value, 480);
+  assert.ok(g0.filters.stringBodyMid.gain.value > 0 && g0.filters.stringBodyMid.gain.value <= 3.0);
+  assert.ok(g0.buses.musicString.connections.includes(g0.filters.stringBodyLow), 'musicStringBus feeds 210 Hz wood-body formant');
+  assert.ok(g0.filters.stringBodyLow.connections.includes(g0.filters.stringBodyMid), '210 Hz formant feeds 480 Hz wood-body formant');
+  assert.ok(g0.filters.stringBodyMid.connections.includes(g0.buses.music), '480 Hz formant feeds musicBus');
+
+  // 3. Exercise all 5 stringed folk voices across music states & verify 3ms -18 dB pick bursts + musicStringBus routing
+  const cases = [
+    { inst: 'dulcimer', state: 'STATE_TITLE_PORCH', rivalId: null },
+    { inst: 'guitar', state: 'STATE_SURFACE_PANNING', rivalId: 'boone' },
+    { inst: 'staccato_guitar', state: 'STATE_SURFACE_PANNING', rivalId: 'vance' },
+    { inst: 'clawhammer', state: 'STATE_VEIN_DRIVE', rivalId: 'mercer' },
+    { inst: 'crosspick', state: 'STATE_LAST_LIGHT', rivalId: null },
+  ];
+  for (const c of cases) {
+    const ctx = makeMockAudioContext();
+    const graph = createAudioGraph(ctx, { sfxVolume: 0.85, musicVolume: 0.55, seed: 13 });
+    const cfg = getMusicScoreConfig(c.state, { rivalId: c.rivalId });
+    assert.equal(cfg.leadInst, c.inst, `${c.state}/${c.rivalId} uses leadInst=${c.inst}`);
+    const beforeSrcs = ctx.created.sources.length;
+    const beforeFilters = ctx.created.filters.length;
+    const res = scheduleMusicRange(ctx, graph, 0, 4, c.state, { rivalId: c.rivalId, seed: 13 });
+    const addedSrcs = ctx.created.sources.slice(beforeSrcs);
+    const addedFilters = ctx.created.filters.slice(beforeFilters);
+    const pickHz = FOLK_STRING_VOICING.pickBandpassHz[c.inst];
+    const pickBps = addedFilters.filter((f) => f.type === 'bandpass' && Math.abs(f.frequency.value - pickHz) < 1);
+    assert.ok(addedSrcs.length >= 6, `${c.inst} emits pick-noise BufferSources (${addedSrcs.length})`);
+    assert.ok(pickBps.length >= 6, `${c.inst} filters pick transients via ${pickHz} Hz bandpass (${pickBps.length})`);
+    for (const s of addedSrcs) {
+      assert.ok(s.stoppedAt - s.startedAt <= 0.015, `${c.inst} pick burst stays brief (${((s.stoppedAt - s.startedAt) * 1000).toFixed(1)}ms <= 15ms)`);
+    }
+    // Every pick bandpass feeds a restrained (-18 dB) pick envelope
+    for (const bp of pickBps) {
+      const pickEnv = bp.connections[0];
+      const peakLin = Math.max(...pickEnv.gain.events.filter((e) => e.op === 'lin').map((e) => e.v));
+      assert.ok(peakLin > 0 && peakLin <= cfg.leadGain * 0.15, `${c.inst} pick level ${peakLin.toFixed(4)} restrained at ~-18 dB`);
+    }
+    // Zero G# introduced
+    for (const midi of res.pitchList) {
+      assert.equal(isTwoSharpMidi(midi), true, `${c.inst} preserves strict 2-sharp harmonic lockstep`);
+    }
+  }
 });
