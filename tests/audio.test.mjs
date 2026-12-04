@@ -25,7 +25,8 @@ async function stepMs(t, totalMs, chunkMs = 200) {
   }
 }
 
-// Rich vowel/consonant 4x4 tray producing 400 ENABLE words & 58 deterministic Mercer claims at seed 707,
+// Rich vowel/consonant 4x4 tray producing 400 ENABLE words & 64 deterministic Mercer claims at seed 707
+// (updated from 58 -> 64 when W6-S3-03 retuned rival ceilings for <20% saturation),
 // driving Beat 1B visual stride down to ~21ms (< 48ms audio throttle) and > 16 visual ticks.
 const DENSE_RIVAL_4X4 = [
   'S', 'T', 'A', 'R',
@@ -35,10 +36,10 @@ const DENSE_RIVAL_4X4 = [
 ];
 
 const MERCER_SHARED_WORDS = [
-  'DOC', 'IDLER', 'IDLES', 'CONE', 'ONES', 'SNORE', 'SNORES', 'SLOES', 'ALONE', 'ORAL',
-  'SNAILS', 'SLOP', 'SLOPE', 'SILO', 'DATES', 'NETS', 'ROPES', 'TAD', 'LOPE', 'CORALS',
-  'RATES', 'PETS', 'ALOES', 'TENDRIL', 'CAPES', 'ANTES', 'RANTS', 'DATE', 'SLOE', 'OPALS',
-  'IRATE', 'POETS', 'STAID', 'STAIR', 'ENTAIL', 'DONS',
+  'COLA', 'CONES', 'CAPON', 'DOPES', 'STAND', 'PONE', 'CAPES', 'ARDOR', 'IDLER', 'IDLES',
+  'IDLERS', 'SNORE', 'SNORES', 'DAIS', 'ORALS', 'RATES', 'ELOPE', 'ELOPES', 'ALONE', 'PAROLES',
+  'CORAL', 'LIAR', 'PODS', 'TAD', 'CAROLS', 'RAILS', 'ROLES', 'SILO', 'OPENS', 'LOPE',
+  'CAPONS', 'ALOES', 'SLOES', 'POLES', 'SERAPES', 'NETS',
 ];
 
 export const tests = [
