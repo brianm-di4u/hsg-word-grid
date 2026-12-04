@@ -16,12 +16,14 @@ import {
   CONDUIT_3D_METRICS,
   ENV_INTENSITIES,
   QUALITY_TIERS,
+  SETTLED_SIDE_QUARTZ,
   TRAY_3D_METRICS,
   TUMBLE_3D_DURATION_MS,
   VEIL_LIFT_DURATION_MS,
   WATCHDOG_CONFIG,
   buildDailyLidPlateTex,
   buildOuachitaStudioEnvTexture,
+  buildSettledQuartzSideCanvas,
   buildVeilCoverTex,
   computeConduitSegmentSpan,
   computeTargetCubeQuaternion,
@@ -40,6 +42,7 @@ import {
   paintQuartzFaceSlot,
   probe,
   resolve3DCubeState,
+  selectSideWallMode,
 } from '../src/js/board3d.js';
 import { QUARTZ_STATES, ON_QUARTZ_SIGNALS, contrastRatio, drawOctagonBevel } from '../src/js/materials.js';
 import { logicalToVisualCoords, visualToLogicalIndex } from '../src/js/board.js';
@@ -872,4 +875,24 @@ test('W6-S1-03: upper-bevel conduits clear 72% top-face safe zone & active_body 
   const src = fs.readFileSync(path.join(ROOT, 'src', 'js', 'board3d.js'), 'utf8');
   const glintBlock = src.slice(src.indexOf('function syncGlintBracket'), src.indexOf('function syncPocketEcho'));
   assert.match(glintBlock, /toneMapped:\s*false/, 'syncGlintBracket material sets toneMapped: false');
+});
+
+test('W6-S1-04: preserves 6-face sibling letters during tumble & mutes settled side walls to frosted quartz (<= 1.35:1)', () => {
+  // Phase selector preserves full sibling glyphs mid-air and swaps to frosted quartz once seated
+  assert.equal(selectSideWallMode({ tumbleActive: true, cubeLanded: false, isAssayDim: false }), 'tumble_glyphs');
+  assert.equal(selectSideWallMode({ tumbleActive: true, cubeLanded: true, isAssayDim: false }), 'settled_frosted');
+  assert.equal(selectSideWallMode({ tumbleActive: false, cubeLanded: true, isAssayDim: false }), 'settled_frosted');
+  assert.equal(selectSideWallMode({ tumbleActive: false, cubeLanded: true, isAssayDim: true }), 'assay_dim');
+
+  // Settled frosted quartz side texture stays strictly <= 1.35:1 local contrast with ZERO decoy glyphs
+  const ratio = contrastRatio(SETTLED_SIDE_QUARTZ.highlight, SETTLED_SIDE_QUARTZ.shadow);
+  assert.ok(ratio <= 1.35, `settled frosted quartz side wall contrast (${ratio.toFixed(2)}:1) <= 1.35:1`);
+
+  const ctx = createRecordingCanvasCtx();
+  const fakeDoc = { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) };
+  const c = buildSettledQuartzSideCanvas(fakeDoc);
+  assert.equal(c.width, SETTLED_SIDE_QUARTZ.sizePx);
+  assert.equal(c.height, SETTLED_SIDE_QUARTZ.sizePx);
+  const textDraws = ctx.ops.filter((o) => o.op === 'fillText');
+  assert.equal(textDraws.length, 0, 'settled side-wall texture renders ZERO dark decoy letter glyphs');
 });

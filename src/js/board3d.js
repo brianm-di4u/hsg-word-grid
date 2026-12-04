@@ -1891,6 +1891,39 @@ function traceOctagonSlot(ctx, x0, y0, size, cutRatio = 0.111) {
   ctx.closePath();
 }
 
+export const SETTLED_SIDE_QUARTZ = Object.freeze({
+  highlight: '#E6E2D8',
+  mid: '#DCD7CC',
+  shadow: '#CFCAC0',
+  sizePx: 64,
+});
+
+export function selectSideWallMode({ tumbleActive = false, cubeLanded = true, isAssayDim = false } = {}) {
+  if (isAssayDim) return 'assay_dim';
+  if (tumbleActive && !cubeLanded) return 'tumble_glyphs';
+  return 'settled_frosted';
+}
+
+export function buildSettledQuartzSideCanvas(doc) {
+  const s = SETTLED_SIDE_QUARTZ.sizePx;
+  const c = makeCanvas(doc, s, s);
+  const ctx = c.getContext('2d');
+  if (!ctx) return c;
+  // Clean frosted translucent Mount Ida quartz vertical walls (<= 1.35:1 local contrast, zero decoy glyphs)
+  const gr = ctx.createLinearGradient(0, 0, s, s);
+  gr.addColorStop(0.0, SETTLED_SIDE_QUARTZ.highlight);
+  gr.addColorStop(0.52, SETTLED_SIDE_QUARTZ.mid);
+  gr.addColorStop(1.0, SETTLED_SIDE_QUARTZ.shadow);
+  ctx.fillStyle = gr;
+  ctx.fillRect(0, 0, s, s);
+  // Whisper-subtle frosted horizontal polish grain strictly within highlight..shadow bounds
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.fillRect(0, 4, s, 6);
+  ctx.fillStyle = 'rgba(180, 174, 162, 0.12)';
+  ctx.fillRect(0, s - 10, s, 8);
+  return c;
+}
+
 export function resolve3DCubeState({
   isAssay = false,
   assayHit = false,
@@ -2944,6 +2977,9 @@ export function createBoard3DRenderer(options = {}) {
   const sideAtlasCanvas = makeCanvas(doc, SIDE_ATLAS_W, SIDE_ATLAS_H);
   const sideAtlasCtx = sideAtlasCanvas.getContext('2d');
   const sideAtlasTex = trackTex(makeTexture(sideAtlasCanvas, renderer, true, aniso0));
+  // W6-S1-04: Tiny 64x64 frosted translucent quartz side texture for settled cubes (<= 1.35:1, zero bold decoy letters)
+  const settledSideCanvas = buildSettledQuartzSideCanvas(doc);
+  const settledSideTex = trackTex(makeTexture(settledSideCanvas, renderer, true, aniso0));
 
   const initGridSize = options.gridSize === 5 ? 5 : 4;
   let rawDpr = Number(options.dpr ?? (win?.devicePixelRatio || 1));
@@ -2957,7 +2993,8 @@ export function createBoard3DRenderer(options = {}) {
   let topAtlasTex = trackTex(makeTexture(topAtlasCanvas, renderer, true, aniso0));
 
   // Blender `quartz_cube` 3-material-slot setup:
-  // [0] quartz_sides (5 sibling faces), [1] quartz_bevel (refractive clearcoat rim), [2] quartz_top (glare-free crown)
+  // [0] quartz_sides (full 6-face sibling letters mid-tumble -> frosted translucent quartz once seated per W6-S1-04)
+  // [1] quartz_bevel (refractive clearcoat rim), [2] quartz_top (glare-free crown)
   const sideQuartzMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
       map: sideAtlasTex,
@@ -2969,9 +3006,20 @@ export function createBoard3DRenderer(options = {}) {
     }),
     ENV_INTENSITIES.quartzSides,
   );
+  const sideQuartzSettledMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      map: settledSideTex,
+      roughness: 0.28,
+      metalness: 0.0,
+      clearcoat: 0.54,
+      clearcoatRoughness: 0.20,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.quartzSides,
+  );
   const sideQuartzDimMat = new THREE.MeshStandardMaterial({
-    map: sideAtlasTex,
-    color: 0xa4a9a1,
+    map: settledSideTex,
+    color: 0x9ea39b,
     roughness: 0.94,
     metalness: 0.0,
     envMap: studioEnvTex,
@@ -3025,7 +3073,8 @@ export function createBoard3DRenderer(options = {}) {
     map: topAtlasTex,
     toneMapped: false,
   });
-  const matsActive = [sideQuartzMat, bevelQuartzMat, topQuartzMat];
+  const matsActiveTumble = [sideQuartzMat, bevelQuartzMat, topQuartzMat];
+  const matsActiveSettled = [sideQuartzSettledMat, bevelQuartzMat, topQuartzMat];
   const matsDim = [sideQuartzDimMat, bevelQuartzDimMat, topQuartzDimMat];
 
   // Piece 2 (`vein_collar`) PBR Materials: faceted translucent-sheen mineral-jade bezel (#174A54 warm-light compensated, IOR 1.544, >= 4.5:1) + brilliant corner pips
@@ -3323,7 +3372,7 @@ export function createBoard3DRenderer(options = {}) {
       const geo = cubeBaseGeo.clone();
       geo.userData.baseUv = baseUvCopy;
       geo.userData.faceGroups = faceGroupsCopy;
-      const mesh = new THREE.Mesh(geo, matsActive);
+      const mesh = new THREE.Mesh(geo, matsActiveSettled);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.name = `quartz-cube-${i}`;
@@ -4007,7 +4056,13 @@ export function createBoard3DRenderer(options = {}) {
       }
 
       const isDimCube = cubeState === 'assay_dim';
-      mesh.material = isDimCube ? matsDim : matsActive;
+      const cubeLanded = !tumble.active || (tumble.plan && tumble.elapsedMs >= tumble.plan.cubes[i].landMs);
+      const sideMode = selectSideWallMode({ tumbleActive: tumble.active, cubeLanded, isAssayDim: isDimCube });
+      mesh.material = sideMode === 'assay_dim'
+        ? matsDim
+        : sideMode === 'tumble_glyphs'
+          ? matsActiveTumble
+          : matsActiveSettled;
       const vc = veinCollars[i];
       if (vc) {
         const showCollar = hasVein && state.ruleset === 'quartz';
@@ -5004,6 +5059,7 @@ export function createBoard3DRenderer(options = {}) {
       tumbleElapsedMs: Math.round(tumble.elapsedMs),
       tumbleDurationMs: tumble.durationMs,
       tumbleProgress: tumble.durationMs > 0 ? +(clamp01(tumble.elapsedMs / tumble.durationMs)).toFixed(3) : 1,
+      sideWallMode: tumble.active ? 'tumble_glyphs' : 'settled_frosted',
       rotation: rig ? rig.getRotation() : state.rotation,
       rotating: rotAnim.active || Boolean(rig && rig.isRotating()),
       gridSize: state.gridSize,
@@ -5096,6 +5152,7 @@ export function createBoard3DRenderer(options = {}) {
     if (studioEnvTex) texs.add(studioEnvTex);
 
     collectMat(sideQuartzMat);
+    collectMat(sideQuartzSettledMat);
     collectMat(sideQuartzDimMat);
     collectMat(bevelQuartzMat);
     collectMat(bevelQuartzDimMat);
