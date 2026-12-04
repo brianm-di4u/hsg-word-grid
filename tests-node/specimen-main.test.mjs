@@ -1795,3 +1795,55 @@ test('W6-P-N04: selectAssayWord illuminates exact 1x traced path for claimed/con
 
   ctrl.destroy();
 });
+
+test('W6-S2-11: crossing an Assay Rank tier live pulses #hud-rank-delta (.is-promoted) while resume & Relaxed stay quiet', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // Compact low-C_common board so a single word claim crosses straight into Pebble (rankIndex 0)
+  const lowTrayFaces = [
+    'Qu', 'A', 'R', 'T',
+    'Z',  'X', 'V', 'J',
+    'K',  'W', 'B', 'F',
+    'X',  'J', 'V', 'Z',
+  ];
+  ctrl.hooks.act('setForcedBoard', {
+    faces: lowTrayFaces,
+    veinIndices: [1, 10],
+    mode: 'solo',
+    ruleset: 'quartz',
+    durationSec: 180,
+  });
+
+  const deltaEl = doc.getElementById('hud-rank-delta');
+  assert.equal(ctrl.hooks.getState().rank, null, 'Starts unranked before claiming');
+  assert.equal(deltaEl.classList.contains('is-promoted'), false, 'No .is-promoted before promotion');
+
+  // Claim QUARTZ ([0,1,2,3,4]? Note Z is at index 4, adjacent to T? No: Q(0)-A(1)-R(2)-T(3) = QUART (5L * 2x Vein 1 = 8 pts)!)
+  ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3], submit: true });
+  assert.ok(ctrl.hooks.getState().rank !== null, `Claiming QUART crossed into live Assay Rank (${ctrl.hooks.getState().rank})`);
+  assert.equal(deltaEl.classList.contains('is-promoted'), true, 'W6-S2-11: live rank promotion pulses #hud-rank-delta.is-promoted');
+
+  // Clears cleanly after 1200ms on virtual clock
+  clk.advance(1300);
+  assert.equal(deltaEl.classList.contains('is-promoted'), false, '.is-promoted clears after pulse duration');
+
+  // Relaxed Study must NOT trigger Assay Rank promotion pulse
+  ctrl.hooks.act('setForcedBoard', {
+    faces: lowTrayFaces,
+    veinIndices: [1, 10],
+    mode: 'relaxed',
+    ruleset: 'quartz',
+  });
+  ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3], submit: true });
+  assert.equal(deltaEl.classList.contains('is-promoted'), false, 'Relaxed Harvest % does not flash Assay Rank .is-promoted');
+
+  ctrl.destroy();
+});

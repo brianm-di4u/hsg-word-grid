@@ -263,11 +263,13 @@ export function createLayoutHudController(o = {}) {
   const clk = o.clock || gameClock;
   const { $, hide, txt, atr, cls } = makeDom(doc);
   let cur = S.S02_TITLE_BENCH, lay = computeViewportLayout({ vw: win ? win.innerWidth : 360, dvh: win ? win.innerHeight : 560 });
-  let tId = null, dId = null, anims = 0;
+  let tId = null, dId = null, rId = null, anims = 0;
 
   const clearHudTimers = () => {
     if (tId !== null) { clk.clearTimeout(tId); tId = null; }
     if (dId !== null) { clk.clearTimeout(dId); dId = null; }
+    if (rId !== null) { clk.clearTimeout(rId); rId = null; }
+    cls('hud-rank-delta', 'is-promoted', false);
     anims = 0;
   };
 
@@ -368,6 +370,14 @@ export function createLayoutHudController(o = {}) {
     dId = clk.setTimeout(() => { dId = null; cls('hud-words-badge', 'is-dup-pulse', false); row?.classList?.remove('is-dup-pulse'); }, 220);
   }
 
+  // W6-S2-11: Highlight #hud-rank-delta (.is-promoted) when rank tier advances live during play.
+  function pulseRankPromotion(durationMs = 1200) {
+    cls('hud-rank-delta', 'is-promoted', true);
+    if (rId !== null) clk.clearTimeout(rId);
+    const ms = Math.max(160, Math.round(Number(durationMs) || 1200));
+    rId = clk.setTimeout(() => { rId = null; cls('hud-rank-delta', 'is-promoted', false); }, ms);
+  }
+
   function updateAssayS11Bar(p = {}) {
     const hf = Boolean(p.filterLetter);
     txt('assay-s11-label', formatAssayHeaderLabel(p.rank, p.score, lay.useShortLabels));
@@ -380,7 +390,7 @@ export function createLayoutHudController(o = {}) {
   return {
     getScreen: () => cur, getLayout: () => lay, getActiveDomAnims: () => anims,
     applyRootPreferences, applyViewportLayout, setScreen, updateTracePreview,
-    updateHudSlots, pulseDuplicateWordFeedback, updateAssayS11Bar, clearHudTimers,
+    updateHudSlots, pulseDuplicateWordFeedback, pulseRankPromotion, updateAssayS11Bar, clearHudTimers,
   };
 }
 
@@ -854,7 +864,8 @@ export function createUiController(o = {}) {
     setAssayForensicsMeta: (m = {}) => { Object.assign(snap, m); },
     applyPreferences, applyViewportLayout: layoutHud.applyViewportLayout, setScreen: layoutHud.setScreen,
     updateTracePreview: layoutHud.updateTracePreview, updateHudSlots: layoutHud.updateHudSlots,
-    pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
+    pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, pulseRankPromotion: layoutHud.pulseRankPromotion,
+    updateAssayS11Bar: layoutHud.updateAssayS11Bar,
     applyTitleState, openModeDrawer, setCubeOrientationSetting, setGraphicsQualityStatus, openPreStartVeil, toggleS06Classic, openPauseVeil, requestPauseAction,
     openExpiryTransition, openAssay, toggleAssayView, openSpecimenCase, openSettings, openAbout,
     triggerNk07SealGleam, cancelAllCeremonies,

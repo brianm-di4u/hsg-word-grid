@@ -98,7 +98,7 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 .rank-meter__track{flex:1;height:6px;border-radius:999px;background:var(--well);border:1px solid var(--ced2);overflow:hidden}
 .rank-meter__fill{width:100%;height:100%;background:var(--och);transform-origin:left center;transform:scaleX(var(--rank-ratio,0));transition:transform 180ms var(--e-cnt)}
 .rank-meter__label{font-size:12px;font-weight:600;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap}
-.rank-meter__label.is-promoted{color:var(--och)}
+.rank-meter__label.is-promoted{color:var(--och);transform:scale(1.05);transition:transform 160ms var(--e-cnt)}
 .btn--assay-cta{min-width:108px;min-height:44px}.btn--assay-cta.is-milestone-pulse::before{background:var(--och)}
 .trace-hit{width:100%;min-width:160px;min-height:44px;padding:4px 0;margin:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation}
 .trace-pill{position:relative;width:100%;height:36px;padding:0 8px;border-radius:6px;background:var(--folio);border:1.5px solid var(--bd);color:var(--ink);display:flex;align-items:center;justify-content:flex-start;gap:6px;overflow:hidden}
@@ -381,7 +381,7 @@ html[data-hand="left"] .bench-root:is([data-screen^="S10"],[data-screen^="S11"])
 .field-record__kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
 }
 html[data-motion="reduced"] *,html[data-motion="reduced"] *::before,html[data-motion="reduced"] *::after{transition-duration:0ms!important;animation-duration:0ms!important}
-html[data-motion="reduced"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__surface,.hud-specimen-pip.is-flash,.crystal-seal-btn.is-gleam,.specimen-unlock-card.is-flipping){transform:none!important}
+html[data-motion="reduced"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__surface,.hud-specimen-pip.is-flash,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card.is-flipping){transform:none!important}
 html[data-motion="reduced"] .btn.is-pressed::before{background:var(--fo)}
 @media (prefers-reduced-motion: reduce){
 html[data-motion="auto"] *,html[data-motion="auto"] *::before,html[data-motion="auto"] *::after{transition-duration:0ms!important;animation-duration:0ms!important}

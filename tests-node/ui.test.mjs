@@ -883,3 +883,38 @@ test('W6-BL-03: S05 Settings & S08 Pause Options mount 4-way Visual Quality cont
   assert.ok(clicked.includes('set-quality-ultra'), 'roving ArrowRight activates Ultra radio in S05');
   ui.destroy();
 });
+
+test('W6-S2-11: #rpanel-howto documents tray-proportional Assay Ranks with zero jargon & pulseRankPromotion toggles .is-promoted cleanly', () => {
+  // 1. Verify #rpanel-howto copy explains tray-scaled ranks without pipeline jargon (CD-WF5-02)
+  const howtoStart = HTML.indexOf('id="rpanel-howto"');
+  const howtoEnd = HTML.indexOf('id="rpanel-settings"', howtoStart);
+  assert.ok(howtoStart > 0 && howtoEnd > howtoStart, '#rpanel-howto panel exists in src/index.html');
+  const howtoHtml = HTML.slice(howtoStart, howtoEnd);
+  assert.match(howtoHtml, /Assay Ranks.*scale to each tray/i, '#rpanel-howto explains tray-proportional Assay Ranks');
+  assert.equal(/\b(C_common|SCOWL|ENABLE|Chebyshev|DAWG|Trie|Mulberry32|localStorage)\b/i.test(howtoHtml), false, 'Zero pipeline jargon in #rpanel-howto');
+
+  // 2. Verify CSS .rank-meter__label.is-promoted has ochre highlight + reduced-motion static parity
+  assert.match(CSS, /\.rank-meter__label\.is-promoted\{[^}]*color:var\(--och\)/, '.rank-meter__label.is-promoted highlights in ochre');
+  assert.match(CSS, /html\[data-motion="reduced"\][^\n]*\.rank-meter__label\.is-promoted[^\n]*transform:none!important/, 'Reduced motion disables scale transform while preserving ochre highlight');
+
+  // 3. pulseRankPromotion adds .is-promoted on #hud-rank-delta, clears after durationMs on virtual clock & cancels synchronously
+  const clk = createVirtualClock({ mode: 'frozen_deterministic', initialNowMs: 0 });
+  const doc = makeFakeDom();
+  const delta = doc.makeNode('span', 'hud-rank-delta');
+  const ui = createUiController({ document: doc, clock: clk });
+  assert.equal(delta.classList.contains('is-promoted'), false);
+
+  ui.pulseRankPromotion(1200);
+  assert.equal(delta.classList.contains('is-promoted'), true, 'pulseRankPromotion applies .is-promoted synchronously');
+  clk.advance(1100);
+  assert.equal(delta.classList.contains('is-promoted'), true, '.is-promoted stays active before duration expires');
+  clk.advance(150);
+  assert.equal(delta.classList.contains('is-promoted'), false, '.is-promoted clears automatically on virtual clock');
+
+  // cancelAllCeremonies clears .is-promoted synchronously
+  ui.pulseRankPromotion(1200);
+  assert.equal(delta.classList.contains('is-promoted'), true);
+  ui.cancelAllCeremonies();
+  assert.equal(delta.classList.contains('is-promoted'), false, 'cancelAllCeremonies removes .is-promoted synchronously');
+  ui.destroy();
+});

@@ -658,4 +658,66 @@ export const tests = [
       );
     },
   },
+  {
+    name: 'gameplay: W6-S2-11 #rpanel-howto explains tray-scaled ranks (0 overflow) & live rank-up pulses #hud-rank-delta (.is-promoted) (?art=0)',
+    viewports: ['desktop', 'mobile'],
+    url: 'index.html?art=0',
+    async run(t) {
+      await waitDictReady(t);
+      await t.game('act', 'freezeFx', true);
+
+      // 1. Open Rules & Settings -> How to Play tab and verify tray-scaled rank copy & zero overflow
+      await t.page.click('#btn-nav-settings');
+      await t.waitFrames(1);
+      await t.page.click('#rtab-howto');
+      await t.waitFrames(1);
+      const howtoCheck = await t.page.evaluate(() => {
+        const panel = document.getElementById('rpanel-howto');
+        const text = panel ? panel.textContent : '';
+        return {
+          visible: Boolean(panel && !panel.hasAttribute('hidden')),
+          hasTrayScaleCopy: /Assay Ranks.*scale to each tray/i.test(text),
+          hasJargon: /\b(C_common|SCOWL|ENABLE|Chebyshev|DAWG|Trie)\b/i.test(text),
+          overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+        };
+      });
+      t.equal(howtoCheck.visible, true, '#rpanel-howto panel visible');
+      t.equal(howtoCheck.hasTrayScaleCopy, true, 'W6-S2-11: #rpanel-howto explains tray-proportional Assay Ranks');
+      t.equal(howtoCheck.hasJargon, false, 'CD-WF5-02: zero pipeline jargon in #rpanel-howto');
+      t.equal(howtoCheck.overflowX, false, 'Zero horizontal overflow in #rpanel-howto');
+      await t.shot('gp-w6-s2-11-howto');
+      await t.page.click('#btn-s05-close');
+      await t.waitFrames(1);
+
+      // 2. Mount low-C_common forced tray so claiming QUART ([0,1,2,3]) crosses live into Pebble -> pulses .is-promoted!
+      await t.game('act', 'setForcedBoard', {
+        faces: [
+          'Qu', 'A', 'R', 'T',
+          'Z',  'X', 'V', 'J',
+          'K',  'W', 'B', 'F',
+          'X',  'J', 'V', 'Z',
+        ],
+        veinIndices: [1, 10],
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+      });
+      await t.waitFrames(1);
+
+      const beforePromoted = await t.page.evaluate(() => document.getElementById('hud-rank-delta').classList.contains('is-promoted'));
+      t.equal(beforePromoted, false, '#hud-rank-delta has no .is-promoted before crossing Pebble');
+
+      await t.game('act', 'tracePath', { path: [0, 1, 2, 3], submit: true });
+      await t.waitFrames(1);
+      const stAfter = await t.state();
+      const afterPromoted = await t.page.evaluate(() => document.getElementById('hud-rank-delta').classList.contains('is-promoted'));
+      t.expect(stAfter.rank !== null, `Crossed into live Assay Rank (${stAfter.rank})`);
+      t.equal(afterPromoted, true, 'W6-S2-11: #hud-rank-delta pulses .is-promoted on live rank promotion');
+
+      // Advance deterministic clock past 1200ms pulse -> .is-promoted clears cleanly
+      await stepMs(t, 1400);
+      const cleared = await t.page.evaluate(() => document.getElementById('hud-rank-delta').classList.contains('is-promoted'));
+      t.equal(cleared, false, 'W6-S2-11: .is-promoted clears cleanly after pulse duration');
+    },
+  },
 ];
