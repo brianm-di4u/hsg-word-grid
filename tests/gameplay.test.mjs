@@ -602,4 +602,60 @@ export const tests = [
       t.equal(restored.assaySelectedWord, 'QUARTZ', 'Restores exact selected Assay word');
     },
   },
+  {
+    name: 'gameplay: W6-P-N04 Assay Forensics illuminates player’s exact 1x traced path instead of overwriting with 2x Vein route (?art=0)',
+    viewports: ['desktop'],
+    url: 'index.html?art=0',
+    async run(t) {
+      await waitDictReady(t);
+      await t.game('act', 'freezeFx', true);
+
+      const dualSand = [
+        'S', 'A', 'N', 'D',
+        'T', 'R', 'E', 'S',
+        'P', 'I', 'N', 'E',
+        'S', 'A', 'N', 'D',
+      ];
+      await t.game('act', 'setForcedBoard', {
+        faces: dualSand,
+        veinIndices: [1, 10],
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+      });
+      await t.waitFrames(1);
+
+      // Claim SAND via the 1x off-vein bottom row [12,13,14,15] (2 pts), leaving 2x [0,1,2,3] untouched
+      await t.game('act', 'tracePath', { path: [12, 13, 14, 15], submit: true });
+      t.equal((await t.state()).score, 2, '1x off-vein SAND scored 2 pts');
+
+      await t.game('act', 'finishRound', { immediateAssay: true });
+      await stepMs(t, 400);
+      await t.waitFrames(1);
+      if ((await t.state()).screen === 'S10_ASSAY_BEAT1_2_SUMMARY') {
+        await t.page.click('#btn-s10-inspect');
+        await t.waitFrames(1);
+      }
+
+      // Click SAND in Assay list -> MUST illuminate [12,13,14,15], NOT [0,1,2,3]!
+      await t.page.click('.assay-word-row[data-word="SAND"]');
+      await stepMs(t, 300);
+      const stSand = await t.state();
+      t.equal(stSand.assaySelectedWord, 'SAND', 'Clicked claimed SAND row in Assay');
+      t.equal(
+        JSON.stringify(stSand.assaySelectedPath),
+        JSON.stringify([12, 13, 14, 15]),
+        'W6-P-N04: claimed 1x SAND illuminates exact traced path [12,13,14,15]',
+      );
+
+      // Click missed Specimen PINE (listed in Finds tab alongside claimed words) -> still illuminates optimal Vein path [8,9,10,6]
+      await t.page.click('.assay-word-row[data-word="PINE"]');
+      await stepMs(t, 300);
+      t.equal(
+        JSON.stringify((await t.state()).assaySelectedPath),
+        JSON.stringify([8, 9, 10, 6]),
+        'Missed word PINE illuminates optimal Vein path [8,9,10,6]',
+      );
+    },
+  },
 ];

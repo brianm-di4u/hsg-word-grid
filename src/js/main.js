@@ -1161,7 +1161,7 @@ export function createGameController(opts = {}) {
       rivalId: opt.rivalId || R.rivalId || 'boone', rivalPlan: null, rivalClaims: 0, rivalSettlement: null,
       dailyDate: prep.dailyDate || null, isPracticeDaily: Boolean(opt.isPracticeDaily),
       isLastLight: false, midwayFired: false, autoBanked: 0, unlockedSpecs: [], buriedSpec: null,
-      assayEntries: [], assayTab: 'finds', assayWord: null, filterCube: -1, filterLetter: null, filterCount: 0, nextDig: null,
+      assayEntries: [], assayTab: 'finds', assayWord: null, assayPath: [], filterCube: -1, filterLetter: null, filterCount: 0, nextDig: null,
       prevChainVeinHits: 0, lastEscapementSec: -1, manualPaused: false,
       orientationMode: resolveCubeOrientationMode(storage.getState().settings.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: prep.mode, rivalId: opt.rivalId || R.rivalId || 'boone' }),
     });
@@ -1536,7 +1536,7 @@ export function createGameController(opts = {}) {
     const buried = R.assayEntries.find((e) => e.isSpecimen && e.status !== 'claimed');
     R.buriedSpec = buried ? { word: buried.word, cardId: buried.specimenCardId, habitatWhisper: cardById.get(buried.specimenCardId)?.habitatWhisper || '' } : null;
     const autoW = pickCuriosityWord(R.assayEntries, R.rankInfo);
-    R.assayWord = autoW?.word || null; R.assayTab = 'finds'; R.filterCube = -1; R.filterLetter = null; R.filterCount = 0;
+    R.assayWord = autoW?.word || null; R.assayPath = autoW ? [...autoW.path] : []; R.assayTab = 'finds'; R.filterCube = -1; R.filterLetter = null; R.filterCount = 0;
 
     ui.cancelAllCeremonies();
     rig.cancelAllCeremonies();
@@ -1633,8 +1633,20 @@ export function createGameController(opts = {}) {
     if (!entry) return null;
     R.assayWord = entry.word;
     ui.setAssayForensicsMeta({ selectedWord: entry.word, forensicsTab: R.assayTab });
-    const best = findBestPathForWord(R.board.faces, entry.word, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: R.rotation });
-    const path = best ? best.path : entry.path;
+    // W6-P-N04: Illuminate the player's actual traced path for claimed/contested words
+    // instead of overwriting with a higher-multiplier Vein route.
+    const useExactTracedPath =
+      (entry.status === 'claimed' || entry.status === 'contested') &&
+      Array.isArray(entry.path) &&
+      entry.path.length > 0;
+    let path;
+    if (useExactTracedPath) {
+      path = [...entry.path];
+    } else {
+      const best = findBestPathForWord(R.board.faces, entry.word, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: R.rotation });
+      path = best ? best.path : entry.path;
+    }
+    R.assayPath = [...path];
     rig.startAssayPathCascade(path, { isSpecimen: entry.isSpecimen });
     renderer.setState({ assayPath: path, assayPathIsSpecimen: entry.isSpecimen }); renderer.requestRender();
     audio.playCue('assay_path_ripple', { word: entry.word, isSpecimen: entry.isSpecimen });
@@ -1883,7 +1895,7 @@ export function createGameController(opts = {}) {
       remainingMs: R.mode === 'relaxed' ? null : Math.round(scheduler.getRemainingMs()),
       elapsedMs: Math.round(scheduler.getElapsedMs()), isLastLight: R.isLastLight, autoBankedPoints: R.autoBanked,
       dailyDate: R.dailyDate, isPracticeDaily: R.isPracticeDaily,
-      assayTab: R.assayTab, assaySelectedWord: R.assayWord, assayFilterLetter: R.filterLetter, assayFilterCount: R.filterCount,
+      assayTab: R.assayTab, assaySelectedWord: R.assayWord, assaySelectedPath: Array.isArray(R.assayPath) ? [...R.assayPath] : [], assayFilterLetter: R.filterLetter, assayFilterCount: R.filterCount,
       activeChain: [...ins.chain], activeWord: ins.word, inputState: ins.fsmState,
       seed: R.board ? R.board.baseSeed : seedSeq, motionProfile: getMotion(),
       contrast: sv.settings.contrast, uiScale: sv.settings.uiScale, handedness: sv.settings.handedness,

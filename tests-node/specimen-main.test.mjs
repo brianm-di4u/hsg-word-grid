@@ -1737,3 +1737,61 @@ test('W6-S3-02: Daily Dig checkpoint replays exact traced 1x paths across reload
   assert.equal(ctrl5.hooks.getState().score, bestScore, 'Legacy fallback without claimedPaths uses findBestPathForWord');
   ctrl5.destroy();
 });
+
+test('W6-P-N04: selectAssayWord illuminates exact 1x traced path for claimed/contested words while still using optimal Vein path for missed words', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // Board has TWO paths for SAND: [0,1,2,3] hits Vein 1 (2x = 4 pts) while [12,13,14,15] is off-vein (1x = 2 pts)
+  const dualSandFaces = [
+    'S', 'A', 'N', 'D',
+    'T', 'R', 'E', 'S',
+    'P', 'I', 'N', 'E',
+    'S', 'A', 'N', 'D',
+  ];
+  ctrl.hooks.act('setForcedBoard', {
+    faces: dualSandFaces,
+    veinIndices: [1, 10],
+    mode: 'solo',
+    ruleset: 'quartz',
+    durationSec: 180,
+  });
+
+  // Player claims SAND on the 1x off-vein bottom row [12,13,14,15] (2 pts, NOT 4 pts)
+  ctrl.hooks.act('tracePath', { path: [12, 13, 14, 15], submit: true });
+  assert.deepEqual(ctrl.hooks.getState().foundWords, ['SAND']);
+  assert.equal(ctrl.hooks.getState().score, 2, 'Off-vein SAND scored 2 pts (1x)');
+
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  const selClaimed = ctrl.hooks.act('selectAssayWord', 'SAND');
+  assert.deepEqual(selClaimed.path, [12, 13, 14, 15], 'W6-P-N04: claimed 1x SAND illuminates player’s exact off-vein path [12,13,14,15], NOT 2x [0,1,2,3]');
+  assert.deepEqual(ctrl.hooks.getState().assaySelectedPath, [12, 13, 14, 15]);
+
+  // Missed word (e.g., PINE [8,9,10,6] on Vein 10) still illuminates optimal Vein path via findBestPathForWord
+  const selMissed = ctrl.hooks.act('selectAssayWord', 'PINE');
+  assert.deepEqual(selMissed.path, [8, 9, 10, 6], 'Missed word PINE illuminates optimal Vein path [8,9,10,6]');
+
+  // Also verify contested word in AI Rivals illuminates player’s actual 1x traced path
+  ctrl.hooks.act('setForcedBoard', {
+    faces: dualSandFaces,
+    veinIndices: [1, 10],
+    mode: 'rival',
+    rivalId: 'mercer',
+    durationSec: 180,
+    seed: 77,
+  });
+  ctrl.hooks.act('tracePath', { path: [12, 13, 14, 15], submit: true });
+  // Ensure SAND is contested if Mercer claimed it; regardless, claimed/contested MUST keep [12,13,14,15]
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  const selRivalRound = ctrl.hooks.act('selectAssayWord', 'SAND');
+  assert.deepEqual(selRivalRound.path, [12, 13, 14, 15], 'W6-P-N04: claimed/contested SAND in AI Rivals preserves exact traced path [12,13,14,15]');
+
+  ctrl.destroy();
+});
