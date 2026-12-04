@@ -801,7 +801,7 @@ export function createGameController(opts = {}) {
     const mus = Math.round((st.audio.musicVolume ?? AUDIO.defaultMusicVolume) * 100);
     for (const [rId, vId, pct] of [['set-sfx-range', 'set-sfx-val', sfx], ['pause-sfx-range', 'pause-sfx-val', sfx], ['set-music-range', 'set-music-val', mus], ['pause-music-range', 'pause-music-val', mus]]) {
       const rEl = $(rId), vEl = $(vId);
-      if (rEl) { rEl.value = String(pct); rEl.setAttribute('aria-valuetext', `${pct}%`); }
+      if (rEl) { rEl.value = String(pct); rEl.setAttribute('aria-valuetext', `${pct}%`); rEl.style?.setProperty?.('--pct', `${pct}%`); }
       if (vEl) vEl.textContent = `${pct}%`;
     }
     const mb = $('btn-mute');

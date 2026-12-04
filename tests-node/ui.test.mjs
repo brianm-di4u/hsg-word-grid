@@ -1005,3 +1005,14 @@ test('W6-S3-08: #btn-rival-pip is a non-interactive <div role="status"> (not a d
   assert.ok(cssRule, '.rival-pip CSS rule exists');
   assert.equal(/cursor\s*:\s*pointer/i.test(cssRule[0]), false, '.rival-pip does not display a dead pointer cursor');
 });
+
+test('W6-S5-05: WebKit/Chromium .cedar-range slider runnable-track paints --pct active teal fill', () => {
+  assert.match(
+    CSS,
+    /\.cedar-range::-webkit-slider-runnable-track\{[^}]*linear-gradient\(to right,\s*var\(--sl\)\s+var\(--pct,50%\),\s*var\(--well\)\s+var\(--pct,50%\)\)/,
+    'WebKit slider track paints --sl -> --well gradient using --pct'
+  );
+  for (const [id, pct] of [['set-sfx-range', '85%'], ['pause-sfx-range', '85%'], ['set-music-range', '55%'], ['pause-music-range', '55%']]) {
+    assert.match(HTML, new RegExp(`id="${id}"[^>]*style="--pct:${pct}"`), `#${id} initializes --pct:${pct}`);
+  }
+});

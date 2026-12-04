@@ -497,6 +497,9 @@ function makeWorkbenchMockDoc() {
     'btn-pause-resume-rail', 'btn-pause-daily-save', 'btn-pause-daily-save-label',
     'btn-pause-daily-finish', 'btn-pause-restart', 'btn-pause-restart-label', 'btn-pause-quit',
     'pause-inline-confirm', 'pause-confirm-text', 'btn-pause-confirm-yes', 'btn-pause-confirm-no',
+    'set-sfx-range', 'pause-sfx-range', 'set-music-range', 'pause-music-range',
+    'set-sfx-val', 'pause-sfx-val', 'set-music-val', 'pause-music-val',
+    'btn-set-contrast', 'btn-pause-contrast', 'btn-set-taponly', 'btn-pause-taponly',
   ];
   for (const id of ids) {
     const el = doc.createElement(id.startsWith('btn-') ? 'button' : 'div');
@@ -1919,6 +1922,33 @@ test('W6-P-N03: Practice Daily Dig Pause menu hides fake Save/Finish-Official bu
   assert.equal(ctrl.hooks.getState().screen, 'S07_ACTIVE_PLAY');
   assert.equal(ctrl.hooks.getState().mode, 'daily');
   assert.equal(ctrl.hooks.getState().isPracticeDaily, true);
+
+  ctrl.destroy();
+});
+
+test('W6-S5-05: syncSettingsUi updates --pct CSS custom property on Settings and Pause audio range sliders', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // Boot defaults: 85% SFX, 55% Music
+  assert.equal(doc.getElementById('set-sfx-range').style.getPropertyValue('--pct'), '85%');
+  assert.equal(doc.getElementById('pause-sfx-range').style.getPropertyValue('--pct'), '85%');
+  assert.equal(doc.getElementById('set-music-range').style.getPropertyValue('--pct'), '55%');
+  assert.equal(doc.getElementById('pause-music-range').style.getPropertyValue('--pct'), '55%');
+
+  // Dragging Pause SFX slider to 40% updates both sliders' --pct
+  const psfx = doc.getElementById('pause-sfx-range');
+  psfx.value = '40';
+  psfx.dispatchEvent({ type: 'input' });
+  assert.equal(doc.getElementById('set-sfx-range').style.getPropertyValue('--pct'), '40%');
+  assert.equal(doc.getElementById('pause-sfx-range').style.getPropertyValue('--pct'), '40%');
 
   ctrl.destroy();
 });
