@@ -754,10 +754,12 @@ export function createInputController(options = {}) {
     const localPos = getLocalCoords(e);
     const evtTs = eventTimestamp(e);
 
-    // Allow tap during pre-round 3D/2.5D cube tumble to skip tumble cleanly (W5-OD-01B/C)
+    // Allow tap during pre-round 3D/2.5D cube tumble to skip tumble cleanly;
+    // in the late settle window (>= 360ms), skip-and-start tracing immediately (W6-S5-12).
     if (typeof callbacks.isTumbling === 'function' && callbacks.isTumbling()) {
+      const tumbleElapsed = typeof callbacks.getTumbleElapsedMs === 'function' ? Number(callbacks.getTumbleElapsedMs()) || 0 : 0;
       if (typeof callbacks.onSkipTumble === 'function') callbacks.onSkipTumble();
-      return;
+      if (tumbleElapsed < 360 || veiled) return;
     }
 
     // 190..240ms VEIL_OPEN_AND_TUMBLE input buffer (WF-4 §2C P4)
@@ -1392,10 +1394,24 @@ export function createInputController(options = {}) {
     }
 
     if (veiled) {
-      // Allow Space/Enter to skip an active pre-round 3D/2.5D cube tumble cleanly
-      if ((key === ' ' || key === 'Spacebar' || key === 'Enter') && typeof callbacks.isTumbling === 'function' && callbacks.isTumbling()) {
-        if (typeof e.preventDefault === 'function') e.preventDefault();
-        if (typeof callbacks.onSkipTumble === 'function') callbacks.onSkipTumble();
+      // Allow Space/Enter or bare A-Z to skip an active pre-round 3D/2.5D cube tumble cleanly (W6-S5-12)
+      if (typeof callbacks.isTumbling === 'function' && callbacks.isTumbling()) {
+        if (key === ' ' || key === 'Spacebar' || key === 'Enter') {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (typeof callbacks.onSkipTumble === 'function') callbacks.onSkipTumble();
+          return;
+        }
+        if (!isAssay && !e.altKey && !e.ctrlKey && !e.metaKey && /^[a-zA-Z]$/.test(key)) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (typeof callbacks.onSkipTumble === 'function') callbacks.onSkipTumble();
+          if (!veiled) {
+            if (typeof callbacks.onAnyUserInput === 'function') {
+              callbacks.onAnyUserInput({ type: 'keydown', key });
+            }
+            handleTypeLetter(key);
+          }
+          return;
+        }
       }
       return;
     }

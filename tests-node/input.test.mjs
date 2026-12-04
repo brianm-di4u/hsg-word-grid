@@ -1329,3 +1329,67 @@ test('W6-P-N05: announceTimerMilestone dynamically announces 20s / 30s / 45s Las
 
   ann.destroy();
 });
+
+test('W6-S5-12: bare A-Z skips active tumble and immediately types letter; late-settle (>=360ms) pointerdown skips and starts tracing', () => {
+  const { doc } = createMockDom();
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 1000 });
+  const layout = computeTrayLayout({ outerPx: 336, gridSize: 4, dpr: 2 });
+  const rects = getCellRects(layout);
+  const faces = [
+    'Qu', 'A', 'R', 'T',
+    'S',  'E', 'Z', 'O',
+    'P',  'I', 'N', 'E',
+    'C',  'L', 'A', 'S',
+  ];
+  const overlay = createAriaGridOverlay({ document: doc, container, layout, veiled: true });
+  overlay.syncState({ layout, faces, veinIndices: [1, 10], veiled: true });
+
+  let tumbling = true;
+  let tumbleElapsedMs = 120;
+  let skipCount = 0;
+  const ctrl = createInputController({
+    clock,
+    gridElement: overlay.getElement(),
+    keyTarget: doc.body,
+    ariaGrid: overlay,
+    layout,
+    faces,
+    veiled: true,
+    callbacks: {
+      isTumbling: () => tumbling,
+      getTumbleElapsedMs: () => tumbleElapsedMs,
+      onSkipTumble: () => { tumbling = false; skipCount++; ctrl.onTumbleComplete(); },
+    },
+  });
+
+  // 1. Bare A-Z during tumble skips tumble AND immediately starts typing the letter with 0ms lockout
+  doc.body.dispatchEvent(makeKeyEvt('keydown', { key: 'p', code: 'KeyP' }));
+  assert.equal(skipCount, 1, 'Bare A-Z triggers onSkipTumble');
+  assert.equal(ctrl.getState().veiled, false, 'Board is unveiled synchronously');
+  assert.equal(ctrl.getState().word, 'P', 'Bare A-Z letter immediately matched into active chain');
+  ctrl.clearChain('test');
+
+  // 2. Early-tumble (<360ms) pointerdown skips tumble without tracing airborne cell
+  tumbling = true;
+  tumbleElapsedMs = 150;
+  ctrl.setVeiled(true);
+  overlay.getElement().dispatchEvent(makePointerEvt('pointerdown', { pointerId: 11, clientX: rects[8].cx, clientY: rects[8].cy, timeStamp: 1200 }));
+  assert.equal(skipCount, 2, 'Early pointerdown skips tumble');
+  assert.equal(ctrl.getState().chain.length, 0, 'Early (<360ms) tumble skip does not trace airborne cell');
+
+  // 3. Late-settle (>=360ms) pointerdown skips tumble AND starts tracing the tapped cube cleanly
+  tumbling = true;
+  tumbleElapsedMs = 420;
+  ctrl.setVeiled(true);
+  overlay.getElement().dispatchEvent(makePointerEvt('pointerdown', { pointerId: 12, clientX: rects[8].cx, clientY: rects[8].cy, timeStamp: 1300 }));
+  assert.equal(skipCount, 3, 'Late-settle pointerdown skips tumble');
+  assert.equal(ctrl.getState().veiled, false);
+  assert.equal(ctrl.getState().fsmState, L3_INPUT_STATES.POINTER_DOWN_PENDING, 'Late-settle (>=360ms) pointerdown engages pointer FSM immediately');
+  overlay.getElement().dispatchEvent(makePointerEvt('pointerup', { pointerId: 12, clientX: rects[8].cx, clientY: rects[8].cy, timeStamp: 1340 }));
+  assert.deepEqual(ctrl.getState().chain, [8], 'Late-settle (>=360ms) pointer tap starts chain on tapped cube');
+
+  ctrl.destroy();
+  overlay.destroy();
+});

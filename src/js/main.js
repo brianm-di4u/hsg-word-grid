@@ -738,6 +738,7 @@ export function createGameController(opts = {}) {
     tapOnly: Boolean(initSt.tapOnly), controls: initSt.controls,
     callbacks: {
       isTumbling: () => Boolean(renderer.isTumbling && renderer.isTumbling()),
+      getTumbleElapsedMs: () => Number(renderer.getRenderStats?.().tumbleElapsedMs) || 0,
       onSkipTumble: () => skipActiveTumble(),
       onHoverCell: (idx) => {
         if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && !rig.isVeiled()) {

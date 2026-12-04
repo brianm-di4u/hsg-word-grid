@@ -2278,3 +2278,24 @@ test('W6-S2-05: Assay Finds differentiates Claimed vs Buried Specimens, renders 
 
   ctrl.destroy();
 });
+
+test('W6-S5-12: main controller wires bare A-Z tumble skip-and-type end-to-end with 0ms lockout', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  ctrl.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 912, skipVeil: false });
+  assert.equal(ctrl.hooks.getState().tumbleActive, true, 'Pre-round tumble is active');
+  const firstLetter = ctrl.hooks.getState().faces[0][0]; // e.g. 'Q' or single letter on cube 0
+  doc.dispatchEvent({ type: 'keydown', key: firstLetter.toLowerCase(), code: `Key${firstLetter.toUpperCase()}`, altKey: false, ctrlKey: false, metaKey: false, preventDefault() {} });
+  assert.equal(ctrl.hooks.getState().tumbleActive, false, 'Bare A-Z keypress skips active pre-round tumble');
+  assert.ok(ctrl.hooks.getState().activeChain.length >= 1, `Bare A-Z keypress immediately builds active chain (letter=${firstLetter})`);
+
+  ctrl.destroy();
+});
