@@ -1570,3 +1570,170 @@ test('W6-BL-03: Visual Quality Auto/Ultra/High/2.5D resolution, ?quality= overri
   assert.equal(docSw.getElementById('set-quality-status').textContent, 'Active: 2.5D Tabletop (Compatibility Fallback)');
   ctrlSw.destroy();
 });
+
+test('W6-S3-02: Daily Dig checkpoint replays exact traced 1x paths across reload, honors legacy saves & deducts unpaused pagehide clock', async () => {
+  const dict = await getDict();
+  const { generateDailyBoard, countVeinHits, findBestPathForWord } = await import('../src/js/board.js');
+  const { scoreWord } = await import('../src/js/scoring.js');
+  const { buildSpecimenWordMap } = await import('../src/js/board.js');
+
+  const dateStr = '2026-04-03';
+  const baseEpoch = Date.parse('2026-04-03T15:00:00.000Z');
+  const dailyBoard = generateDailyBoard(dict, CUBES_JSON, dateStr, { ruleset: 'quartz', specimens: SPECIMENS_JSON });
+  const specMap = buildSpecimenWordMap(SPECIMENS_JSON);
+
+  // Discover an actual word on 2026-04-03 that has BOTH a 1x (0-vein) path and a >=2x (vein) path
+  const dirs = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
+  let targetWord = null;
+  let lowPath = null;
+  let lowScore = 0;
+  let bestScore = 0;
+  const n = dailyBoard.gridSize;
+  const faces = dailyBoard.faces;
+
+  function findNonVeinPath(word) {
+    const used = new Uint8Array(n * n);
+    let found = null;
+    const dfs = (idx, pos, cur) => {
+      if (found) return;
+      const f = faces[idx] === 'Qu' ? 'QU' : faces[idx].toUpperCase();
+      if (!word.startsWith(f, pos)) return;
+      const nextPos = pos + f.length;
+      cur.push(idx);
+      if (nextPos === word.length) {
+        if (countVeinHits(cur, dailyBoard.veinIndices) === 0) found = [...cur];
+        cur.pop();
+        return;
+      }
+      used[idx] = 1;
+      const r = Math.floor(idx / n), c = idx % n;
+      for (const [dr, dc] of dirs) {
+        const nr = r + dr, nc = c + dc;
+        if (nr < 0 || nr >= n || nc < 0 || nc >= n) continue;
+        const ni = nr * n + nc;
+        if (!used[ni]) dfs(ni, nextPos, cur);
+      }
+      used[idx] = 0;
+      cur.pop();
+    };
+    for (let i = 0; i < n * n && !found; i++) dfs(i, 0, []);
+    return found;
+  }
+
+  for (const entry of dailyBoard.solved.words.values()) {
+    if (entry.word.length < 4 || entry.scowlTier <= 0) continue;
+    const best = findBestPathForWord(faces, entry.word, { gridSize: n, veinIndices: dailyBoard.veinIndices, ruleset: 'quartz', rotation: 0 });
+    if (!best || countVeinHits(best.path, dailyBoard.veinIndices) < 1) continue;
+    const offVein = findNonVeinPath(entry.word);
+    if (offVein) {
+      targetWord = entry.word;
+      lowPath = offVein;
+      lowScore = scoreWord({ faces, path: lowPath, gridSize: n, veinIndices: dailyBoard.veinIndices, ruleset: 'quartz', specimenMap: specMap }).totalPoints;
+      bestScore = scoreWord({ faces, path: best.path, gridSize: n, veinIndices: dailyBoard.veinIndices, ruleset: 'quartz', specimenMap: specMap }).totalPoints;
+      if (bestScore > lowScore) break;
+    }
+  }
+  assert.ok(targetWord && lowPath && bestScore > lowScore, `Found multi-path 1x vs vein Daily word (${targetWord}: 1x=${lowScore} < best=${bestScore})`);
+
+  const store = makeMemoryStorage();
+
+  // 1. Start Official Daily Dig, claim the 1x off-vein path, advance 20s, trigger UNPAUSED visibilitychange + pagehide (F5 reload)
+  const doc1 = makeWorkbenchMockDoc();
+  const win1 = makeMockWindow(1280, 800);
+  const clk1 = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: baseEpoch });
+  const ctrl1 = createGameController({
+    document: doc1, window: win1, clock: clk1,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: store, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  ctrl1.hooks.act('startDaily', { dateStr, openSluice: true, skipVeil: true });
+  ctrl1.hooks.act('tracePath', { path: lowPath, submit: true });
+  assert.equal(ctrl1.hooks.getState().score, lowScore, 'Initial claim credited exact 1x off-vein score');
+
+  clk1.advance(20000); // remainingMs = 160000
+  // Simulate browser F5 reload sequence: visibilitychange(hidden) followed by pagehide (NO manual Pause!)
+  doc1.hidden = true;
+  doc1.dispatchEvent({ type: 'visibilitychange' });
+  win1.dispatchEvent({ type: 'pagehide' });
+
+  const savedAfterUnpausedUnload = JSON.parse(store.getItem('hsg_word_grid_save_v1'));
+  assert.equal(savedAfterUnpausedUnload.dailyInProgress.paused, false, 'Unpaused visibilitychange + pagehide MUST persist paused === false');
+  assert.deepEqual(savedAfterUnpausedUnload.dailyInProgress.claimedPaths, [{ word: targetWord, path: lowPath }]);
+  ctrl1.destroy();
+
+  // 2. Reload 45s later -> MUST deduct 45s honestly AND preserve the exact 1x path & score (NO upgrade to bestScore!)
+  const doc2 = makeWorkbenchMockDoc();
+  const win2 = makeMockWindow(1280, 800);
+  const clk2 = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: baseEpoch + 65000 });
+  const ctrl2 = createGameController({
+    document: doc2, window: win2, clock: clk2,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: store, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  ctrl2.hooks.act('startDaily', { dateStr, openSluice: true, skipVeil: true });
+  const st2 = ctrl2.hooks.getState();
+  assert.equal(st2.score, lowScore, `Resumed Daily score stays at exact 1x score (${lowScore}), NOT upgraded to ${bestScore}`);
+  assert.deepEqual(st2.claimedPaths[0].path, lowPath, 'Resumed claim replays exact stored cell-index path');
+  assert.equal(st2.claimedPaths[0].veinHits, 0, 'Resumed claim preserves 0 veinHits');
+  assert.equal(st2.remainingMs, 115000, '45s offline while unpaused was honestly deducted (160s - 45s = 115s)');
+
+  // 3. Manual Pause -> pagehide -> reload 50s later MUST preserve remainingMs (paused === true) AND 1x path!
+  ctrl2.hooks.act('pause');
+  win2.dispatchEvent({ type: 'pagehide' });
+  const savedManualPause = JSON.parse(store.getItem('hsg_word_grid_save_v1'));
+  assert.equal(savedManualPause.dailyInProgress.paused, true, 'Manual Pause + pagehide persists paused === true');
+  ctrl2.destroy();
+
+  const doc3 = makeWorkbenchMockDoc();
+  const win3 = makeMockWindow(1280, 800);
+  const clk3 = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: baseEpoch + 115000 });
+  const ctrl3 = createGameController({
+    document: doc3, window: win3, clock: clk3,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: store, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  ctrl3.hooks.act('startDaily', { dateStr, openSluice: true, skipVeil: true });
+  assert.equal(ctrl3.hooks.getState().remainingMs, 115000, 'Manual Pause freezes clock across reload (0ms deducted)');
+  assert.equal(ctrl3.hooks.getState().score, lowScore, 'Manual Pause reload preserves exact 1x score');
+  ctrl3.destroy();
+
+  // 4. Stale next-day finalization also scores exact claimedPaths (1x, NOT upgraded!)
+  const doc4 = makeWorkbenchMockDoc();
+  const win4 = makeMockWindow(1280, 800);
+  const clk4 = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: Date.parse('2026-04-04T15:00:00.000Z') });
+  const ctrl4 = createGameController({
+    document: doc4, window: win4, clock: clk4,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: store, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  const finalizedSave = JSON.parse(store.getItem('hsg_word_grid_save_v1'));
+  assert.equal(finalizedSave.daily_official[dateStr]?.score, lowScore, 'Stale-day finalization credits exact saved 1x path score');
+  ctrl4.destroy();
+
+  // 5. Legacy checkpoint with foundWords only (no claimedPaths) still resumes cleanly via fallback
+  const legacyStore = makeMemoryStorage();
+  legacyStore.setItem('hsg_word_grid_save_v1', JSON.stringify({
+    schemaVersion: 1,
+    dailyInProgress: {
+      startDate: dateStr,
+      ruleset: 'quartz',
+      boardSeed: `hsg-word-grid:daily:${dateStr}:v1`,
+      foundWords: [targetWord],
+      remainingMs: 90000,
+      lastSavedEpochMs: baseEpoch,
+      paused: true,
+    },
+  }));
+  const doc5 = makeWorkbenchMockDoc();
+  const win5 = makeMockWindow(1280, 800);
+  const clk5 = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: baseEpoch + 30000 });
+  const ctrl5 = createGameController({
+    document: doc5, window: win5, clock: clk5,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: legacyStore, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  ctrl5.hooks.act('startDaily', { dateStr, openSluice: true, skipVeil: true });
+  assert.deepEqual(ctrl5.hooks.getState().foundWords, [targetWord], 'Legacy foundWords-only checkpoint still restores word cleanly');
+  assert.equal(ctrl5.hooks.getState().score, bestScore, 'Legacy fallback without claimedPaths uses findBestPathForWord');
+  ctrl5.destroy();
+});

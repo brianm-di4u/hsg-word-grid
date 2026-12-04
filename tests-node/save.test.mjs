@@ -1238,3 +1238,106 @@ test('W6-BL-03: GRAPHICS_QUALITY config, URL parser, Auto/Ultra/High/2.5D resolu
   mgr.resetSave();
   assert.equal(mgr.getState().settings.graphicsQuality, 'auto');
 });
+
+test('W6-S3-02: dailyInProgress persists sanitized claimedPaths, stays backward-compatible with legacy foundWords & merges two tabs cleanly', () => {
+  const backend = makeMockStorage();
+  const baseEpoch = 1775228400000; // 2026-04-03T15:00:00Z
+  const mgr = createStorageManager({ backend, eventTarget: null, nowEpoch: () => baseEpoch });
+  mgr.load();
+
+  mgr.startDailyCheckpoint({
+    startDate: '2026-04-03',
+    ruleset: 'quartz',
+    boardSeed: 'hsg-word-grid:daily:2026-04-03:v1',
+    durationMs: 180000,
+    nowEpochMs: baseEpoch,
+  });
+  assert.deepEqual(mgr.getState().dailyInProgress.claimedPaths, []);
+
+  // Persist exact traced path + reject malformed/duplicate/out-of-bounds paths
+  mgr.flushDailyCheckpoint({
+    claimedPaths: [
+      { word: 'snares', path: [1, 5, 10, 6, 7, 11] },
+      { word: 'SNARES', path: [0, 1, 2, 3, 4, 5] }, // duplicate word ignored (first claimed path wins!)
+      { word: 'BADCELL', path: [0, 1, 99] }, // out-of-bounds cell index rejected
+      { word: 'DUPCELL', path: [1, 2, 1] }, // self-overlapping cell rejected
+      { word: 'SHORT', path: [0] }, // <2 cells rejected
+    ],
+    remainingMs: 145000,
+    paused: false,
+    nowEpochMs: baseEpoch + 35000,
+  });
+
+  const cp = mgr.getState().dailyInProgress;
+  assert.deepEqual(cp.claimedPaths, [{ word: 'SNARES', path: [1, 5, 10, 6, 7, 11] }]);
+  assert.deepEqual(cp.foundWords, ['SNARES'], 'foundWords stays populated in sync for backward compatibility');
+
+  // Reloading after 40s unpaused deducts 40s AND preserves exact claimedPaths
+  const reloaded = createStorageManager({ backend, eventTarget: null, nowEpoch: () => baseEpoch + 75000 });
+  reloaded.load();
+  const res = reloaded.resolveDailyCheckpointOnLoad('2026-04-03', baseEpoch + 75000);
+  assert.equal(res.action, 'resume');
+  assert.equal(res.deductedMs, 40000);
+  assert.equal(res.checkpoint.remainingMs, 105000);
+  assert.deepEqual(res.checkpoint.claimedPaths, [{ word: 'SNARES', path: [1, 5, 10, 6, 7, 11] }]);
+
+  // Resuming via startDailyCheckpoint persists the deducted remainingMs immediately
+  reloaded.startDailyCheckpoint({
+    startDate: '2026-04-03',
+    ruleset: 'quartz',
+    durationMs: res.checkpoint.remainingMs,
+    nowEpochMs: baseEpoch + 75000,
+  });
+  assert.equal(reloaded.getState().dailyInProgress.remainingMs, 105000);
+
+  // Legacy checkpoint with ONLY foundWords (no claimedPaths) sanitizes losslessly
+  const legacySanitized = sanitizeSave({
+    schemaVersion: 1,
+    dailyInProgress: {
+      startDate: '2026-04-03',
+      ruleset: 'quartz',
+      boardSeed: 'hsg-word-grid:daily:2026-04-03:v1',
+      foundWords: ['QUARTZ', 'PINE'],
+      remainingMs: 120000,
+      lastSavedEpochMs: baseEpoch,
+      paused: true,
+    },
+  });
+  assert.deepEqual(legacySanitized.dailyInProgress.foundWords, ['QUARTZ', 'PINE']);
+  assert.deepEqual(legacySanitized.dailyInProgress.claimedPaths, []);
+
+  // Two-tab merge keeps earlier tab's exact path for overlapping word & unions distinct words
+  const tabA = sanitizeSave({
+    schemaVersion: 1,
+    dailyInProgress: {
+      startDate: '2026-04-03',
+      ruleset: 'quartz',
+      foundWords: ['SNARES'],
+      claimedPaths: [{ word: 'SNARES', path: [1, 5, 10, 6, 7, 11] }],
+      remainingMs: 130000,
+      lastSavedEpochMs: baseEpoch + 10000,
+      paused: false,
+    },
+  });
+  const tabB = sanitizeSave({
+    schemaVersion: 1,
+    dailyInProgress: {
+      startDate: '2026-04-03',
+      ruleset: 'quartz',
+      foundWords: ['SNARES', 'QUARTZ'],
+      claimedPaths: [
+        { word: 'SNARES', path: [2, 6, 11, 7, 8, 12] },
+        { word: 'QUARTZ', path: [0, 1, 2, 3, 4] },
+      ],
+      remainingMs: 110000,
+      lastSavedEpochMs: baseEpoch + 30000,
+      paused: false,
+    },
+  });
+  const merged = mergeSaves(tabA, tabB);
+  assert.deepEqual(merged.dailyInProgress.claimedPaths, [
+    { word: 'SNARES', path: [1, 5, 10, 6, 7, 11] },
+    { word: 'QUARTZ', path: [0, 1, 2, 3, 4] },
+  ]);
+  assert.equal(merged.dailyInProgress.remainingMs, 110000);
+});

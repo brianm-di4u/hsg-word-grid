@@ -491,4 +491,103 @@ export const tests = [
       t.expect(resumed.remainingMs >= 85000 && resumed.remainingMs <= 90000, `Resumed Daily clock stays at ~90s (got ${resumed.remainingMs}ms)`);
     },
   },
+  {
+    name: 'lifecycle: W6-S3-02 Daily Dig claimedPaths persistence & unpaused visibilitychange+pagehide reload honestly deducts elapsed time (?art=0)',
+    viewports: ['desktop'],
+    url: 'index.html?art=0',
+    async run(t) {
+      await waitDictReady(t);
+      await t.game('act', 'freezeFx', true);
+
+      // Start today's Official Daily Dig and claim one word via explicit path
+      await t.page.click('#btn-daily-dig');
+      await t.waitFrames(1);
+      await t.page.click('#btn-s06-latch');
+      await stepMs(t, 300);
+      await t.waitFrames(1);
+
+      const claimed = await t.page.evaluate(() => {
+        const st = window.__game.getState();
+        const faces = st.faces;
+        const n = st.gridSize;
+        const target = st.traySpecimens[0];
+        if (!target) return null;
+        const dirs = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+        const used = new Uint8Array(n * n);
+        let foundPath = null;
+        const dfs = (idx, pos, cur) => {
+          if (foundPath) return;
+          const f = faces[idx] === 'Qu' ? 'QU' : faces[idx].toUpperCase();
+          if (!target.startsWith(f, pos)) return;
+          const nextPos = pos + f.length;
+          cur.push(idx);
+          if (nextPos === target.length) {
+            foundPath = [...cur];
+            cur.pop();
+            return;
+          }
+          used[idx] = 1;
+          const r = Math.floor(idx / n), c = idx % n;
+          for (const [dr, dc] of dirs) {
+            const nr = r + dr, nc = c + dc;
+            if (nr < 0 || nr >= n || nc < 0 || nc >= n) continue;
+            const ni = nr * n + nc;
+            if (!used[ni]) dfs(ni, nextPos, cur);
+          }
+          used[idx] = 0;
+          cur.pop();
+        };
+        for (let i = 0; i < n * n && !foundPath; i++) dfs(i, 0, []);
+        if (!foundPath) return null;
+        window.__game.act('tracePath', { path: foundPath, submit: true });
+        const after = window.__game.getState();
+        if (!after.claimedPaths || !after.claimedPaths.length) return null;
+        return { word: after.claimedPaths[0].word, path: after.claimedPaths[0].path, score: after.score };
+      });
+      t.expect(Boolean(claimed), `Claimed Daily word with explicit path (${claimed?.word})`);
+
+      // Set remainingMs to 120000ms WITHOUT clicking Pause, then perform a REAL browser page.reload()!
+      // Chromium fires real visibilitychange -> real pagehide on unload; before the reloaded page boots,
+      // shift lastSavedEpochMs back by 40s to simulate 40s elapsed offline deterministically.
+      await t.game('act', 'setTimeRemaining', 120000);
+      await t.page.addInitScript(() => {
+        if (sessionStorage.getItem('w6_s3_02_backdated')) return;
+        sessionStorage.setItem('w6_s3_02_backdated', '1');
+        const rawStr = localStorage.getItem('hsg_word_grid_save_v1');
+        if (!rawStr) return;
+        const raw = JSON.parse(rawStr);
+        window.__w6s302PreBootSave = JSON.parse(rawStr);
+        if (raw && raw.dailyInProgress) {
+          raw.dailyInProgress.lastSavedEpochMs = (raw.dailyInProgress.lastSavedEpochMs || Date.now()) - 40000;
+          localStorage.setItem('hsg_word_grid_save_v1', JSON.stringify(raw));
+        }
+      });
+
+      await t.page.reload({ waitUntil: 'domcontentloaded' });
+      await waitDictReady(t);
+
+      const savedOnUnload = await t.page.evaluate(() => window.__w6s302PreBootSave || {});
+      t.equal(savedOnUnload.dailyInProgress?.paused, false, 'W6-S3-02: real unpaused page.reload() persists paused === false');
+      t.equal(
+        JSON.stringify(savedOnUnload.dailyInProgress?.claimedPaths),
+        JSON.stringify([{ word: claimed.word, path: claimed.path }]),
+        'W6-S3-02: claimedPaths persisted with exact cell indices',
+      );
+
+      await t.page.click('#btn-daily-dig');
+      await t.waitFrames(1);
+      await t.page.click('#btn-s06-latch');
+      await t.waitFrames(2);
+
+      const resumed = await t.state();
+      t.equal(resumed.screen, 'S07_ACTIVE_PLAY', 'Resumed unpaused Daily Dig enters S07_ACTIVE_PLAY');
+      t.equal(resumed.score, claimed.score, 'Resumed score matches exact claimed path score');
+      t.equal(
+        JSON.stringify(resumed.claimedPaths[0]?.path),
+        JSON.stringify(claimed.path),
+        'Resumed claim holds exact saved cell-index path',
+      );
+      t.expect(resumed.remainingMs <= 82000 && resumed.remainingMs >= 70000, `W6-S3-02: 40s unpaused offline elapsed time honestly deducted (got ${resumed.remainingMs}ms)`);
+    },
+  },
 ];

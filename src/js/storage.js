@@ -67,6 +67,43 @@ function normalizeWordList(arr) {
   return out;
 }
 
+// W6-S3-02: Sanitize exact traced cell-index paths for Daily Dig checkpoints.
+function normalizeClaimedPaths(arr) {
+  if (!Array.isArray(arr)) return [];
+  const maxCells = DAILY_DIG_CONFIG.gridSize * DAILY_DIG_CONFIG.gridSize;
+  const seenWords = new Set();
+  const out = [];
+  for (const item of arr) {
+    if (!isObj(item) || typeof item.word !== 'string' || !Array.isArray(item.path)) continue;
+    const word = item.word.trim().toUpperCase();
+    if (!word || !/^[A-Z]{2,25}$/.test(word) || seenWords.has(word)) continue;
+    if (item.path.length < 2 || item.path.length > maxCells) continue;
+    const seenCells = new Set();
+    const cleanPath = [];
+    let valid = true;
+    for (let i = 0; i < item.path.length; i++) {
+      const idx = item.path[i];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= maxCells || seenCells.has(idx)) {
+        valid = false;
+        break;
+      }
+      seenCells.add(idx);
+      cleanPath.push(idx);
+    }
+    if (!valid) continue;
+    seenWords.add(word);
+    out.push({ word, path: cleanPath });
+  }
+  return out;
+}
+
+function mergeClaimedPaths(primary, secondary) {
+  return normalizeClaimedPaths([
+    ...(Array.isArray(primary) ? primary : []),
+    ...(Array.isArray(secondary) ? secondary : []),
+  ]);
+}
+
 export function isNewerSchemaVersion(rawObj) {
   if (!isObj(rawObj)) return false;
   const v = rawObj.schemaVersion;
@@ -156,11 +193,17 @@ function sanitizeDailyCp(raw) {
     typeof raw.boardSeed === 'string' || (typeof raw.boardSeed === 'number' && Number.isFinite(raw.boardSeed))
       ? raw.boardSeed
       : `${DAILY_DIG_CONFIG.seedPrefix}${raw.startDate}${DAILY_DIG_CONFIG.seedSuffix}`;
+  const claimedPaths = normalizeClaimedPaths(raw.claimedPaths);
+  const foundWords = normalizeWordList([
+    ...(Array.isArray(raw.foundWords) ? raw.foundWords : []),
+    ...claimedPaths.map((c) => c.word),
+  ]);
   return {
     startDate: raw.startDate,
     ruleset: VALID_RULESETS.has(raw.ruleset) ? raw.ruleset : 'quartz',
     boardSeed: seed,
-    foundWords: normalizeWordList(raw.foundWords),
+    foundWords,
+    claimedPaths,
     remainingMs: Math.max(0, Math.min(maxMs, finiteNum(raw.remainingMs, 0))),
     lastSavedEpochMs: nonNegInt(raw.lastSavedEpochMs),
     paused: Boolean(raw.paused),
@@ -365,14 +408,18 @@ export function mergeSaves(localRaw, remoteRaw) {
   const rcp = remote.dailyInProgress && !doneDate(remote.dailyInProgress.startDate) ? remote.dailyInProgress : null;
   if (lcp && rcp) {
     const newer = rcp.lastSavedEpochMs >= lcp.lastSavedEpochMs ? rcp : lcp;
-    dailyInProgress =
-      lcp.startDate === rcp.startDate && lcp.ruleset === rcp.ruleset
-        ? {
-            ...cloneJson(newer),
-            foundWords: normalizeWordList([...lcp.foundWords, ...rcp.foundWords]),
-            remainingMs: Math.min(lcp.remainingMs, rcp.remainingMs),
-          }
-        : cloneJson(newer);
+    const older = newer === rcp ? lcp : rcp;
+    if (lcp.startDate === rcp.startDate && lcp.ruleset === rcp.ruleset) {
+      const mergedPaths = mergeClaimedPaths(older.claimedPaths, newer.claimedPaths);
+      dailyInProgress = {
+        ...cloneJson(newer),
+        claimedPaths: mergedPaths,
+        foundWords: normalizeWordList([...lcp.foundWords, ...rcp.foundWords, ...mergedPaths.map((c) => c.word)]),
+        remainingMs: Math.min(lcp.remainingMs, rcp.remainingMs),
+      };
+    } else {
+      dailyInProgress = cloneJson(newer);
+    }
   } else if (lcp || rcp) {
     dailyInProgress = cloneJson(lcp || rcp);
   }
@@ -690,8 +737,10 @@ export function createStorageManager(options = {}) {
     const maxMs = DAILY_DIG_CONFIG.durationSec * 1000;
     const savedAt = nonNegInt(nowEpochMs);
     if (state.dailyInProgress && state.dailyInProgress.startDate === startDate) {
+      state.dailyInProgress.remainingMs = Math.max(0, Math.min(maxMs, finiteNum(durationMs, state.dailyInProgress.remainingMs)));
       state.dailyInProgress.lastSavedEpochMs = savedAt;
       state.dailyInProgress.paused = false;
+      if (!Array.isArray(state.dailyInProgress.claimedPaths)) state.dailyInProgress.claimedPaths = [];
       activeDailyRun = {
         startDate,
         ruleset: state.dailyInProgress.ruleset,
@@ -704,6 +753,7 @@ export function createStorageManager(options = {}) {
         ruleset: safeRuleset,
         boardSeed: seed,
         foundWords: [],
+        claimedPaths: [],
         remainingMs: Math.max(0, Math.min(maxMs, finiteNum(durationMs, maxMs))),
         lastSavedEpochMs: savedAt,
         paused: false,
@@ -715,10 +765,15 @@ export function createStorageManager(options = {}) {
     return { official: true, practiceUnranked: false, checkpoint: cloneJson(state.dailyInProgress), persisted: res.persisted };
   }
 
-  function flushDailyCheckpoint({ foundWords, remainingMs, paused, nowEpochMs = nowEpoch() } = {}) {
+  function flushDailyCheckpoint({ foundWords, claimedPaths, remainingMs, paused, nowEpochMs = nowEpoch() } = {}) {
     if (!state.dailyInProgress) return { ok: false, reason: 'no_active_checkpoint', persisted: false };
     if (concurrentDailyPractice) return { ok: false, reason: 'concurrent_daily_practice', persisted: false };
     const cp = state.dailyInProgress;
+    if (!Array.isArray(cp.claimedPaths)) cp.claimedPaths = [];
+    if (Array.isArray(claimedPaths)) {
+      cp.claimedPaths = mergeClaimedPaths(cp.claimedPaths, claimedPaths);
+      cp.foundWords = normalizeWordList([...cp.foundWords, ...cp.claimedPaths.map((c) => c.word)]);
+    }
     if (Array.isArray(foundWords)) cp.foundWords = normalizeWordList([...cp.foundWords, ...foundWords]);
     if (remainingMs !== undefined) {
       cp.remainingMs = Math.max(0, Math.min(DAILY_DIG_CONFIG.durationSec * 1000, finiteNum(remainingMs, cp.remainingMs)));
