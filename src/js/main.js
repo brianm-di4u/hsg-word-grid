@@ -1811,8 +1811,8 @@ export function createGameController(opts = {}) {
         });
       }
     }
-    for (const id of ['btn-set-contrast', 'btn-pause-contrast']) click(id, () => applySettings({ contrast: storage.getState().settings.contrast === 'high' ? 'standard' : 'high' }));
-    for (const id of ['btn-set-taponly', 'btn-pause-taponly']) click(id, () => applySettings({ tapOnly: !storage.getState().settings.tapOnly }));
+    for (const id of ['btn-set-contrast', 'btn-pause-contrast']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ contrast: storage.getState().settings.contrast === 'high' ? 'standard' : 'high' }); });
+    for (const id of ['btn-set-taponly', 'btn-pause-taponly']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ tapOnly: !storage.getState().settings.tapOnly }); });
 
     // Lifecycle & Zero-Leak Veil Guards (CD-WF6-08, CD-WF4-05)
     on(doc, 'visibilitychange', () => {
@@ -1838,7 +1838,7 @@ export function createGameController(opts = {}) {
       const onRes = () => { input.abortActiveDrag('resize'); syncLayoutAll(); };
       on(win, 'resize', onRes); on(win, 'orientationchange', onRes);
       const mq = win.matchMedia?.('(prefers-reduced-motion: reduce)');
-      if (mq?.addEventListener) { const f = () => { const m = getMotion(); rig.setMotionProfile(m); audio.setMotionProfile(m); }; mq.addEventListener('change', f); unbinds.push(() => mq.removeEventListener('change', f)); }
+      if (mq?.addEventListener) { const f = () => { const m = getMotion(); rig.setMotionProfile(m); audio.setMotionProfile(m); renderer.setState({ motionProfile: m }); }; mq.addEventListener('change', f); unbinds.push(() => mq.removeEventListener('change', f)); }
     }
     storage.attachStorageSync(win || null);
     unbinds.push(storage.subscribe((ev) => {

@@ -1952,3 +1952,68 @@ test('W6-S5-05: syncSettingsUi updates --pct CSS custom property on Settings and
 
   ctrl.destroy();
 });
+
+test('W6-S5-07: OS prefers-reduced-motion live change updates 3D renderer motionProfile and Settings/Pause toggle switches emit ui_click', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  win.location = { search: '', protocol: 'http:' };
+  const mqState = { matches: false, listeners: [] };
+  win.matchMedia = () => ({
+    get matches() { return mqState.matches; },
+    addEventListener(type, fn) { if (type === 'change') mqState.listeners.push(fn); },
+    removeEventListener(type, fn) { const i = mqState.listeners.indexOf(fn); if (i >= 0) mqState.listeners.splice(i, 1); },
+  });
+  const motionUpdates = [];
+  const createBoard3dRenderer = (opts3d = {}) => {
+    let mp = opts3d.motionProfile || 'full';
+    motionUpdates.push({ phase: 'init', motionProfile: mp });
+    return {
+      ok: true,
+      setState(next = {}) { if (next.motionProfile) { mp = next.motionProfile; motionUpdates.push({ phase: 'setState', motionProfile: mp }); } },
+      setQualityTier() {},
+      resize() {},
+      renderFrame() {},
+      requestRender() {},
+      setBoard() {},
+      startTumble() { return { durationMs: 0, landingTimestampsMs: [] }; },
+      skipTumble: () => false,
+      isTumbling: () => false,
+      snapVeilClosed() {},
+      openFromPause() {},
+      rotate: () => 0,
+      projectCellRects: () => [],
+      hitTestCell: () => null,
+      raycastCell: () => null,
+      isIdle: () => true,
+      getLayout: () => ({ renderer: 'webgl3d', gridSize: 4, outerPx: 500, width: 960, height: 800, dpr: 2, cubeSize: 80, projectedMinCubePx: 80, pivotX: 480, pivotY: 400, bezelPx: 16, dividerPx: 4, cellStride: 84 }),
+      getRenderStats: () => ({ renderer: 'webgl3d', qualityTier: 'ultra', motionProfile: mp, veiled: true, cubesVisible: false, lastFrameCubeDraws: 0, shadowBlurCalls: 0, dpr: 2, rafTicks: 0, rafArmed: false }),
+      destroy() {},
+    };
+  };
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    probeWebGL: () => ({ ok: true, why: 'ok', name: 'Mock GPU', forced: false }),
+    create3DRenderer: createBoard3dRenderer,
+  });
+
+  // 1. OS prefers-reduced-motion flips true mid-session while Motion setting is 'auto'
+  assert.equal(motionUpdates.at(-1).motionProfile, 'full');
+  mqState.matches = true;
+  for (const fn of mqState.listeners) fn({ matches: true });
+  assert.equal(motionUpdates.at(-1).motionProfile, 'reduced', 'Live OS reduce-motion change propagates to active 3D renderer');
+  assert.equal(ctrl.audio.getDebugState().motionProfile, 'reduced');
+
+  // 2. Clicking each Settings and Pause contrast/tap-only switch emits a ui_click cue
+  for (const id of ['btn-set-contrast', 'btn-pause-contrast', 'btn-set-taponly', 'btn-pause-taponly']) {
+    const before = ctrl.hooks.getAudioLog().filter((e) => e.cue === 'ui_click' || e.event === 'ui_click').length;
+    doc.getElementById(id).click();
+    const after = ctrl.hooks.getAudioLog().filter((e) => e.cue === 'ui_click' || e.event === 'ui_click').length;
+    assert.equal(after, before + 1, `${id} click emits ui_click cue`);
+  }
+
+  ctrl.destroy();
+});
