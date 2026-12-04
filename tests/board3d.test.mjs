@@ -217,6 +217,14 @@ export const tests = [
       t.expect(settled4.stats.tumbleActive === false, 'tumble settles cleanly after 860ms');
       t.expect(settled4.done && settled4.done.skipped === false, 'tumble onComplete fired once without skip');
       t.expect(settled4.stats.activeMotes > 0, '3D shimmer motes active on Twin-Vein Bridge burst');
+      // W6-S4-02: Physical IOR 1.544 clear quartz / IOR 1.52 optical loupe glass & glare-free top crown
+      t.equal(settled4.stats.quartzIor, 1.544, 'W6-S4-02: clear quartz cluster uses crystalline quartz IOR 1.544');
+      t.expect(settled4.stats.quartzTransmission >= 0.70, `W6-S4-02: clear quartz physical transmission (${settled4.stats.quartzTransmission}) >= 0.70`);
+      t.equal(settled4.stats.bevelIor, 1.544, 'W6-S4-02: quartz cube bevel shoulders use IOR 1.544');
+      t.expect(settled4.stats.bevelTransmission > 0, `W6-S4-02: quartz cube bevel shoulders have subtle physical transmission (${settled4.stats.bevelTransmission})`);
+      t.equal(settled4.stats.loupeIor, 1.52, 'W6-S4-02: optical loupe lens uses crown-glass IOR 1.52');
+      t.expect(settled4.stats.loupeTransmission >= 0.90, `W6-S4-02: optical loupe lens transmission (${settled4.stats.loupeTransmission}) >= 0.90`);
+      t.expect(settled4.stats.topQuartzEnvMapIntensity <= 0.10, `Ruling 21: topQuartzMat stays matte glare-free (${settled4.stats.topQuartzEnvMapIntensity} <= 0.10)`);
       if (t.viewport === 'desktop') {
         t.expect(
           settled4.stats.propsVisible.quartz && settled4.stats.propsVisible.loupe && settled4.stats.propsVisible.notebook,

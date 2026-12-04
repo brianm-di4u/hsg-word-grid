@@ -4,7 +4,7 @@
   "minQuality": 0.56,
   "budgets": {
     "maxBootWebpBytes": 256000,
-    "maxTotalWebpBytes": 460800
+    "maxTotalWebpBytes": 2560000
   },
   "auditThresholds": {
     "tableMaxMeanLightness": 0.28,

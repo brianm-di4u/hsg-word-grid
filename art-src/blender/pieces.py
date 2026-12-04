@@ -26,17 +26,17 @@ from mathutils.bvhtree import BVHTree
 
 ARGS = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 
-# Locked Wave 6 triangle budgets per piece (W6-BL-01)
+# Wave 7 OD-W6-01 smooth hero triangle budgets per piece (W6-S4-02)
 PIECE_BUDGETS = {
     'quartz_cube': 650,
-    'vein_collar': 320,
-    'sluice_tray': 950,
-    'sluice_hardware': 1800,
+    'vein_collar': 450,
+    'sluice_tray': 1200,
+    'sluice_hardware': 3200,
     'riffle_bar': 280,
-    'sluice_lid': 1600,
-    'quartz_cluster': 2200,
-    'brass_loupe': 1900,
-    'field_journal': 2100,
+    'sluice_lid': 2400,
+    'quartz_cluster': 4000,
+    'brass_loupe': 3800,
+    'field_journal': 2600,
     'crystal_mote': 64,
 }
 
@@ -196,15 +196,40 @@ def MAT_SHALE_MATRIX():
 
 def MAT_QUARTZ_CRYSTAL():
     # Strictly clear Mount Ida Arkansas quartz (0.00% purple amethyst!)
-    return make_mat('quartz_crystal', '#F4F8F7', metal=0.04, rough=0.10, coat=1.0, coat_rough=0.05, trans=0.22, ior=1.544)
+    return make_mat('quartz_crystal', '#FAFEFD', metal=0.0, rough=0.04, coat=1.0, coat_rough=0.02, trans=0.80, ior=1.544)
+
+
+def MAT_QUARTZ_MILKY_BASE():
+    # Translucent milky-white Mount Ida quartz root phantom core (0.00% amethyst, matching Title painting!)
+    return make_mat('quartz_milky_base', '#EDF4F2', metal=0.0, rough=0.22, coat=0.85, coat_rough=0.10, trans=0.10, ior=1.544)
+
+
+def MAT_COMPASS_DIAL():
+    # Glazed warm-ivory enameled cardinal compass rose dial on North tray rail
+    return make_mat('compass_dial', '#EAE1CE', metal=0.0, rough=0.22, coat=0.80, coat_rough=0.08)
+
+
+def MAT_COMPASS_GLASS():
+    # Domed optical crystal watch-glass over North compass rose
+    return make_mat('compass_glass', '#EEF6F4', metal=0.0, rough=0.03, coat=1.0, coat_rough=0.02, trans=0.92, ior=1.52, alpha=0.28)
+
+
+def MAT_LID_COMPASS_DIAL():
+    # Low-key dark enameled slate-bronze compass dial on sluice_lid (luma < 110 for Pause Veil safety)
+    return make_mat('lid_compass_dial', '#4C4234', metal=0.08, rough=0.45, coat=0.45, coat_rough=0.16)
+
+
+def MAT_LID_COMPASS_GLASS():
+    # Low-key smoked optical crystal dome on sluice_lid (luma < 110 for Pause Veil safety)
+    return make_mat('lid_compass_glass', '#505A57', metal=0.0, rough=0.10, coat=0.75, coat_rough=0.08, trans=0.65, ior=1.52, alpha=0.36)
 
 
 def MAT_LOUPE_BRASS():
-    return make_mat('loupe_brass', '#9C8356', metal=0.88, rough=0.26)
+    return make_mat('loupe_brass', '#9C8356', metal=0.88, rough=0.24)
 
 
 def MAT_LOUPE_GLASS():
-    return make_mat('loupe_glass', '#E6F2EF', metal=0.0, rough=0.04, coat=1.0, coat_rough=0.03, trans=0.82, ior=1.52, alpha=0.48)
+    return make_mat('loupe_glass', '#EEF7F5', metal=0.0, rough=0.03, coat=1.0, coat_rough=0.02, trans=0.94, ior=1.52, alpha=0.26)
 
 
 def MAT_LEATHER_COVER():
@@ -245,8 +270,8 @@ def MAT_MOTE_QUARTZ():
 
 # Materials whose crevice AO stays neutral-cool (never muddying clear quartz or optical glass)
 CLEAR_NEUTRAL_MATS = {
-    'quartz_top', 'quartz_bevel', 'quartz_sides', 'quartz_crystal',
-    'vein_pip', 'loupe_glass', 'mote_quartz',
+    'quartz_top', 'quartz_bevel', 'quartz_sides', 'quartz_crystal', 'quartz_milky_base',
+    'vein_pip', 'loupe_glass', 'compass_glass', 'lid_compass_glass', 'mote_quartz',
 }
 
 # Materials that get explicit extra darkening in recessed slots/grooves
@@ -517,7 +542,7 @@ def make_slotted_screw(name, cx, cy, z0, radius=0.048, height=0.022, slot_angle=
     return mesh_from_bm(bm, name, [mat_head, mat_slot], smooth=False)
 
 
-def square_lathe(profile, mats_idx, name, mats, cx=0.0, cy=0.0):
+def square_lathe(profile, mats_idx, name, mats, cx=0.0, cy=0.0, smooth=False, sharp_angle_deg=38):
     """Mitred square moulding frame with along-rail wood-grain UVs (watertight closed cross-section)."""
     bm = bmesh.new()
     uv_layer = bm.loops.layers.uv.new('UVMap')
@@ -555,7 +580,7 @@ def square_lathe(profile, mats_idx, name, mats, cx=0.0, cy=0.0):
                 v = v0 if lp.vert in (a[i], a[j]) else v1
                 lp[uv_layer].uv = (u, v)
 
-    return mesh_from_bm(bm, name, mats, smooth=False, auto_uv=False, check_manifold=closed)
+    return mesh_from_bm(bm, name, mats, smooth=smooth, sharp_angle_deg=sharp_angle_deg, auto_uv=False, check_manifold=closed)
 
 
 def rect_lathe(profile_xy_z, mats_idx, name, mats, cx=0.0, cy=0.0, smooth=False, sharp_angle_deg=35):
@@ -622,12 +647,80 @@ def octagon_ring_pts(half_s, cut):
     ]
 
 
+def rounded_oct_ring_pts(half_s, cut):
+    """16 vertices CCW in XY plane: 4 straight cardinal walls + 4 silky 3-segment curved fillets.
+    Indices 0->1 (-Y), 4->5 (+X), 8->9 (+Y), 12->13 (-X) are exact straight cardinal faces.
+    """
+    a = half_s - cut
+    pts = []
+    # 4 corner centers & start angles spanning each 90-deg corner fillet in 3 smooth 30-deg steps
+    corners = [
+        (a, -a, -math.pi * 0.5),   # SE: -90 -> 0 deg
+        (a, a, 0.0),               # NE: 0 -> 90 deg
+        (-a, a, math.pi * 0.5),    # NW: 90 -> 180 deg
+        (-a, -a, math.pi),         # SW: 180 -> 270 deg
+    ]
+    # Start at SW-end of South straight wall (-a, -half_s) so index 0->1 is the South straight wall!
+    pts.append((-a, -half_s))
+    for ci, (cx, cy, ang0) in enumerate(corners):
+        for s in range(4):
+            if ci == 3 and s == 3:
+                continue  # closes back to index 0 (-a, -half_s)
+            ang = ang0 + s * (math.pi / 6.0)
+            pts.append((cx + cut * math.cos(ang), cy + cut * math.sin(ang)))
+    return pts
+
+
+def make_compass_disc_bm(radius, cx, cy, z_lo, z_hi, segs=36):
+    """Watertight circular compass dial disc with exact upright planar [0..1] top UVs (+Y North -> v=1)."""
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new('UVMap')
+    r_bot = [bm.verts.new((cx + radius * math.cos(i * math.tau / segs), cy + radius * math.sin(i * math.tau / segs), z_lo)) for i in range(segs)]
+    r_top = [bm.verts.new((cx + radius * math.cos(i * math.tau / segs), cy + radius * math.sin(i * math.tau / segs), z_hi)) for i in range(segs)]
+    v_top_c = bm.verts.new((cx, cy, z_hi))
+    v_bot_c = bm.verts.new((cx, cy, z_lo))
+    for i in range(segs):
+        j = (i + 1) % segs
+        ft = bm.faces.new((r_top[i], r_top[j], v_top_c))
+        ft.material_index = 0
+        for lp in ft.loops:
+            co = lp.vert.co
+            u = max(0.0, min(1.0, 0.5 + (co.x - cx) / (2.0 * radius)))
+            v = max(0.0, min(1.0, 0.5 + (co.y - cy) / (2.0 * radius)))
+            lp[uv_layer].uv = (u, v)
+        fb = bm.faces.new((r_bot[j], r_bot[i], v_bot_c))
+        fb.material_index = 0
+        for lp in fb.loops:
+            lp[uv_layer].uv = (0.5, 0.5)
+        fs = bm.faces.new((r_bot[i], r_bot[j], r_top[j], r_top[i]))
+        fs.material_index = 0
+        for lp in fs.loops:
+            lp[uv_layer].uv = (0.5, 0.5)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return bm
+
+
+def make_compass_dome_bm(radius, cx, cy, z_seat, dome_h, segs=28):
+    """Watertight plano-convex optical watch-crystal dome over a compass dial."""
+    prof = [
+        (0.0, z_seat),
+        (radius * 0.98, z_seat),
+        (radius, z_seat + 0.004),
+        (radius * 0.90, z_seat + dome_h * 0.36),
+        (radius * 0.72, z_seat + dome_h * 0.68),
+        (radius * 0.44, z_seat + dome_h * 0.90),
+        (radius * 0.18, z_seat + dome_h * 0.98),
+        (0.0, z_seat + dome_h),
+    ]
+    return make_lathe_bm(prof, segs=segs, cx=cx, cy=cy, z0=0.0, cap_bottom=False, cap_top=False)
+
+
 # ================================================================== PIECE 1
 def build_quartz_cube():
-    """Lapidary 45-deg octagonal chamfered clear Mount Ida quartz cube (<= 650 tris).
+    """Smooth multi-segment lapidary-beveled clear Mount Ida quartz cube (W6-S4-02, <= 650 tris).
     - Canonical size 1.0 x 1.0 x 0.62, flat bottom z = 0.0.
-    - Micro-domed crown center (+0.008) with planar quartz_top UVs strictly on [-crownHalf..+crownHalf].
-    - Separate refractive quartz_bevel rim & triangular lapidary corner facets.
+    - Micro-domed 83% planar quartz_top crown (z >= 0.620, +0.0075 center, zero bevel bleed).
+    - Smooth 4-ring curved upper & 3-ring lower lapidary shoulders + rounded 3-segment vertical corners.
     - Exact 5-face planar quartz_sides UVs (+X, -X, -Y, +Y, -Z) for mid-air 3D tumble.
     """
     bm = bmesh.new()
@@ -636,27 +729,29 @@ def build_quartz_cube():
     h = CUBE_H
     ch = CUBE_CROWN_HALF  # 0.415
     c_top = 0.092
-    s_mid = 0.50
-    c_mid = 0.12  # matches MICRO_ANATOMY.chamferRatio = 0.12
-    s_bot = 0.435
-    c_bot = 0.105
 
-    z_bot = 0.0
-    z_g_lo = 0.072
-    z_g_hi = h - 0.078  # 0.542
-    z_top = h           # 0.620
+    # 9 smooth vertical contour rings (bottom flat -> 3 lower bevel -> straight walls -> 4 upper lapidary dome -> crown)
+    ring_specs = [
+        (0.432, 0.104, 0.000),      # 0: bottom flat seat
+        (0.466, 0.112, 0.020),      # 1: lower bevel 1
+        (0.491, 0.118, 0.048),      # 2: lower bevel 2
+        (0.500, 0.120, 0.080),      # 3: lower girdle (vertical wall bottom)
+        (0.500, 0.120, h - 0.092),  # 4: upper girdle (vertical wall top, z=0.528)
+        (0.491, 0.116, h - 0.064),  # 5: upper lapidary shoulder 1
+        (0.472, 0.108, h - 0.038),  # 6: upper lapidary shoulder 2
+        (0.445, 0.100, h - 0.016),  # 7: upper lapidary shoulder 3
+        (ch,    c_top, h),          # 8: top crown outer rim (z=0.620 exact!)
+    ]
+    rings = [
+        [bm.verts.new((x, y, z)) for x, y in rounded_oct_ring_pts(hs, cut)]
+        for hs, cut, z in ring_specs
+    ]
+    n_ring = len(rings[0])  # 16
 
-    # 4 octagonal rings (bottom flat seat, lower girdle, upper girdle, top crown outer rim)
-    ring_bot = [bm.verts.new((x, y, z_bot)) for x, y in octagon_ring_pts(s_bot, c_bot)]
-    ring_glo = [bm.verts.new((x, y, z_g_lo)) for x, y in octagon_ring_pts(s_mid, c_mid)]
-    ring_ghi = [bm.verts.new((x, y, z_g_hi)) for x, y in octagon_ring_pts(s_mid, c_mid)]
-    ring_top = [bm.verts.new((x, y, z_top)) for x, y in octagon_ring_pts(ch, c_top)]
+    # Inner crown ring & micro-domed center vertex (+0.0075 at center, +0.0045 mid-ring -> 0.625..0.632)
+    ring_in = [bm.verts.new((x * 0.56, y * 0.56, h + 0.0045)) for x, y in rounded_oct_ring_pts(ch, c_top)]
+    v_ctr = bm.verts.new((0.0, 0.0, h + 0.0075))
 
-    # Inner crown ring & micro-domed center vertex (+0.008 at center, +0.005 mid-ring)
-    ring_in = [bm.verts.new((x * 0.54, y * 0.54, z_top + 0.005)) for x, y in octagon_ring_pts(ch, c_top)]
-    v_ctr = bm.verts.new((0.0, 0.0, z_top + 0.008))
-
-    # Material indices: 0 = quartz_top, 1 = quartz_bevel, 2 = quartz_sides
     def map_top_uv(face):
         for lp in face.loops:
             co = lp.vert.co
@@ -664,9 +759,10 @@ def build_quartz_cube():
             v = max(0.0, min(1.0, (co.y + ch) / (2.0 * ch)))
             lp[uv_layer].uv = (u, v)
 
-    # 1) Top crown faces (strictly material 0 = quartz_top)
-    for i in range(8):
-        j = (i + 1) % 8
+    # 1) Top crown faces (strictly material 0 = quartz_top, z >= 0.620)
+    ring_top = rings[-1]
+    for i in range(n_ring):
+        j = (i + 1) % n_ring
         f_out = bm.faces.new((ring_top[i], ring_top[j], ring_in[j], ring_in[i]))
         f_out.material_index = 0
         map_top_uv(f_out)
@@ -674,88 +770,39 @@ def build_quartz_cube():
         f_in.material_index = 0
         map_top_uv(f_in)
 
-    # 2) Upper bevel rim with triangular lapidary corner facets (material 1 = quartz_bevel)
-    # Odd edges (1, 3, 5, 7) are the 4 diagonal 45-deg corner chamfers; even edges (0, 2, 4, 6) are cardinal bevels.
-    # For each diagonal corner chamfer, place an intermediate kite apex splitting the corner into 4 crisp triangular facets!
-    for i in range(8):
-        j = (i + 1) % 8
-        if i % 2 == 0:
-            # Cardinal upper bevel facet
-            f = bm.faces.new((ring_ghi[i], ring_ghi[j], ring_top[j], ring_top[i]))
-            f.material_index = 1
-            for lp, uv in zip(f.loops, ((0.12, 0.0), (0.88, 0.0), (0.85, 1.0), (0.15, 1.0))):
-                lp[uv_layer].uv = uv
-        else:
-            # Lapidary diagonal corner: center apex pushed slightly outward along 45-deg diagonal for jewel-cut glint
-            mid_g = (ring_ghi[i].co + ring_ghi[j].co) * 0.5
-            mid_t = (ring_top[i].co + ring_top[j].co) * 0.5
-            apex_co = mid_g * 0.52 + mid_t * 0.48
-            dir_xy = Vector((apex_co.x, apex_co.y, 0.0)).normalized()
-            apex_co += dir_xy * 0.012 + Vector((0.0, 0.0, 0.004))
-            v_apex = bm.verts.new(apex_co)
-            tris = [
-                (ring_ghi[i], ring_ghi[j], v_apex),
-                (ring_ghi[j], ring_top[j], v_apex),
-                (ring_top[j], ring_top[i], v_apex),
-                (ring_top[i], ring_ghi[i], v_apex),
-            ]
-            for tri_v in tris:
-                ft = bm.faces.new(tri_v)
-                ft.material_index = 1
-                for lp, uv in zip(ft.loops, ((0.0, 0.0), (1.0, 0.0), (0.5, 1.0))):
-                    lp[uv_layer].uv = uv
-
-    # 3) Vertical sides: even edges (0=-Y South/front, 2=+X East/right, 4=+Y North/back, 6=-X West/left) -> quartz_sides (mat 2)
-    #    odd edges (1, 3, 5, 7) -> vertical octagonal corner chamfer strips -> quartz_bevel (mat 1)
-    #    Map exact upright [0..1] planar UVs on all 4 vertical side faces!
-    side_edge_to_faceidx = {0: 1, 4: 2, 2: 3, 6: 4}  # matches board3d.js cubeFaces[1..4]
+    # 2) Side belts connecting consecutive contour rings
+    #    Band 3 (rings[3] -> rings[4]): straight cardinal walls (i % 4 == 0) are quartz_sides (mat 2),
+    #    rounded vertical corner fillets are quartz_bevel (mat 1).
+    #    All other bands (lower & upper curved lapidary shoulders) are quartz_bevel (mat 1).
+    side_edge_to_faceidx = {0: 1, 8: 2, 4: 3, 12: 4}  # -Y, +Y, +X, -X -> board3d.js cubeFaces[1..4]
     face_id_layer = bm.faces.layers.int.new('side_face_idx')
 
-    for i in range(8):
-        j = (i + 1) % 8
-        f = bm.faces.new((ring_glo[i], ring_glo[j], ring_ghi[j], ring_ghi[i]))
-        if i % 2 == 0:
-            f.material_index = 2
-            f[face_id_layer] = side_edge_to_faceidx[i]
-            # Upright [0..1] planar UV across side wall (u left->right facing wall, v bottom->top)
-            for lp, uv in zip(f.loops, ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))):
-                lp[uv_layer].uv = uv
-        else:
-            f.material_index = 1
-            f[face_id_layer] = 0
-            for lp, uv in zip(f.loops, ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))):
-                lp[uv_layer].uv = uv
-
-    # 4) Lower bevel rim + triangular lapidary lower corner facets (material 1 = quartz_bevel)
-    for i in range(8):
-        j = (i + 1) % 8
-        if i % 2 == 0:
-            f = bm.faces.new((ring_bot[i], ring_bot[j], ring_glo[j], ring_glo[i]))
-            f.material_index = 1
-            for lp, uv in zip(f.loops, ((0.12, 0.0), (0.88, 0.0), (0.88, 1.0), (0.12, 1.0))):
-                lp[uv_layer].uv = uv
-        else:
-            mid_b = (ring_bot[i].co + ring_bot[j].co) * 0.5
-            mid_g = (ring_glo[i].co + ring_glo[j].co) * 0.5
-            apex_co = mid_b * 0.48 + mid_g * 0.52
-            dir_xy = Vector((apex_co.x, apex_co.y, 0.0)).normalized()
-            apex_co += dir_xy * 0.010 - Vector((0.0, 0.0, 0.003))
-            v_apex = bm.verts.new(apex_co)
-            for tri_v in (
-                (ring_bot[i], ring_bot[j], v_apex),
-                (ring_bot[j], ring_glo[j], v_apex),
-                (ring_glo[j], ring_glo[i], v_apex),
-                (ring_glo[i], ring_bot[i], v_apex),
-            ):
-                ft = bm.faces.new(tri_v)
-                ft.material_index = 1
-                for lp, uv in zip(ft.loops, ((0.0, 0.0), (1.0, 0.0), (0.5, 1.0))):
+    for band in range(len(rings) - 1):
+        ra = rings[band]
+        rb = rings[band + 1]
+        v0 = band / (len(rings) - 1)
+        v1 = (band + 1) / (len(rings) - 1)
+        for i in range(n_ring):
+            j = (i + 1) % n_ring
+            f = bm.faces.new((ra[i], ra[j], rb[j], rb[i]))
+            if band == 3 and (i % 4 == 0):
+                f.material_index = 2
+                f[face_id_layer] = side_edge_to_faceidx[i]
+                for lp, uv in zip(f.loops, ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))):
+                    lp[uv_layer].uv = uv
+            else:
+                f.material_index = 1
+                f[face_id_layer] = 0
+                u0, u1 = i / n_ring, (i + 1) / n_ring
+                for lp, uv in zip(f.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
                     lp[uv_layer].uv = uv
 
-    # 5) Bottom flat octagon (material 2 = quartz_sides, faceIdx 5 = bottom)
-    v_bot_ctr = bm.verts.new((0.0, 0.0, z_bot))
-    for i in range(8):
-        j = (i + 1) % 8
+    # 3) Bottom flat face (material 2 = quartz_sides, faceIdx 5 = bottom)
+    ring_bot = rings[0]
+    s_bot = ring_specs[0][0]
+    v_bot_ctr = bm.verts.new((0.0, 0.0, 0.0))
+    for i in range(n_ring):
+        j = (i + 1) % n_ring
         fb = bm.faces.new((ring_bot[j], ring_bot[i], v_bot_ctr))
         fb.material_index = 2
         fb[face_id_layer] = 5
@@ -768,87 +815,86 @@ def build_quartz_cube():
     ob = mesh_from_bm(
         bm, 'quartz_cube',
         [MAT_QUARTZ_TOP(), MAT_QUARTZ_BEVEL(), MAT_QUARTZ_SIDES()],
-        smooth=False, auto_uv=False, check_manifold=True,
+        smooth=True, sharp_angle_deg=34, auto_uv=False, check_manifold=True,
     )
-    # Attach side face index mapping onto mesh polygon attribute for exporter fg metadata
     return [ob]
 
 
 # ================================================================== PIECE 2
 def build_vein_collar():
-    """Sculpted beveled octagonal inlaid bezel collar + 4 miniature corner quartz diamond pips (<= 320 tris).
-    Seated strictly outside the 72% glyph safe zone (inner half-span 0.382 > 0.360), z >= 0 flat seat.
+    """Smooth faceted mineral-jade inlaid bezel collar + 4 jewel-cut corner quartz diamond pips (<= 450 tris).
+    Seated strictly outside the 72% glyph safe zone (inner half-span 0.388 > 0.360), z >= 0 flat seat.
     """
     bm = bmesh.new()
     uv_layer = bm.loops.layers.uv.new('UVMap')
 
-    # Cross-section profile (half_s, cut, z) forming a closed octagonal double-stepped bezel ring
+    # Smooth 7-ring faceted mineral bezel profile matching rounded quartz_cube shoulders
     prof = [
-        (0.384, 0.080, 0.000),  # inner flat seat (strictly > 0.36 = 72% safe zone)
-        (0.384, 0.080, 0.028),  # inner vertical step
-        (0.396, 0.084, 0.044),  # inner prism bevel rise
-        (0.418, 0.090, 0.052),  # raised bezel crest
-        (0.440, 0.096, 0.038),  # outer bevel slope
-        (0.454, 0.102, 0.012),  # outer skirt
-        (0.454, 0.102, 0.000),  # outer flat seat
+        (0.388, 0.080, 0.000),  # inner flat seat (max(|x|,|y|) >= 0.377 > 0.360 safe zone!)
+        (0.388, 0.080, 0.026),  # inner vertical step
+        (0.400, 0.084, 0.044),  # inner prism bevel rise
+        (0.420, 0.090, 0.052),  # raised faceted bezel crest
+        (0.442, 0.096, 0.038),  # outer bevel slope
+        (0.456, 0.102, 0.012),  # outer skirt
+        (0.456, 0.102, 0.000),  # outer flat seat
     ]
-    rings = []
-    for hs, cut, z in prof:
-        rings.append([bm.verts.new((x, y, z)) for x, y in octagon_ring_pts(hs, cut)])
-
+    rings = [
+        [bm.verts.new((x, y, z)) for x, y in rounded_oct_ring_pts(hs, cut)]
+        for hs, cut, z in prof
+    ]
+    n_ring = len(rings[0])  # 16
     n_p = len(rings)
     for k in range(n_p):
         ra = rings[k]
         rb = rings[(k + 1) % n_p]
         v0 = k / n_p
         v1 = (k + 1) / n_p
-        for i in range(8):
-            j = (i + 1) % 8
+        for i in range(n_ring):
+            j = (i + 1) % n_ring
             f = bm.faces.new((ra[i], ra[j], rb[j], rb[i]))
             f.material_index = 0
-            u0, u1 = i / 8.0, (i + 1) / 8.0
+            u0, u1 = i / n_ring, (i + 1) / n_ring
             for lp, uv in zip(f.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
                 lp[uv_layer].uv = uv
 
-    ob_ring = mesh_from_bm(bm, 'vein_collar_ring', [MAT_VEIN_MINERAL()], smooth=False, auto_uv=False)
+    ob_ring = mesh_from_bm(bm, 'vein_collar_ring', [MAT_VEIN_MINERAL()], smooth=True, sharp_angle_deg=42, auto_uv=False)
 
-    # 4 miniature faceted corner quartz diamond pips on the 4 diagonal 45-deg chamfers
+    # 4 brilliant-cut 8-facet corner quartz diamond pips inlaid on the 4 diagonal 45-deg corners
     pips_bm = bmesh.new()
     pip_uv = pips_bm.loops.layers.uv.new('UVMap')
     for sx in (-1, 1):
         for sy in (-1, 1):
             ang = math.atan2(sy, sx)
-            # Seat corner diamond pips directly inlaid on the octagonal bezel crest (0.373..0.403)
-            # with inner tip >= 0.361 > 0.360 (strictly outside 72% glyph safe zone, zero floating!)
-            cx = sx * 0.382
-            cy = sy * 0.382
-            rad_l = 0.029
-            tan_w = 0.023
+            cx = sx * 0.386
+            cy = sy * 0.386
+            rad_l = 0.030
+            tan_w = 0.025
             z_lo = 0.024
-            z_mid = 0.050
-            z_hi = 0.068
+            z_mid = 0.048
+            z_crown = 0.064
+            z_hi = 0.070
             dr = Vector((math.cos(ang), math.sin(ang), 0.0))
             dt = Vector((-math.sin(ang), math.cos(ang), 0.0))
             ctr = Vector((cx, cy, 0.0))
 
             v_top = pips_bm.verts.new(ctr + Vector((0, 0, z_hi)))
             v_bot = pips_bm.verts.new(ctr + Vector((0, 0, z_lo)))
-            eq = [
-                pips_bm.verts.new(ctr + dr * rad_l + Vector((0, 0, z_mid))),
-                pips_bm.verts.new(ctr + dt * tan_w + Vector((0, 0, z_mid))),
-                pips_bm.verts.new(ctr - dr * rad_l + Vector((0, 0, z_mid))),
-                pips_bm.verts.new(ctr - dt * tan_w + Vector((0, 0, z_mid))),
-            ]
-            for i in range(4):
-                j = (i + 1) % 4
-                ft = pips_bm.faces.new((eq[i], eq[j], v_top))
-                ft.material_index = 0
-                for lp, uv in zip(ft.loops, ((0.0, 0.0), (1.0, 0.0), (0.5, 1.0))):
-                    lp[pip_uv].uv = uv
-                fb = pips_bm.faces.new((eq[j], eq[i], v_bot))
-                fb.material_index = 0
-                for lp, uv in zip(fb.loops, ((0.0, 0.0), (1.0, 0.0), (0.5, 1.0))):
-                    lp[pip_uv].uv = uv
+            eq = []
+            cr = []
+            for s in range(6):
+                a = s * math.tau / 6.0
+                off = dr * (rad_l * math.cos(a)) + dt * (tan_w * math.sin(a))
+                eq.append(pips_bm.verts.new(ctr + off + Vector((0, 0, z_mid))))
+                cr.append(pips_bm.verts.new(ctr + off * 0.55 + Vector((0, 0, z_crown))))
+            for i in range(6):
+                j = (i + 1) % 6
+                f1 = pips_bm.faces.new((eq[i], eq[j], cr[j], cr[i]))
+                f2 = pips_bm.faces.new((cr[i], cr[j], v_top))
+                f3 = pips_bm.faces.new((eq[j], eq[i], v_bot))
+                for f in (f1, f2, f3):
+                    f.material_index = 0
+                    for lp in f.loops:
+                        lp[pip_uv].uv = (0.5, 0.5)
 
     ob_pips = mesh_from_bm(pips_bm, 'vein_collar_pips', [MAT_VEIN_PIP()], smooth=False, auto_uv=False)
     return [ob_ring, ob_pips]
@@ -856,33 +902,40 @@ def build_vein_collar():
 
 # ================================================================== PIECE 3
 def build_sluice_tray():
-    """Handcrafted mitered Ouachita cedar moulding frame via square_lathe(), inner pocket floor slab,
-    and 4 felt-tipped brass corner feet lifting the tray 0.03u for rich contact shadows (<= 950 tris).
+    """Handcrafted mitered Ouachita cedar moulding frame via smooth square_lathe(), inner pocket floor slab,
+    and 4 smooth 20-seg felt-tipped turned brass corner feet lifting the tray 0.03u (<= 1,100 tris).
     """
     half_in = INNER_SPAN * 0.5   # 2.00
     half_out = OUTER_SPAN * 0.5  # 2.36
 
-    # Closed 15-point cross-section profile (half_size, z) matching TRAY_3D_METRICS exactly
+    # Smooth 19-point closed cross-section profile (half_size, z) matching TRAY_3D_METRICS exactly
     P = [
         (half_in, FLOOR_Z),         # 0: inner pocket floor edge
-        (half_in, 0.505),           # 1: vertical inner pocket wall
-        (half_in + 0.025, 0.538),   # 2: chamfered inner lip (catches NW light)
-        (half_in + 0.072, 0.542),   # 3: recessed sliding-lid rabbet shelf
-        (half_in + 0.095, 0.578),   # 4: inner rabbet cheek rising to rail crest
-        (half_in + 0.240, 0.588),   # 5: raised thumb shoulder crest
-        (half_out - 0.032, 0.568),  # 6: outer shoulder bevel
-        (half_out, 0.515),          # 7: upper outer wall corner
-        (half_out, 0.240),          # 8: main outer cedar wall
-        (half_out - 0.038, 0.165),  # 9: sculpted cove outer waist
-        (half_out - 0.012, 0.095),  # 10: lower plinth flare
-        (half_out - 0.012, 0.050),  # 11: shadow-reveal plinth wall
-        (half_out - 0.065, 0.030),  # 12: recessed underside resting on 0.03u feet
-        (half_in, 0.030),           # 13: joins floor slab bottom
-        (half_in, FLOOR_Z),         # 14: closes loop cleanly
+        (half_in, 0.502),           # 1: vertical inner pocket wall
+        (half_in + 0.012, 0.526),   # 2: smooth inner lip lower curve
+        (half_in + 0.028, 0.540),   # 3: chamfered inner lip crest
+        (half_in + 0.072, 0.542),   # 4: recessed sliding-lid rabbet shelf
+        (half_in + 0.095, 0.578),   # 5: inner rabbet cheek
+        (half_in + 0.132, 0.588),   # 6: inner thumb shoulder curve
+        (half_in + 0.240, 0.590),   # 7: raised thumb shoulder crest
+        (half_out - 0.056, 0.580),  # 8: outer shoulder upper curve
+        (half_out - 0.024, 0.556),  # 9: outer shoulder mid bevel
+        (half_out, 0.515),          # 10: upper outer wall corner
+        (half_out, 0.244),          # 11: main outer cedar wall
+        (half_out - 0.022, 0.205),  # 12: upper cove waist curve
+        (half_out - 0.038, 0.165),  # 13: sculpted cove waist depth
+        (half_out - 0.024, 0.125),  # 14: lower cove flare curve
+        (half_out - 0.012, 0.095),  # 15: lower plinth flare
+        (half_out - 0.012, 0.050),  # 16: shadow-reveal plinth wall
+        (half_out - 0.065, 0.030),  # 17: recessed underside resting on 0.03u feet
+        (half_in, 0.030),           # 18: joins floor slab bottom
+        (half_in, FLOOR_Z),         # 19: closes loop cleanly
     ]
-    # Material index per band: 0 = cedar_frame, 1 = cedar_lip (inner chamfer, rabbet & thumb shoulder)
-    mats_idx = [0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
-    ob_frame = square_lathe(P, mats_idx, 'sluice_tray_frame', [MAT_CEDAR_FRAME(), MAT_CEDAR_LIP()])
+    mats_idx = [0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    ob_frame = square_lathe(
+        P, mats_idx, 'sluice_tray_frame', [MAT_CEDAR_FRAME(), MAT_CEDAR_LIP()],
+        smooth=True, sharp_angle_deg=38,
+    )
 
     # Inner pocket floor slab (4.00 x 4.00, z = 0.030..0.080) with exact [0..1] top UVs for pocket floor texture
     bm_fl = bmesh.new()
@@ -909,21 +962,23 @@ def build_sluice_tray():
             lp[uv_fl].uv = uv
     ob_floor = mesh_from_bm(bm_fl, 'sluice_tray_floor', [MAT_CEDAR_FLOOR(), MAT_CEDAR_FRAME()], smooth=False, auto_uv=False)
 
-    # 4 felt-tipped turned brass corner feet lifting tray cleanly by 0.03u (z = 0.000..0.035)
+    # 4 smooth 20-seg felt-tipped turned brass corner feet lifting tray cleanly by 0.03u (z = 0.000..0.034)
     feet_objs = []
     foot_off = half_out - 0.24
     foot_prof = [
         (0.115, 0.000),  # felt pad bottom on tabletop
         (0.118, 0.009),  # felt pad edge
         (0.132, 0.011),  # brass collar lip
-        (0.145, 0.022),  # turned brass foot belly
+        (0.144, 0.019),  # turned brass belly lower
+        (0.145, 0.026),  # turned brass belly upper
         (0.138, 0.034),  # seats into tray underside
     ]
-    foot_mats = [1, 0, 0, 0]  # 0 = brass_antique, 1 = felt_foot
+    foot_mats = [1, 0, 0, 0, 0]  # 0 = brass_antique, 1 = felt_foot
     for fi, (sx, sy) in enumerate(((-1, -1), (1, -1), (1, 1), (-1, 1))):
-        bm_ft = make_lathe_bm(foot_prof, segs=12, cx=sx * foot_off, cy=sy * foot_off, z0=0.0,
+        bm_ft = make_lathe_bm(foot_prof, segs=20, cx=sx * foot_off, cy=sy * foot_off, z0=0.0,
                               cap_bottom=True, cap_top=True, mat_indices=foot_mats)
-        feet_objs.append(mesh_from_bm(bm_ft, f'sluice_foot_{fi}', [MAT_BRASS_ANTIQUE(), MAT_FELT_FOOT()], smooth=False, auto_uv=False))
+        feet_objs.append(mesh_from_bm(bm_ft, f'sluice_foot_{fi}', [MAT_BRASS_ANTIQUE(), MAT_FELT_FOOT()],
+                                      smooth=True, sharp_angle_deg=42, auto_uv=False))
 
     return [ob_frame, ob_floor, *feet_objs]
 
@@ -1026,34 +1081,48 @@ def build_sluice_hardware():
         for pi, sy in enumerate((-1, 1)):
             py = sy * (track_len * 0.5 + 0.055)
             pin_prof = [(0.028, 0.572), (0.032, 0.598), (0.024, 0.620), (0.0, 0.625)]
-            bm_pin = make_lathe_bm(pin_prof, segs=8, cx=tx, cy=py, z0=0.0, cap_bottom=True, cap_top=False)
-            objs.append(mesh_from_bm(bm_pin, f'track_pin_{ti}_{pi}', [b_mat], smooth=False, auto_uv=False))
+            bm_pin = make_lathe_bm(pin_prof, segs=16, cx=tx, cy=py, z0=0.0, cap_bottom=True, cap_top=False)
+            objs.append(mesh_from_bm(bm_pin, f'track_pin_{ti}_{pi}', [b_mat], smooth=True, sharp_angle_deg=45, auto_uv=False))
 
-    # 3) Sculpted inlaid 8-point faceted brass compass rose medallion on North rail (x=0, y=+2.18, z=0.585)
+    # 3) Sculpted 36-segment glazed enameled compass rose medallion on North rail (x=0, y=+2.187, z=0.582)
     cy_n = half_in + WALL_THICK * 0.52  # +2.187 (North rail!)
     z_med = 0.582
-    # Circular beveled outer bezel ring (sized generously for the 0.36u North cedar rail)
-    ring_prof = [(0.142, z_med), (0.154, z_med + 0.018), (0.138, z_med + 0.028), (0.114, z_med + 0.020), (0.114, z_med)]
-    bm_cr = make_lathe_bm(ring_prof, segs=16, cx=0.0, cy=cy_n, z0=0.0, cap_bottom=True, cap_top=True)
-    objs.append(mesh_from_bm(bm_cr, 'compass_bezel', [b_mat], smooth=False, auto_uv=False))
+    c_dial_mat = MAT_COMPASS_DIAL()
+    c_glass_mat = MAT_COMPASS_GLASS()
 
-    # Dark recessed inner compass dish + 8-point faceted star spire
+    # 36-segment smooth turned brass outer bezel ring with stepped inner watch-crystal gallery lip
+    ring_prof = [
+        (0.146, z_med),
+        (0.160, z_med + 0.014),
+        (0.156, z_med + 0.028),
+        (0.138, z_med + 0.034),
+        (0.122, z_med + 0.028),
+        (0.118, z_med + 0.014),
+        (0.118, z_med),
+    ]
+    bm_cr = make_lathe_bm(ring_prof, segs=36, cx=0.0, cy=cy_n, z0=0.0, cap_bottom=True, cap_top=True)
+    objs.append(mesh_from_bm(bm_cr, 'compass_bezel', [b_mat], smooth=True, sharp_angle_deg=42, auto_uv=False))
+
+    # Glazed warm-ivory enameled circular compass dial disc with upright [0..1] planar UVs
+    bm_cd = make_compass_disc_bm(0.120, 0.0, cy_n, z_med + 0.004, z_med + 0.012, segs=36)
+    objs.append(mesh_from_bm(bm_cd, 'compass_dial', [c_dial_mat], smooth=False, auto_uv=False))
+
+    # Delicate 8-point faceted gilded brass compass needle star hovering cleanly over the enameled dial
     bm_star = bmesh.new()
-    # 16 alternating outer/inner vertices around compass star (North +Y tip elongated!)
-    v_top = bm_star.verts.new((0.0, cy_n, z_med + 0.044))
-    v_bot = bm_star.verts.new((0.0, cy_n, z_med + 0.008))
+    v_top = bm_star.verts.new((0.0, cy_n, z_med + 0.029))
+    v_bot = bm_star.verts.new((0.0, cy_n, z_med + 0.011))
     star_ring = []
     for k in range(16):
         ang = math.pi * 0.5 - k * (math.tau / 16.0)  # k=0 points strictly North (+Y)!
         if k % 4 == 0:
-            r = 0.166 if k == 0 else 0.130  # major cardinal points (N longest!)
-            z_pt = z_med + 0.020
+            r = 0.112 if k == 0 else 0.096  # major cardinal points (N longest!)
+            z_pt = z_med + 0.016
         elif k % 2 == 0:
-            r = 0.096  # minor diagonal points (NE/SE/SW/NW)
-            z_pt = z_med + 0.018
+            r = 0.068  # minor diagonal points (NE/SE/SW/NW)
+            z_pt = z_med + 0.015
         else:
-            r = 0.042  # inner waist valleys
-            z_pt = z_med + 0.024
+            r = 0.026  # crisp inner waist valleys
+            z_pt = z_med + 0.019
         star_ring.append(bm_star.verts.new((r * math.cos(ang), cy_n + r * math.sin(ang), z_pt)))
     for k in range(16):
         k2 = (k + 1) % 16
@@ -1063,6 +1132,10 @@ def build_sluice_hardware():
         fb.material_index = 1
     assign_box_uvs(bm_star)
     objs.append(mesh_from_bm(bm_star, 'compass_star', [b_mat, d_mat], smooth=False, auto_uv=False))
+
+    # Smooth domed optical crystal watch-glass seated cleanly inside the 36-segment brass bezel
+    bm_cg = make_compass_dome_bm(0.120, 0.0, cy_n, z_med + 0.022, 0.022, segs=28)
+    objs.append(mesh_from_bm(bm_cg, 'compass_glass', [c_glass_mat], smooth=True, auto_uv=False))
 
     # 4) Beveled South-rail brass escutcheon bezel + 4 rivets framing Pure Classic CLEAR QUARTZ plate (y = -2.36)
     esc_y = -half_out - 0.008  # South front face toward camera!
@@ -1169,15 +1242,15 @@ def build_riffle_bar():
     for lp in list(f_w.loops) + list(f_e.loops):
         lp[uv_layer].uv = (0.5, 0.5)
 
-    ob = mesh_from_bm(bm, 'riffle_bar', [MAT_CEDAR_FRAME(), MAT_CEDAR_LIP()], smooth=False, auto_uv=False)
+    ob = mesh_from_bm(bm, 'riffle_bar', [MAT_CEDAR_FRAME(), MAT_CEDAR_LIP()], smooth=True, sharp_angle_deg=38, auto_uv=False)
     return [ob]
 
 
 # ================================================================== PIECE 6
 def build_sluice_lid():
-    """7-slat physical 3D tongue-and-groove beveled cedar shaker cover inside mitered stiles/rails,
-    side brass runner glides, sculpted dark burnished-brass inlaid compass rose & quartz diamond
-    medallion, and curved machined brass shaker pull handle on riveted escutcheon (<= 1,600 tris).
+    """7-slat physical 3D tongue-and-groove beveled cedar shaker cover inside smooth mitered stiles/rails
+    (cedar_lid_frame), dedicated upright inlaid Daily nameplate (cedar_lid_plate + brass_veil_plate),
+    36-segment glazed low-key compass medallion, and smooth arched pull handle (<= 2,200 tris).
     100% opaque zero-gap deck, dark low-key materials preserving Pause Veil maxGray < 120.
     """
     objs = []
@@ -1192,8 +1265,10 @@ def build_sluice_lid():
     b_veil = MAT_BRASS_VEIL()
     b_veil_plate = MAT_BRASS_VEIL_PLATE()
     b_dark = MAT_BRASS_DARK()
+    lid_dial_mat = MAT_LID_COMPASS_DIAL()
+    lid_glass_mat = MAT_LID_COMPASS_GLASS()
 
-    # 1) Mitered outer cedar stiles/rails via square_lathe() on dedicated unlettered cedar_lid_frame (W6-S4-04)
+    # 1) Mitered outer cedar stiles/rails via smooth square_lathe() on dedicated unlettered cedar_lid_frame (W6-S4-04)
     frame_prof = [
         (lid_in, 0.000),
         (lid_in, deck_h),
@@ -1204,7 +1279,7 @@ def build_sluice_lid():
         (lid_out - 0.022, 0.000),
         (lid_in, 0.000),
     ]
-    objs.append(square_lathe(frame_prof, [0, 0, 0, 0, 0, 0, 0], 'sluice_lid_frame', [c_lid_frame]))
+    objs.append(square_lathe(frame_prof, [0, 0, 0, 0, 0, 0, 0], 'sluice_lid_frame', [c_lid_frame], smooth=True, sharp_angle_deg=38))
 
     # 2) Solid 100%-opaque backing slab beneath slats (guarantees 0 leaked pixels across V-grooves!)
     bm_back = make_beveled_box_bm(lid_in * 2.0 + 0.02, lid_in * 2.0 + 0.02, 0.045, bevel_r=0.0, cx=0.0, cy=0.0, z0=0.0)
@@ -1259,28 +1334,36 @@ def build_sluice_lid():
         assign_box_uvs(bm_g)
         objs.append(mesh_from_bm(bm_g, f'lid_glide_{gi}', [b_veil]))
 
-    # 5) Sculpted dark burnished-brass inlaid compass rose & quartz diamond medallion (centered slightly North)
+    # 5) 36-segment glazed low-key burnished-brass compass rose & quartz diamond medallion (centered slightly North)
     med_y = 0.22
     med_z = deck_h
     ring_p = [
-        (0.46, med_z - 0.004), (0.48, med_z + 0.016), (0.44, med_z + 0.022),
-        (0.40, med_z + 0.012), (0.40, med_z - 0.004),
+        (0.47, med_z - 0.004),
+        (0.49, med_z + 0.014),
+        (0.47, med_z + 0.028),
+        (0.43, med_z + 0.032),
+        (0.39, med_z + 0.024),
+        (0.39, med_z - 0.004),
     ]
-    bm_mr = make_lathe_bm(ring_p, segs=24, cx=0.0, cy=med_y, z0=0.0, cap_bottom=True, cap_top=True)
-    objs.append(mesh_from_bm(bm_mr, 'lid_medallion_ring', [b_veil], smooth=False, auto_uv=False))
+    bm_mr = make_lathe_bm(ring_p, segs=36, cx=0.0, cy=med_y, z0=0.0, cap_bottom=True, cap_top=True)
+    objs.append(mesh_from_bm(bm_mr, 'lid_medallion_ring', [b_veil], smooth=True, sharp_angle_deg=42, auto_uv=False))
+
+    # Low-key dark enameled compass dial disc inside medallion (luma < 110)
+    bm_ld = make_compass_disc_bm(0.395, 0.0, med_y, med_z + 0.002, med_z + 0.008, segs=36)
+    objs.append(mesh_from_bm(bm_ld, 'lid_compass_dial', [lid_dial_mat], smooth=False, auto_uv=False))
 
     # Inner compass cross rays (4 cardinal tapered pointers + central faceted quartz diamond)
     bm_ms = bmesh.new()
-    v_apex = bm_ms.verts.new((0.0, med_y, med_z + 0.032))
-    v_base = bm_ms.verts.new((0.0, med_y, med_z - 0.002))
+    v_apex = bm_ms.verts.new((0.0, med_y, med_z + 0.030))
+    v_base = bm_ms.verts.new((0.0, med_y, med_z + 0.004))
     pts_ms = []
     for k in range(8):
         ang = math.pi * 0.5 - k * (math.tau / 8.0)
         if k % 2 == 0:
-            r = 0.56 if k == 0 else 0.42
+            r = 0.37 if k == 0 else 0.33
             zp = med_z + 0.012
         else:
-            r = 0.14
+            r = 0.12
             zp = med_z + 0.016
         pts_ms.append(bm_ms.verts.new((r * math.cos(ang), med_y + r * math.sin(ang), zp)))
     for k in range(8):
@@ -1294,13 +1377,13 @@ def build_sluice_lid():
 
     # Central raised faceted quartz diamond lozenge over compass hub
     bm_dm = bmesh.new()
-    v_dt = bm_dm.verts.new((0.0, med_y, med_z + 0.052))
-    v_db = bm_dm.verts.new((0.0, med_y, med_z + 0.010))
+    v_dt = bm_dm.verts.new((0.0, med_y, med_z + 0.038))
+    v_db = bm_dm.verts.new((0.0, med_y, med_z + 0.008))
     eq_d = [
-        bm_dm.verts.new((0.0, med_y + 0.24, med_z + 0.028)),
-        bm_dm.verts.new((0.13, med_y, med_z + 0.028)),
-        bm_dm.verts.new((0.0, med_y - 0.24, med_z + 0.028)),
-        bm_dm.verts.new((-0.13, med_y, med_z + 0.028)),
+        bm_dm.verts.new((0.0, med_y + 0.20, med_z + 0.022)),
+        bm_dm.verts.new((0.11, med_y, med_z + 0.022)),
+        bm_dm.verts.new((0.0, med_y - 0.20, med_z + 0.022)),
+        bm_dm.verts.new((-0.11, med_y, med_z + 0.022)),
     ]
     for k in range(4):
         k2 = (k + 1) % 4
@@ -1308,6 +1391,10 @@ def build_sluice_lid():
         bm_dm.faces.new((eq_d[k], eq_d[k2], v_db)).material_index = 1
     assign_box_uvs(bm_dm)
     objs.append(mesh_from_bm(bm_dm, 'lid_medallion_diamond', [b_veil, b_dark], smooth=False, auto_uv=False))
+
+    # Low-key smoked optical crystal dome glazing the lid compass medallion (luma < 110)
+    bm_lg = make_compass_dome_bm(0.395, 0.0, med_y, med_z + 0.020, 0.030, segs=32)
+    objs.append(mesh_from_bm(bm_lg, 'lid_compass_glass', [lid_glass_mat], smooth=True, auto_uv=False))
 
     # 5B) Dedicated upright inlaid center Daily nameplate on slat #1 (W6-S4-04):
     # Centered cleanly between compass medallion (y >= -0.20) & pull handle escutcheon (y <= -1.48).
@@ -1377,7 +1464,7 @@ def build_sluice_lid():
         (0.34,  deck_h + 0.095, 0.040),
         (0.34,  deck_h + 0.014, 0.044),
     ]
-    n_sec = 8
+    n_sec = 12
     rings_h = []
     for k, (px, pz, rad) in enumerate(arch_pts):
         if k == 0:
@@ -1517,88 +1604,149 @@ def _make_quartz_spire(name, radius, height, tip_h, pos, rot_xyz, striation_band
     return mesh_from_bm(bm, name, [mat], smooth=False, auto_uv=False)
 
 
+def _make_quartz_phantom_core(name, radius, height, pos, rot_xyz, asym_seed=1.0, mat=None):
+    """Translucent milky-white Mount Ida quartz root phantom seated inside lower 42% of clear spires."""
+    mat = mat or MAT_QUARTZ_MILKY_BASE()
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new('UVMap')
+    base_angles = [i * math.tau / 6.0 for i in range(6)]
+    r_mult = [
+        1.04 + 0.03 * math.sin(asym_seed * 1.7 + i * 2.1) if i % 2 == 0
+        else 0.94 + 0.03 * math.cos(asym_seed * 2.3 + i * 1.9)
+        for i in range(6)
+    ]
+    z_rings = [
+        (0.01, radius * 0.72),
+        (height * 0.24, radius * 0.64),
+        (height * 0.42, radius * 0.44),
+    ]
+    rings = []
+    for zl, rr in z_rings:
+        rings.append([
+            bm.verts.new((rr * r_mult[i] * math.cos(base_angles[i]), rr * r_mult[i] * math.sin(base_angles[i]), zl))
+            for i in range(6)
+        ])
+    v_tip = bm.verts.new((0.0, 0.0, height * 0.54))
+    for k in range(len(rings) - 1):
+        ra, rb = rings[k], rings[k + 1]
+        for i in range(6):
+            j = (i + 1) % 6
+            f = bm.faces.new((ra[i], ra[j], rb[j], rb[i]))
+            f.material_index = 0
+            for lp in f.loops:
+                lp[uv_layer].uv = (0.5, 0.5)
+    for i in range(6):
+        j = (i + 1) % 6
+        ft = bm.faces.new((rings[-1][i], rings[-1][j], v_tip))
+        ft.material_index = 0
+        for lp in ft.loops:
+            lp[uv_layer].uv = (0.5, 0.5)
+    fb = bm.faces.new(rings[0][::-1])
+    fb.material_index = 0
+    for lp in fb.loops:
+        lp[uv_layer].uv = (0.5, 0.5)
+
+    rot_m = Euler(rot_xyz, 'XYZ').to_matrix()
+    bmesh.ops.rotate(bm, verts=bm.verts, cent=(0, 0, 0), matrix=rot_m)
+    bmesh.ops.translate(bm, verts=bm.verts, vec=Vector(pos))
+    for v in bm.verts:
+        if v.co.z < 0.004:
+            v.co.z = 0.004
+    return mesh_from_bm(bm, name, [mat], smooth=True, sharp_angle_deg=42, auto_uv=False)
+
+
 def build_quartz_cluster():
-    """Multi-terraced fractured dark Ouachita shale/sandstone rock matrix hosting 11 asymmetric
-    hexagonal clear Mount Ida quartz spires (1 heroic cathedral point + 4 mid spires + 6 drusy
-    base crystals), strictly 0.00% amethyst (<= 2,200 tris).
+    """High-subdivision stratified mossy Ouachita shale/novaculite rock matrix hosting 14 asymmetric
+    hexagonal clear Mount Ida quartz spires + inner milky-white root phantom cores (W6-S4-02,
+    strictly 0.00% amethyst, <= 3,800 tris).
     """
     objs = []
 
-    # 1) Multi-terraced fractured dark Ouachita shale/sandstone matrix (dead-flat z=0 base!)
+    # 1) Sculpted stratified dark Ouachita Bigfork shale/novaculite outcrop (subdivisions=4 -> 1,280 crisp rock tris, flat z=0 base!)
     bm_m = bmesh.new()
-    bmesh.ops.create_icosphere(bm_m, subdivisions=2, radius=0.66)
+    bmesh.ops.create_icosphere(bm_m, subdivisions=4, radius=0.68)
     for v in bm_m.verts:
         x, y, z = v.co.x, v.co.y, v.co.z
         ang = math.atan2(y, x)
-        # Elongate slightly in X/Y with sharp angular sedimentary cleavage facets
-        n1 = 0.14 * math.sin(ang * 3.0 + 0.5) + 0.08 * math.cos(ang * 5.0 - 0.9)
-        n2 = 0.07 * math.sin(x * 7.2 + y * 5.4)
-        nx = x * (1.14 + n1)
-        ny = y * (0.94 - n1 * 0.5)
-        if z < -0.15:
+        # Angular fractured Ouachita shale cleavage ridges & natural stratified shelf lobes
+        n1 = (
+            0.16 * math.sin(ang * 3.0 + 0.5)
+            + 0.09 * math.cos(ang * 5.0 - 0.9)
+            + 0.05 * math.sin(ang * 7.0 + 1.4)
+        )
+        n2 = 0.075 * math.sin(x * 8.4 + y * 6.2) + 0.045 * abs(math.cos(x * 12.6 - y * 10.4))
+        nx = x * (1.16 + n1)
+        ny = y * (0.96 - n1 * 0.45)
+        if z < -0.14:
             nz = 0.0  # crisp flat tabletop cut base
         else:
-            # Stepped sedimentary shale terraces (quantized soft steps in Z)
-            raw_z = (z + 0.15) * 0.44 + 0.04 + n2
-            terrace = math.floor(raw_z * 9.0) / 9.0
-            nz = max(0.0, raw_z * 0.55 + terrace * 0.45)
+            # Crisp tilted sedimentary shale strata shelves characteristic of Ouachita slate outcrops
+            strata_bias = 0.08 * x - 0.05 * y
+            raw_z = (z + 0.14) * 0.46 + 0.03 + n2 + strata_bias
+            terrace = math.floor(raw_z * 9.5) / 9.5
+            nz = max(0.0, raw_z * 0.36 + terrace * 0.64)
         v.co = Vector((nx, ny, nz))
     assign_box_uvs(bm_m)
-    objs.append(mesh_from_bm(bm_m, 'shale_matrix', [MAT_SHALE_MATRIX()], smooth=False, auto_uv=False))
+    objs.append(mesh_from_bm(bm_m, 'shale_matrix', [MAT_SHALE_MATRIX()], smooth=True, sharp_angle_deg=22, auto_uv=False))
 
-    # 2) 11 asymmetric hexagonal clear-quartz spires (1 cathedral + 4 mid + 6 drusy base)
+    # 2) 14 asymmetric hexagonal clear-quartz spires (1 cathedral + 5 mid + 8 drusy base) + 6 inner milky root phantoms
     q_mat = MAT_QUARTZ_CRYSTAL()
+    m_mat = MAT_QUARTZ_MILKY_BASE()
     spires = [
-        # (name, radius, height, tip_h, (x, y, z), (rx, ry, rz), striations, seed)
+        # (name, radius, height, tip_h, (x, y, z), (rx, ry, rz), striations, seed, has_phantom)
         # Heroic Cathedral Point (1)
-        ('spire_cathedral', 0.175, 0.94, 0.34, (-0.02, 0.03, 0.16), (0.06, -0.09, 0.25), 3, 1.1),
-        # 4 Mid Spires radiating in natural cluster arcs
-        ('spire_mid_1', 0.132, 0.68, 0.25, (-0.24, -0.09, 0.15), (0.24, -0.34, 0.85), 2, 2.3),
-        ('spire_mid_2', 0.138, 0.76, 0.27, (0.23, 0.10, 0.16), (-0.22, 0.30, 1.45), 2, 3.7),
-        ('spire_mid_3', 0.118, 0.58, 0.22, (0.09, -0.24, 0.14), (0.36, 0.16, 0.55), 2, 4.9),
-        ('spire_mid_4', 0.122, 0.64, 0.23, (-0.15, 0.23, 0.15), (-0.34, -0.20, 1.95), 2, 5.6),
-        # 6 Drusy Base Crystals crowding lower shale ledges
-        ('spire_drusy_1', 0.090, 0.42, 0.16, (0.34, -0.17, 0.10), (0.38, 0.46, 0.35), 1, 6.2),
-        ('spire_drusy_2', 0.084, 0.38, 0.15, (-0.36, 0.14, 0.10), (-0.28, -0.52, 1.15), 1, 7.4),
-        ('spire_drusy_3', 0.082, 0.36, 0.14, (-0.17, -0.31, 0.11), (0.52, -0.22, 2.15), 1, 8.1),
-        ('spire_drusy_4', 0.088, 0.40, 0.15, (0.25, 0.27, 0.11), (-0.48, 0.36, 0.72), 1, 9.3),
-        ('spire_drusy_5', 0.076, 0.34, 0.14, (0.40, 0.06, 0.09), (-0.14, 0.62, 1.68), 1, 10.5),
-        ('spire_drusy_6', 0.080, 0.36, 0.15, (-0.34, -0.22, 0.11), (0.34, -0.44, 2.55), 1, 11.7),
+        ('spire_cathedral', 0.178, 0.96, 0.35, (-0.02, 0.03, 0.15), (0.06, -0.09, 0.25), 4, 1.1, True),
+        # 5 Mid Spires radiating in natural Mount Ida cluster arcs
+        ('spire_mid_1', 0.135, 0.70, 0.26, (-0.24, -0.09, 0.14), (0.24, -0.34, 0.85), 3, 2.3, True),
+        ('spire_mid_2', 0.140, 0.78, 0.28, (0.23, 0.10, 0.15), (-0.22, 0.30, 1.45), 3, 3.7, True),
+        ('spire_mid_3', 0.120, 0.60, 0.22, (0.09, -0.24, 0.13), (0.36, 0.16, 0.55), 3, 4.9, True),
+        ('spire_mid_4', 0.124, 0.66, 0.24, (-0.15, 0.23, 0.14), (-0.34, -0.20, 1.95), 3, 5.6, True),
+        ('spire_mid_5', 0.108, 0.54, 0.20, (0.14, 0.24, 0.13), (-0.40, 0.24, 2.65), 2, 6.0, True),
+        # 8 Drusy Base Crystals crowding lower mossy shale ledges
+        ('spire_drusy_1', 0.092, 0.43, 0.16, (0.34, -0.17, 0.10), (0.38, 0.46, 0.35), 2, 6.2, False),
+        ('spire_drusy_2', 0.086, 0.39, 0.15, (-0.36, 0.14, 0.10), (-0.28, -0.52, 1.15), 2, 7.4, False),
+        ('spire_drusy_3', 0.084, 0.37, 0.14, (-0.17, -0.31, 0.11), (0.52, -0.22, 2.15), 2, 8.1, False),
+        ('spire_drusy_4', 0.088, 0.41, 0.15, (0.25, 0.27, 0.11), (-0.48, 0.36, 0.72), 2, 9.3, False),
+        ('spire_drusy_5', 0.078, 0.35, 0.14, (0.40, 0.06, 0.09), (-0.14, 0.62, 1.68), 1, 10.5, False),
+        ('spire_drusy_6', 0.082, 0.37, 0.15, (-0.34, -0.22, 0.11), (0.34, -0.44, 2.55), 1, 11.7, False),
+        ('spire_drusy_7', 0.072, 0.31, 0.13, (0.04, 0.34, 0.10), (-0.58, 0.05, 0.40), 1, 12.9, False),
+        ('spire_drusy_8', 0.074, 0.33, 0.13, (-0.42, -0.02, 0.09), (0.12, -0.64, 1.80), 1, 14.1, False),
     ]
-    for s_name, rad, h, tip, pos, rot, str_b, sd in spires:
+    for s_name, rad, h, tip, pos, rot, str_b, sd, has_ph in spires:
         objs.append(_make_quartz_spire(s_name, rad, h, tip, pos, rot, striation_bands=str_b, asym_seed=sd, mat=q_mat))
+        if has_ph:
+            objs.append(_make_quartz_phantom_core(f'{s_name}_phantom', rad, h, pos, rot, asym_seed=sd, mat=m_mat))
 
     return objs
 
 
 # ================================================================== PIECE 8
 def build_brass_loupe():
-    """Teardrop-profile chamfered folding brass swing casing, recessed hinge knuckle with turned
-    slotted pivot pin, swing-out knurled/fluted optical lens barrel, subtly biconvex optical glass
-    lens, and turned brass lanyard bale + split ring (<= 1,900 tris, z >= 0).
+    """Smooth 36-point teardrop folding brass swing casing, turned hinge knuckle & slotted pivot pin,
+    36-flute precision micro-knurled optical lens barrel, smooth 32-seg biconvex optical glass lens,
+    and smooth turned brass lanyard bale + split ring (W6-S4-02, <= 3,200 tris, z >= 0).
     """
     objs = []
     b_mat = MAT_LOUPE_BRASS()
     d_mat = MAT_BRASS_DARK()
     g_mat = MAT_LOUPE_GLASS()
 
-    # Teardrop 2D outline centered around casing body: round tail (-X, r=0.33) tapering smoothly to hinge nose (+X=+0.44, r=0.11)
+    # Smooth 36-point teardrop outline: round tail (-X, r=0.34) tapering silkily to hinge nose (+X=+0.47)
     def teardrop_pts(scale=1.0):
         pts = []
-        # Broad rear semicircle (-X side, angles 78..282 deg)
-        for k in range(11):
-            a = math.radians(78.0 + k * (204.0 / 10.0))
+        # Broad rear semicircle (-X side, angles 78..282 deg in 24 smooth steps)
+        for k in range(24):
+            a = math.radians(78.0 + k * (204.0 / 23.0))
             pts.append((scale * (-0.06 + 0.34 * math.cos(a)), scale * (0.34 * math.sin(a))))
-        # Narrow front hinge nose (+X side, angles -62..+62 deg)
-        for k in range(6):
-            a = math.radians(-62.0 + k * (124.0 / 5.0))
+        # Narrow front hinge nose (+X side, angles -62..+62 deg in 12 smooth steps)
+        for k in range(12):
+            a = math.radians(-62.0 + k * (124.0 / 11.0))
             pts.append((scale * (0.36 + 0.115 * math.cos(a)), scale * (0.115 * math.sin(a))))
         return pts
 
-    def make_chamfered_plate(name, pts_2d, z_lo, z_hi, ch=0.012):
+    def make_chamfered_plate(name, pts_2d, z_lo, z_hi, ch=0.010):
         bm = bmesh.new()
-        # 4-ring chamfered extrusion: bottom inset -> lower shoulder -> upper shoulder -> top inset
-        s_in = 0.96
+        s_in = 0.965
         r0 = [bm.verts.new((x * s_in, y * s_in, z_lo)) for x, y in pts_2d]
         r1 = [bm.verts.new((x, y, z_lo + ch)) for x, y in pts_2d]
         r2 = [bm.verts.new((x, y, z_hi - ch)) for x, y in pts_2d]
@@ -1611,19 +1759,17 @@ def build_brass_loupe():
         bm.faces.new(r0[::-1]).material_index = 0
         bm.faces.new(r3).material_index = 0
         assign_box_uvs(bm)
-        return mesh_from_bm(bm, name, [b_mat], smooth=False, auto_uv=False)
+        return mesh_from_bm(bm, name, [b_mat], smooth=True, sharp_angle_deg=38, auto_uv=False)
 
     td_pts = teardrop_pts(1.0)
-    # Bottom & top chamfered teardrop swing casing shields (z = 0.00..0.042 and z = 0.228..0.270)
     objs.append(make_chamfered_plate('loupe_case_bottom', td_pts, 0.000, 0.042, ch=0.009))
     objs.append(make_chamfered_plate('loupe_case_top', td_pts, 0.228, 0.270, ch=0.009))
 
-    # Curved rear shroud spine wrapping the broad back arc of the casing (open on front-right for swing-out!)
+    # Smooth 22-segment curved rear shroud spine wrapping the broad back arc of the casing
     bm_sh = bmesh.new()
-    sh_angles = [math.radians(95.0 + k * (165.0 / 10.0)) for k in range(11)]
+    sh_angles = [math.radians(95.0 + k * (165.0 / 21.0)) for k in range(22)]
     r_out_sh, r_in_sh = 0.342, 0.285
     cx_sh = -0.06
-    # Build closed curved arc wall from z=0.036 to z=0.234
     out_b = [bm_sh.verts.new((cx_sh + r_out_sh * math.cos(a), r_out_sh * math.sin(a), 0.036)) for a in sh_angles]
     out_t = [bm_sh.verts.new((cx_sh + r_out_sh * math.cos(a), r_out_sh * math.sin(a), 0.234)) for a in sh_angles]
     in_b = [bm_sh.verts.new((cx_sh + r_in_sh * math.cos(a), r_in_sh * math.sin(a), 0.036)) for a in sh_angles]
@@ -1634,45 +1780,42 @@ def build_brass_loupe():
         bm_sh.faces.new((in_b[k + 1], in_b[k], in_t[k], in_t[k + 1])).material_index = 0
         bm_sh.faces.new((out_t[k], out_t[k + 1], in_t[k + 1], in_t[k])).material_index = 0
         bm_sh.faces.new((in_b[k], in_b[k + 1], out_b[k + 1], out_b[k])).material_index = 0
-    # End caps closing the curved wall
     bm_sh.faces.new((in_b[0], out_b[0], out_t[0], in_t[0])).material_index = 0
     bm_sh.faces.new((out_b[-1], in_b[-1], in_t[-1], out_t[-1])).material_index = 0
     assign_box_uvs(bm_sh)
     objs.append(mesh_from_bm(bm_sh, 'loupe_case_shroud', [b_mat], smooth=True, sharp_angle_deg=42))
 
-    # 2) Recessed hinge knuckle + turned slotted pivot pin at nose (x = 0.36, y = 0.0)
+    # 2) Recessed smooth 24-seg hinge knuckle + turned slotted pivot pin at nose (x = 0.36, y = 0.0)
     hx, hy = 0.36, 0.0
     knuckle_prof = [(0.088, 0.036), (0.096, 0.052), (0.096, 0.218), (0.088, 0.234)]
-    bm_kn = make_lathe_bm(knuckle_prof, segs=14, cx=hx, cy=hy, z0=0.0, cap_bottom=True, cap_top=True)
+    bm_kn = make_lathe_bm(knuckle_prof, segs=24, cx=hx, cy=hy, z0=0.0, cap_bottom=True, cap_top=True)
     objs.append(mesh_from_bm(bm_kn, 'loupe_hinge_knuckle', [b_mat], smooth=True, sharp_angle_deg=45, auto_uv=False))
     objs.append(make_slotted_screw(
         'loupe_pivot_pin', hx, hy, 0.268, radius=0.068, height=0.026,
         slot_angle=0.62, axis='Z', mat_head=b_mat, mat_slot=d_mat,
     ))
 
-    # 3) Swing-out knurled/fluted optical lens barrel swung out toward front-right (+X, -Y)
-    swing_ang = math.radians(-52.0)  # swung nicely out of the open casing
+    # 3) Swing-out 36-flute precision micro-knurled optical lens barrel swung out toward front-right (+X, -Y)
+    swing_ang = math.radians(-52.0)
     arm_dist = 0.44
     lx = hx + arm_dist * math.cos(swing_ang)
     ly = hy + arm_dist * math.sin(swing_ang)
 
-    # Slender hinged brass arm joining knuckle strictly to OUTER barrel rim (never poking into 0.24 glass bore!)
-    # Barrel center is arm_dist=0.44 from knuckle; outer rim is 0.44 - 0.30 = 0.14, inner bore is 0.44 - 0.232 = 0.208.
     bm_arm = make_beveled_box_bm(0.165, 0.108, 0.122, bevel_r=0.011, segs=1, cx=0.085, cy=0.0, z0=0.074)
     bmesh.ops.rotate(bm_arm, verts=bm_arm.verts, cent=(0, 0, 0), matrix=Matrix.Rotation(swing_ang, 3, 'Z'))
     bmesh.ops.translate(bm_arm, verts=bm_arm.verts, vec=Vector((hx, hy, 0.0)))
     assign_box_uvs(bm_arm)
-    objs.append(mesh_from_bm(bm_arm, 'loupe_swing_arm', [b_mat]))
+    objs.append(mesh_from_bm(bm_arm, 'loupe_swing_arm', [b_mat], smooth=True, sharp_angle_deg=42))
 
-    # Knurled/fluted circular optical lens barrel (18 crisp physical flutes around outer circumference!)
-    n_flutes = 18
-    n_ring = n_flutes * 2  # alternating crest & valley around barrel
+    # 36-flute fine precision micro-knurled optical barrel (refined machined flutes, smooth retaining bezels!)
+    n_flutes = 36
+    n_ring = n_flutes * 2  # 72 alternating fine crests & valleys around circumference
     bm_bar = bmesh.new()
     bar_z = [
-        (0.052, 0.285, 0.285, 0.236),  # lower bevel shoulder
-        (0.072, 0.315, 0.296, 0.232),  # knurl band start (alternating crest/valley!)
-        (0.198, 0.315, 0.296, 0.232),  # knurl band end
-        (0.218, 0.282, 0.282, 0.240),  # upper retaining bezel lip
+        (0.052, 0.286, 0.286, 0.236),  # lower smooth chamfer seat
+        (0.072, 0.312, 0.304, 0.232),  # fine precision knurl band bottom
+        (0.198, 0.312, 0.304, 0.232),  # fine precision knurl band top
+        (0.218, 0.282, 0.282, 0.240),  # upper smooth optical bezel lip
     ]
     outer_rings = []
     inner_rings = []
@@ -1687,52 +1830,48 @@ def build_brass_loupe():
         outer_rings.append(o_r)
         inner_rings.append(i_r)
 
-    # Outer knurled wall
     for ra, rb in zip(outer_rings, outer_rings[1:]):
         for k in range(n_ring):
             k2 = (k + 1) % n_ring
             bm_bar.faces.new((ra[k], ra[k2], rb[k2], rb[k])).material_index = 0
-    # Inner optical bore wall (dark matte interior prevents stray reflection!)
     for ra, rb in zip(inner_rings, inner_rings[1:]):
         for k in range(n_ring):
             k2 = (k + 1) % n_ring
             bm_bar.faces.new((ra[k2], ra[k], rb[k], rb[k2])).material_index = 1
-    # Top & bottom annular bezel rings closing the barrel watertight
     for k in range(n_ring):
         k2 = (k + 1) % n_ring
         bm_bar.faces.new((outer_rings[-1][k], outer_rings[-1][k2], inner_rings[-1][k2], inner_rings[-1][k])).material_index = 0
         bm_bar.faces.new((inner_rings[0][k], inner_rings[0][k2], outer_rings[0][k2], outer_rings[0][k])).material_index = 0
     assign_cyl_uvs(bm_bar, center=(lx, ly))
-    objs.append(mesh_from_bm(bm_bar, 'loupe_knurled_barrel', [b_mat, d_mat], smooth=False, auto_uv=False))
+    objs.append(mesh_from_bm(bm_bar, 'loupe_knurled_barrel', [b_mat, d_mat], smooth=True, sharp_angle_deg=32, auto_uv=False))
 
-    # 4) Subtly biconvex optical glass lens seated inside the barrel
+    # 4) Smooth 28-segment optical biconvex glass lens seated cleanly inside the barrel
     lens_r = 0.240
     z_mid = 0.135
-    bulge = 0.032
+    bulge = 0.036
     lens_prof = [
         (0.0, z_mid - bulge),
-        (lens_r * 0.48, z_mid - bulge * 0.78),
-        (lens_r * 0.85, z_mid - bulge * 0.34),
-        (lens_r, z_mid - 0.008),
-        (lens_r, z_mid + 0.008),
-        (lens_r * 0.85, z_mid + bulge * 0.34),
-        (lens_r * 0.48, z_mid + bulge * 0.78),
+        (lens_r * 0.42, z_mid - bulge * 0.82),
+        (lens_r * 0.78, z_mid - bulge * 0.42),
+        (lens_r, z_mid - 0.006),
+        (lens_r, z_mid + 0.006),
+        (lens_r * 0.78, z_mid + bulge * 0.42),
+        (lens_r * 0.42, z_mid + bulge * 0.82),
         (0.0, z_mid + bulge),
     ]
-    bm_gl = make_lathe_bm(lens_prof, segs=18, cx=lx, cy=ly, z0=0.0, cap_bottom=False, cap_top=False)
+    bm_gl = make_lathe_bm(lens_prof, segs=28, cx=lx, cy=ly, z0=0.0, cap_bottom=False, cap_top=False)
     objs.append(mesh_from_bm(bm_gl, 'loupe_glass_lens', [g_mat], smooth=True, auto_uv=False))
 
-    # 5) Turned brass lanyard bale + split ring at rear tail of casing (x = -0.42)
+    # 5) Smooth turned brass lanyard bale + toroidal split ring at rear tail of casing (x = -0.42)
     bale_prof = [(0.048, 0.0), (0.056, 0.030), (0.046, 0.068), (0.028, 0.092)]
-    bm_bale = make_lathe_bm(bale_prof, segs=10, cx=0.0, cy=0.0, z0=0.0, cap_bottom=True, cap_top=True)
+    bm_bale = make_lathe_bm(bale_prof, segs=16, cx=0.0, cy=0.0, z0=0.0, cap_bottom=True, cap_top=True)
     bmesh.ops.rotate(bm_bale, verts=bm_bale.verts, cent=(0, 0, 0), matrix=Matrix.Rotation(-math.pi * 0.5, 3, 'Y'))
     bmesh.ops.translate(bm_bale, verts=bm_bale.verts, vec=Vector((-0.38, 0.0, 0.135)))
     objs.append(mesh_from_bm(bm_bale, 'loupe_lanyard_bale', [b_mat], smooth=True, sharp_angle_deg=45, auto_uv=False))
 
-    # Toroidal brass split ring resting gently down to the tabletop (z >= 0.005)
     bm_ring = bmesh.new()
     maj_r, min_r = 0.125, 0.020
-    n_maj, n_min = 16, 6
+    n_maj, n_min = 20, 8
     t_rings = []
     for i in range(n_maj):
         u = i * math.tau / n_maj
@@ -1749,7 +1888,6 @@ def build_brass_loupe():
         for j in range(n_min):
             j2 = (j + 1) % n_min
             bm_ring.faces.new((t_rings[i][j], t_rings[i2][j], t_rings[i2][j2], t_rings[i][j2])).material_index = 0
-    # Tilt ring smoothly from the bale down toward the table (clamped z >= 0.002)
     bmesh.ops.rotate(bm_ring, verts=bm_ring.verts, cent=(0, 0, 0), matrix=Matrix.Rotation(math.radians(-28.0), 3, 'Y'))
     bmesh.ops.translate(bm_ring, verts=bm_ring.verts, vec=Vector((-0.54, 0.0, 0.082)))
     for v in bm_ring.verts:
@@ -1785,13 +1923,13 @@ def build_field_journal():
     z_top_base = 0.168
     z_top_hi = z_top_base + ch   # 0.200
 
-    # 1) Back beveled leather cover (z = 0.000..0.032)
-    bm_bc = make_beveled_box_bm(cw, cd, ch, bevel_r=0.009, segs=1, cx=0.0, cy=0.0, z0=0.0)
+    # 1) Back smooth-beveled leather cover (z = 0.000..0.032)
+    bm_bc = make_beveled_box_bm(cw, cd, ch, bevel_r=0.010, segs=2, cx=0.0, cy=0.0, z0=0.0)
     assign_box_uvs(bm_bc)
-    objs.append(mesh_from_bm(bm_bc, 'journal_back_cover', [l_cov]))
+    objs.append(mesh_from_bm(bm_bc, 'journal_back_cover', [l_cov], smooth=True, sharp_angle_deg=42))
 
-    # 2) Front beveled leather cover with dedicated planar-UV `leather_top` material on top face!
-    bm_fc = make_beveled_box_bm(cw, cd, ch, bevel_r=0.009, segs=1, cx=0.0, cy=0.0, z0=z_top_base)
+    # 2) Front smooth-beveled leather cover with dedicated planar-UV `leather_top` material on top face!
+    bm_fc = make_beveled_box_bm(cw, cd, ch, bevel_r=0.010, segs=2, cx=0.0, cy=0.0, z0=z_top_base)
     uv_fc = bm_fc.loops.layers.uv.new('UVMap')
     bm_fc.normal_update()
     assign_box_uvs(bm_fc)
@@ -1806,13 +1944,13 @@ def build_field_journal():
                 lp[uv_fc].uv = (u, v)
         else:
             f.material_index = 0
-    objs.append(mesh_from_bm(bm_fc, 'journal_front_cover', [l_cov, l_top], smooth=False, auto_uv=False))
+    objs.append(mesh_from_bm(bm_fc, 'journal_front_cover', [l_cov, l_top], smooth=True, sharp_angle_deg=42, auto_uv=False))
 
     # 3) Curved 3-ribbed bookbinder's spine along West edge (x = -hw)
     bm_sp = bmesh.new()
     sp_r_z = z_top_hi * 0.5
     sp_r_x = 0.068
-    n_arc = 10
+    n_arc = 14
     # Y-stations including 3 raised bookbinder's hub bands at y = -0.50, 0.0, +0.50!
     y_stations = [(-hd, 1.0)]
     for ry in (-0.50, 0.0, 0.50):
@@ -1913,18 +2051,21 @@ def build_field_journal():
         radius=0.028, height=0.012, slot_angle=0.0, axis='Z', mat_head=b_mat, mat_slot=d_mat,
     ))
 
-    # 7) Draped thermal-teal swallowtail ribbon bookmark emerging from South (-Y) page seam!
+    # 7) Smooth draped thermal-teal swallowtail ribbon bookmark emerging from South (-Y) page seam!
     bm_rb = bmesh.new()
     rib_w = 0.068
     rib_t = 0.008
-    # Centerline path (x, y, z) flowing out of pages down onto the tabletop (strictly z >= 0.002)
+    # Centerline path (x, y, z) flowing gracefully out of pages down onto the tabletop (strictly z >= 0.002)
     rib_path = [
         (0.14, -hd + 0.08, 0.095),
-        (0.16, -hd - 0.02, 0.088),
-        (0.19, -hd - 0.11, 0.056),
-        (0.23, -hd - 0.21, 0.020),
-        (0.27, -hd - 0.32, 0.007),
-        (0.30, -hd - 0.42, 0.007),
+        (0.15, -hd + 0.02, 0.092),
+        (0.16, -hd - 0.04, 0.082),
+        (0.18, -hd - 0.10, 0.060),
+        (0.20, -hd - 0.16, 0.036),
+        (0.23, -hd - 0.22, 0.018),
+        (0.26, -hd - 0.29, 0.009),
+        (0.28, -hd - 0.36, 0.007),
+        (0.30, -hd - 0.43, 0.007),
     ]
     # Build closed watertight solid ribbon strip with V-notch swallowtail tip at end!
     top_l, top_c, top_r = [], [], []
@@ -1955,7 +2096,7 @@ def build_field_journal():
     bm_rb.faces.new((top_l[-1], top_c[-1], bot_c[-1], bot_l[-1])).material_index = 0
     bm_rb.faces.new((top_c[-1], top_r[-1], bot_r[-1], bot_c[-1])).material_index = 0
     assign_box_uvs(bm_rb)
-    objs.append(mesh_from_bm(bm_rb, 'journal_ribbon', [r_mat], smooth=False, auto_uv=False))
+    objs.append(mesh_from_bm(bm_rb, 'journal_ribbon', [r_mat], smooth=True, sharp_angle_deg=48, auto_uv=False))
 
     # 8) Hexagonal cedar drafting pencil resting diagonally across the front cover!
     # Built along local +Z from graphite tip (z=0) to domed terracotta eraser (z=1.52), then laid flat on cover!
@@ -1989,7 +2130,7 @@ def build_field_journal():
         (r_p * 1.01, 1.385),  # crimp groove 3
         (r_p * 1.08, 1.405),
         (r_p * 1.02, 1.420),
-    ], segs=12, cap_bottom=True, cap_top=True)
+    ], segs=18, cap_bottom=True, cap_top=True)
     objs.append(place_pencil_part(bm_pf, 'pencil_ferrule', [b_mat], smooth=True))
 
     # Domed vintage terracotta eraser
@@ -1999,7 +2140,7 @@ def build_field_journal():
         (r_p * 0.80, 1.518),
         (r_p * 0.42, 1.528),
         (0.000,      1.531),
-    ], segs=10, cap_bottom=True, cap_top=False)
+    ], segs=16, cap_bottom=True, cap_top=False)
     objs.append(place_pencil_part(bm_pe, 'pencil_eraser', [MAT_PENCIL_ERASER()], smooth=True))
 
     return objs

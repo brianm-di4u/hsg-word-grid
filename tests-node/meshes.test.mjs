@@ -21,14 +21,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const EXPECTED_PIECES = Object.freeze({
   quartz_cube: 650,
-  vein_collar: 320,
-  sluice_tray: 950,
-  sluice_hardware: 1800,
+  vein_collar: 450,
+  sluice_tray: 1200,
+  sluice_hardware: 3200,
   riffle_bar: 280,
-  sluice_lid: 1600,
-  quartz_cluster: 2200,
-  brass_loupe: 1900,
-  field_journal: 2100,
+  sluice_lid: 2400,
+  quartz_cluster: 4000,
+  brass_loupe: 3800,
+  field_journal: 2600,
   crystal_mote: 64,
 });
 
@@ -141,11 +141,12 @@ test('W6-BL-01: all 10 sculpted Blender pieces exist, decode cleanly, seat flat 
     grandTotalTris += dec.totalTris;
   }
 
-  assert.ok(grandTotalTris > 5000 && grandTotalTris < 12000, `total sculpted tris ${grandTotalTris} realistic & bounded`);
+  assert.ok(grandTotalTris > 10000 && grandTotalTris < 19000, `total sculpted smooth hero tris ${grandTotalTris} realistic & bounded (W6-S4-02)`);
 });
 
 test('W6-BL-01: quartz_cube enforces crown-only quartz_top UVs (zero bevel bleed), bevel rim, and 5-face tumble ranges', () => {
   const dec = decodePieceRaw(MESHES.quartz_cube);
+  assert.ok(dec.totalTris >= 250, `W6-S4-02: smooth multi-ring lapidary quartz_cube (${dec.totalTris} tris >= 250)`);
   const byMat = Object.fromEntries(dec.groups.map((g) => [g.mat.name, g]));
 
   assert.ok(byMat.quartz_top, 'quartz_cube has quartz_top slot');
@@ -198,17 +199,19 @@ test('W6-BL-01: vein_collar stays outside 72% glyph safe zone; sluice_tray match
     assert.ok(trayMats.has(req), `sluice_tray includes ${req}`);
   }
 
-  // 3. sluice_hardware includes brackets/tracks/compass/escutcheon slots
+  // 3. sluice_hardware includes brackets/tracks/36-seg glazed compass/escutcheon slots (W6-S4-02)
   const sh = decodePieceRaw(MESHES.sluice_hardware);
   const hwMats = new Set(sh.groups.map((g) => g.mat.name));
-  assert.ok(hwMats.has('brass_antique') && hwMats.has('brass_dark') && hwMats.has('brass_escutcheon'));
+  for (const req of ['brass_antique', 'brass_dark', 'brass_escutcheon', 'compass_dial', 'compass_glass']) {
+    assert.ok(hwMats.has(req), `sluice_hardware includes W6-S4-02 slot ${req}`);
+  }
 
   // 4. sluice_lid materials stay low-key dark (Pause Veil maxGray < 120 safety, CD-WF1-13)
   // and W6-S4-04 isolates outer frame (cedar_lid_frame) & upright Daily nameplate (cedar_lid_plate) from slats (cedar_lid)
   const lid = decodePieceRaw(MESHES.sluice_lid);
   const lidByMat = Object.fromEntries(lid.groups.map((g) => [g.mat.name, g]));
-  for (const req of ['cedar_lid', 'cedar_lid_frame', 'cedar_lid_plate', 'brass_veil_plate', 'cedar_lid_groove', 'brass_veil', 'brass_dark']) {
-    assert.ok(lidByMat[req], `sluice_lid includes dedicated W6-S4-04 material slot ${req}`);
+  for (const req of ['cedar_lid', 'cedar_lid_frame', 'cedar_lid_plate', 'brass_veil_plate', 'cedar_lid_groove', 'brass_veil', 'brass_dark', 'lid_compass_dial', 'lid_compass_glass']) {
+    assert.ok(lidByMat[req], `sluice_lid includes dedicated W6-S4-04/W6-S4-02 material slot ${req}`);
   }
   for (const grp of lid.groups) {
     const [r, g, b] = parseHexRgb(grp.mat.c);
@@ -248,8 +251,11 @@ test('W6-BL-01: vein_collar stays outside 72% glyph safe zone; sluice_tray match
   assert.ok(plateTopVerts >= 4, `W6-S4-04: cedar_lid_plate has upright top face (${plateTopVerts} verts)`);
   assert.ok(minU <= 0.01 && maxU >= 0.99 && minV <= 0.01 && maxV >= 0.99, 'W6-S4-04: Daily plate spans full [0..1] planar UV');
 
-  // 5. quartz_cluster strictly clear Mount Ida quartz (0.00% purple amethyst! CD-WF1-11 / CD-WF3-07)
+  // 5. quartz_cluster strictly clear Mount Ida quartz + milky phantom roots on stratified shale (0.00% amethyst! CD-WF1-11 / W6-S4-02)
   const qc = decodePieceRaw(MESHES.quartz_cluster);
+  const qcMats = new Set(qc.groups.map((g) => g.mat.name));
+  assert.ok(qcMats.has('shale_matrix') && qcMats.has('quartz_crystal') && qcMats.has('quartz_milky_base'), 'W6-S4-02: quartz_cluster includes shale, clear quartz, and milky phantom roots');
+  assert.ok(qc.totalTris >= 2000, `W6-S4-02: high-subdivision stratified shale + 14-point quartz_cluster (${qc.totalTris} tris >= 2000)`);
   for (const grp of qc.groups) {
     const [r, g, b] = parseHexRgb(grp.mat.c);
     const isPurple = b > g + 15 && r > g + 10;
@@ -269,14 +275,14 @@ test('W6-BL-01: vein_collar stays outside 72% glyph safe zone; sluice_tray match
   assert.ok(blMats.has('loupe_brass') && blMats.has('loupe_glass') && blMats.has('brass_dark'));
 });
 
-test('W6-BL-01: pieces-mesh.js ESM hygiene, byte budgets, OD-W5-01 limits & build-meshes.mjs env isolation', () => {
+test('W6-BL-01: pieces-mesh.js ESM hygiene, byte budgets, OD-W6-01 limits & build-meshes.mjs env isolation', () => {
   const meshPath = path.join(ROOT, 'src', 'js', 'pieces-mesh.js');
   const raw = fs.readFileSync(meshPath, 'utf8');
   const rawBytes = Buffer.byteLength(raw, 'utf8');
   const gzBytes = zlib.gzipSync(Buffer.from(raw, 'utf8'), { level: 9 }).length;
 
-  assert.ok(rawBytes > 30 * 1024 && rawBytes <= 450 * 1024, `pieces-mesh.js ${(rawBytes / 1024).toFixed(1)} KB within budget`);
-  assert.ok(gzBytes <= 220 * 1024, `pieces-mesh.js gzip ${(gzBytes / 1024).toFixed(1)} KB within budget`);
+  assert.ok(rawBytes > 30 * 1024 && rawBytes <= 650 * 1024, `pieces-mesh.js ${(rawBytes / 1024).toFixed(1)} KB within OD-W6-01 budget`);
+  assert.ok(gzBytes <= 320 * 1024, `pieces-mesh.js gzip ${(gzBytes / 1024).toFixed(1)} KB within OD-W6-01 budget`);
   const code = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
   assert.equal(/\r\n/.test(raw), false, 'pieces-mesh.js uses strict LF line endings');
   assert.equal(/^\s*export\s+\*/m.test(code), false, 'no export *');
@@ -284,12 +290,12 @@ test('W6-BL-01: pieces-mesh.js ESM hygiene, byte budgets, OD-W5-01 limits & buil
   assert.equal(/https?:\/\//i.test(code), false, 'zero http(s):// URLs');
   assert.equal(/\bfetch\s*\(/.test(code), false, 'zero fetch() calls');
 
-  // OD-W5-01 budget ceiling & locked dict/WebP caps
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 2200 * 1024, 'OD-W5-01 raw index.html ceiling = 2,200 KB');
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 850 * 1024, 'OD-W5-01 gzip index.html ceiling = 850 KB');
+  // OD-W6-01 budget ceilings & locked dict/boot caps
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 2400 * 1024, 'OD-W6-01 raw index.html ceiling = 2,400 KB');
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 950 * 1024, 'OD-W6-01 gzip index.html ceiling = 950 KB');
   assert.equal(ASSET_BUDGETS.maxDawgBase64Bytes, 385 * 1024, 'dict.b64.txt cap unchanged at 385 KB');
   assert.equal(ASSET_BUDGETS.maxBootWebpBytes, 250 * 1024, 'boot WebP cap unchanged at 250 KB');
-  assert.equal(ASSET_BUDGETS.maxTotalWebpBytes, 450 * 1024, 'total WebP cap unchanged at 450 KB');
+  assert.equal(ASSET_BUDGETS.maxTotalWebpBytes, 2500 * 1024, 'OD-W6-01 total WebP cap = 2,500 KB');
 
   // build-meshes.mjs env resolution & writable scratch cache isolation (never inside repo!)
   assert.equal(resolveBlenderBin({ BLENDER_BIN: 'custom-blender' }), 'custom-blender');

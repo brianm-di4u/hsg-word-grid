@@ -648,6 +648,15 @@ test('W6-S6-03 estimateTextureGpuBytes() & estimateWebglGpuVram(): accurate mipm
   assert.ok(mobile.estimatedTotalGpuVramBytes <= 32 * 1024 * 1024, 'Mobile High <= 32 MiB (OQ-WF6-09)');
 });
 
+test('W6-S4-02 physical optics contract: IOR 1.544 clear quartz, IOR 1.52 >=0.90 transmission loupe, glare-free matte top crown', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'js', 'board3d.js'), 'utf8');
+  assert.match(src, /clearQuartzCrystalMat[\s\S]*?transmission:\s*0\.7\d[\s\S]*?ior:\s*1\.544/, 'clearQuartzCrystalMat uses physical transmission + IOR 1.544');
+  assert.match(src, /bevelQuartzMat[\s\S]*?transmission:\s*0\.\d+[\s\S]*?ior:\s*1\.544/, 'bevelQuartzMat uses physical transmission + IOR 1.544');
+  assert.match(src, /loupeGlassMat[\s\S]*?transmission:\s*0\.9\d[\s\S]*?ior:\s*1\.52/, 'loupeGlassMat uses physical transmission >= 0.90 + IOR 1.52');
+  const topBlock = src.slice(src.indexOf('const topQuartzMat ='), src.indexOf('const topQuartzDimMat ='));
+  assert.equal(/\btransmission\b/.test(topBlock), false, 'topQuartzMat letter crown NEVER enables transmission (stays glare-free matte)');
+});
+
 test('W6-BL-02 QUALITY_TIERS, ENV_INTENSITIES, CONDUIT_3D_METRICS & sculpted Assay chevron contract', () => {
   // Quality tiers (Ultra vs High)
   assert.equal(QUALITY_TIERS.ultra.shadowMapSize, 2048);

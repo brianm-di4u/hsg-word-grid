@@ -1661,6 +1661,72 @@ function buildNotebookCoverTex(doc, renderer, anisoCap = 16) {
   return makeTexture(c, renderer, true, anisoCap);
 }
 
+// W6-S4-02: Enameled surveyor's compass dial texture (warm ivory for North tray rail; low-key dark bronze for Pause Veil lid)
+function buildCompassDialTex(doc, renderer, lowKey = false, anisoCap = 16) {
+  const s = 256;
+  const cx = s * 0.5;
+  const cy = s * 0.5;
+  const c = makeCanvas(doc, s, s);
+  const g = c.getContext('2d');
+
+  const gr = g.createRadialGradient(cx, cy, 8, cx, cy, s * 0.5);
+  if (lowKey) {
+    gr.addColorStop(0.0, '#443A2E');
+    gr.addColorStop(0.75, '#342B21');
+    gr.addColorStop(1.0, '#231C15');
+  } else {
+    gr.addColorStop(0.0, '#F3ECDC');
+    gr.addColorStop(0.74, '#E5DAC2');
+    gr.addColorStop(1.0, '#B8A686');
+  }
+  g.fillStyle = gr;
+  g.fillRect(0, 0, s, s);
+
+  // Outer degree chapter ring & 36 fine surveyor ticks
+  const inkMain = lowKey ? 'rgba(136, 118, 86, 0.76)' : 'rgba(42, 34, 24, 0.88)';
+  const inkSub = lowKey ? 'rgba(116, 98, 70, 0.54)' : 'rgba(66, 52, 34, 0.56)';
+  g.strokeStyle = inkMain;
+  g.lineWidth = 2.5;
+  g.beginPath();
+  g.arc(cx, cy, s * 0.45, 0, Math.PI * 2);
+  g.stroke();
+  g.strokeStyle = inkSub;
+  g.lineWidth = 1.2;
+  g.beginPath();
+  g.arc(cx, cy, s * 0.38, 0, Math.PI * 2);
+  g.stroke();
+
+  for (let i = 0; i < 36; i++) {
+    const a = (i * Math.PI * 2) / 36 - Math.PI * 0.5;
+    const major = i % 9 === 0;
+    const mid = i % 3 === 0;
+    const r0 = s * (major ? 0.35 : mid ? 0.39 : 0.415);
+    const r1 = s * 0.448;
+    g.strokeStyle = major ? inkMain : inkSub;
+    g.lineWidth = major ? 2.4 : 1.1;
+    g.beginPath();
+    g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+    g.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+    g.stroke();
+  }
+
+  // Cardinal letters (N at top -> canvas y < cy, matching Blender +Y North -> v=1!)
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  const cardinals = [
+    ['N', 0, -s * 0.27, lowKey ? 'rgba(148, 128, 92, 0.85)' : '#8A2B1D'],
+    ['E', s * 0.27, 0, inkMain],
+    ['S', 0, s * 0.27, inkMain],
+    ['W', -s * 0.27, 0, inkMain],
+  ];
+  for (const [lbl, ox, oy, col] of cardinals) {
+    g.fillStyle = col;
+    g.font = `800 ${lbl === 'N' ? 28 : 22}px ${GLYPH_FONT_STACK}`;
+    g.fillText(lbl, cx + ox, cy + oy);
+  }
+  return makeTexture(c, renderer, true, anisoCap);
+}
+
 // ── 5. Quartz Cube Face Painters (256px Top Atlas + 128px Sibling Side Atlas) ─
 function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
   const isAssay = Boolean(opts.isAssay);
@@ -1970,10 +2036,15 @@ function buildAmbientProps(materials, loadedPieces) {
   const propsGroup = new THREE.Group();
   propsGroup.name = 'workbench-props';
 
-  // 1) Sculpted Clear Mount Ida Quartz Crystal Cluster (11 asymmetric spires on dark Ouachita shale, 0.00% amethyst!)
+  // 1) Sculpted Clear Mount Ida Quartz Crystal Cluster (14 asymmetric spires + inner milky root phantoms on shale, 0.00% amethyst!)
   const quartzGroup = buildPieceGroup(
     'quartz_cluster',
-    (m) => (m.name === 'quartz_crystal' ? materials.clearQuartzCrystalMat : materials.shaleMatrixMat),
+    (m) => {
+      if (m.name === 'quartz_crystal') return materials.clearQuartzCrystalMat;
+      if (m.name === 'quartz_milky_base') return materials.quartzMilkyBaseMat;
+      return materials.shaleMatrixMat;
+    },
+    { castShadow: (matName) => matName !== 'quartz_milky_base' },
   );
   quartzGroup.name = 'prop-quartz-cluster';
   quartzGroup.position.set(-TRAY_3D_METRICS.outerSpan * 0.5 - 0.92, 0, -0.38);
@@ -2071,6 +2142,7 @@ export function createBoard3DRenderer(options = {}) {
   renderer.shadowMap.type = THREE.PCFShadowMap;
 
   let currentQualityTier = options.qualityTier === 'high' ? 'high' : 'ultra';
+  renderer.transmissionResolutionScale = currentQualityTier === 'ultra' ? 0.5 : 0.4;
   const getQualityConfig = () => QUALITY_TIERS[currentQualityTier];
   const maxGpuAniso = renderer?.capabilities?.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
   const currentAniso = () => Math.min(getQualityConfig().maxAnisotropy, maxGpuAniso);
@@ -2159,6 +2231,8 @@ export function createBoard3DRenderer(options = {}) {
   const leatherBumpTex = trackTex(buildLeatherBumpTex(doc, renderer, aniso0));
   const classicPlateTex = trackTex(buildClassicNameplateTex(doc, renderer, aniso0));
   const notebookCoverTex = trackTex(buildNotebookCoverTex(doc, renderer, aniso0));
+  const compassDialTex = trackTex(buildCompassDialTex(doc, renderer, false, aniso0));
+  const lidCompassDialTex = trackTex(buildCompassDialTex(doc, renderer, true, aniso0));
   let floorBumpTex = trackTex(buildPocketFloorBumpTex(doc, renderer, 4, aniso0));
 
   const tableMat = registerBumpMat(
@@ -2294,41 +2368,94 @@ export function createBoard3DRenderer(options = {}) {
     () => leatherBumpTex,
     0.016,
   );
+  // W6-S4-02: Physical IOR 1.544 Mount Ida clear quartz outer crystal shell (strictly 0.00% amethyst!)
   const clearQuartzCrystalMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0xf4f8f7,
-      emissive: 0x101c1c,
-      emissiveIntensity: 0.22,
-      roughness: 0.10,
-      metalness: 0.04,
+      color: 0xfafefd,
+      emissive: 0x0e1a19,
+      emissiveIntensity: 0.16,
+      roughness: 0.06,
+      metalness: 0.0,
+      transmission: 0.78,
+      ior: 1.544,
+      thickness: 0.65,
+      attenuationColor: new THREE.Color(0xf4faf8),
+      attenuationDistance: 1.6,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
-      reflectivity: 0.95,
+      clearcoatRoughness: 0.03,
+      specularIntensity: 1.0,
+      transparent: false,
       vertexColors: true,
     }),
     ENV_INTENSITIES.quartzCluster,
+  );
+  // W6-S4-02: Inner translucent milky-white quartz root phantom core refracted through clearQuartzCrystalMat
+  const quartzMilkyBaseMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xeaf2f0,
+      emissive: 0x1a2624,
+      emissiveIntensity: 0.20,
+      roughness: 0.26,
+      metalness: 0.0,
+      ior: 1.544,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.10,
+      vertexColors: true,
+    }),
+    0.55,
   );
   const loupeBrassMat = registerEnvMat(
     new THREE.MeshStandardMaterial({
       map: brassTex,
       roughnessMap: brassRoughTex,
       color: 0xe6d0a2,
-      roughness: 0.26,
-      metalness: 0.84,
+      roughness: 0.24,
+      metalness: 0.86,
       vertexColors: true,
     }),
     ENV_INTENSITIES.loupeBrass,
   );
+  // W6-S4-02: Physical optical crown-glass biconvex lens (transmission >= 0.90, ior: 1.52) refracting dark bench planks!
   const loupeGlassMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0xe6f2ef,
-      roughness: 0.04,
+      color: 0xf4fbf9,
+      roughness: 0.03,
       metalness: 0.0,
+      transmission: 0.94,
+      ior: 1.52,
+      thickness: 0.36,
+      attenuationColor: new THREE.Color(0xf2faf8),
+      attenuationDistance: 2.2,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      reflectivity: 0.96,
+      clearcoatRoughness: 0.02,
+      specularIntensity: 1.0,
+      transparent: false,
+      opacity: 1.0,
+    }),
+    ENV_INTENSITIES.loupeGlass,
+  );
+  // W6-S4-02: Enameled North compass dial & domed watch-glass crystal
+  const compassDialMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      map: compassDialTex,
+      roughness: 0.24,
+      metalness: 0.0,
+      clearcoat: 0.78,
+      clearcoatRoughness: 0.08,
+      vertexColors: true,
+    }),
+    0.35,
+  );
+  const compassGlassMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xf0f8f6,
+      roughness: 0.03,
+      metalness: 0.0,
+      ior: 1.52,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.02,
       transparent: true,
-      opacity: 0.46,
+      opacity: 0.24,
       depthWrite: false,
     }),
     ENV_INTENSITIES.loupeGlass,
@@ -2383,6 +2510,7 @@ export function createBoard3DRenderer(options = {}) {
     {
       shaleMatrixMat,
       clearQuartzCrystalMat,
+      quartzMilkyBaseMat,
       loupeBrassMat,
       loupeGlassMat,
       brassMat,
@@ -2437,12 +2565,21 @@ export function createBoard3DRenderer(options = {}) {
   trayGroup.add(sluiceTrayMesh);
   loadedPieces.add('sluice_tray');
 
-  // Piece 4: Blender sluice_hardware (4 corner L-brackets, 8 slotted screws, fluted lid tracks, 8-pt compass, South escutcheon)
-  const sluiceHardwareMesh = buildPieceGroup('sluice_hardware', (m) => {
-    if (m.name === 'brass_dark') return brassDarkMat;
-    if (m.name === 'brass_escutcheon') return brassEscutcheonMat;
-    return brassMat;
-  });
+  // Piece 4: Blender sluice_hardware (4 corner L-brackets, 8 slotted screws, fluted lid tracks, 36-seg glazed compass, South escutcheon)
+  const sluiceHardwareMesh = buildPieceGroup(
+    'sluice_hardware',
+    (m) => {
+      if (m.name === 'brass_dark') return brassDarkMat;
+      if (m.name === 'brass_escutcheon') return brassEscutcheonMat;
+      if (m.name === 'compass_dial') return compassDialMat;
+      if (m.name === 'compass_glass') return compassGlassMat;
+      return brassMat;
+    },
+    {
+      castShadow: (matName) => matName !== 'compass_glass',
+      receiveShadow: (matName) => matName !== 'compass_glass',
+    },
+  );
   let escutcheonMesh = null;
   for (const ch of sluiceHardwareMesh.children) {
     if (ch.name === 'brass_escutcheon') {
@@ -2581,18 +2718,51 @@ export function createBoard3DRenderer(options = {}) {
     metalness: 0.25,
     vertexColors: true,
   });
-  const sluiceLidMesh = buildPieceGroup('sluice_lid', (m) => {
-    switch (m.name) {
-      case 'cedar_lid': return veilTopMat;
-      case 'cedar_lid_frame': return veilFrameMat;
-      case 'cedar_lid_plate': return veilDailyPlateMat;
-      case 'cedar_lid_groove': return veilGrooveMat;
-      case 'brass_veil': return veilBrassMat;
-      case 'brass_veil_plate': return veilDailyFrameMat;
-      case 'brass_dark': return veilDarkBrassMat;
-      default: return veilTopMat;
-    }
-  });
+  // W6-S4-02: Low-key dark enameled compass dial & smoked optical dome on sluice_lid (strictly maxGray < 120!)
+  const lidCompassDialMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      map: lidCompassDialTex,
+      roughness: 0.56,
+      metalness: 0.06,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.veilCedar,
+  );
+  const lidCompassGlassMat = registerEnvMat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x48524f,
+      roughness: 0.14,
+      metalness: 0.0,
+      ior: 1.52,
+      clearcoat: 0.45,
+      clearcoatRoughness: 0.18,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    }),
+    0.12,
+  );
+  const sluiceLidMesh = buildPieceGroup(
+    'sluice_lid',
+    (m) => {
+      switch (m.name) {
+        case 'cedar_lid': return veilTopMat;
+        case 'cedar_lid_frame': return veilFrameMat;
+        case 'cedar_lid_plate': return veilDailyPlateMat;
+        case 'cedar_lid_groove': return veilGrooveMat;
+        case 'brass_veil': return veilBrassMat;
+        case 'brass_veil_plate': return veilDailyFrameMat;
+        case 'brass_dark': return veilDarkBrassMat;
+        case 'lid_compass_dial': return lidCompassDialMat;
+        case 'lid_compass_glass': return lidCompassGlassMat;
+        default: return veilTopMat;
+      }
+    },
+    {
+      castShadow: (matName) => matName !== 'lid_compass_glass',
+      receiveShadow: (matName) => matName !== 'lid_compass_glass',
+    },
+  );
   let lidDailyPlateMesh = null;
   let lidDailyFrameMesh = null;
   for (const ch of sluiceLidMesh.children) {
@@ -2670,14 +2840,21 @@ export function createBoard3DRenderer(options = {}) {
     envMapIntensity: ENV_INTENSITIES.matteDim,
     vertexColors: true,
   });
+  // W6-S4-02: Physical IOR 1.544 refractive lapidary clear-quartz cube shoulders (NOT top letter crown; 0.00% amethyst!)
   const bevelQuartzMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0xf4f8f7,
-      roughness: 0.12,
-      metalness: 0.02,
+      color: 0xf6faf9,
+      roughness: 0.08,
+      metalness: 0.0,
+      transmission: 0.18,
+      ior: 1.544,
+      thickness: 0.32,
+      attenuationColor: new THREE.Color(0xf4faf8),
+      attenuationDistance: 1.4,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-      reflectivity: 0.95,
+      clearcoatRoughness: 0.04,
+      specularIntensity: 1.0,
+      transparent: false,
       vertexColors: true,
     }),
     ENV_INTENSITIES.quartzBevel,
@@ -2713,18 +2890,20 @@ export function createBoard3DRenderer(options = {}) {
   const matsActive = [sideQuartzMat, bevelQuartzMat, topQuartzMat];
   const matsDim = [sideQuartzDimMat, bevelQuartzDimMat, topQuartzDimMat];
 
-  // Piece 2 (`vein_collar`) PBR Materials: dark satin mineral #174A54 bezel (warm-light compensated) + sparkling clearcoat corner diamond pips
+  // Piece 2 (`vein_collar`) PBR Materials: faceted translucent-sheen mineral-jade bezel (IOR 1.544, >= 4.5:1) + brilliant corner pips
   const veinMineralMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0x044454,
-      emissive: 0x022934,
-      emissiveIntensity: 0.34,
-      roughness: 0.88,
-      metalness: 0.0,
-      clearcoat: 0.0,
+      color: 0x094b5b,
+      emissive: 0x032630,
+      emissiveIntensity: 0.30,
+      roughness: 0.28,
+      metalness: 0.02,
+      ior: 1.544,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.14,
       vertexColors: true,
     }),
-    ENV_INTENSITIES.veinMineral,
+    0.45,
   );
   const veinMineralDimMat = new THREE.MeshStandardMaterial({
     color: 0x5d6766,
@@ -4140,6 +4319,7 @@ export function createBoard3DRenderer(options = {}) {
 
     currentQualityTier = nextTier;
     const qCfg = getQualityConfig();
+    renderer.transmissionResolutionScale = currentQualityTier === 'ultra' ? 0.5 : 0.4;
 
     // 1. Live shadow map resolution switch (dispose old render target + depthTexture cleanly -> zero GPU leaks!)
     if (keyLight.shadow.mapSize.x !== qCfg.shadowMapSize || keyLight.shadow.mapSize.y !== qCfg.shadowMapSize) {
@@ -4440,6 +4620,12 @@ export function createBoard3DRenderer(options = {}) {
       bumpMapsActive: getQualityConfig().useBumpMaps,
       veinCollarDetail: getQualityConfig().veinCollarDetail,
       topQuartzEnvMapIntensity: +topQuartzMat.envMapIntensity.toFixed(3),
+      quartzIor: clearQuartzCrystalMat.ior,
+      quartzTransmission: clearQuartzCrystalMat.transmission,
+      bevelIor: bevelQuartzMat.ior,
+      bevelTransmission: bevelQuartzMat.transmission,
+      loupeIor: loupeGlassMat.ior,
+      loupeTransmission: loupeGlassMat.transmission,
       watchdog: watchdog.getStats(),
     };
   }
@@ -4529,11 +4715,16 @@ export function createBoard3DRenderer(options = {}) {
     collectMat(veilBrassMat);
     collectMat(veilDailyFrameMat);
     collectMat(veilDarkBrassMat);
+    collectMat(lidCompassDialMat);
+    collectMat(lidCompassGlassMat);
+    collectMat(compassDialMat);
+    collectMat(compassGlassMat);
     collectMat(classicPlateMat);
     collectMat(lastLightRimMat);
     collectMat(moteMat);
     collectMat(shaleMatrixMat);
     collectMat(clearQuartzCrystalMat);
+    collectMat(quartzMilkyBaseMat);
     collectMat(loupeBrassMat);
     collectMat(loupeGlassMat);
     collectMat(journalLeatherMat);

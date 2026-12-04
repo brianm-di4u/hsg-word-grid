@@ -41,11 +41,11 @@ export const RENDER_BUDGETS = deepFreeze({
 
 export const ASSET_BUDGETS = deepFreeze({
   maxDawgBase64Bytes: 385 * 1024,
-  maxIndexHtmlRawBytes: 2200 * 1024, // Amended by OD-W5-01 (Wave 6 Ruling 21: Three.js r186 + 10 Blender 5.2 sculpted meshes)
-  maxIndexHtmlGzipBytes: 850 * 1024, // Amended by OD-W5-01 (Wave 6 Ruling 21)
+  maxIndexHtmlRawBytes: 2400 * 1024, // Amended by OD-W6-01 (Wave 7 smooth Blender 5.2 hero meshes + physical optics)
+  maxIndexHtmlGzipBytes: 950 * 1024, // Amended by OD-W6-01 (Wave 7)
   maxHeadingFontCssBytes: 38 * 1024,
   maxBootWebpBytes: 250 * 1024,
-  maxTotalWebpBytes: 450 * 1024,
+  maxTotalWebpBytes: 2500 * 1024, // Amended by OD-W6-01 (painted art + assets/pbr/* Cycles PBR texture suite)
   maxDawgUnpackPhoneMs: 450,
   maxSyncDfsMs: 1.5,
   webPDecodeSettleTimeoutMs: 3000,

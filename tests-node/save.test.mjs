@@ -186,10 +186,10 @@ test('W6-S1-15: config.js locks all WF-6 Section 3A canonical parameters', () =>
 
   // Budgets, scoring, Assay ranks, specimens, rivals, and storage key hygiene
   assert.equal(ASSET_BUDGETS.maxDawgBase64Bytes, 385 * 1024);
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 2200 * 1024);
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 850 * 1024);
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 2400 * 1024);
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 950 * 1024);
   assert.equal(ASSET_BUDGETS.maxBootWebpBytes, 250 * 1024);
-  assert.equal(ASSET_BUDGETS.maxTotalWebpBytes, 450 * 1024);
+  assert.equal(ASSET_BUDGETS.maxTotalWebpBytes, 2500 * 1024);
 
   assert.deepEqual(GRID_CONFIGS[4].basePoints, { 3: 1, 4: 2, 5: 4, 6: 7, 7: 11, 8: 16 });
   assert.deepEqual(GRID_CONFIGS[5].basePoints, { 4: 2, 5: 4, 6: 7, 7: 11, 8: 16, 9: 22 });
@@ -1080,9 +1080,9 @@ test('W5-OD-01A: vendored MIT Three.js r186, tree-shaken src/js/three-lib.js, OD
     'document.createElement(t)',
   );
 
-  // 3. OD-W5-01 budgets (superseding OD-W4-01) & attribution in SAMPLES.md and About (src/index.html)
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 2200 * 1024);
-  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 850 * 1024);
+  // 3. OD-W6-01 budgets (superseding OD-W5-01) & attribution in SAMPLES.md and About (src/index.html)
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 2400 * 1024);
+  assert.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 950 * 1024);
   const samples = fs.readFileSync(path.join(root, 'SAMPLES.md'), 'utf8');
   assert.ok(samples.includes('Three.js r186') && samples.includes('MIT License'), 'SAMPLES.md cites Three.js r186 MIT');
   const html = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');

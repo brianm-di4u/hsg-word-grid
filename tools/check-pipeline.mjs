@@ -144,11 +144,11 @@ export function checkStaticConfigAndMaterials() {
   expect(RENDER_BUDGETS.imageSmoothingHighAllowed === false, 'imageSmoothingHighAllowed must be false');
 
   expect(ASSET_BUDGETS.maxDawgBase64Bytes === 385 * 1024, 'maxDawgBase64Bytes must be 385 KB');
-  expect(ASSET_BUDGETS.maxIndexHtmlRawBytes === 2200 * 1024, 'maxIndexHtmlRawBytes must be 2,200 KB (OD-W5-01)');
-  expect(ASSET_BUDGETS.maxIndexHtmlGzipBytes === 850 * 1024, 'maxIndexHtmlGzipBytes must be 850 KB (OD-W5-01)');
+  expect(ASSET_BUDGETS.maxIndexHtmlRawBytes === 2400 * 1024, 'maxIndexHtmlRawBytes must be 2,400 KB (OD-W6-01)');
+  expect(ASSET_BUDGETS.maxIndexHtmlGzipBytes === 950 * 1024, 'maxIndexHtmlGzipBytes must be 950 KB (OD-W6-01)');
   expect(ASSET_BUDGETS.maxHeadingFontCssBytes === 38 * 1024, 'maxHeadingFontCssBytes must be 38 KB (OQ-WF6-01)');
   expect(ASSET_BUDGETS.maxBootWebpBytes === 250 * 1024, 'maxBootWebpBytes must be 250 KB');
-  expect(ASSET_BUDGETS.maxTotalWebpBytes === 450 * 1024, 'maxTotalWebpBytes must be 450 KB');
+  expect(ASSET_BUDGETS.maxTotalWebpBytes === 2500 * 1024, 'maxTotalWebpBytes must be 2,500 KB (OD-W6-01)');
   expect(ASSET_BUDGETS.maxSyncDfsMs === 1.5, 'maxSyncDfsMs must be 1.5 ms');
 
   // WF-6 §3A & ERR-06 Kinematics & Micro-Anatomy

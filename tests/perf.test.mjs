@@ -82,30 +82,31 @@ function fileUrlAuditInitScript() {
 
 export const tests = [
   {
-    name: 'perf: bundle, DAWG, Blender meshes, heading font, WebP & zero-binary-audio budgets + sync DFS <= 1.5ms (OD-W5-01, CD-WF3-09/11)',
+    name: 'perf: bundle, DAWG, Blender meshes, heading font, WebP & zero-binary-audio budgets + sync DFS <= 1.5ms (OD-W6-01, CD-WF3-09/11)',
     node: true,
     async run(t) {
-      // 1. Shipped index.html raw <= 2,200 KB & level-9 gzip <= 850 KB (OD-W5-01: Three.js r186 + 10 Blender 5.2 meshes)
-      t.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 2200 * 1024, 'OD-W5-01 raw bundle ceiling locked at 2,200 KB');
-      t.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 850 * 1024, 'OD-W5-01 gzip bundle ceiling locked at 850 KB');
+      // 1. Shipped index.html raw <= 2,400 KB & level-9 gzip <= 950 KB (OD-W6-01: smooth Blender 5.2 hero meshes + physical optics)
+      t.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 2400 * 1024, 'OD-W6-01 raw bundle ceiling locked at 2,400 KB');
+      t.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 950 * 1024, 'OD-W6-01 gzip bundle ceiling locked at 950 KB');
+      t.equal(ASSET_BUDGETS.maxTotalWebpBytes, 2500 * 1024, 'OD-W6-01 total WebP ceiling locked at 2,500 KB');
       const htmlBuf = fs.readFileSync(path.join(REPO_ROOT, 'index.html'));
       const htmlText = htmlBuf.toString('utf8');
       const gzipBytes = zlib.gzipSync(htmlBuf, { level: 9 }).length;
 
       t.expect(
         htmlBuf.length <= ASSET_BUDGETS.maxIndexHtmlRawBytes,
-        `index.html raw ${(htmlBuf.length / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlRawBytes / 1024).toFixed(0)} KB (OD-W5-01)`,
+        `index.html raw ${(htmlBuf.length / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlRawBytes / 1024).toFixed(0)} KB (OD-W6-01)`,
       );
       t.expect(
         gzipBytes <= ASSET_BUDGETS.maxIndexHtmlGzipBytes,
-        `index.html gzip ${(gzipBytes / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlGzipBytes / 1024).toFixed(0)} KB (OD-W5-01)`,
+        `index.html gzip ${(gzipBytes / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlGzipBytes / 1024).toFixed(0)} KB (OD-W6-01)`,
       );
 
-      // Blender 5.2 LTS quantized mesh bundle offline hygiene & byte size (OD-W5-01 / OD-W5-03)
+      // Blender 5.2 LTS quantized mesh bundle offline hygiene & byte size (OD-W6-01)
       const meshBuf = fs.readFileSync(path.join(REPO_ROOT, 'src/js/pieces-mesh.js'));
       const meshText = meshBuf.toString('utf8');
       const meshGzipBytes = zlib.gzipSync(meshBuf, { level: 9 }).length;
-      t.expect(meshBuf.length > 30 * 1024 && meshBuf.length <= 450 * 1024, `src/js/pieces-mesh.js ${(meshBuf.length / 1024).toFixed(2)} KB within budget`);
+      t.expect(meshBuf.length > 30 * 1024 && meshBuf.length <= 650 * 1024, `src/js/pieces-mesh.js ${(meshBuf.length / 1024).toFixed(2)} KB within OD-W6-01 budget`);
       t.equal(/https?:\/\//i.test(meshText), false, 'src/js/pieces-mesh.js contains zero http(s):// URLs');
       t.equal(/\bfetch\s*\(/.test(meshText), false, 'src/js/pieces-mesh.js contains zero fetch() calls');
 
