@@ -217,7 +217,8 @@ export function createGameController(opts = {}) {
   };
   const currentMusicMeta = () => ({ rivalId: R.mode === 'rival' ? R.rivalId : null, ruleset: R.ruleset });
   const openSet = (p = {}) => { syncSettingsUi(); const st = storage.getStatus(); ui.openSettings({ ...p, newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable }); };
-  const cancelAll = () => { cancelExpTimer(); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
+  const setRotateNudge = (on) => { $('btn-rotate-cw')?.classList?.toggle('is-rotate-nudge', Boolean(on)); };
+  const cancelAll = () => { cancelExpTimer(); setRotateNudge(false); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
 
   const scheduler = new RoundClockScheduler(clk);
   const particles = createParticlePool({ clock: clk, seed: seedSeq });
@@ -766,6 +767,7 @@ export function createGameController(opts = {}) {
       },
       onRotate: (res) => {
         R.rotation = res.nextRotation;
+        setRotateNudge(false);
         storage.updateOnboarding({ hasUsedRotate: true });
         audio.playCue('tray_rotate', { dir: res.dir, rotation: res.nextRotation });
         if (gFoc) renderer.setState({ focusedVisualIndex: res.focusedVisualIndex });
@@ -1129,6 +1131,7 @@ export function createGameController(opts = {}) {
           tier: nextRankIdx, rank: R.rankInfo.currentRank.id,
           staggerSec: KINEMATICS.MICRO_STAGGER_MS.rankPulse / 1000,
         });
+        if (nextRankIdx >= 1 && !R.midwayFired) triggerMidway('quartz_seam');
       }
       ariaGrid.getAnnouncer().announcePolite(sc.isSpecimen ? `${sc.word}, ${sc.totalPoints} points, Hot Springs Specimen!` : `${sc.word}, ${sc.totalPoints} points.`);
     }
@@ -1216,6 +1219,17 @@ export function createGameController(opts = {}) {
     ariaGrid.stripForVeil(); renderLedger();
   }
 
+  function triggerMidway(reason = 'clock') {
+    if (!R.active || R.midwayFired || R.mode === 'relaxed') return false;
+    R.midwayFired = true;
+    ui.pulseRankPromotion(1200);
+    rig.triggerBrassGleam();
+    renderer.requestRender();
+    audio.playCue('midway_milestone', { mode: R.mode, reason });
+    audio.setMusicState('STATE_VEIN_DRIVE', currentMusicMeta());
+    return true;
+  }
+
   function skipActiveTumble() {
     if (renderer.isTumbling && renderer.isTumbling()) {
       renderer.skipTumble();
@@ -1233,6 +1247,8 @@ export function createGameController(opts = {}) {
     }
     R.active = true;
     R.manualPaused = false;
+    R.rotateNudgeShown = false;
+    setRotateNudge(false);
     ui.setScreen(S.S07_ACTIVE_PLAY); hideRelaxedConfirm(); syncLayoutAll({ immediate: true });
     const allowGhost = storage.getState().onboarding.roundsCompleted === 0 && (R.mode === 'solo' || R.mode === 'relaxed');
     audio.setMusicState(rel ? 'STATE_RELAXED_CREEK' : 'STATE_SURFACE_PANNING', currentMusicMeta());
@@ -1246,6 +1262,10 @@ export function createGameController(opts = {}) {
       onSecondTick: ({ remainingMs }) => {
         if (!R.active) return;
         syncHud();
+        if (!R.rotateNudgeShown && !storage.getState().onboarding.hasUsedRotate && scheduler.getElapsedMs() >= 25000) {
+          R.rotateNudgeShown = true;
+          setRotateNudge(true);
+        }
         if (!rel && Number.isFinite(remainingMs)) {
           const sec = Math.ceil(remainingMs / 1000);
           if (sec >= 1 && sec <= AUDIO.lastLightEscapementExclusiveSec && sec !== R.lastEscapementSec) {
@@ -1265,9 +1285,7 @@ export function createGameController(opts = {}) {
       onActBoundary: ({ id }) => {
         if (!R.active) return;
         if (id === 'midway') {
-          R.midwayFired = true;
-          audio.playCue('midway_milestone', { mode: R.mode });
-          audio.setMusicState('STATE_VEIN_DRIVE', currentMusicMeta());
+          triggerMidway('clock');
         } else if (id === 'last_light') {
           const lastLightSec = getLastLightSec(R.durationSec);
           R.isLastLight = true; rig.triggerLastLightEntry(untVeins()); renderer.requestRender(); syncHud();
@@ -1297,6 +1315,7 @@ export function createGameController(opts = {}) {
         if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY) {
           scheduler.resume();
           input.onTumbleComplete();
+          if (R.ruleset !== 'classic') rig.triggerFrame1VeinGleam();
           syncAria();
           renderer.requestRender();
         }
@@ -1394,7 +1413,7 @@ export function createGameController(opts = {}) {
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return false;
     const isManualPause = reason !== 'visibilitychange' && reason !== 'window_blur';
     R.manualPaused = isManualPause;
-    clearGhost(); clrFoc(); input.abortActiveDrag('pause'); input.setVeiled(true);
+    clearGhost(); setRotateNudge(false); clrFoc(); input.abortActiveDrag('pause'); input.setVeiled(true);
     rig.snapVeilClosed(); renderer.snapVeilClosed(); ariaGrid.stripForVeil(); scheduler.pause();
     if (R.mode === 'daily' && !R.isPracticeDaily) {
       storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: isManualPause });
@@ -1459,7 +1478,7 @@ export function createGameController(opts = {}) {
 
   function expireRound(opt = {}) {
     if (!R.board) return;
-    R.active = false; scheduler.stop(); clearGhost(); hideRelaxedConfirm();
+    R.active = false; scheduler.stop(); clearGhost(); setRotateNudge(false); hideRelaxedConfirm();
     if (R.glintCube >= 0) { R.glintCube = -1; renderer.setState({ glintCellIndex: -1 }); }
     const exp = input.onRoundExpire();
     R.autoBanked = 0;

@@ -436,6 +436,13 @@ export function createTrayRig(options = {}) {
     elapsedMs: 0,
   };
 
+  // W6-S2-03: One-shot Act-2 Midway tray brass gleam (420ms full, 0ms reduced)
+  const brassGleam = {
+    active: false,
+    elapsedMs: 0,
+    durationMs: 420,
+  };
+
   function attachParticles(pool) {
     particles = pool;
     if (particles) {
@@ -615,6 +622,7 @@ export function createTrayRig(options = {}) {
     rotAnim.queuedDir = 0;
     trace.leadStub = null;
     frame1VeinGleam.active = false;
+    brassGleam.active = false;
     if (particles) {
       particles.setVeiled(true);
       particles.purgeAll();
@@ -966,11 +974,28 @@ export function createTrayRig(options = {}) {
     seamClaimFx = null;
     seamRejectionFx = null;
     frame1VeinGleam.active = false;
+    brassGleam.active = false;
     rivalPip.active = false;
     clearLastLight();
     ghostTrace.active = false;
     ghostTrace.path = [];
     if (particles) particles.purgeAll();
+  }
+
+  function triggerFrame1VeinGleam() {
+    if (ruleset !== 'classic' && veinIndices.length > 0 && motionProfile === 'full') {
+      frame1VeinGleam.active = true;
+      frame1VeinGleam.elapsedMs = 0;
+      return true;
+    }
+    return false;
+  }
+
+  function triggerBrassGleam() {
+    if (motionProfile === 'reduced') return false;
+    brassGleam.active = true;
+    brassGleam.elapsedMs = 0;
+    return true;
   }
 
   function setGhostTrace(path = []) {
@@ -1059,11 +1084,17 @@ export function createTrayRig(options = {}) {
       }
     }
 
-    // 3. Frame-1 Vein Gleam
+    // 3. Frame-1 Vein Gleam & Midway Brass Gleam
     if (frame1VeinGleam.active) {
       frame1VeinGleam.elapsedMs += dt;
       if (frame1VeinGleam.elapsedMs >= frame1VeinGleam.durationMs) {
         frame1VeinGleam.active = false;
+      }
+    }
+    if (brassGleam.active) {
+      brassGleam.elapsedMs += dt;
+      if (brassGleam.elapsedMs >= brassGleam.durationMs) {
+        brassGleam.active = false;
       }
     }
 
@@ -1421,6 +1452,7 @@ export function createTrayRig(options = {}) {
   function isIdle() {
     if (veilAnim.active || rotAnim.active) return false;
     if (frame1VeinGleam.active) return false;
+    if (brassGleam.active) return false;
     if (lastLight.active) return false;
     if (trace.settling.size > 0) return false;
     if (cubeFx.size > 0 || seamClaimFx !== null || seamRejectionFx !== null) return false;
@@ -1486,6 +1518,7 @@ export function createTrayRig(options = {}) {
       ghostTraceActive: ghostTrace.active,
       ghostTracePath: [...ghostTrace.path],
       ghostTraceElapsedMs: ghostTrace.elapsedMs,
+      brassGleamProgress: brassGleam.active ? clamp01(brassGleam.elapsedMs / brassGleam.durationMs) : -1,
       idle: isIdle(),
     };
   }
@@ -1508,6 +1541,8 @@ export function createTrayRig(options = {}) {
     triggerRejection,
     triggerLastLightEntry,
     clearLastLight,
+    triggerFrame1VeinGleam,
+    triggerBrassGleam,
     triggerRivalPip,
     startAssayReview,
     startAssayPathCascade,

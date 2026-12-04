@@ -41,6 +41,8 @@ html[data-contrast="high"] :is(button,a,input,[tabindex]):focus-visible{outline:
 .btn--compact{width:100%;min-height:44px}
 .btn--footer{flex:1 1 0;min-height:44px;font-size:calc(13px * var(--ui-scale))}.btn--footer .btn__surface{padding:6px 8px}
 .btn--icon{width:44px;height:44px;flex:none}.btn--icon .btn__surface{padding:0;gap:2px;flex-direction:column}
+.btn.is-rotate-nudge{--b-d:var(--bd1)}
+.btn.is-rotate-nudge .btn__surface::after{content:"";position:absolute;top:4px;right:4px;width:7px;height:7px;border-radius:999px;background:var(--bd1);pointer-events:none}
 .btn--mini{min-height:44px;font-size:calc(13px * var(--ui-scale))}.btn--mini .btn__surface{padding:4px 10px}
 .btn__main{font-weight:700}.btn__meta{font-size:calc(12px * var(--ui-scale));color:var(--ink0);font-variant-numeric:tabular-nums}
 .btn__pill{font-size:calc(12px * var(--ui-scale));font-weight:700;padding:2px 7px;border-radius:999px;background:var(--scrim);color:var(--och);border:1px solid var(--och);white-space:nowrap}

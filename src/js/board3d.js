@@ -3973,6 +3973,8 @@ export function createBoard3DRenderer(options = {}) {
     lastFrameOnQuartzColors: [],
     lastFrameVeiled: true,
     ghostTraceVisible: false,
+    lastFrameVeinGleamPeak: 0,
+    lastFrameBrassGleamPeak: 0,
     lastSubmitMs: 0,
   };
 
@@ -4780,6 +4782,12 @@ export function createBoard3DRenderer(options = {}) {
       moteInst.visible = false;
       ghostBeadMesh.visible = false;
       stats.ghostTraceVisible = false;
+      stats.lastFrameVeinGleamPeak = 0;
+      stats.lastFrameBrassGleamPeak = 0;
+      veinPipMat.emissiveIntensity = 0.26;
+      veinMineralMat.emissiveIntensity = 0.36;
+      brassMat.emissive.setHex(0x000000);
+      brassMat.emissiveIntensity = 0;
       stats.lastFrameVeiled = true;
       stats.lastFrameCubeDraws = 0;
       stats.lastFrameGlyphDraws = 0;
@@ -4894,6 +4902,7 @@ export function createBoard3DRenderer(options = {}) {
     let veinRingActN = 0;
     let veinRingDimN = 0;
     let veinPipN = 0;
+    let peakVeinGleam = 0;
     const showFullPips = getQualityConfig().veinCollarDetail === 'full';
     const topActUvArr = cubeTopActiveUvAttr ? cubeTopActiveUvAttr.array : null;
     const topDimUvArr = cubeTopDimUvAttr ? cubeTopDimUvAttr.array : null;
@@ -4906,6 +4915,10 @@ export function createBoard3DRenderer(options = {}) {
       const hasVein = veinSet.has(i);
       const pose = rig ? rig.getCubePose(i) : null;
       if (pose?.pocketEcho) echoIndices.push(i);
+      if (hasVein && !isAssay && !tumble.active && pose && pose.veinGleamProgress >= 0 && pose.veinGleamProgress < 1) {
+        const g = Math.sin(pose.veinGleamProgress * Math.PI);
+        if (g > peakVeinGleam) peakVeinGleam = g;
+      }
 
       const cubeState = resolve3DCubeState({
         isAssay,
@@ -5110,6 +5123,15 @@ export function createBoard3DRenderer(options = {}) {
     stats.lastFrameCubeDraws = count;
     stats.lastFrameGlyphDraws = count;
     stats.lastFrameOnQuartzColors = [...onQuartzSet];
+    stats.lastFrameVeinGleamPeak = +peakVeinGleam.toFixed(3);
+    veinPipMat.emissiveIntensity = 0.26 + peakVeinGleam * 1.15;
+    veinMineralMat.emissiveIntensity = 0.36 + peakVeinGleam * 0.62;
+    const brassGleamVal = (frame && frame.brassGleamProgress >= 0 && frame.brassGleamProgress < 1)
+      ? Math.sin(frame.brassGleamProgress * Math.PI)
+      : 0;
+    stats.lastFrameBrassGleamPeak = +brassGleamVal.toFixed(3);
+    brassMat.emissive.setHex(brassGleamVal > 0.001 ? 0xd8a648 : 0x000000);
+    brassMat.emissiveIntensity = brassGleamVal * 0.45;
 
     syncPocketEcho(echoIndices);
     syncParticles3D();
@@ -6035,6 +6057,8 @@ export function createBoard3DRenderer(options = {}) {
       lastSubmitMs: stats.lastSubmitMs,
       lastFrameVeiled: stats.lastFrameVeiled,
       ghostTraceVisible: stats.ghostTraceVisible,
+      lastFrameVeinGleamPeak: stats.lastFrameVeinGleamPeak,
+      lastFrameBrassGleamPeak: stats.lastFrameBrassGleamPeak,
       veiled: isCurrentlyVeiled(),
       veilVisible: veilGroup.visible,
       cubesVisible: cubesGroup.visible,

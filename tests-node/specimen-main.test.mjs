@@ -500,6 +500,7 @@ function makeWorkbenchMockDoc() {
     'set-sfx-range', 'pause-sfx-range', 'set-music-range', 'pause-music-range',
     'set-sfx-val', 'pause-sfx-val', 'set-music-val', 'pause-music-val',
     'btn-set-contrast', 'btn-pause-contrast', 'btn-set-taponly', 'btn-pause-taponly',
+    'btn-rotate-ccw', 'btn-rotate-cw',
   ];
   for (const id of ids) {
     const el = doc.createElement(id.startsWith('btn-') ? 'button' : 'div');
@@ -2110,6 +2111,56 @@ test('W6-S2-01: Visit-1 4s idle triggers Ghost-Trace demo via INPUT_GUARDS.visit
   assert.ok(ctrl.hooks.getState().roundsCompleted >= 1);
   clk.advance(5000);
   assert.equal(ctrl.rig.getFrameState().ghostTraceActive, false, 'Visit 2+ does not fire Visit-1 Ghost-Trace');
+
+  ctrl.destroy();
+});
+
+test('W6-S2-03: Act-2 Midway fires on quartz_seam OR 50% clock with rank/brass pulse, ~25s unused-Rotate nudge clears on rotate & Frame-1 Vein Gleam triggers on tumble settle', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // 1. Unused-Rotate discovery nudge appears at >= 25s when hasUsedRotate === false, and clears immediately upon rotate
+  const lowTrayFaces = [
+    'Qu', 'A', 'R', 'T',
+    'Z',  'X', 'V', 'J',
+    'K',  'W', 'B', 'F',
+    'X',  'J', 'V', 'Z',
+  ];
+  ctrl.hooks.act('setForcedBoard', { faces: lowTrayFaces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  const rotCw = doc.getElementById('btn-rotate-cw');
+  assert.equal(rotCw.classList.contains('is-rotate-nudge'), false, 'No rotate nudge at t=0s');
+  clk.advance(25500);
+  assert.equal(rotCw.classList.contains('is-rotate-nudge'), true, 'Unused-rotate nudge highlights #btn-rotate-cw after 25s');
+  ctrl.hooks.act('rotate', 1);
+  assert.equal(rotCw.classList.contains('is-rotate-nudge'), false, 'Rotate clears discovery nudge immediately');
+
+  // 2. Reaching quartz_seam (rankIndex >= 1) triggers Act-2 Midway early (visual .is-promoted + brass gleam + midway_milestone audio)
+  const beforeMid = ctrl.hooks.getAudioLog().filter((e) => (e.cue || e.event) === 'midway_milestone').length;
+  ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3], submit: true }); // QUART (8 pts on tiny low-C_common tray -> crosses quartz_seam!)
+  assert.ok(['quartz_seam', 'crystal_cluster', 'motherlode', 'geode'].includes(ctrl.hooks.getState().rank), `Rank reached >= quartz_seam (got ${ctrl.hooks.getState().rank})`);
+  const afterMid = ctrl.hooks.getAudioLog().filter((e) => (e.cue || e.event) === 'midway_milestone').length;
+  assert.equal(afterMid, beforeMid + 1, 'Reaching quartz_seam triggers midway_milestone early');
+  assert.equal(doc.getElementById('hud-rank-delta').classList.contains('is-promoted'), true, 'Midway pulses #hud-rank-delta.is-promoted');
+  assert.ok(ctrl.rig.getFrameState().brassGleamProgress >= 0, 'Midway triggers tray brass gleam ceremony');
+
+  // 3. 50% clock boundary also pulses rank + brass gleam if Midway not yet fired
+  ctrl.hooks.act('setForcedBoard', { faces: lowTrayFaces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 120 });
+  clk.advance(60500); // 50% of 120s
+  assert.equal(doc.getElementById('hud-rank-delta').classList.contains('is-promoted'), true, '50% clock Midway pulses #hud-rank-delta.is-promoted');
+  assert.ok(ctrl.rig.getFrameState().brassGleamProgress >= 0, '50% clock Midway triggers brass gleam');
+
+  // 4. Non-skipVeil round launch triggers Frame-1 Vein Gleam upon tumble settle
+  ctrl.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 777, skipVeil: false });
+  ctrl.hooks.act('skipTumble');
+  const vIdx = ctrl.hooks.getState().veinIndices[0];
+  assert.ok(ctrl.rig.getCubePose(vIdx).veinGleamProgress >= 0, 'Frame-1 Vein Gleam activates on Vein cubes when tumble settles');
 
   ctrl.destroy();
 });

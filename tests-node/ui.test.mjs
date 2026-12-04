@@ -1120,3 +1120,8 @@ test('W6-S2-01: #rpanel-howto Pan & Trace card explains engraved base-lines on r
   assert.match(howto, /base-line/i, '#rpanel-howto explains engraved base-lines on rotated cubes');
   assert.equal(/\b(C_common|SCOWL|ENABLE|Chebyshev|DAWG|Mulberry32|WebGL|Three\.js)\b/i.test(howto), false);
 });
+
+test('W6-S2-03: .btn.is-rotate-nudge highlights Rotate button in #4CE3D0 with zero infinite CSS animations (CD-WF5-09)', () => {
+  assert.match(CSS, /\.btn\.is-rotate-nudge\{--b-d:var\(--bd1\)\}/, '.btn.is-rotate-nudge highlights chamfer border in #4CE3D0');
+  assert.equal(/@keyframes\b/i.test(CSS), false, 'Zero infinite CSS keyframes in main.css (CD-WF5-09)');
+});
