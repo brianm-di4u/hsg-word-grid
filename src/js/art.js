@@ -132,6 +132,7 @@ export function createArtLoader(opts = {}) {
   const onArtSettled = typeof opts.onArtSettled === 'function' ? opts.onArtSettled : null;
   const onTableArtLoaded = typeof opts.onTableArtLoaded === 'function' ? opts.onTableArtLoaded : null;
   const onPbrTexturesLoaded = typeof opts.onPbrTexturesLoaded === 'function' ? opts.onPbrTexturesLoaded : null;
+  const deferPbr = Boolean(opts.deferPbr);
 
   const artOff = isArtDisabled(win, manifest);
   const isFileOrigin = (() => {
@@ -603,8 +604,11 @@ export function createArtLoader(opts = {}) {
         }),
       );
 
-      // Decode Cycles PBR texture suite in parallel with boot backdrops so loadBootArt() & isIdle() settle cleanly together
-      const pbrTask = idx.pbr.length > 0 ? loadPbrTextures() : Promise.resolve({ loadedCount: 0, total: 0, images: null });
+      // Decode Cycles PBR texture suite in parallel with boot backdrops unless caller defers PBR past DAWG unpack
+      // (prevents 18 WebP decodes + WebGL PBR shader recompiles from preempting 4x-CPU DAWG unpack; isIdle() waits on pbrSettled).
+      const pbrTask = !deferPbr && idx.pbr.length > 0
+        ? loadPbrTextures()
+        : Promise.resolve({ loadedCount: 0, total: idx.pbr.length, images: null });
 
       return Promise.all([Promise.all(tasks), pbrTask]).then(([results, pbrSummary]) => {
         const loadedCount = results.filter((r) => r && r.loaded).length;

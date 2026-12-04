@@ -636,4 +636,38 @@ test('W6-S6-04: classic-script assets/art-data.js parity & file:// untainted dat
   assert.equal(failTableCalled, false, 'file:// never uploads non-data-URI bg-table-cedar into WebGL');
   assert.equal(failPbrCalled, false, 'file:// never uploads non-data-URI PBR images into WebGL');
   artFail.destroy();
+
+  // Regression guard (OQ-WF6-06): deferPbr: true keeps 18 PBR decodes out of loadBootArt() until loadPbrTextures() is invoked post-DAWG,
+  // while holding isIdle() === false until all 18 PBR maps settle.
+  const docDefer = makeArtMockDom();
+  const deferDecoded = [];
+  class DeferMockImg {
+    constructor() { this._src = ''; this.complete = false; this.naturalWidth = 0; }
+    get src() { return this._src; }
+    set src(v) { this._src = String(v); deferDecoded.push(this._src); }
+    decode() { this.complete = true; this.naturalWidth = 512; return Promise.resolve(); }
+  }
+  let deferPbrCbCount = 0;
+  const artDefer = createArtLoader({
+    document: docDefer,
+    window: { location: { protocol: 'http:', search: '' }, Image: DeferMockImg },
+    manifest,
+    Image: DeferMockImg,
+    deferPbr: true,
+    onPbrTexturesLoaded: (imgs) => { deferPbrCbCount = Object.keys(imgs).length; },
+  });
+  await artDefer.loadHeadingFont();
+  const deferBoot = await artDefer.loadBootArt();
+  assert.equal(deferBoot.loadedCount, 2, 'deferPbr still decodes both boot backdrops');
+  assert.equal(deferBoot.pbrLoadedCount, 0, 'deferPbr skips PBR decodes during loadBootArt()');
+  assert.equal(deferDecoded.length, 2, 'only 2 boot backdrops decoded before loadPbrTextures()');
+  assert.equal(artDefer.isBootArtSettled(), true);
+  assert.equal(artDefer.isPbrSettled(), false, 'pbrSettled stays false until loadPbrTextures() finishes');
+  assert.equal(artDefer.isIdle(), false, 'isIdle() stays false until deferred PBR maps finish decoding');
+  const pbrDone = await artDefer.loadPbrTextures();
+  assert.equal(pbrDone.loadedCount, EXPECTED_PBR_SPECS.length);
+  assert.equal(deferPbrCbCount, EXPECTED_PBR_SPECS.length);
+  assert.equal(artDefer.isPbrSettled(), true);
+  assert.equal(artDefer.isIdle(), true, 'isIdle() becomes true once deferred PBR maps settle');
+  artDefer.destroy();
 });

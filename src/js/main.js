@@ -142,20 +142,22 @@ export function createGameController(opts = {}) {
   // deliver untainted table & Cycles PBR images directly to WebGL/2.5D with 1:1 parity.
   let tableArtImg = null;
   let pbrImages = null;
+  const deferPbrUntilDict = !dictReady && typeof dictB64 === 'string' && dictB64.length > 0;
   const art = createArtLoader({
     document: doc,
     window: win,
     manifest: artManifest,
     Image: opts.Image,
+    deferPbr: deferPbrUntilDict,
     onTableArtLoaded: (imgEl) => {
       if (!imgEl) return;
       tableArtImg = imgEl;
-      renderer?.setTableArtImage?.(imgEl);
+      if (dictReady) renderer?.setTableArtImage?.(imgEl);
     },
     onPbrTexturesLoaded: (imgs) => {
       if (!imgs) return;
       pbrImages = imgs;
-      renderer?.setPbrImages?.(imgs);
+      if (dictReady) renderer?.setPbrImages?.(imgs);
     },
   });
   const artOff = art.isArtDisabled();
@@ -1998,9 +2000,17 @@ export function createGameController(opts = {}) {
   audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
   audio.setAmbience('title_bench');
 
+  function flushPendingArtToRenderer() {
+    if (destroyed) return;
+    if (tableArtImg) renderer?.setTableArtImage?.(tableArtImg);
+    if (pbrImages) renderer?.setPbrImages?.(pbrImages);
+    if (deferPbrUntilDict) art.loadPbrTextures();
+  }
+
   function finishBoot(loaded) {
     if (destroyed) return;
     dict = loaded; dictReady = true;
+    flushPendingArtToRenderer();
     const cp = storage.resolveDailyCheckpointOnLoad(getLocalDateString(clk.epochNow()), clk.epochNow());
     if (cp.action === 'finalize_stale' && cp.checkpoint) finalizeStaleDaily(cp.checkpoint);
     refreshTitle();
@@ -2011,7 +2021,11 @@ export function createGameController(opts = {}) {
   if (!dictReady && typeof dictB64 === 'string' && dictB64.length > 0) {
     const go = () => {
       if (destroyed) return;
-      loadDict(dictB64).then(finishBoot).catch((e) => { dictErr = e; if (resolveDict) { resolveDict(null); resolveDict = null; } });
+      loadDict(dictB64).then(finishBoot).catch((e) => {
+        dictErr = e;
+        flushPendingArtToRenderer();
+        if (resolveDict) { resolveDict(null); resolveDict = null; }
+      });
     };
     if (typeof globalThis.setTimeout === 'function' && !opts.syncBoot) globalThis.setTimeout(go, 0);
     else Promise.resolve().then(go);
