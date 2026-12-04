@@ -908,6 +908,32 @@ test('W5-OD-01C: angled 2.5D homography (~12% taper), exact inverse hitTestCell 
       }
     }
   }
+
+  // W5-OD-01C hotfix: verify true projectedMinCubePx across mobile active 5x5 (>=44px) & Assay 5x5 CD-WF2-08 thresholds
+  const vp03Active5 = computeTrayLayout({ outerPx: 304, gridSize: 5, dpr: 2 });
+  const vp03Rects = projectCellRects25D(vp03Active5, 0);
+  const vp03MinW = Math.min(...vp03Rects.map((r) => r.width));
+  const vp03MinH = Math.min(...vp03Rects.map((r) => r.height));
+  assert.ok(vp03MinW >= 44 && vp03MinH >= 44, `VP-03 304px 5x5 active projected min ${vp03MinW.toFixed(2)}x${vp03MinH.toFixed(2)} must be >= 44px`);
+  assert.ok(vp03Active5.projectedMinCubePx >= 44, `VP-03 active projectedMinCubePx ${vp03Active5.projectedMinCubePx} >= 44px`);
+
+  const vp01Active5 = computeTrayLayout({ outerPx: 330, gridSize: 5, dpr: 2 });
+  assert.ok(vp01Active5.projectedMinCubePx >= 44, `VP-01 330px 5x5 active projectedMinCubePx ${vp01Active5.projectedMinCubePx} >= 44px`);
+
+  const vp02Active5 = computeTrayLayout({ outerPx: 366, gridSize: 5, dpr: 2 });
+  assert.ok(vp02Active5.projectedMinCubePx >= 52, `VP-02 366px 5x5 active projectedMinCubePx ${vp02Active5.projectedMinCubePx} >= 52px`);
+
+  const vp02Assay5 = computeTrayLayout({ outerPx: 320, gridSize: 5, dpr: 2 });
+  assert.ok(vp02Assay5.projectedMinCubePx >= 44, `VP-02 320px 5x5 Assay projectedMinCubePx ${vp02Assay5.projectedMinCubePx} >= 44px`);
+
+  const vp01Assay4 = computeTrayLayout({ outerPx: 256, gridSize: 4, dpr: 2 });
+  assert.ok(vp01Assay4.projectedMinCubePx >= 44, `VP-01 256px 4x4 Assay projectedMinCubePx ${vp01Assay4.projectedMinCubePx} >= 44px`);
+
+  const vp01Assay5 = computeTrayLayout({ outerPx: 256, gridSize: 5, dpr: 2 });
+  assert.ok(vp01Assay5.projectedMinCubePx < 44, `VP-01 256px 5x5 Assay projectedMinCubePx ${vp01Assay5.projectedMinCubePx} < 44px (CD-WF2-08)`);
+
+  const vp03Assay5 = computeTrayLayout({ outerPx: 284, gridSize: 5, dpr: 2 });
+  assert.ok(vp03Assay5.projectedMinCubePx < 44, `VP-03 284px 5x5 Assay projectedMinCubePx ${vp03Assay5.projectedMinCubePx} < 44px (CD-WF2-08)`);
 });
 
 test('W5-OD-01C: deterministic 2.5D pre-round tumble, sibling flips, skipTumble, reduced-motion & Random orientation underlines', () => {

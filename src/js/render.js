@@ -51,9 +51,9 @@ export const CUBE_STATE_INDEX = Object.freeze(
 
 export const PERSPECTIVE_25D = Object.freeze({
   topTaper: 0.88, // 12% top taper (within 10-14% angled tabletop spec)
-  wallFrontSquareRatio: 0.044,
+  wallFrontSquareRatio: 0.036,
   wallFrontFullRatio: 0.056,
-  shadowDropSquareRatio: 0.014,
+  shadowDropSquareRatio: 0.010,
   shadowDropFullRatio: 0.024,
   recessDropRatio: 0.016,
   cubeExtrudeRatio: 0.092,
@@ -102,7 +102,7 @@ export function computeTrayLayout(opts = {}) {
   const pivotX = outerPx * 0.5;
   const pivotY = outerPx * 0.5;
 
-  return Object.freeze({
+  const baseLayout = {
     renderer: 'canvas25d',
     gridSize,
     outerPx,
@@ -118,6 +118,22 @@ export function computeTrayLayout(opts = {}) {
     pivotY,
     microDebossEnabled: cubeSize >= KINEMATICS.microDebossMinCubePx,
     compactAssay: cubeSize < MICRO_ANATOMY.compactAssayMaxCubePx,
+  };
+  const projRects = projectCellRects25D(baseLayout, 0, null);
+  let minProj = Infinity;
+  let sumProj = 0;
+  for (let i = 0; i < projRects.length; i++) {
+    const sz = projRects[i].size;
+    if (sz < minProj) minProj = sz;
+    sumProj += sz;
+  }
+  const projectedMinCubePx = Number.isFinite(minProj) ? +minProj.toFixed(2) : cubeSize;
+  const projectedAvgCubePx = projRects.length ? +(sumProj / projRects.length).toFixed(2) : projectedMinCubePx;
+
+  return Object.freeze({
+    ...baseLayout,
+    projectedMinCubePx,
+    projectedAvgCubePx,
   });
 }
 
@@ -166,7 +182,7 @@ export function compute25DStageMetrics(layout) {
     bottomW = outerPx - 4;
     wallFrontH = Math.max(8, Math.round(outerPx * PERSPECTIVE_25D.wallFrontSquareRatio));
     shadowDrop = Math.max(3, Math.round(outerPx * PERSPECTIVE_25D.shadowDropSquareRatio));
-    const padTop = Math.max(2, Math.round(outerPx * 0.014));
+    const padTop = Math.max(2, Math.round(outerPx * 0.008));
     topY = padTop;
     bottomY = outerPx - wallFrontH - shadowDrop;
     recessDropPx = Math.max(3.5, Math.round(outerPx * PERSPECTIVE_25D.recessDropRatio));
@@ -286,9 +302,9 @@ function projectSingleCell25D(vr, vc, layout, rotation, rotTransform, metrics) {
   const maxY = Math.max(cNW.y, cNE.y, cSE.y, cSW.y);
   const width = Math.max(1, (topSpanX + botSpanX) * 0.5);
   const rawHeight = Math.max(1, maxY - minY);
-  const height = Math.max(1, rawHeight * 0.945);
+  const height = Math.max(1, rawHeight * 0.97);
   const x = center.x - width * 0.5;
-  const y = center.y - height * 0.5 - rawHeight * 0.025;
+  const y = center.y - height * 0.5 - rawHeight * 0.012;
 
   return {
     vr,

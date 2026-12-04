@@ -286,8 +286,8 @@ test('W6-P-N02: mounts permanent pointer-events: auto 1:1 physical-rect ARIA gri
   overlay.syncState({ ruleset: 'classic', tracePath: [], veiled: false });
   assert.equal(overlay.getCellButton(0).getAttribute('aria-label').includes('2x Quartz Vein'), false);
 
-  // Verify Assay Review read-only mode & step labels
-  const assayLayout = computeTrayLayout({ outerPx: 256, gridSize: 5, dpr: 2 });
+  // Verify Assay Review read-only mode, step labels & CD-WF2-08 projected >=44px NK-08 ARIA gating
+  const assayLayout = computeTrayLayout({ outerPx: 320, gridSize: 5, dpr: 2 }); // projectedMinCubePx >= 44px
   overlay.syncState({
     layout: assayLayout,
     isAssay: true,
@@ -298,6 +298,12 @@ test('W6-P-N02: mounts permanent pointer-events: auto 1:1 physical-rect ARIA gri
   assert.ok(overlay.getCellButton(0).getAttribute('aria-label').includes('Step 1 of 3'));
   assert.ok(overlay.getCellButton(1).getAttribute('aria-label').includes('dimmed'));
   assert.ok(overlay.getCellButton(1).getAttribute('aria-label').includes('filter missed words'));
+
+  // Compact 256px 5x5 Assay foreshortens < 44px under angled 2.5D perspective -> omits NK-08 tap prompt (CD-WF2-08)
+  const compactAssay5 = computeTrayLayout({ outerPx: 256, gridSize: 5, dpr: 2 });
+  assert.ok(compactAssay5.projectedMinCubePx < 44);
+  overlay.syncState({ layout: compactAssay5, isAssay: true, assayPath: [0, 6, 12], veiled: false });
+  assert.equal(overlay.getCellButton(1).getAttribute('aria-label').includes('filter missed words'), false);
 
   // Rotation updates visual->logical mapping cleanly
   overlay.syncState({ isAssay: false, rotation: 1, tracePath: [0], veiled: false });
@@ -804,17 +810,21 @@ test('W4-S2-02: synchronous 0:00.0 expiry releases pointer capture, auto-commits
   clock.step(20);
   assert.equal(ctrl.shouldBlockPostExpiryEvent(makePointerEvt('click', { pointerId: 42 })), true);
 
-  // Fresh deliberate tap after expiry guard & dedup window on 44.8px Assay tray triggers NK-08 filter
+  // Fresh deliberate tap after expiry guard & dedup window on projected >=44px Assay tray (320px 5x5) triggers NK-08 filter
   clock.advance(400);
-  ctrl.setLayout(computeTrayLayout({ outerPx: 256, gridSize: 5, dpr: 2 })); // 44.8px >= 44px
+  ctrl.setLayout(computeTrayLayout({ outerPx: 320, gridSize: 5, dpr: 2 })); // projectedMinCubePx >= 44px
   const okAssay = ctrl.tapCube(3);
   assert.equal(okAssay.action, 'assay_filter');
   assert.deepEqual(filterCalls, [3]);
 
-  // Compact sub-44px Assay tray MUST block NK-08 dimmed-cube tap (CD-WF2-08)
-  ctrl.setLayout(computeTrayLayout({ outerPx: 220, gridSize: 5, dpr: 2 })); // 37.6px < 44px
-  const blockedAssay = ctrl.tapCube(4);
-  assert.equal(blockedAssay.action, 'assay_filter_below_44px');
+  // Compact sub-44px projected Assay trays (256px & 284px angled 5x5, plus 220px) MUST block NK-08 dimmed-cube tap (CD-WF2-08)
+  for (const compactPx of [284, 256, 220]) {
+    const compactLay = computeTrayLayout({ outerPx: compactPx, gridSize: 5, dpr: 2 });
+    assert.ok(compactLay.projectedMinCubePx < 44, `${compactPx}px 5x5 projected < 44px`);
+    ctrl.setLayout(compactLay);
+    const blockedAssay = ctrl.tapCube(4);
+    assert.equal(blockedAssay.action, 'assay_filter_below_44px', `${compactPx}px 5x5 Assay blocks NK-08`);
+  }
   assert.deepEqual(filterCalls, [3]);
 
   ctrl.destroy();
