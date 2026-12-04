@@ -1058,23 +1058,22 @@ test('W3-S3-15: tools/check-facts.mjs passes dev, blocks --release until ownerRe
   const dict = await getDict();
   const liveSpec = JSON.parse(fs.readFileSync(path.join(root, 'data/specimens.json'), 'utf8'));
 
-  // Dev mode passes cleanly while ownerReviewed === false
+  // Live repo passes both dev and --release once all 28 cards are ownerReviewed: true (OD-W7-01)
   const devRes = await checkFacts({ rootDir: root, dict, release: false });
   assert.equal(devRes.ok, true, `dev check-facts errors: ${devRes.errors.join('; ')}`);
   assert.equal(devRes.stats.cards, 28);
   assert.equal(devRes.stats.trays, 4);
-  assert.equal(devRes.stats.unreviewedCount, 28);
+  assert.equal(devRes.stats.unreviewedCount, 0);
 
-  // --release fails strictly until all 28 cards carry ownerReviewed: true
-  const relFail = await checkFacts({ rootDir: root, dict, release: true });
+  const relPass = await checkFacts({ rootDir: root, dict, release: true });
+  assert.equal(relPass.ok, true, `release check-facts errors: ${relPass.errors.join('; ')}`);
+
+  // --release fails strictly whenever any card lacks ownerReviewed: true
+  const unreviewedClone = structuredClone(liveSpec);
+  for (const c of unreviewedClone.cards) c.ownerReviewed = false;
+  const relFail = await checkFacts({ rootDir: root, dict, specData: unreviewedClone, release: true });
   assert.equal(relFail.ok, false);
   assert.ok(relFail.errors.some((e) => e.includes('--release gate FAILED')));
-
-  // --release passes once all 28 cards have ownerReviewed: true
-  const reviewedClone = structuredClone(liveSpec);
-  for (const c of reviewedClone.cards) c.ownerReviewed = true;
-  const relPass = await checkFacts({ rootDir: root, dict, specData: reviewedClone, release: true });
-  assert.equal(relPass.ok, true, `reviewed clone errors: ${relPass.errors.join('; ')}`);
 
   // Break-guard negative cases: every authenticity, conflict, ENABLE, filler, whisper & length ban must trigger
   const cases = [

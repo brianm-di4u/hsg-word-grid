@@ -46,7 +46,7 @@
       "sourceUrl": "https://encyclopediaofarkansas.net/entries/official-state-mineral-3138/",
       "habitatWhisper": "Sunlit crystal seams west toward Mount Ida",
       "stampId": "quartz-point",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "QUARTZ",
         "CRYSTAL",
@@ -66,7 +66,7 @@
       "sourceUrl": "https://encyclopediaofarkansas.net/entries/novaculite-2220/",
       "habitatWhisper": "Razor-hard ridge stone shaped by ancient hands",
       "stampId": "novaculite-blade",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "NOVACULITE",
         "WHETSTONE",
@@ -87,7 +87,7 @@
       "sourceUrl": "https://npshistory.com/publications/geology/pp/1044-C/abstract.htm",
       "habitatWhisper": "Folded valley rock guiding deep rainwater",
       "stampId": "novaculite-blade",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "CHERT",
         "SHALE",
@@ -106,7 +106,7 @@
       "sourceUrl": "https://en.wikipedia.org/wiki/Lake_Ouachita",
       "habitatWhisper": "Glinting silica veins beneath clear waters",
       "stampId": "quartz-point",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "VEIN",
         "RIFT",
@@ -125,7 +125,7 @@
       "sourceUrl": "https://encyclopediaofarkansas.net/entries/World-Championship-Quartz-Crystal-Dig-4414",
       "habitatWhisper": "Sparkling mineral pockets along sandstone ledges",
       "stampId": "druse-cluster",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "DRUSE",
         "GEODE",
@@ -143,7 +143,7 @@
       "sourceUrl": "https://en.wikipedia.org/wiki/Magnet_Cove,_Arkansas",
       "habitatWhisper": "Iron-rich mineral cove southeast of town",
       "stampId": "druse-cluster",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "MAGNET",
         "MAGNETITE",
@@ -162,7 +162,7 @@
       "sourceUrl": "https://archeology.uark.edu/wp-content/uploads/2021/07/Arkansas-Novaculite.pdf",
       "habitatWhisper": "Red clay pits and timber sluice screens",
       "stampId": "sluice-box",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "SLUICE",
         "QUARRY",
@@ -181,7 +181,7 @@
       "sourceUrl": "https://www.nps.gov/places/maurice-historic-display-spring.htm",
       "habitatWhisper": "Steaming vents along Hot Springs Mountain's base",
       "stampId": "steam-plume",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "SPRING",
         "SPRINGS",
@@ -200,7 +200,7 @@
       "sourceUrl": "https://npshistory.com/publications/geology/pp/1044-C/abstract.htm",
       "habitatWhisper": "Ancient rainwater warmed miles beneath the hills",
       "stampId": "steam-plume",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "RAINWATER",
         "AQUIFER",
@@ -220,7 +220,7 @@
       "sourceUrl": "https://www.nps.gov/hosp/learn/photosmultimedia/tufa.htm",
       "habitatWhisper": "Gray mineral ledges built by evaporating springs",
       "stampId": "tufa-terrace",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "TUFA",
         "TRAVERTINE",
@@ -240,7 +240,7 @@
       "sourceUrl": "https://www.nps.gov/hosp/learn/thermophiles.htm",
       "habitatWhisper": "Emerald living mats beside open steaming pools",
       "stampId": "tufa-terrace",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "ALGAE",
         "MOSS",
@@ -258,7 +258,7 @@
       "sourceUrl": "https://www.nps.gov/places/maurice-historic-display-spring.htm",
       "habitatWhisper": "Open steaming pool behind Bathhouse Row",
       "stampId": "steam-plume",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "VAPOR",
         "CASCADE",
@@ -277,7 +277,7 @@
       "sourceUrl": "https://www.nps.gov/hosp/planyourvisit/thermal-springs.htm",
       "habitatWhisper": "Steaming spouts and cold mountain drinking taps",
       "stampId": "tufa-terrace",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "FOUNTAIN",
         "SPOUT",
@@ -297,7 +297,7 @@
       "sourceUrl": "https://www.nps.gov/places/maurice-historic-display-spring.htm",
       "habitatWhisper": "Deep fractured channels warming traditional bath halls",
       "stampId": "steam-plume",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "BATH",
         "BATHS",
@@ -317,7 +317,7 @@
       "sourceUrl": "https://encyclopediaofarkansas.net/entries/ouachita-mountains-442/",
       "habitatWhisper": "Pine-clad south ridges and shady oak hollows",
       "stampId": "pine-cone",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "PINE",
         "RIDGE",
@@ -335,7 +335,7 @@
       "sourceUrl": "https://www.nps.gov/hosp/planyourvisit/sunset-trail.htm",
       "habitatWhisper": "Long backcountry footpath across the western summits",
       "stampId": "pine-cone",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "TRAIL",
         "SUNSET",
@@ -353,7 +353,7 @@
       "sourceUrl": "https://en.wikipedia.org/wiki/Ouachita_Mountains",
       "habitatWhisper": "Ancient oak canopies rooted in rocky glades",
       "stampId": "pine-cone",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "OAKS",
         "MAPLE",
@@ -371,7 +371,7 @@
       "sourceUrl": "https://www.hmdb.org/m.asp?m=234366",
       "habitatWhisper": "Native stone and timber rest spots overhead",
       "stampId": "sluice-box",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "CEDAR",
         "SHELTER",
@@ -389,7 +389,7 @@
       "sourceUrl": "https://www.nps.gov/hosp/planyourvisit/hot-springs-and-north-mountain-trails.htm",
       "habitatWhisper": "Shaded creek gorge leading up the ridge",
       "stampId": "stone-arch",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "GORGE",
         "CREEK",
@@ -408,7 +408,7 @@
       "sourceUrl": "https://en.wikipedia.org/wiki/Lake_Ouachita",
       "habitatWhisper": "Clear dammed reservoirs beneath winter eagle perches",
       "stampId": "pine-cone",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "LAKE",
         "EAGLE",
@@ -425,7 +425,7 @@
       "sourceUrl": "https://en.wikipedia.org/wiki/Hot_Springs_National_Park",
       "habitatWhisper": "Forest ridges and clear brush-pile fishing coves",
       "stampId": "pine-cone",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "BASS",
         "TROUT",
@@ -444,7 +444,7 @@
       "sourceUrl": "https://www.nps.gov/hosp/learn/historyculture/index.htm",
       "habitatWhisper": "Buried stone waterway running beneath Central Avenue",
       "stampId": "stone-arch",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "ARCH",
         "TUNNEL",
@@ -462,7 +462,7 @@
       "sourceUrl": "https://www.nps.gov/hosp/learn/historyculture/index.htm",
       "habitatWhisper": "Protected federal valley predating Yellowstone by decades",
       "stampId": "stone-arch",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "RESERVE",
         "PARK",
@@ -482,7 +482,7 @@
       "sourceUrl": "https://www.nps.gov/hosp/learn/historyculture/bathhouse-row.htm",
       "habitatWhisper": "Tiled domes and brick facades on Central",
       "stampId": "stone-arch",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "BATHHOUSE",
         "DOME",
@@ -501,7 +501,7 @@
       "sourceUrl": "https://www.nps.gov/hosp/planyourvisit/hot-springs-and-north-mountain-trails.htm",
       "habitatWhisper": "Brick hillside walkway shaded behind the bathhouses",
       "stampId": "stone-arch",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "PROMENADE",
         "MAGNOLIA",
@@ -523,7 +523,7 @@
       "sourceUrl": "https://encyclopediaofarkansas.net/entries/hot-springs-railroad-14157",
       "habitatWhisper": "Iron tracks cutting the dusty Malvern stage",
       "stampId": "sluice-box",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "RAILROAD",
         "TRAIN",
@@ -543,7 +543,7 @@
       "sourceUrl": "https://www.nps.gov/places/hot-springs-mountain-tower.htm",
       "habitatWhisper": "High iron lookouts overlooking brick downtown blocks",
       "stampId": "stone-arch",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "TOWER",
         "FIRE",
@@ -562,7 +562,7 @@
       "sourceUrl": "https://encyclopediaofarkansas.net/entries/hunter-dunbar-expedition-2205/",
       "habitatWhisper": "River journals and campfire tales of early explorers",
       "stampId": "sluice-box",
-      "ownerReviewed": false,
+      "ownerReviewed": true,
       "words": [
         "GARLAND",
         "FRONTIER",

@@ -48,4 +48,4 @@ The game, its build, and `npm test` run strictly repo-locally with zero external
 - Heading display font: Arvo Bold 700 by Anton Koovit (SIL Open Font License 1.1, bundled in `vendor/font-heading.css`, license in `vendor/OFL.txt` and `data/LICENSES/Arvo-OFL.txt`).
 - Painted art: painted art generated for the Hot Springs Games collection with AI image tools from prompts kept in the repository (`art-src/PROMPTS.md`).
 - Audio: `0 B` binary assets — 100% synthesized in-browser via WebAudio (`src/js/audio.js`).
-- Facts: `28` Specimen Case cards sourced from the collection's Hot Springs research corpus and audited trivia bank, staged for owner review before release (`data/specimens.json`, `REPORT.md` §9).
+- Facts: `28` Specimen Case cards sourced from the collection's Hot Springs research corpus and audited trivia bank (`data/specimens.json`, `REPORT.md` §9; `ownerReviewed: true` for `v1.0.0`).

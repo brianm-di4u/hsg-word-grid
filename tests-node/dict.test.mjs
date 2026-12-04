@@ -622,15 +622,19 @@ test('W6-S6-07: check-facts.mjs prefix-matches all 54 stem: blocklist entries, a
     assert.ok(res.errors.some((e) => expectedRe.test(e)), `${label} error matched ${expectedRe} (got: ${res.errors.join(' | ')})`);
   }
 
-  // 4. Ruling 28: real repo checkFacts passes dev with 28/28 cards unreviewed and FAILS --release
+  // 4. Owner Decision 52 released: real repo checkFacts passes both dev and --release (0 unreviewed), while unreviewed clone still fails --release
   const devRes = await checkFacts({ rootDir: root, dict: d, release: false });
   assert.equal(devRes.ok, true, `dev checkFacts errors: ${devRes.errors.join('; ')}`);
-  assert.equal(devRes.stats.unreviewedCount, 28, 'Ruling 28: all 28 cards remain ownerReviewed: false until owner sign-off');
+  assert.equal(devRes.stats.unreviewedCount, 0, 'OD-W7-01: all 28 cards carry ownerReviewed: true for v1.0.0 release');
   assert.equal(devRes.stats.blocklistStems, 54);
   assert.equal(devRes.stats.uiFilesAudited, 2);
   const relRes = await checkFacts({ rootDir: root, dict: d, release: true });
-  assert.equal(relRes.ok, false, 'Ruling 28: --release gate blocks until owner approves all 28 cards');
-  assert.ok(relRes.errors.some((e) => /28\/28 cards lack ownerReviewed: true/.test(e)));
+  assert.equal(relRes.ok, true, `release checkFacts errors: ${relRes.errors.join('; ')}`);
+  const unreviewedSpec = JSON.parse(fs.readFileSync(path.join(root, 'data/specimens.json'), 'utf8'));
+  for (const c of unreviewedSpec.cards) c.ownerReviewed = false;
+  const relBlock = await checkFacts({ rootDir: root, dict: d, specData: unreviewedSpec, release: true });
+  assert.equal(relBlock.ok, false, '--release gate must still block if any card lacks ownerReviewed: true');
+  assert.ok(relBlock.errors.some((e) => /28\/28 cards lack ownerReviewed: true/.test(e)));
 
   // 5. Repo packaging & metadata hygiene: <meta name="description">, .gitattributes binaries, chained build script
   const srcHtml = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');
