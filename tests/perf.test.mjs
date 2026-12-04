@@ -982,8 +982,12 @@ export const tests = [
         if (/WebGL|D3D11|HLSL|warning|shader|context lost/i.test(txt)) webglWarnings.push(`${msg.type()}: ${txt}`);
       });
 
-      // 1. Fresh cold reload -> measure real DOMContentLoaded & load before deferred 3D warmup completes
-      await t.page.reload({ waitUntil: 'load' });
+      // 1. Let the harness's initial load settle and release its WebGL context on about:blank before
+      //    measuring a true cold navigation (prevents in-flight D3D11 teardown from inflating DCL).
+      await waitBootReady(t);
+      const gameUrl = t.page.url();
+      await t.page.goto('about:blank', { waitUntil: 'load' });
+      await t.page.goto(gameUrl, { waitUntil: 'load' });
       const nav = await t.page.evaluate(() => {
         const n = performance.getEntriesByType('navigation')[0];
         const st = window.__game?.getState?.() || null;
@@ -1021,7 +1025,8 @@ export const tests = [
       t.equal(idleB.rafTicks - idleA.rafTicks, 0, `[${t.viewport}] zero idle rAF ticks after deferred warmup`);
 
       // 3. Immediate round launch right after domcontentloaded materializes renderer synchronously on demand
-      await t.page.reload({ waitUntil: 'domcontentloaded' });
+      await t.page.goto('about:blank', { waitUntil: 'load' });
+      await t.page.goto(gameUrl, { waitUntil: 'domcontentloaded' });
       await t.page.waitForFunction(() => Boolean(window.__game && window.__game.getState().dictReady), null, { timeout: WAIT_TIMEOUT });
       await t.game('act', 'startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 605, skipVeil: true });
       const active = await t.state();
