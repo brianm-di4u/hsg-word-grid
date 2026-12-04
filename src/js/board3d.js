@@ -2242,12 +2242,12 @@ export function createBoard3DRenderer(options = {}) {
   const camera = new THREE.PerspectiveCamera(CAMERA_CONFIG.fovDesktop, 1, CAMERA_CONFIG.near, CAMERA_CONFIG.far);
 
   // Title-Harmonized 4-Light Ouachita Workbench Rig paired with CPU HalfFloat HDR CubeUV Probe (W6-S4-01):
-  // 1) Dappled Ouachita porch sky-to-pine-shadow HemisphereLight (low fill preserves deep pine bench shadows)
-  const hemiLight = new THREE.HemisphereLight(0xffeccf, 0x1a261c, 0.72);
+  // 1) Dappled Ouachita porch sky-to-pine-shadow HemisphereLight (clean daylight sky + deep pine bench bounce)
+  const hemiLight = new THREE.HemisphereLight(0xf6f6ee, 0x1a261c, 0.80);
   scene.add(hemiLight);
 
   // 2) Warm 315-deg NW golden lantern/sunbeam SpotLight centered on sluice tray & props with natural pool falloff
-  const keyLight = new THREE.SpotLight(0xffebd0, 4.15, 28, 0.50, 0.80, 0.42);
+  const keyLight = new THREE.SpotLight(0xfff1dc, 4.05, 28, 0.50, 0.80, 0.42);
   keyLight.position.set(-4.2, 13.4, -4.4);
   keyLight.target.position.set(0.08, 0.1, 0.10);
   keyLight.castShadow = true;
@@ -2261,8 +2261,8 @@ export function createBoard3DRenderer(options = {}) {
   scene.add(keyLight);
   scene.add(keyLight.target);
 
-  // 3) Crisp Cool SE Ouachita Mountain-Sky Fill (clear-quartz facet depth, 0.00% amethyst)
-  const fillLight = new THREE.DirectionalLight(0xc8e4ee, 0.50);
+  // 3) Crisp Cool SE Ouachita Mountain-Sky Fill (clear-quartz facet depth & true #174A54 Vein teal, 0.00% amethyst)
+  const fillLight = new THREE.DirectionalLight(0xccebf6, 0.68);
   fillLight.position.set(6.5, 6.2, 6.8);
   scene.add(fillLight);
 
@@ -2920,7 +2920,7 @@ export function createBoard3DRenderer(options = {}) {
       map: topAtlasTex,
       emissive: 0xffffff,
       emissiveMap: topAtlasTex,
-      emissiveIntensity: 0.24,
+      emissiveIntensity: 0.28,
       roughness: 0.66,
       metalness: 0.0,
       clearcoat: 0.10,
@@ -2937,20 +2937,20 @@ export function createBoard3DRenderer(options = {}) {
   const matsActive = [sideQuartzMat, bevelQuartzMat, topQuartzMat];
   const matsDim = [sideQuartzDimMat, bevelQuartzDimMat, topQuartzDimMat];
 
-  // Piece 2 (`vein_collar`) PBR Materials: faceted translucent-sheen mineral-jade bezel (IOR 1.544, >= 4.5:1) + brilliant corner pips
+  // Piece 2 (`vein_collar`) PBR Materials: faceted translucent-sheen mineral-jade bezel (#174A54 warm-light compensated, IOR 1.544, >= 4.5:1) + brilliant corner pips
   const veinMineralMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0x094b5b,
-      emissive: 0x032630,
-      emissiveIntensity: 0.30,
-      roughness: 0.28,
-      metalness: 0.02,
+      color: 0x044454,
+      emissive: 0x022c38,
+      emissiveIntensity: 0.36,
+      roughness: 0.36,
+      metalness: 0.0,
       ior: 1.544,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.14,
+      clearcoat: 0.35,
+      clearcoatRoughness: 0.24,
       vertexColors: true,
     }),
-    0.45,
+    ENV_INTENSITIES.veinMineral,
   );
   const veinMineralDimMat = new THREE.MeshStandardMaterial({
     color: 0x5d6766,
