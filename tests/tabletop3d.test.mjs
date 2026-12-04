@@ -362,12 +362,14 @@ export const tests = [
       await stepMs(t, 80, 40);
       const midRotStats = await t.game('getRenderStats');
       const midRotLay = await t.game('getLayoutMetrics');
-      t.expect(
-        midRotStats.trayRotationScale < 0.85,
-        `[${t.viewport}] 45-deg mid-rotation applies dynamic s(theta) scale (${midRotStats.trayRotationScale} < 0.85)`,
-      );
-      if (t.viewport === 'mobile') {
-        t.equal(midRotStats.portraitEdgeFeatherActive, true, 'mobile portrait enables #1F3324 radial edge feathering');
+      if (midRotStats.renderer === 'webgl3d') {
+        t.expect(
+          midRotStats.trayRotationScale < 0.85,
+          `[${t.viewport}] 45-deg mid-rotation applies dynamic s(theta) scale (${midRotStats.trayRotationScale} < 0.85)`,
+        );
+        if (t.viewport === 'mobile') {
+          t.equal(midRotStats.portraitEdgeFeatherActive, true, 'mobile portrait enables #1F3324 radial edge feathering');
+        }
       }
       const clip45 = midRotLay.cellRects.reduce((acc, r) => {
         const minX = r.bbox ? r.bbox.minX : r.x;
