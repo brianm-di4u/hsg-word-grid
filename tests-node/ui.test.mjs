@@ -994,3 +994,14 @@ test('W6-P-N03: openPauseVeil gates Daily Save/Finish strictly on official Daily
 
   ui.destroy();
 });
+
+test('W6-S3-08: #btn-rival-pip is a non-interactive <div role="status"> (not a dead focusable <button>)', () => {
+  const m = HTML.match(/<([a-z0-9]+)\b[^>]*id="btn-rival-pip"[^>]*>/i);
+  assert.ok(m, '#btn-rival-pip exists in src/index.html');
+  assert.equal(m[1].toLowerCase(), 'div', '#btn-rival-pip is a <div>, not a <button>');
+  assert.match(m[0], /role="status"/, '#btn-rival-pip has role="status"');
+  assert.equal(/tabindex=/i.test(m[0]), false, '#btn-rival-pip is non-focusable');
+  const cssRule = CSS.match(/\.rival-pip\{[^}]+\}/);
+  assert.ok(cssRule, '.rival-pip CSS rule exists');
+  assert.equal(/cursor\s*:\s*pointer/i.test(cssRule[0]), false, '.rival-pip does not display a dead pointer cursor');
+});
