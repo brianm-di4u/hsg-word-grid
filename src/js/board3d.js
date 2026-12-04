@@ -985,6 +985,53 @@ export function evaluateVeilLift(elapsedMs, durationMs = VEIL_LIFT_DURATION_MS) 
   };
 }
 
+export const TUMBLE_CONSTRAINTS = Object.freeze({
+  maxScatterRatio: 0.16, // <= +/-0.16 cell spans (W6-S4-07)
+  minPairwiseClearanceRatio: 1.15, // >= 1.15 * cubeSpan 3D airborne clearance (W6-S4-07)
+  topFrustumMargin: 0.06, // 6% top-viewport safe margin (ndc.y <= 0.88)
+});
+
+export function shouldShowVeinCollar({
+  hasVein = false,
+  ruleset = 'quartz',
+  tumbleActive = false,
+  elapsedMs = 0,
+  cubeLandMs = 0,
+} = {}) {
+  if (!hasVein || ruleset !== 'quartz') return false;
+  if (tumbleActive && elapsedMs < cubeLandMs) return false;
+  return true;
+}
+
+function computeCameraSafeApexY(cell, spec, maxScatter, camera, topMargin = TUMBLE_CONSTRAINTS.topFrustumMargin) {
+  const rowFrac = cell.r / Math.max(1, spec.gridSize - 1);
+  // Default row-tapered physical ceiling (back row stays lower to clear top viewport edge)
+  const defaultCap = spec.restCenterY + 1.14 + rowFrac * 0.42;
+  if (!camera || typeof camera.updateMatrixWorld !== 'function') return defaultCap;
+
+  const cubeRadius = Math.hypot(spec.cubeSpan, spec.cubeHeight, spec.cubeSpan) * 0.5;
+  const maxNdcY = 1 - 2 * clamp(topMargin, 0.02, 0.25);
+  const v = new THREE.Vector3();
+  const minPeak = spec.restCenterY + 0.56;
+  const hiStart = Math.max(minPeak, defaultCap);
+  const fitsY = (peakY) => {
+    for (const sx of [-maxScatter, 0, maxScatter]) {
+      v.set(cell.x + sx, peakY + cubeRadius, cell.z - maxScatter).project(camera);
+      if (v.y > maxNdcY) return false;
+    }
+    return true;
+  };
+  if (fitsY(hiStart)) return hiStart;
+  let lo = minPeak;
+  let hi = hiStart;
+  for (let k = 0; k < 16; k++) {
+    const mid = (lo + hi) * 0.5;
+    if (fitsY(mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
 export function createTumblePlan(opts = {}) {
   const gridSize = opts.gridSize === 5 ? 5 : 4;
   const spec = computeTray3DGridSpec(gridSize);
@@ -997,32 +1044,49 @@ export function createTumblePlan(opts = {}) {
   const count = gridSize * gridSize;
   const maxDiag = (gridSize - 1) * 2;
   const wallLimit = spec.innerSpan * 0.5 - spec.cubeSpan * 0.52;
+  const maxScatter = spec.cellSpan * TUMBLE_CONSTRAINTS.maxScatterRatio;
+  const topMargin = Number.isFinite(opts.topFrustumMargin)
+    ? opts.topFrustumMargin
+    : TUMBLE_CONSTRAINTS.topFrustumMargin;
+  const cam = opts.camera || null;
+  if (cam && typeof cam.updateMatrixWorld === 'function') cam.updateMatrixWorld(true);
 
   const cubes = new Array(count);
+  const maxApexCaps = new Float32Array(count);
+  const minApexFloors = new Float32Array(count);
   const rawLandings = [];
 
   for (let i = 0; i < count; i++) {
     const cell = spec.cells[i];
     const diagFrac = maxDiag > 0 ? (cell.r + cell.c) / maxDiag : 0;
+    const rowFrac = cell.r / Math.max(1, gridSize - 1);
+    const parity = (cell.r + cell.c) & 1;
     const isVein = veinSet.has(i);
 
-    const startMs = Math.round(28 + diagFrac * 58 + rng.float(0, 26) + (isVein ? 16 : 0));
-    const flightDurMs = Math.round(330 + rng.float(0, 75));
+    // Checkerboard-staggered launch, flight & arc heights keep odd-parity arcs cleanly above even-parity arcs on both ascent & descent
+    const startMs = Math.round(22 + diagFrac * 42 + (parity ? 26 : 0) + rng.float(0, 14) + (isVein ? 10 : 0));
+    const flightDurMs = Math.round((parity ? 366 : 318) + rng.float(0, 28));
     const bounce1AtMs = startMs + flightDurMs;
-    const bounce1DurMs = Math.round(135 + rng.float(0, 35));
+    const bounce1DurMs = Math.round(130 + rng.float(0, 32));
     const bounce2AtMs = bounce1AtMs + bounce1DurMs;
-    const bounce2DurMs = Math.round(78 + rng.float(0, 24));
+    const bounce2DurMs = Math.round(76 + rng.float(0, 22));
     const settleAtMs = Math.min(durationMs, bounce2AtMs + bounce2DurMs);
 
-    // Bounded initial lateral scatter inside the cedar walls
-    const launchX = clamp(cell.x + rng.float(-0.42, 0.42), -wallLimit, wallLimit);
-    const launchZ = clamp(cell.z + rng.float(-0.42, 0.42), -wallLimit, wallLimit);
-    const midX = clamp(cell.x + rng.float(-0.18, 0.18), -wallLimit, wallLimit);
-    const midZ = clamp(cell.z + rng.float(-0.18, 0.18), -wallLimit, wallLimit);
+    // W6-S4-07: Tight horizontal scatter strictly <= +/-0.16 * cellSpan inside cedar walls
+    const launchX = clamp(cell.x + rng.float(-maxScatter, maxScatter), -wallLimit, wallLimit);
+    const launchZ = clamp(cell.z + rng.float(-maxScatter, maxScatter), -wallLimit, wallLimit);
+    const midX = clamp(cell.x + rng.float(-maxScatter * 0.65, maxScatter * 0.65), -wallLimit, wallLimit);
+    const midZ = clamp(cell.z + rng.float(-maxScatter * 0.65, maxScatter * 0.65), -wallLimit, wallLimit);
 
-    const peakY = spec.restCenterY + 1.35 + rng.float(0, 0.85) + (isVein ? 0.15 : 0);
-    const bounce1PeakY = spec.restCenterY + 0.34 + rng.float(0, 0.22);
-    const bounce2PeakY = spec.restCenterY + 0.08 + rng.float(0, 0.07);
+    const safeCapY = computeCameraSafeApexY(cell, spec, maxScatter, cam, topMargin);
+    maxApexCaps[i] = safeCapY;
+    minApexFloors[i] = spec.restCenterY + 0.48 + rng.float(0, 0.05);
+    const desiredRise = parity
+      ? 1.06 + rowFrac * 0.20 + rng.float(0, 0.14) + (isVein ? 0.05 : 0)
+      : 0.62 + rowFrac * 0.12 + rng.float(0, 0.14) + (isVein ? 0.04 : 0);
+    const peakY = Math.min(safeCapY, spec.restCenterY + desiredRise);
+    const bounce1PeakY = spec.restCenterY + 0.28 + rng.float(0, 0.16);
+    const bounce2PeakY = spec.restCenterY + 0.07 + rng.float(0, 0.05);
 
     // Multi-axis 3D spin showing multiple sibling faces before slerping onto exact rolled face
     const spinTurnsX = (rng.randInt(2) === 0 ? 1 : -1) * (1.25 + rng.float(0.35, 1.35));
@@ -1038,7 +1102,9 @@ export function createTumblePlan(opts = {}) {
       targetZ: cell.z,
       restY: spec.restCenterY,
       wallLimit,
+      maxScatter,
       startMs,
+      landMs: bounce1AtMs, // exact socket-seat timestamp for deferred vein_collar & settled side-wall swap
       bounce1AtMs,
       bounce2AtMs,
       settleAtMs,
@@ -1062,6 +1128,81 @@ export function createTumblePlan(opts = {}) {
     rawLandings.push(bounce1AtMs);
   }
 
+  // Deterministic pairwise 3D relaxation pass (W6-S4-07): enforce >= 1.15 * cubeSpan separation across airborne arcs
+  const minSep = spec.cubeSpan * TUMBLE_CONSTRAINTS.minPairwiseClearanceRatio;
+  const minSepSq = minSep * minSep;
+  const sampleTimes = [110, 135, 160, 185, 210, 235, 250, 275, 300, 325, 350, 375, 400];
+
+  const evalPosAt = (item, t) => {
+    if (t <= item.startMs) return { x: item.launchX, y: item.restY, z: item.launchZ, air: false };
+    if (t < item.bounce1AtMs) {
+      const u = clamp01((t - item.startMs) / Math.max(1, item.flightDurMs));
+      const arc = 4 * u * (1 - u);
+      const hb = EASING.easeOutQuad(u);
+      const y = item.restY + (item.peakY - item.restY) * arc;
+      return {
+        x: clamp(item.launchX + (item.midX - item.launchX) * hb, -item.wallLimit, item.wallLimit),
+        y,
+        z: clamp(item.launchZ + (item.midZ - item.launchZ) * hb, -item.wallLimit, item.wallLimit),
+        air: y > item.restY + 0.16,
+      };
+    }
+    return { x: item.targetX, y: item.restY, z: item.targetZ, air: false };
+  };
+
+  for (let iter = 0; iter < 18; iter++) {
+    let anyAdjusted = false;
+    for (let s = 0; s < sampleTimes.length; s++) {
+      const t = sampleTimes[s];
+      for (let i = 0; i < count; i++) {
+        const ci = cubes[i];
+        const pi = evalPosAt(ci, t);
+        if (!pi.air) continue;
+        for (let j = i + 1; j < count; j++) {
+          const cj = cubes[j];
+          const pj = evalPosAt(cj, t);
+          if (!pj.air) continue;
+          const dx = pj.x - pi.x;
+          const dy = pj.y - pi.y;
+          const dz = pj.z - pi.z;
+          const dSq = dx * dx + dy * dy + dz * dz;
+          if (dSq >= minSepSq) continue;
+          anyAdjusted = true;
+          const dist = Math.sqrt(dSq) || 1e-4;
+          const push = (minSep - dist) * 0.62;
+          // Push horizontally away along XZ (clamped strictly to <= +/-0.16 * cellSpan)
+          const hLen = Math.hypot(dx, dz);
+          if (hLen > 1e-4) {
+            const nx = (dx / hLen) * push * 0.85;
+            const nz = (dz / hLen) * push * 0.85;
+            ci.launchX = clamp(ci.launchX - nx, Math.max(-wallLimit, ci.targetX - maxScatter), Math.min(wallLimit, ci.targetX + maxScatter));
+            ci.launchZ = clamp(ci.launchZ - nz, Math.max(-wallLimit, ci.targetZ - maxScatter), Math.min(wallLimit, ci.targetZ + maxScatter));
+            ci.midX = clamp(ci.midX - nx * 0.85, Math.max(-wallLimit, ci.targetX - maxScatter), Math.min(wallLimit, ci.targetX + maxScatter));
+            ci.midZ = clamp(ci.midZ - nz * 0.85, Math.max(-wallLimit, ci.targetZ - maxScatter), Math.min(wallLimit, ci.targetZ + maxScatter));
+            cj.launchX = clamp(cj.launchX + nx, Math.max(-wallLimit, cj.targetX - maxScatter), Math.min(wallLimit, cj.targetX + maxScatter));
+            cj.launchZ = clamp(cj.launchZ + nz, Math.max(-wallLimit, cj.targetZ - maxScatter), Math.min(wallLimit, cj.targetZ + maxScatter));
+            cj.midX = clamp(cj.midX + nx * 0.85, Math.max(-wallLimit, cj.targetX - maxScatter), Math.min(wallLimit, cj.targetX + maxScatter));
+            cj.midZ = clamp(cj.midZ + nz * 0.85, Math.max(-wallLimit, cj.targetZ - maxScatter), Math.min(wallLimit, cj.targetZ + maxScatter));
+          }
+          // Prefer lifting the higher cube upward first (preserving seed-specific lower-cube peaks)
+          const yPush = push * 0.55;
+          if (ci.peakY <= cj.peakY) {
+            const nextHigh = Math.min(maxApexCaps[j], cj.peakY + yPush);
+            const rem = yPush - (nextHigh - cj.peakY);
+            cj.peakY = nextHigh;
+            if (rem > 0) ci.peakY = Math.max(minApexFloors[i], ci.peakY - rem * 0.5);
+          } else {
+            const nextHigh = Math.min(maxApexCaps[i], ci.peakY + yPush);
+            const rem = yPush - (nextHigh - ci.peakY);
+            ci.peakY = nextHigh;
+            if (rem > 0) cj.peakY = Math.max(minApexFloors[j], cj.peakY - rem * 0.5);
+          }
+        }
+      }
+    }
+    if (!anyAdjusted) break;
+  }
+
   rawLandings.sort((a, b) => a - b);
   const maxClatters = 8;
   const landingTimestampsMs = [];
@@ -1075,6 +1216,8 @@ export function createTumblePlan(opts = {}) {
     seed,
     durationMs,
     veilLiftDurationMs: VEIL_LIFT_DURATION_MS,
+    maxScatter,
+    minClearance: minSep,
     cubes,
     landingTimestampsMs,
   };
@@ -4336,7 +4479,14 @@ export function createBoard3DRenderer(options = {}) {
           : matsActiveSettled;
       const vc = veinCollars[i];
       if (vc) {
-        const showCollar = hasVein && state.ruleset === 'quartz';
+        const cubeLandMs = tumble.plan?.cubes?.[i]?.landMs ?? 0;
+        const showCollar = shouldShowVeinCollar({
+          hasVein,
+          ruleset: state.ruleset,
+          tumbleActive: tumble.active,
+          elapsedMs: tumble.elapsedMs,
+          cubeLandMs,
+        });
         vc.group.visible = showCollar;
         if (showCollar) {
           vc.ringMesh.material = isDimCube ? veinMineralDimMat : veinMineralMat;
@@ -4666,6 +4816,8 @@ export function createBoard3DRenderer(options = {}) {
       veinIndices: state.veinIndices,
       ruleset: state.ruleset,
       durationMs: opts.durationMs || TUMBLE_3D_DURATION_MS,
+      camera,
+      topFrustumMargin: TUMBLE_CONSTRAINTS.topFrustumMargin,
     });
     tumble.plan = plan;
     tumble.durationMs = plan.durationMs;

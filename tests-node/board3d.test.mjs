@@ -20,6 +20,7 @@ import {
   SETTLED_SIDE_QUARTZ,
   TRAY_3D_METRICS,
   TUMBLE_3D_DURATION_MS,
+  TUMBLE_CONSTRAINTS,
   VEIL_LIFT_DURATION_MS,
   WATCHDOG_CONFIG,
   buildDailyLidPlateTex,
@@ -49,6 +50,7 @@ import {
   probe,
   resolve3DCubeState,
   selectSideWallMode,
+  shouldShowVeinCollar,
 } from '../src/js/board3d.js';
 import { QUARTZ_STATES, ON_QUARTZ_SIGNALS, contrastRatio, drawOctagonBevel } from '../src/js/materials.js';
 import { logicalToVisualCoords, visualToLogicalIndex } from '../src/js/board.js';
@@ -1206,4 +1208,70 @@ test('W6-S4-05: dynamic s(theta) scale prevents 45-deg mobile 3D rotation corner
       }
     }
   }
+});
+
+test('W6-S4-07: tumble constrains scatter (<= +/-0.16 cellSpan), enforces >=1.15x cube clearance, 6% top-frustum margin & defers vein_collar', () => {
+  assert.equal(TUMBLE_CONSTRAINTS.maxScatterRatio, 0.16);
+  assert.equal(TUMBLE_CONSTRAINTS.minPairwiseClearanceRatio, 1.15);
+  assert.equal(TUMBLE_CONSTRAINTS.topFrustumMargin, 0.06);
+
+  // Build representative Desktop split-pane camera (960x800, 58 deg) to test 6% top-frustum safe margin
+  const deskCam = new THREE.PerspectiveCamera(CAMERA_CONFIG.fovDesktop, 960 / 800, CAMERA_CONFIG.near, CAMERA_CONFIG.far);
+  const tiltRad = ((90 - CAMERA_CONFIG.pitchDesktopDeg) * Math.PI) / 180;
+  deskCam.position.set(0, Math.cos(tiltRad) * 14.0, 0.14 + Math.sin(tiltRad) * 14.0);
+  deskCam.lookAt(0, TRAY_3D_METRICS.floorY + 0.22, 0.14);
+  deskCam.updateMatrixWorld(true);
+
+  const tmp = new THREE.Vector3();
+  for (const n of [4, 5]) {
+    const spec = computeTray3DGridSpec(n);
+    const maxScatter = spec.cellSpan * 0.16;
+    const minClearance = spec.cubeSpan * 1.15;
+    const cubeRadius = Math.hypot(spec.cubeSpan, spec.cubeHeight, spec.cubeSpan) * 0.5;
+
+    for (const seed of [101, 20261203, 77777]) {
+      const plan = createTumblePlan({
+        gridSize: n,
+        seed,
+        veinIndices: [1, n + 2],
+        ruleset: 'quartz',
+        camera: deskCam,
+        topFrustumMargin: 0.06,
+      });
+
+      // 1. Horizontal scatter <= +/-0.16 * cellSpan & camera top-frustum 6% margin (ndc.y <= 0.88)
+      for (const c of plan.cubes) {
+        assert.ok(Math.abs(c.launchX - c.targetX) <= maxScatter + 1e-5, `${n}x${n} cube ${c.idx} launchX within +/-0.16 cellSpan`);
+        assert.ok(Math.abs(c.launchZ - c.targetZ) <= maxScatter + 1e-5, `${n}x${n} cube ${c.idx} launchZ within +/-0.16 cellSpan`);
+        assert.ok(Math.abs(c.midX - c.targetX) <= maxScatter + 1e-5, `${n}x${n} cube ${c.idx} midX within +/-0.16 cellSpan`);
+        assert.ok(Math.abs(c.midZ - c.targetZ) <= maxScatter + 1e-5, `${n}x${n} cube ${c.idx} midZ within +/-0.16 cellSpan`);
+        assert.equal(c.landMs, c.bounce1AtMs, 'cube.landMs tracks socket seat timestamp');
+        tmp.set(c.targetX, c.peakY + cubeRadius, c.targetZ - maxScatter).project(deskCam);
+        assert.ok(tmp.y <= 0.885, `${n}x${n} seed=${seed} cube ${c.idx} clears 6% top viewport margin (ndc.y=${tmp.y.toFixed(3)})`);
+      }
+
+      // 2. Pairwise 3D clearance >= 1.15 * cubeSpan across mid-air samples (zero interpenetration!)
+      for (const t of [160, 210, 250, 300, 350]) {
+        const poses = plan.cubes.map((c) => evaluateTumbleCube(c, t, 0));
+        for (let i = 0; i < poses.length; i++) {
+          if (poses[i].y <= spec.restCenterY + 0.25) continue;
+          for (let j = i + 1; j < poses.length; j++) {
+            if (poses[j].y <= spec.restCenterY + 0.25) continue;
+            const d = Math.hypot(poses[j].x - poses[i].x, poses[j].y - poses[i].y, poses[j].z - poses[i].z);
+            assert.ok(
+              d >= minClearance - 1e-3,
+              `${n}x${n} seed=${seed} t=${t}ms cubes (${i},${j}) 3D distance ${d.toFixed(3)} >= ${minClearance.toFixed(3)}`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Vein collar stays hidden while airborne (elapsedMs < cube.landMs) and reveals once seated
+  assert.equal(shouldShowVeinCollar({ hasVein: true, ruleset: 'quartz', tumbleActive: true, elapsedMs: 220, cubeLandMs: 410 }), false);
+  assert.equal(shouldShowVeinCollar({ hasVein: true, ruleset: 'quartz', tumbleActive: true, elapsedMs: 410, cubeLandMs: 410 }), true);
+  assert.equal(shouldShowVeinCollar({ hasVein: true, ruleset: 'quartz', tumbleActive: false, elapsedMs: 0, cubeLandMs: 410 }), true);
+  assert.equal(shouldShowVeinCollar({ hasVein: true, ruleset: 'classic', tumbleActive: false, elapsedMs: 500, cubeLandMs: 410 }), false);
+  assert.equal(shouldShowVeinCollar({ hasVein: false, ruleset: 'quartz', tumbleActive: false, elapsedMs: 500, cubeLandMs: 410 }), false);
 });
