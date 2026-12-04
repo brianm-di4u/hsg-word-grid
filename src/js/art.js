@@ -26,6 +26,8 @@ export function indexArtManifest(manifest) {
   const boot = [];
   const rivals = [];
   const vignettes = [];
+  const pbr = [];
+  const pbrById = new Map();
 
   const list = manifest && Array.isArray(manifest.files) ? manifest.files : [];
   for (const raw of list) {
@@ -51,7 +53,24 @@ export function indexArtManifest(manifest) {
     if (role === 'rival') rivals.push(entry);
     if (role === 'vignette') vignettes.push(entry);
   }
-  return Object.freeze({ all, byId, byFile, byRivalId, byTrayId, boot, rivals, vignettes });
+
+  const pbrList = manifest && Array.isArray(manifest.pbrFiles) ? manifest.pbrFiles : [];
+  for (const raw of pbrList) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rawFile = raw.file || raw.path || raw.name;
+    const src = normalizeArtFilePath(rawFile);
+    if (!src) continue;
+    const file = src.slice(ASSETS_BASE_PATH.length);
+    const id = String(raw.id || file.replace(/^pbr\//, '').replace(/\.[^.]+$/, ''));
+    const colorSpace = raw.colorSpace === 'linear' ? 'linear' : 'srgb';
+    const w = Number.isFinite(raw.w) && raw.w > 0 ? Math.round(raw.w) : null;
+    const h = Number.isFinite(raw.h) && raw.h > 0 ? Math.round(raw.h) : null;
+    const entry = Object.freeze({ id, file, src, role: 'pbr', loadPhase: 'pbr', colorSpace, w, h });
+    pbr.push(entry);
+    pbrById.set(id, entry);
+  }
+
+  return Object.freeze({ all, byId, byFile, byRivalId, byTrayId, boot, rivals, vignettes, pbr, pbrById });
 }
 
 export function isArtDisabled(win, manifest) {
@@ -110,6 +129,7 @@ export function createArtLoader(opts = {}) {
   const onFontSettled = typeof opts.onFontSettled === 'function' ? opts.onFontSettled : null;
   const onArtSettled = typeof opts.onArtSettled === 'function' ? opts.onArtSettled : null;
   const onTableArtLoaded = typeof opts.onTableArtLoaded === 'function' ? opts.onTableArtLoaded : null;
+  const onPbrTexturesLoaded = typeof opts.onPbrTexturesLoaded === 'function' ? opts.onPbrTexturesLoaded : null;
 
   const artOff = isArtDisabled(win, manifest);
   let fontRequested = false;
@@ -124,6 +144,10 @@ export function createArtLoader(opts = {}) {
   let bootArtRequested = false;
   let bootArtSettled = artOff || idx.boot.length === 0;
   let bootArtPromise = null;
+  let pbrRequested = false;
+  let pbrSettled = artOff || idx.pbr.length === 0;
+  let pbrPromise = null;
+  let pbrImages = null;
   let artMode = artOff || idx.boot.length === 0 ? 'procedural' : 'pending';
   let pendingDecodes = 0;
   let destroyed = false;
@@ -315,11 +339,13 @@ export function createArtLoader(opts = {}) {
         try { pre.onload = null; pre.onerror = null; } catch {}
         record.status = ok ? 'loaded' : 'error';
         record.error = err ? String(err) : null;
+        record.image = ok ? pre : null;
         resolve({
           id: entry.id,
           file: entry.file,
           src: entry.src,
           loaded: Boolean(ok),
+          image: ok ? pre : null,
           error: record.error,
         });
       };
@@ -471,12 +497,21 @@ export function createArtLoader(opts = {}) {
       }),
     );
 
-    bootArtPromise = Promise.all(tasks).then((results) => {
+    // Decode Cycles PBR texture suite in parallel with boot backdrops so loadBootArt() & isIdle() settle cleanly together
+    const pbrTask = idx.pbr.length > 0 ? loadPbrTextures() : Promise.resolve({ loadedCount: 0, total: 0, images: null });
+
+    bootArtPromise = Promise.all([Promise.all(tasks), pbrTask]).then(([results, pbrSummary]) => {
       const loadedCount = results.filter((r) => r && r.loaded).length;
       const mode = loadedCount > 0 ? 'painted' : 'procedural';
       if (!destroyed) setRootArtAttr(mode);
       bootArtSettled = true;
-      const summary = { loadedCount, total: idx.boot.length, artDisabled: artOff, mode };
+      const summary = {
+        loadedCount,
+        total: idx.boot.length,
+        pbrLoadedCount: pbrSummary?.loadedCount || 0,
+        artDisabled: artOff,
+        mode,
+      };
       if (!destroyed && onArtSettled) {
         try { onArtSettled(summary); } catch {}
       }
@@ -484,6 +519,35 @@ export function createArtLoader(opts = {}) {
     });
 
     return bootArtPromise;
+  }
+
+  // OD-W6-01 / W6-S4-01: Decode manifest.pbrFiles (assets/pbr/*.webp) via Image().decode() with zero fetch()
+  function loadPbrTextures() {
+    if (pbrPromise) return pbrPromise;
+    pbrRequested = true;
+    if (destroyed || artOff || idx.pbr.length === 0) {
+      pbrSettled = true;
+      pbrPromise = Promise.resolve({ loadedCount: 0, total: idx.pbr.length, images: null });
+      return pbrPromise;
+    }
+
+    pbrPromise = Promise.all(idx.pbr.map((entry) => decodeManifestEntry(entry))).then((results) => {
+      const map = {};
+      let loadedCount = 0;
+      for (const r of results) {
+        if (r && r.loaded && r.image) {
+          map[r.id] = r.image;
+          loadedCount++;
+        }
+      }
+      pbrSettled = true;
+      pbrImages = loadedCount > 0 ? map : null;
+      if (!destroyed && pbrImages && onPbrTexturesLoaded) {
+        try { onPbrTexturesLoaded(pbrImages); } catch {}
+      }
+      return { loadedCount, total: idx.pbr.length, images: pbrImages };
+    });
+    return pbrPromise;
   }
 
   // Targeted non-focus-stealing rival portrait mount (CD-WF3-12)
@@ -608,6 +672,7 @@ export function createArtLoader(opts = {}) {
     isArtDisabled: () => artOff,
     loadHeadingFont,
     loadBootArt,
+    loadPbrTextures,
     mountRivalImg,
     mountRivalDrawerPortraits,
     prefetchRivalPortraits,
@@ -616,13 +681,16 @@ export function createArtLoader(opts = {}) {
     isHeadingFontLoaded: () => fontLoaded,
     isFontSettled: () => fontSettled,
     isBootArtSettled: () => bootArtSettled,
+    isPbrSettled: () => pbrSettled,
     isBootSettled: () => fontSettled && bootArtSettled,
-    isIdle: () => fontSettled && bootArtSettled && pendingDecodes === 0,
-    getManifestEntry: (key) => idx.byId.get(key) || idx.byFile.get(key) || idx.byRivalId.get(key) || idx.byTrayId.get(key) || null,
+    isIdle: () => fontSettled && bootArtSettled && pbrSettled && pendingDecodes === 0,
+    getManifestEntry: (key) => idx.byId.get(key) || idx.byFile.get(key) || idx.byRivalId.get(key) || idx.byTrayId.get(key) || idx.pbrById.get(key) || null,
+    getPbrImages: () => pbrImages,
     getState: () => ({
       artDisabled: artOff,
       artMode,
       manifestCount: idx.all.length,
+      pbrManifestCount: idx.pbr.length,
       fontHref,
       fontRequested,
       fontLoaded,
@@ -630,6 +698,9 @@ export function createArtLoader(opts = {}) {
       fontError,
       bootArtRequested,
       bootArtSettled,
+      pbrRequested,
+      pbrSettled,
+      pbrLoadedCount: pbrImages ? Object.keys(pbrImages).length : 0,
       pendingDecodes,
       loadedIds: getLoadedIds(),
       failedIds: getFailedIds(),

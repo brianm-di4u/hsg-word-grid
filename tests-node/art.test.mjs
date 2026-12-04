@@ -27,6 +27,7 @@ import {
   ART_SPEC_REL,
   DEFAULT_AUDIT_THRESHOLDS,
   EXPECTED_ASSET_IDS,
+  EXPECTED_PBR_SPECS,
   MANIFEST_REL,
   analyzePixelStats,
   evaluateAuditErrors,
@@ -100,6 +101,28 @@ test('W3-S1-02 / W3-S2-02: all 10 painted WebPs exist, have valid RIFF/WEBP head
   assert.equal(manifest.budgets.totalBytes, totalBytes, 'manifest totalBytes matches sum of all assets');
   assert.ok(bootBytes <= ASSET_BUDGETS.maxBootWebpBytes, `boot WebP ${bootBytes} B <= ${ASSET_BUDGETS.maxBootWebpBytes} B`);
   assert.ok(totalBytes <= ASSET_BUDGETS.maxTotalWebpBytes, `total WebP ${totalBytes} B <= ${ASSET_BUDGETS.maxTotalWebpBytes} B`);
+
+  // W6-S4-01 / OD-W6-01: verify all 18 Cycles-baked PBR WebP textures in assets/pbr/ & manifest.pbrFiles
+  assert.ok(Array.isArray(manifest.pbrFiles), 'manifest.pbrFiles array present');
+  assert.equal(manifest.pbrFiles.length, EXPECTED_PBR_SPECS.length, `all ${EXPECTED_PBR_SPECS.length} Cycles PBR WebPs indexed`);
+  const pbrDir = path.join(assetsDir, 'pbr');
+  assert.equal(fs.existsSync(pbrDir), true, 'assets/pbr/ exists');
+  assert.equal(fs.readdirSync(pbrDir).some((f) => f.toLowerCase().endsWith('.png')), false, 'zero raw PNGs inside assets/pbr/');
+  let pbrBytes = 0;
+  for (const specPbr of EXPECTED_PBR_SPECS) {
+    const entry = manifest.pbrFiles.find((e) => e.id === specPbr.id);
+    assert.ok(entry, `manifest.pbrFiles includes ${specPbr.id}`);
+    const full = path.join(assetsDir, entry.file);
+    assert.equal(fs.existsSync(full), true, `assets/${entry.file} exists`);
+    const buf = fs.readFileSync(full);
+    assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF', `${entry.file} RIFF magic`);
+    assert.equal(buf.subarray(8, 12).toString('ascii'), 'WEBP', `${entry.file} WEBP magic`);
+    assert.equal(entry.bytes, buf.length, `${entry.file} exact byte parity`);
+    assert.equal(entry.sha256, crypto.createHash('sha256').update(buf).digest('hex'), `${entry.file} exact sha256 parity`);
+    pbrBytes += buf.length;
+  }
+  assert.equal(manifest.budgets.pbrBytes, pbrBytes, 'manifest pbrBytes exact sum');
+  assert.ok(totalBytes + pbrBytes <= ASSET_BUDGETS.maxTotalWebpBytes, `painted + PBR WebPs (${totalBytes + pbrBytes} B) <= ${ASSET_BUDGETS.maxTotalWebpBytes} B (OD-W6-01)`);
 });
 
 test('W3-S1-02: PROMPTS.md provenance, pre-paint SVG overlays (CD-WF3-07), rivals & specimens vignette parity', () => {

@@ -383,10 +383,17 @@ export function checkPipeline(opts = {}) {
         for (const entry of manifestData.files) {
           totalWebpBytes += checkManifestEntry(assetsDir, entry, errors);
         }
+        let pbrWebpBytes = 0;
+        if (Array.isArray(manifestData.pbrFiles)) {
+          for (const entry of manifestData.pbrFiles) {
+            pbrWebpBytes += checkManifestEntry(assetsDir, entry, errors);
+          }
+          metrics.pbrFiles = manifestData.pbrFiles.length;
+        }
         metrics.manifestFiles = manifestData.files.length;
-        metrics.totalWebpBytes = totalWebpBytes;
-        if (totalWebpBytes > ASSET_BUDGETS.maxTotalWebpBytes) {
-          errors.push(`Total WebP bytes (${totalWebpBytes}) exceed ${ASSET_BUDGETS.maxTotalWebpBytes} budget`);
+        metrics.totalWebpBytes = totalWebpBytes + pbrWebpBytes;
+        if (totalWebpBytes + pbrWebpBytes > ASSET_BUDGETS.maxTotalWebpBytes) {
+          errors.push(`Total WebP bytes (${totalWebpBytes + pbrWebpBytes}) exceed ${ASSET_BUDGETS.maxTotalWebpBytes} budget`);
         }
       }
     } catch (e) {

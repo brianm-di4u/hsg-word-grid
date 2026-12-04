@@ -146,6 +146,7 @@ export function createGameController(opts = {}) {
     }
   };
   let tableArtImg = null;
+  let pbrImages = null;
   const art = createArtLoader({
     document: doc,
     window: win,
@@ -155,6 +156,11 @@ export function createGameController(opts = {}) {
       if (!imgEl || !canUploadTableArtToCanvas()) return;
       tableArtImg = imgEl;
       renderer?.setTableArtImage?.(imgEl);
+    },
+    onPbrTexturesLoaded: (imgs) => {
+      if (!imgs || !canUploadTableArtToCanvas()) return;
+      pbrImages = imgs;
+      renderer?.setPbrImages?.(imgs);
     },
   });
   const artOff = art.isArtDisabled();
@@ -449,6 +455,7 @@ export function createGameController(opts = {}) {
       qualityTier: qualityTier === 'high' ? 'high' : 'ultra',
       preserveDrawingBuffer: true,
       tableArtImage: tableArtImg,
+      pbrImages,
       width: stage.width,
       height: stage.height,
       dpr: ui.getLayout().dpr,
@@ -680,6 +687,7 @@ export function createGameController(opts = {}) {
       return activeRenderer?.setState?.(next);
     },
     setTableArtImage: (img) => activeRenderer?.setTableArtImage?.(img),
+    setPbrImages: (imgs) => activeRenderer?.setPbrImages?.(imgs),
     startTumble: (tOpts = {}) => activeRenderer?.startTumble?.(tOpts) || { durationMs: 0, landingTimestampsMs: [] },
     skipTumble: () => Boolean(activeRenderer?.skipTumble?.()),
     isTumbling: () => Boolean(activeRenderer?.isTumbling?.()),

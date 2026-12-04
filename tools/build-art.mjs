@@ -47,6 +47,28 @@ export const EXPECTED_ASSET_IDS = Object.freeze([
   'tray-history',
 ]);
 
+// OD-W6-01 / W6-S4-01 Cycles-baked seamless PBR texture suite packed into assets/pbr/*.webp
+export const EXPECTED_PBR_SPECS = Object.freeze([
+  { id: 'desk-albedo',          file: 'pbr/desk-albedo.webp',          w: 1024, h: 512, colorSpace: 'srgb',   quality: 0.86, maxBytes: 180 * 1024 },
+  { id: 'desk-normal',          file: 'pbr/desk-normal.webp',          w: 512,  h: 256, colorSpace: 'linear', quality: 0.90, maxBytes: 140 * 1024 },
+  { id: 'desk-orm',             file: 'pbr/desk-orm.webp',             w: 512,  h: 256, colorSpace: 'linear', quality: 0.90, maxBytes: 120 * 1024 },
+  { id: 'cedar-albedo',         file: 'pbr/cedar-albedo.webp',         w: 512,  h: 256, colorSpace: 'srgb',   quality: 0.86, maxBytes: 100 * 1024 },
+  { id: 'cedar-normal',         file: 'pbr/cedar-normal.webp',         w: 512,  h: 256, colorSpace: 'linear', quality: 0.90, maxBytes: 120 * 1024 },
+  { id: 'cedar-orm',            file: 'pbr/cedar-orm.webp',            w: 256,  h: 128, colorSpace: 'linear', quality: 0.90, maxBytes: 60 * 1024 },
+  { id: 'brass-albedo',         file: 'pbr/brass-albedo.webp',         w: 512,  h: 256, colorSpace: 'srgb',   quality: 0.86, maxBytes: 80 * 1024 },
+  { id: 'brass-normal',         file: 'pbr/brass-normal.webp',         w: 256,  h: 128, colorSpace: 'linear', quality: 0.90, maxBytes: 60 * 1024 },
+  { id: 'brass-orm',            file: 'pbr/brass-orm.webp',            w: 256,  h: 128, colorSpace: 'linear', quality: 0.90, maxBytes: 60 * 1024 },
+  { id: 'compass-dial-albedo',  file: 'pbr/compass-dial-albedo.webp',  w: 512,  h: 512, colorSpace: 'srgb',   quality: 0.88, maxBytes: 120 * 1024 },
+  { id: 'leather-albedo',       file: 'pbr/leather-albedo.webp',       w: 256,  h: 256, colorSpace: 'srgb',   quality: 0.86, maxBytes: 60 * 1024 },
+  { id: 'leather-normal',       file: 'pbr/leather-normal.webp',       w: 256,  h: 256, colorSpace: 'linear', quality: 0.90, maxBytes: 80 * 1024 },
+  { id: 'leather-orm',          file: 'pbr/leather-orm.webp',          w: 256,  h: 256, colorSpace: 'linear', quality: 0.90, maxBytes: 60 * 1024 },
+  { id: 'journal-cover-albedo', file: 'pbr/journal-cover-albedo.webp', w: 512,  h: 512, colorSpace: 'srgb',   quality: 0.88, maxBytes: 120 * 1024 },
+  { id: 'shale-albedo',         file: 'pbr/shale-albedo.webp',         w: 512,  h: 512, colorSpace: 'srgb',   quality: 0.86, maxBytes: 140 * 1024 },
+  { id: 'shale-normal',         file: 'pbr/shale-normal.webp',         w: 256,  h: 256, colorSpace: 'linear', quality: 0.90, maxBytes: 80 * 1024 },
+  { id: 'shale-orm',            file: 'pbr/shale-orm.webp',            w: 256,  h: 256, colorSpace: 'linear', quality: 0.90, maxBytes: 60 * 1024 },
+  { id: 'quartz-normal',        file: 'pbr/quartz-normal.webp',        w: 256,  h: 256, colorSpace: 'linear', quality: 0.90, maxBytes: 80 * 1024 },
+]);
+
 // ── Pure sRGB / HSL / Relative Luminance & Pixel-Statistics Helpers ──────────
 export function rgbToHsl(r, g, b) {
   const rn = r / 255;
@@ -581,11 +603,77 @@ export async function buildArt(opts = {}) {
       .reduce((acc, r) => acc + r.bytes, 0);
     const totalBytes = results.reduce((acc, r) => acc + r.bytes, 0);
 
+    // Pack / audit OD-W6-01 Cycles PBR WebP texture suite (assets/pbr/*.webp)
+    const pbrRawDir = path.join(rootDir, 'art-src', 'blender', 'renders', 'pbr');
+    const pbrOutDir = path.join(assetsDir, 'pbr');
+    const pbrResults = [];
+    fs.mkdirSync(pbrOutDir, { recursive: true });
+    for (const pbr of EXPECTED_PBR_SPECS) {
+      const rawPngPath = path.join(pbrRawDir, `${pbr.id}.png`);
+      const outPath = path.join(assetsDir, pbr.file);
+      let packedFromRaw = false;
+      let chosenQuality = pbr.quality;
+
+      if (!auditOnly && fs.existsSync(rawPngPath)) {
+        const rawUrl = `data:image/png;base64,${fs.readFileSync(rawPngPath).toString('base64')}`;
+        let q = pbr.quality;
+        let encodedBuf = null;
+        while (q >= 0.68) {
+          const b64 = await page.evaluate(async ({ url, w, h, quality }) => {
+            const img = new Image();
+            img.src = url;
+            await img.decode();
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            const g = c.getContext('2d');
+            g.drawImage(img, 0, 0, w, h);
+            return c.toDataURL('image/webp', quality).split(',')[1];
+          }, { url: rawUrl, w: pbr.w, h: pbr.h, quality: q });
+          encodedBuf = Buffer.from(b64, 'base64');
+          chosenQuality = +q.toFixed(2);
+          if (encodedBuf.length <= pbr.maxBytes || q - 0.04 < 0.68) break;
+          q = +(q - 0.04).toFixed(2);
+        }
+        fs.writeFileSync(outPath, encodedBuf);
+        packedFromRaw = true;
+      }
+
+      if (!fs.existsSync(outPath)) {
+        errors.push(`Missing packed PBR WebP assets/${pbr.file} (run art-src/blender/bake_pbr.py first)`);
+        continue;
+      }
+
+      const webpBuf = fs.readFileSync(outPath);
+      const hash = sha256Hex(webpBuf);
+      if (webpBuf.length > pbr.maxBytes) {
+        errors.push(`assets/${pbr.file} (${webpBuf.length} B) exceeds ${pbr.maxBytes} B PBR cap`);
+      }
+      if (auditOnly && existingManifest && Array.isArray(existingManifest.pbrFiles)) {
+        const prev = existingManifest.pbrFiles.find((f) => f.file === pbr.file || f.id === pbr.id);
+        if (!prev) {
+          errors.push(`assets/manifest.json missing pbrFiles entry for ${pbr.file}`);
+        } else if (prev.bytes !== webpBuf.length || prev.sha256 !== hash) {
+          errors.push(`assets/${pbr.file}: disk bytes/sha256 mismatch with manifest.pbrFiles`);
+        }
+      }
+      pbrResults.push({
+        spec: pbr,
+        packedFromRaw,
+        quality: chosenQuality,
+        bytes: webpBuf.length,
+        sha256: hash,
+      });
+    }
+
+    const pbrBytes = pbrResults.reduce((acc, r) => acc + r.bytes, 0);
+    const totalAllWebpBytes = totalBytes + pbrBytes;
+
     if (bootBytes > maxBootBytes) {
       errors.push(`Boot WebP total ${bootBytes} B exceeds ${maxBootBytes} B cap (CD-WF2-12)`);
     }
-    if (totalBytes > maxTotalBytes) {
-      errors.push(`Total WebP bytes ${totalBytes} B exceeds ${maxTotalBytes} B cap (CD-WF2-12)`);
+    if (totalAllWebpBytes > maxTotalBytes) {
+      errors.push(`Total WebP bytes (painted ${totalBytes} + pbr ${pbrBytes} = ${totalAllWebpBytes} B) exceeds ${maxTotalBytes} B cap (OD-W6-01)`);
     }
 
     // Check expected 10-asset completeness
@@ -603,6 +691,8 @@ export async function buildArt(opts = {}) {
         bootBytes,
         maxBootBytes,
         totalBytes,
+        pbrBytes,
+        totalAllWebpBytes,
         maxTotalBytes,
       },
       files: results.map((r) => {
@@ -621,6 +711,16 @@ export async function buildArt(opts = {}) {
         if (r.item.trayId) entry.trayId = r.item.trayId;
         return entry;
       }),
+      pbrFiles: pbrResults.map((r) => ({
+        id: r.spec.id,
+        file: r.spec.file,
+        colorSpace: r.spec.colorSpace,
+        w: r.spec.w,
+        h: r.spec.h,
+        bytes: r.bytes,
+        maxBytes: r.spec.maxBytes,
+        sha256: r.sha256,
+      })),
     };
 
     if (!auditOnly) {
@@ -824,8 +924,11 @@ export async function buildArt(opts = {}) {
       errors,
       manifest,
       results,
+      pbrResults,
       bootBytes,
       totalBytes,
+      pbrBytes,
+      totalAllWebpBytes,
       maxBootBytes,
       maxTotalBytes,
       sheetWritten,
@@ -855,8 +958,16 @@ if (isMain) {
       `  ${modeTag.padEnd(14)} ${r.item.file.padEnd(24)} ${String(r.item.w).padStart(4)}x${String(r.item.h).padEnd(4)} ${kb.padStart(5)} / ${capKb.padStart(3)} KB  ameth=${(r.stats.amethystFraction * 100).toFixed(2)}%${extra}`,
     );
   }
+  for (const r of (res.pbrResults || [])) {
+    const kb = (r.bytes / 1024).toFixed(1);
+    const capKb = (r.spec.maxBytes / 1024).toFixed(0);
+    const modeTag = r.packedFromRaw ? `packed q=${r.quality.toFixed(2)}` : 'audited';
+    console.log(
+      `  ${modeTag.padEnd(14)} ${r.spec.file.padEnd(28)} ${String(r.spec.w).padStart(4)}x${String(r.spec.h).padEnd(4)} ${kb.padStart(5)} / ${capKb.padStart(3)} KB  [${r.spec.colorSpace}]`,
+    );
+  }
   console.log(
-    `  totals         boot=${(res.bootBytes / 1024).toFixed(1)} / ${(res.maxBootBytes / 1024).toFixed(0)} KB  total=${(res.totalBytes / 1024).toFixed(1)} / ${(res.maxTotalBytes / 1024).toFixed(0)} KB  sheet=${res.sheetWritten ? SHEET_REL : 'skipped'}`,
+    `  totals         boot=${(res.bootBytes / 1024).toFixed(1)} / ${(res.maxBootBytes / 1024).toFixed(0)} KB  painted=${(res.totalBytes / 1024).toFixed(1)} KB  pbr=${((res.pbrBytes || 0) / 1024).toFixed(1)} KB  all=${((res.totalAllWebpBytes || res.totalBytes) / 1024).toFixed(1)} / ${(res.maxTotalBytes / 1024).toFixed(0)} KB  sheet=${res.sheetWritten ? SHEET_REL : 'skipped'}`,
   );
 
   if (!res.ok) {

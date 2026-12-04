@@ -4,7 +4,9 @@
     "bootBytes": 79796,
     "maxBootBytes": 256000,
     "totalBytes": 147584,
-    "maxTotalBytes": 460800
+    "pbrBytes": 237984,
+    "totalAllWebpBytes": 385568,
+    "maxTotalBytes": 2560000
   },
   "files": [
     {
@@ -124,6 +126,188 @@
       "maxBytes": 30720,
       "sha256": "5df7e6e5b2b7d15b1910a8cc3a79886361ccf67a9ddf4a76220ee521466f1532",
       "trayId": "history"
+    }
+  ],
+  "pbrFiles": [
+    {
+      "id": "desk-albedo",
+      "file": "pbr/desk-albedo.webp",
+      "colorSpace": "srgb",
+      "w": 1024,
+      "h": 512,
+      "bytes": 12480,
+      "maxBytes": 184320,
+      "sha256": "199c81b3b8ea0b32c660701cb16c4e239cd369911f176442bd0c98c9ba3dcdce"
+    },
+    {
+      "id": "desk-normal",
+      "file": "pbr/desk-normal.webp",
+      "colorSpace": "linear",
+      "w": 512,
+      "h": 256,
+      "bytes": 14808,
+      "maxBytes": 143360,
+      "sha256": "c55417e884d7f692693fc079272f9392679d24f617b825eb20061b2522c233ea"
+    },
+    {
+      "id": "desk-orm",
+      "file": "pbr/desk-orm.webp",
+      "colorSpace": "linear",
+      "w": 512,
+      "h": 256,
+      "bytes": 10594,
+      "maxBytes": 122880,
+      "sha256": "6a720e7c300fdbd371fd0f91ef2d64e78f45c13228a87684c98a968fd56e3dc5"
+    },
+    {
+      "id": "cedar-albedo",
+      "file": "pbr/cedar-albedo.webp",
+      "colorSpace": "srgb",
+      "w": 512,
+      "h": 256,
+      "bytes": 5048,
+      "maxBytes": 102400,
+      "sha256": "6cad574ebda96ccfad14c8760d06b80d07ee5ad27bb268c2cf53be90e7c3e202"
+    },
+    {
+      "id": "cedar-normal",
+      "file": "pbr/cedar-normal.webp",
+      "colorSpace": "linear",
+      "w": 512,
+      "h": 256,
+      "bytes": 15634,
+      "maxBytes": 122880,
+      "sha256": "fdca573a35a8b9c3b2f305ded2f852698e8d23c0b8e5544728cbbba1c8d01ec2"
+    },
+    {
+      "id": "cedar-orm",
+      "file": "pbr/cedar-orm.webp",
+      "colorSpace": "linear",
+      "w": 256,
+      "h": 128,
+      "bytes": 3172,
+      "maxBytes": 61440,
+      "sha256": "69cd038724388bde12f82f8e54abc8b54a8040fd00521a88939b5c36f6108c3b"
+    },
+    {
+      "id": "brass-albedo",
+      "file": "pbr/brass-albedo.webp",
+      "colorSpace": "srgb",
+      "w": 512,
+      "h": 256,
+      "bytes": 2872,
+      "maxBytes": 81920,
+      "sha256": "23e75769c464ec762edff1f3d21eec9ac4ab5c7e988515b416495fbf7b7ddec7"
+    },
+    {
+      "id": "brass-normal",
+      "file": "pbr/brass-normal.webp",
+      "colorSpace": "linear",
+      "w": 256,
+      "h": 128,
+      "bytes": 1932,
+      "maxBytes": 61440,
+      "sha256": "809893c5b196f410ee0bd89536f00f1ad3979088aad4015890e48585f2b690f0"
+    },
+    {
+      "id": "brass-orm",
+      "file": "pbr/brass-orm.webp",
+      "colorSpace": "linear",
+      "w": 256,
+      "h": 128,
+      "bytes": 1452,
+      "maxBytes": 61440,
+      "sha256": "10e8793aee137e88874302b1c3109a26b35a8f5749463d8a4b5dc11acf7251ec"
+    },
+    {
+      "id": "compass-dial-albedo",
+      "file": "pbr/compass-dial-albedo.webp",
+      "colorSpace": "srgb",
+      "w": 512,
+      "h": 512,
+      "bytes": 34586,
+      "maxBytes": 122880,
+      "sha256": "3117b04fea2c3ae7d65c29a8976219bc44372cafb845e4e33c858ae01b2888fc"
+    },
+    {
+      "id": "leather-albedo",
+      "file": "pbr/leather-albedo.webp",
+      "colorSpace": "srgb",
+      "w": 256,
+      "h": 256,
+      "bytes": 4670,
+      "maxBytes": 61440,
+      "sha256": "788b741d372fcc29f16284d5adc4718e9051f4bdcf4832bc43a36ef6d25c89dd"
+    },
+    {
+      "id": "leather-normal",
+      "file": "pbr/leather-normal.webp",
+      "colorSpace": "linear",
+      "w": 256,
+      "h": 256,
+      "bytes": 24490,
+      "maxBytes": 81920,
+      "sha256": "7817b804e9ddee206027ab66224e71930f3490c1b1de75a97f8e82b15346d595"
+    },
+    {
+      "id": "leather-orm",
+      "file": "pbr/leather-orm.webp",
+      "colorSpace": "linear",
+      "w": 256,
+      "h": 256,
+      "bytes": 7412,
+      "maxBytes": 61440,
+      "sha256": "0bf810546571b14e1b45dda9f0799b3eded8405b8187223797fee712650efa82"
+    },
+    {
+      "id": "journal-cover-albedo",
+      "file": "pbr/journal-cover-albedo.webp",
+      "colorSpace": "srgb",
+      "w": 512,
+      "h": 512,
+      "bytes": 28308,
+      "maxBytes": 122880,
+      "sha256": "5fdc8911f1add22247efbf5e71cc1f4ae4893303a42f70d834507ddcb445657f"
+    },
+    {
+      "id": "shale-albedo",
+      "file": "pbr/shale-albedo.webp",
+      "colorSpace": "srgb",
+      "w": 512,
+      "h": 512,
+      "bytes": 17792,
+      "maxBytes": 143360,
+      "sha256": "a6b427a92cd971315bf71f70b617bbab5047518adf8420ae91fd920bf3ca1ba1"
+    },
+    {
+      "id": "shale-normal",
+      "file": "pbr/shale-normal.webp",
+      "colorSpace": "linear",
+      "w": 256,
+      "h": 256,
+      "bytes": 32224,
+      "maxBytes": 81920,
+      "sha256": "89a126f466f89dc775346907591893c62d95e9863dc9b594c2e414d27c709138"
+    },
+    {
+      "id": "shale-orm",
+      "file": "pbr/shale-orm.webp",
+      "colorSpace": "linear",
+      "w": 256,
+      "h": 256,
+      "bytes": 17888,
+      "maxBytes": 61440,
+      "sha256": "ff084391f86c22b103160be61801889b000b1e8489d7320c47507ed10e3ac579"
+    },
+    {
+      "id": "quartz-normal",
+      "file": "pbr/quartz-normal.webp",
+      "colorSpace": "linear",
+      "w": 256,
+      "h": 256,
+      "bytes": 2622,
+      "maxBytes": 81920,
+      "sha256": "3759d1d43a88c77b39d8f1fec0d3f7fc7db6c68c3d08f70ff70668b160e24697"
     }
   ]
 }

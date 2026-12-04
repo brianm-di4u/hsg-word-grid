@@ -517,31 +517,54 @@ test('W6-BL-02 createBlenderQuartzCubeGeometry(): 3 material groups, 6 faceGroup
   }
 });
 
-test('W6-BL-02 buildOuachitaStudioEnvTexture(): zero-PMREM CubeUV DataTexture with 0.00% amethyst tint', () => {
+test('W6-S4-01 buildOuachitaStudioEnvTexture(): zero-PMREM HalfFloatType HDR CubeUV DataTexture (>4.0 peak, 0.00% amethyst)', () => {
+  const halfToFloat = (h) => {
+    const s = (h & 0x8000) >> 15;
+    const e = (h & 0x7c00) >> 10;
+    const f = h & 0x03ff;
+    if (e === 0) return (s ? -1 : 1) * Math.pow(2, -14) * (f / 1024);
+    if (e === 31) return f ? NaN : (s ? -Infinity : Infinity);
+    return (s ? -1 : 1) * Math.pow(2, e - 15) * (1 + f / 1024);
+  };
+
   const tex = buildOuachitaStudioEnvTexture();
   assert.equal(tex.mapping, THREE.CubeUVReflectionMapping);
   assert.equal(tex.image.width, 336);
   assert.equal(tex.image.height, 256);
   assert.equal(tex.format, THREE.RGBAFormat);
-  assert.equal(tex.type, THREE.UnsignedByteType);
+  assert.equal(tex.type, THREE.HalfFloatType, 'W6-S4-01: CPU HalfFloatType linear HDR CubeUV (zero PMREMGenerator)');
+  assert.equal(tex.colorSpace, THREE.NoColorSpace, 'W6-S4-01: linear HDR uses NoColorSpace');
   assert.equal(tex.generateMipmaps, false);
 
   const data = tex.image.data;
+  assert.ok(data instanceof Uint16Array, 'HalfFloatType backing buffer is Uint16Array');
   assert.equal(data.length, 336 * 256 * 4);
-  let brightPx = 0;
+  let hdrPeak = 0;
+  let hdrHotPx = 0;
   let darkPx = 0;
   let amethystPx = 0;
   for (let i = 0; i < data.length; i += 4) {
-    const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
-    assert.equal(a, 255, 'opaque studio env alpha');
-    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    if (lum >= 180) brightPx++;
-    if (lum <= 70) darkPx++;
-    if (r > g + 18 && b > g + 18) amethystPx++;
+    const r = halfToFloat(data[i]);
+    const g = halfToFloat(data[i + 1]);
+    const b = halfToFloat(data[i + 2]);
+    const a = halfToFloat(data[i + 3]);
+    assert.ok(Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b) && Math.abs(a - 1.0) < 1e-3, 'finite linear HDR RGBA16F');
+    const mx = Math.max(r, g, b);
+    if (mx > hdrPeak) hdrPeak = mx;
+    if (mx >= 2.0) hdrHotPx++;
+    if (mx <= 0.12) darkPx++;
+    if (r > g * 1.2 + 0.08 && b > g * 1.2 + 0.08) amethystPx++;
   }
-  assert.ok(brightPx > 400, `studio softbox highlights present (${brightPx} bright px)`);
-  assert.ok(darkPx > 2000, `studio ground/shadow bounce present (${darkPx} dark px)`);
-  assert.equal(amethystPx, 0, 'CD-WF3-07: strictly 0.00% purple amethyst tint in studio environment probe');
+  assert.ok(hdrPeak > 4.0, `W6-S4-01: warm NW sunlit key lobe exceeds 4.0 HDR peak (${hdrPeak.toFixed(2)} > 4.0)`);
+  assert.ok(hdrHotPx > 120, `HDR softbox specular lobes present (${hdrHotPx} px >= 2.0)`);
+  assert.ok(darkPx > 2000, `dark pine horizon / bench bounce present (${darkPx} dark px)`);
+  assert.equal(amethystPx, 0, 'CD-WF3-07: strictly 0.00% purple amethyst tint in HDR studio environment probe');
+
+  // Verify PMREMGenerator is NEVER introduced & leatherBumpTex is permanently retired from shaleMatrixMat
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'js', 'board3d.js'), 'utf8');
+  assert.equal(/\bnew\s+THREE\.PMREMGenerator\b/.test(src), false, 'CD-WF6-09: zero PMREMGenerator (0 D3D11 X4122 warnings)');
+  const shaleBlock = src.slice(src.indexOf('const shaleMatrixMat ='), src.indexOf('const clearQuartzCrystalMat ='));
+  assert.equal(/\bleatherBumpTex\b/.test(shaleBlock), false, 'W6-S4-01: leatherBumpTex permanently retired from shaleMatrixMat');
   tex.dispose();
 });
 

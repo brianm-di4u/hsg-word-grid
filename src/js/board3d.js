@@ -715,25 +715,19 @@ export function createAssayChevronGeometry() {
   return geo;
 }
 
-// ── 2C. Offline Procedural Ouachita Porch Studio Reflection Probe (Zero-Warning CubeUV DataTexture) ──
-// Synthesizes an exact Three.js r186 CubeUVReflectionMapping atlas directly on CPU (no PMREMGenerator
-// shader compilation -> guaranteed ZERO ANGLE D3D11 HLSL X4122 warnings, 100% file://-safe!).
-function linearToSrgbByte(lin) {
-  const c = lin <= 0 ? 0 : lin >= 1 ? 1 : lin;
-  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
-  return clamp(Math.round(s * 255), 0, 255);
-}
-
+// ── 2C. Offline CPU-Synthesized HalfFloatType HDR Ouachita Studio Reflection Probe (Zero-Warning CubeUV) ──
+// Synthesizes an exact Three.js r186 CubeUVReflectionMapping linear HDR HalfFloat atlas directly on CPU
+// (NO PMREMGenerator shader compilation -> guaranteed ZERO ANGLE D3D11 HLSL X4122 warnings, 100% file://-safe!).
 const STUDIO_ENV_PANELS = Object.freeze([
-  // [dx, dy, dz, angularRadiusRad, rLin, gLin, bLin, intensity]
-  // 1. Warm NW Porch Key Softbox (matches 315-deg NW SpotLight)
-  [-0.52, 0.72, -0.46, 0.36, 1.0, 0.91, 0.76, 1.05],
-  // 2. Neutral-Warm Zenith Overhead Softbox Strip (clearcoat quartz & optical glass catch-light)
-  [-0.10, 0.96, 0.25, 0.40, 0.96, 0.97, 0.95, 0.85],
-  // 3. Cool SE Ouachita Daylight Window (crisp clear-quartz facet depth, 0% amethyst!)
-  [0.62, 0.44, 0.65, 0.46, 0.72, 0.89, 0.97, 0.62],
-  // 4. Warm NE Brass Rim Accent Strip (catches brushed antique brass & loupe knurling)
-  [0.55, 0.48, -0.68, 0.34, 1.0, 0.85, 0.60, 0.78],
+  // [dx, dy, dz, angularRadiusRad, rLin, gLin, bLin, hdrIntensity]
+  // 1. Warm NW Sunlit Porch Key Softbox (HDR peak > 4.0 -> dazzling clear-quartz & brass catchlights!)
+  [-0.52, 0.72, -0.46, 0.34, 1.0, 0.90, 0.72, 5.2],
+  // 2. Pure White-Ice Zenith Overhead Softbox Strip (clearcoat lapidary bevel & optical glass glints)
+  [-0.10, 0.96, 0.25, 0.36, 0.97, 0.98, 0.96, 2.8],
+  // 3. Cool SE Ouachita Mountain-Sky Daylight Window (crisp clear-quartz facet separation, 0.00% amethyst!)
+  [0.62, 0.44, 0.65, 0.46, 0.66, 0.88, 0.96, 1.55],
+  // 4. Warm NE Lantern Brass Rim Strip (illuminates antique brass brackets & 36-flute loupe barrel)
+  [0.55, 0.48, -0.68, 0.32, 1.0, 0.84, 0.56, 3.4],
 ].map((p) => {
   const len = Math.hypot(p[0], p[1], p[2]) || 1;
   return Object.freeze([p[0] / len, p[1] / len, p[2] / len, p[3], p[4], p[5], p[6], p[7]]);
@@ -752,39 +746,39 @@ const CUBEUV_MIP_ROUGHNESS = Object.freeze({
 });
 
 function sampleStudioEnvLinear(dx, dy, dz, roughness) {
-  // Base Ouachita open-air porch hemisphere dome (cool mountain sky -> warm pine horizon -> dark cedar floor)
+  // Base Ouachita open-air porch hemisphere dome: cool mountain sky -> deep pine canopy horizon -> dark walnut bench bounce
   const upT = clamp01((dy + 0.15) / 1.15);
   const dnT = clamp01((-dy + 0.05) / 1.05);
   const horiz = Math.exp(-dy * dy * 7.5);
 
-  let r = 0.014 * dnT + 0.036 * upT + 0.048 * horiz;
-  let g = 0.010 * dnT + 0.052 * upT + 0.041 * horiz;
-  let b = 0.007 * dnT + 0.064 * upT + 0.031 * horiz;
+  let r = 0.012 * dnT + 0.032 * upT + 0.018 * horiz;
+  let g = 0.009 * dnT + 0.048 * upT + 0.036 * horiz;
+  let b = 0.006 * dnT + 0.060 * upT + 0.024 * horiz;
 
   const isDiffuse = roughness >= 0.99;
   for (let i = 0; i < STUDIO_ENV_PANELS.length; i++) {
     const p = STUDIO_ENV_PANELS[i];
     const dot = dx * p[0] + dy * p[1] + dz * p[2];
     if (isDiffuse) {
-      // Soft cosine-weighted hemisphere irradiance (divided by PI because shader multiplies getIBLIrradiance by PI)
+      // Soft cosine-weighted hemisphere irradiance normalized for HDR panel scale so matte shadows stay deep
       const hemi = Math.max(0, dot * 0.55 + 0.45);
-      const w = (hemi * hemi) * p[7] * 0.068;
+      const w = (hemi * hemi) * p[7] * 0.022;
       r += p[4] * w;
       g += p[5] * w;
       b += p[6] * w;
     } else {
       const ang = Math.acos(clamp(dot, -1, 1));
       const spread = p[3] + roughness * 1.42;
-      const sharp = Math.max(1.6, 4.2 - roughness * 3.0);
+      const sharp = Math.max(1.6, 4.4 - roughness * 3.1);
       const lobe = Math.exp(-Math.pow(ang / spread, sharp));
-      const norm = 1 / (1 + roughness * 2.55);
+      const norm = 1 / (1 + roughness * 3.8);
       const w = lobe * p[7] * norm;
       r += p[4] * w;
       g += p[5] * w;
       b += p[6] * w;
     }
   }
-  return [clamp01(r), clamp01(g), clamp01(b)];
+  return [clamp(r, 0, 12.0), clamp(g, 0, 12.0), clamp(b, 0, 12.0)];
 }
 
 export function buildOuachitaStudioEnvTexture() {
@@ -794,10 +788,12 @@ export function buildOuachitaStudioEnvTexture() {
   const minTile = 16;
   const width = 3 * Math.max(cubeSize, 7 * minTile); // 336
   const height = 4 * cubeSize; // 256
-  const data = new Uint8Array(width * height * 4);
+  const data = new Uint16Array(width * height * 4);
+  const toHalf = THREE.DataUtils.toHalfFloat;
+  const halfOne = toHalf(1.0);
 
-  // Fill baseline alpha=255
-  for (let i = 3; i < data.length; i += 4) data[i] = 255;
+  // Fill baseline alpha=1.0 (half-float 0x3c00)
+  for (let i = 3; i < data.length; i += 4) data[i] = halfOne;
 
   for (let mipInt = maxMip; mipInt >= -2; mipInt--) {
     const filterInt = Math.max(minMip - mipInt, 0);
@@ -831,23 +827,23 @@ export function buildOuachitaStudioEnvTexture() {
           const [lr, lg, lb] = sampleStudioEnvLinear(dx * invL, dy * invL, dz * invL, roughness);
 
           const off = (rowOff + fx + px) * 4;
-          data[off] = linearToSrgbByte(lr);
-          data[off + 1] = linearToSrgbByte(lg);
-          data[off + 2] = linearToSrgbByte(lb);
-          data[off + 3] = 255;
+          data[off] = toHalf(lr);
+          data[off + 1] = toHalf(lg);
+          data[off + 2] = toHalf(lb);
+          data[off + 3] = halfOne;
         }
       }
     }
   }
 
-  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.HalfFloatType);
   tex.mapping = THREE.CubeUVReflectionMapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.colorSpace = THREE.NoColorSpace;
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
   tex.flipY = false;
-  tex.name = 'ouachita-studio-cubeuv';
+  tex.name = 'ouachita-studio-cubeuv-hdr';
   tex.needsUpdate = true;
   return tex;
 }
@@ -1152,6 +1148,56 @@ function makeTexture(canvas, renderer, srgb = true, maxAnisoCap = 16) {
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true;
   return t;
+}
+
+// W6-S4-01: Direct THREE.Texture wrapper for Cycles-baked PBR WebP images (no intermediate 2D canvas!)
+function makeImagePbrTexture(img, renderer, {
+  srgb = true,
+  repeatX = 1,
+  repeatY = 1,
+  clampEdge = false,
+  anisoCap = 16,
+} = {}) {
+  const t = new THREE.Texture(img);
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.wrapS = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  t.wrapT = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  if (!clampEdge && (repeatX !== 1 || repeatY !== 1)) {
+    t.repeat.set(repeatX, repeatY);
+  }
+  const maxAniso = renderer?.capabilities?.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
+  t.anisotropy = Math.min(anisoCap, maxAniso);
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true;
+  t.channel = 0;
+  t.needsUpdate = true;
+  return t;
+}
+
+// W6-S4-01: Radial vertex-colored lantern-pool-to-Ouachita-pine-shadow bench plane (harmonized with Title & #18271C HUD!)
+function createHarmonizedBenchGeometry(w = 20, h = 14, segW = 24, segH = 18) {
+  const geo = new THREE.PlaneGeometry(w, h, segW, segH);
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    // PlaneGeometry is in XY before rotation.x = -PI/2 (y maps to -z in world)
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    // Elliptical distance centered on the sluice tray + flanking hero props
+    const r = Math.hypot(x / 5.4, (y - 0.1) / 4.4);
+    const t = clamp01((r - 0.52) / 0.92);
+    const smoothT = t * t * (3 - 2 * t);
+    // Warm sunlit walnut pool under tray -> deep Ouachita pine-canopy shadow (#18271C) around outer margins
+    const cr = 1.00 * (1 - smoothT) + 0.30 * smoothT;
+    const cg = 0.97 * (1 - smoothT) + 0.44 * smoothT;
+    const cb = 0.92 * (1 - smoothT) + 0.34 * smoothT;
+    colors[i * 3] = cr;
+    colors[i * 3 + 1] = cg;
+    colors[i * 3 + 2] = cb;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
 }
 
 function buildCedarTableDiffuse(doc, renderer, artImg = null, anisoCap = 16) {
@@ -2191,15 +2237,15 @@ export function createBoard3DRenderer(options = {}) {
   // Camera
   const camera = new THREE.PerspectiveCamera(CAMERA_CONFIG.fovDesktop, 1, CAMERA_CONFIG.near, CAMERA_CONFIG.far);
 
-  // Balanced 4-Light Studio Rig paired with Offline CubeUV Studio Reflection Probe:
-  // 1) Warm Ouachita porch sky-to-cedar bounce HemisphereLight
-  const hemiLight = new THREE.HemisphereLight(0xfff4e0, 0x3b2c20, 0.96);
+  // Title-Harmonized 4-Light Ouachita Workbench Rig paired with CPU HalfFloat HDR CubeUV Probe (W6-S4-01):
+  // 1) Dappled Ouachita porch sky-to-pine-shadow HemisphereLight (low fill preserves deep pine bench shadows)
+  const hemiLight = new THREE.HemisphereLight(0xffeccf, 0x1a261c, 0.72);
   scene.add(hemiLight);
 
-  // 2) Warm 315-deg NW directional SpotLight casting soft PCF shadows SE across cedar tray & pockets
-  const keyLight = new THREE.SpotLight(0xfff1d8, 3.25, 0, 0.66, 0.76, 0);
-  keyLight.position.set(-4.3, 13.6, -4.6);
-  keyLight.target.position.set(0.1, 0.1, 0.12);
+  // 2) Warm 315-deg NW golden lantern/sunbeam SpotLight centered on sluice tray & props with natural pool falloff
+  const keyLight = new THREE.SpotLight(0xffebd0, 4.15, 28, 0.50, 0.80, 0.42);
+  keyLight.position.set(-4.2, 13.4, -4.4);
+  keyLight.target.position.set(0.08, 0.1, 0.10);
   keyLight.castShadow = true;
   const smInit = getQualityConfig().shadowMapSize;
   keyLight.shadow.mapSize.set(smInit, smInit);
@@ -2211,27 +2257,27 @@ export function createBoard3DRenderer(options = {}) {
   scene.add(keyLight);
   scene.add(keyLight.target);
 
-  // 3) Soft Cool SE Sky Fill (gives clear quartz facets natural thermal-spring highlight depth)
-  const fillLight = new THREE.DirectionalLight(0xd4e6ee, 0.56);
+  // 3) Crisp Cool SE Ouachita Mountain-Sky Fill (clear-quartz facet depth, 0.00% amethyst)
+  const fillLight = new THREE.DirectionalLight(0xc8e4ee, 0.50);
   fillLight.position.set(6.5, 6.2, 6.8);
   scene.add(fillLight);
 
-  // 4) Subtle Warm NE Rim Light (catches brushed antique brass brackets, loupe knurling & chamfer bevels)
-  const rimLight = new THREE.DirectionalLight(0xffe6bd, 0.44);
+  // 4) Warm NE Lantern Rim Light (makes brushed antique brass brackets, 36-flute loupe & crystal tips gleam)
+  const rimLight = new THREE.DirectionalLight(0xffe0ad, 0.56);
   rimLight.position.set(4.8, 7.5, -6.2);
   scene.add(rimLight);
 
-  // Shared Procedural PBR Micro-Textures
+  // Shared Procedural PBR Micro-Textures (fallback prior to Cycles assets/pbr/* hydration & ?art=0 graybox)
   const aniso0 = currentAniso();
-  const cedarRoughTex = trackTex(buildCedarRoughnessTex(doc, renderer, aniso0));
-  const cedarBumpTex = trackTex(buildCedarBumpTex(doc, renderer, aniso0));
-  const cedarWallTex = trackTex(buildCedarWallDiffuse(doc, renderer, aniso0));
-  const brassTex = trackTex(buildMatteBrassTex(doc, renderer, aniso0));
-  const brassRoughTex = trackTex(buildBrassRoughnessTex(doc, renderer, aniso0));
-  const leatherBumpTex = trackTex(buildLeatherBumpTex(doc, renderer, aniso0));
+  let cedarRoughTex = trackTex(buildCedarRoughnessTex(doc, renderer, aniso0));
+  let cedarBumpTex = trackTex(buildCedarBumpTex(doc, renderer, aniso0));
+  let cedarWallTex = trackTex(buildCedarWallDiffuse(doc, renderer, aniso0));
+  let brassTex = trackTex(buildMatteBrassTex(doc, renderer, aniso0));
+  let brassRoughTex = trackTex(buildBrassRoughnessTex(doc, renderer, aniso0));
+  let leatherBumpTex = trackTex(buildLeatherBumpTex(doc, renderer, aniso0));
   const classicPlateTex = trackTex(buildClassicNameplateTex(doc, renderer, aniso0));
-  const notebookCoverTex = trackTex(buildNotebookCoverTex(doc, renderer, aniso0));
-  const compassDialTex = trackTex(buildCompassDialTex(doc, renderer, false, aniso0));
+  let notebookCoverTex = trackTex(buildNotebookCoverTex(doc, renderer, aniso0));
+  let compassDialTex = trackTex(buildCompassDialTex(doc, renderer, false, aniso0));
   const lidCompassDialTex = trackTex(buildCompassDialTex(doc, renderer, true, aniso0));
   let floorBumpTex = trackTex(buildPocketFloorBumpTex(doc, renderer, 4, aniso0));
 
@@ -2242,13 +2288,14 @@ export function createBoard3DRenderer(options = {}) {
         roughnessMap: cedarRoughTex,
         roughness: 0.84,
         metalness: 0.02,
+        vertexColors: true,
       }),
       ENV_INTENSITIES.tableCedar,
     ),
     () => cedarBumpTex,
     0.012,
   );
-  const tableMesh = new THREE.Mesh(new THREE.PlaneGeometry(20, 14), tableMat);
+  const tableMesh = new THREE.Mesh(createHarmonizedBenchGeometry(20, 14, 24, 18), tableMat);
   tableMesh.rotation.x = -Math.PI * 0.5;
   tableMesh.receiveShadow = true;
   scene.add(tableMesh);
@@ -2293,7 +2340,7 @@ export function createBoard3DRenderer(options = {}) {
     new THREE.MeshStandardMaterial({
       map: brassTex,
       roughnessMap: brassRoughTex,
-      color: 0xd8c399,
+      color: 0xc2aa7d,
       roughness: 0.34,
       metalness: 0.76,
       vertexColors: true,
@@ -2304,7 +2351,7 @@ export function createBoard3DRenderer(options = {}) {
     new THREE.MeshStandardMaterial({
       map: brassTex,
       roughnessMap: brassRoughTex,
-      color: 0xd4be94,
+      color: 0xbea679,
       roughness: 0.34,
       metalness: 0.76,
       vertexColors: true,
@@ -2354,35 +2401,31 @@ export function createBoard3DRenderer(options = {}) {
     0.008,
   );
 
-  // Ambient Workbench Prop PBR Materials
-  const shaleMatrixMat = registerBumpMat(
-    registerEnvMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x2f2a24,
-        roughness: 0.90,
-        metalness: 0.04,
-        vertexColors: true,
-      }),
-      ENV_INTENSITIES.cedarFloor,
-    ),
-    () => leatherBumpTex,
-    0.016,
+  // Ambient Workbench Prop PBR Materials (W6-S4-01: leatherBumpTex permanently retired from shaleMatrixMat!)
+  const shaleMatrixMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x2f302c,
+      roughness: 0.90,
+      metalness: 0.03,
+      vertexColors: true,
+    }),
+    ENV_INTENSITIES.cedarFloor,
   );
   // W6-S4-02: Physical IOR 1.544 Mount Ida clear quartz outer crystal shell (strictly 0.00% amethyst!)
   const clearQuartzCrystalMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0xfafefd,
-      emissive: 0x0e1a19,
-      emissiveIntensity: 0.16,
-      roughness: 0.06,
+      color: 0xfcfeff,
+      emissive: 0x182625,
+      emissiveIntensity: 0.24,
+      roughness: 0.05,
       metalness: 0.0,
       transmission: 0.78,
       ior: 1.544,
       thickness: 0.65,
-      attenuationColor: new THREE.Color(0xf4faf8),
-      attenuationDistance: 1.6,
+      attenuationColor: new THREE.Color(0xf8fdfc),
+      attenuationDistance: 1.8,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
+      clearcoatRoughness: 0.025,
       specularIntensity: 1.0,
       transparent: false,
       vertexColors: true,
@@ -2392,23 +2435,23 @@ export function createBoard3DRenderer(options = {}) {
   // W6-S4-02: Inner translucent milky-white quartz root phantom core refracted through clearQuartzCrystalMat
   const quartzMilkyBaseMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0xeaf2f0,
-      emissive: 0x1a2624,
-      emissiveIntensity: 0.20,
-      roughness: 0.26,
+      color: 0xf2f8f6,
+      emissive: 0x22302e,
+      emissiveIntensity: 0.28,
+      roughness: 0.24,
       metalness: 0.0,
       ior: 1.544,
       clearcoat: 0.85,
       clearcoatRoughness: 0.10,
       vertexColors: true,
     }),
-    0.55,
+    0.58,
   );
   const loupeBrassMat = registerEnvMat(
     new THREE.MeshStandardMaterial({
       map: brassTex,
       roughnessMap: brassRoughTex,
-      color: 0xe6d0a2,
+      color: 0xc9b183,
       roughness: 0.24,
       metalness: 0.86,
       vertexColors: true,
@@ -2867,13 +2910,13 @@ export function createBoard3DRenderer(options = {}) {
     envMap: studioEnvTex,
     envMapIntensity: ENV_INTENSITIES.matteDim,
   });
-  // Ruling 21: quartz_top flat letter crown envMapIntensity <= 0.10 (0.08) -> zero glare washout, >= 7:1 ink contrast!
+  // Ruling 21: quartz_top flat letter crown envMapIntensity <= 0.10 (0.08) -> zero glare washout, >= 11.5:1 ink contrast!
   const topQuartzMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
       map: topAtlasTex,
       emissive: 0xffffff,
       emissiveMap: topAtlasTex,
-      emissiveIntensity: 0.15,
+      emissiveIntensity: 0.24,
       roughness: 0.66,
       metalness: 0.0,
       clearcoat: 0.10,
@@ -3003,6 +3046,9 @@ export function createBoard3DRenderer(options = {}) {
   let lastRafTs = null;
   let slowNotified = false;
   let tableArtLoaded = Boolean(options.tableArtImage);
+  let pbrTexturesLoaded = false;
+  let pbrTextureCount = 0;
+  let deskPbrLoaded = false;
   const stats = {
     renderFrames: 0,
     rafTicks: 0,
@@ -4367,10 +4413,10 @@ export function createBoard3DRenderer(options = {}) {
       b.mat.envMapIntensity = b.baseEnv * qCfg.envScale;
     }
 
-    // 5. Procedural bump maps toggle (cedar grain, saddle leather, recessed pocket floor grooves)
+    // 5. Procedural bump maps toggle (skip materials that have upgraded to Cycles PBR normal maps)
     for (let i = 0; i < bumpBindings.length; i++) {
       const b = bumpBindings[i];
-      const targetBump = qCfg.useBumpMaps ? b.getTex() : null;
+      const targetBump = (!b.mat.normalMap && qCfg.useBumpMaps) ? b.getTex() : null;
       if (b.mat.bumpMap !== targetBump) {
         b.mat.bumpMap = targetBump;
         b.mat.bumpScale = b.bumpScale;
@@ -4457,10 +4503,256 @@ export function createBoard3DRenderer(options = {}) {
 
   function setTableArtImage(img) {
     if (destroyed || !img) return;
-    tableMat.map = swapTex(tableMat.map, buildCedarTableDiffuse(doc, renderer, img, currentAniso()));
-    tableMat.needsUpdate = true;
     tableArtLoaded = true;
-    requestRender();
+    // W6-S4-01: Preserve higher-res Cycles-baked desk-albedo PBR planks when already hydrated!
+    if (!deskPbrLoaded) {
+      tableMat.map = swapTex(tableMat.map, buildCedarTableDiffuse(doc, renderer, img, currentAniso()));
+      tableMat.needsUpdate = true;
+      requestRender();
+    }
+  }
+
+  // W6-S4-01 / OD-W6-01: Hydrate Cycles-baked seamless PBR maps (Albedo, Normal, packed ORM [R=AO, G=Rough, B=Metal])
+  // directly onto all tabletop materials, cleanly disposing replaced procedural placeholders (zero GPU leaks!).
+  function setPbrImages(pbrMap) {
+    if (destroyed || !pbrMap || typeof pbrMap !== 'object') return false;
+    const aniso = currentAniso();
+    const toDispose = new Set();
+    const retire = (oldTex) => {
+      if (oldTex) {
+        anisoTextures.delete(oldTex);
+        toDispose.add(oldTex);
+      }
+    };
+    const bindNew = (img, opts) => (img ? trackTex(makeImagePbrTexture(img, renderer, { ...opts, anisoCap: aniso })) : null);
+    let appliedCount = 0;
+
+    // 1. Deep hand-planed Ouachita aged walnut workbench planks (desk-albedo / desk-normal / desk-orm)
+    const deskAlb = bindNew(pbrMap['desk-albedo'], { srgb: true, repeatX: 2.2, repeatY: 2.4 });
+    const deskNrm = bindNew(pbrMap['desk-normal'], { srgb: false, repeatX: 2.2, repeatY: 2.4 });
+    const deskOrm = bindNew(pbrMap['desk-orm'], { srgb: false, repeatX: 2.2, repeatY: 2.4 });
+    if (deskAlb) {
+      retire(tableMat.map);
+      tableMat.map = deskAlb;
+      tableMat.color.setHex(0xffffff);
+      deskPbrLoaded = true;
+      tableArtLoaded = true;
+      appliedCount++;
+    }
+    if (deskNrm) {
+      retire(tableMat.normalMap);
+      tableMat.normalMap = deskNrm;
+      tableMat.normalScale.set(0.95, 0.95);
+      tableMat.bumpMap = null;
+      appliedCount++;
+    }
+    if (deskOrm) {
+      if (tableMat.roughnessMap && tableMat.roughnessMap !== cedarRoughTex) retire(tableMat.roughnessMap);
+      tableMat.roughnessMap = deskOrm;
+      tableMat.aoMap = deskOrm;
+      tableMat.aoMapIntensity = 0.72;
+      tableMat.roughness = 1.0;
+      appliedCount++;
+    }
+    if (deskAlb || deskNrm || deskOrm) tableMat.needsUpdate = true;
+
+    // 2. Warm oiled aromatic red-cedar (sluice frame, lip, dividers & low-key dark Veil lid/frame)
+    const cedarAlb = bindNew(pbrMap['cedar-albedo'], { srgb: true, repeatX: 2, repeatY: 1 });
+    const cedarNrm = bindNew(pbrMap['cedar-normal'], { srgb: false, repeatX: 2, repeatY: 1 });
+    const cedarOrm = bindNew(pbrMap['cedar-orm'], { srgb: false, repeatX: 2, repeatY: 1 });
+    if (cedarAlb) {
+      retire(cedarWallTex);
+      retire(veilTopMat.map);
+      cedarWallTex = cedarAlb;
+      cedarFrameMat.map = cedarAlb;
+      cedarLipMat.map = cedarAlb;
+      cedarDividerMat.map = cedarAlb;
+      cedarDividerLipMat.map = cedarAlb;
+      veilFrameMat.map = cedarAlb;
+      veilFrameMat.color.setHex(0x6e5948); // low-key dark Pause Veil frame (maxGray < 110)
+      veilTopMat.map = cedarAlb;
+      veilTopMat.color.setHex(0x745f4d);   // low-key dark Pause Veil slats (maxGray < 110)
+      appliedCount++;
+    }
+    if (cedarNrm) {
+      retire(cedarBumpTex);
+      cedarBumpTex = null;
+      for (const m of [cedarFrameMat, cedarLipMat, cedarDividerMat, cedarDividerLipMat, veilFrameMat, veilTopMat]) {
+        if (m.normalMap && m.normalMap !== cedarNrm) retire(m.normalMap);
+        m.normalMap = cedarNrm;
+        m.normalScale.set(0.75, 0.75);
+        m.bumpMap = null;
+      }
+      appliedCount++;
+    }
+    if (cedarOrm) {
+      retire(cedarRoughTex);
+      cedarRoughTex = cedarOrm;
+      for (const m of [cedarFrameMat, cedarLipMat, cedarDividerMat, cedarDividerLipMat, veilFrameMat, veilTopMat]) {
+        m.roughnessMap = cedarOrm;
+        m.aoMap = cedarOrm;
+        m.aoMapIntensity = 0.55;
+      }
+      cedarFrameMat.roughness = 0.92;
+      cedarLipMat.roughness = 0.84;
+      cedarDividerMat.roughness = 0.92;
+      cedarDividerLipMat.roughness = 0.88;
+      veilFrameMat.roughness = 0.96;
+      veilTopMat.roughness = 0.96;
+      appliedCount++;
+    }
+    if (cedarAlb || cedarNrm || cedarOrm) {
+      for (const m of [cedarFrameMat, cedarLipMat, cedarDividerMat, cedarDividerLipMat, veilFrameMat, veilTopMat]) {
+        m.needsUpdate = true;
+      }
+    }
+
+    // 3. Directional lathe-brushed antique brass (tray hardware, loupe barrel/casing & low-key Veil brass)
+    const brassAlb = bindNew(pbrMap['brass-albedo'], { srgb: true, repeatX: 2, repeatY: 1 });
+    const brassNrm = bindNew(pbrMap['brass-normal'], { srgb: false, repeatX: 2, repeatY: 1 });
+    const brassOrm = bindNew(pbrMap['brass-orm'], { srgb: false, repeatX: 2, repeatY: 1 });
+    if (brassAlb) {
+      retire(brassTex);
+      brassTex = brassAlb;
+      brassMat.map = brassAlb;
+      brassEscutcheonMat.map = brassAlb;
+      loupeBrassMat.map = brassAlb;
+      veilBrassMat.map = brassAlb;
+      veilDailyFrameMat.map = brassAlb;
+      appliedCount++;
+    }
+    if (brassNrm) {
+      for (const m of [brassMat, brassEscutcheonMat, loupeBrassMat, veilBrassMat, veilDailyFrameMat]) {
+        if (m.normalMap && m.normalMap !== brassNrm) retire(m.normalMap);
+        m.normalMap = brassNrm;
+        m.normalScale.set(0.55, 0.55);
+      }
+      appliedCount++;
+    }
+    if (brassOrm) {
+      retire(brassRoughTex);
+      brassRoughTex = brassOrm;
+      for (const m of [brassMat, brassEscutcheonMat, loupeBrassMat]) {
+        m.roughnessMap = brassOrm;
+        m.metalnessMap = brassOrm;
+        m.aoMap = brassOrm;
+        m.aoMapIntensity = 0.50;
+        m.roughness = 1.0;
+        m.metalness = 1.0;
+      }
+      appliedCount++;
+    }
+    if (brassAlb || brassNrm || brassOrm) {
+      for (const m of [brassMat, brassEscutcheonMat, loupeBrassMat, veilBrassMat, veilDailyFrameMat]) {
+        m.needsUpdate = true;
+      }
+    }
+
+    // 4. Glazed warm-ivory antique surveyor's compass dial (North rail medallion)
+    const dialAlb = bindNew(pbrMap['compass-dial-albedo'], { srgb: true, clampEdge: true });
+    if (dialAlb) {
+      retire(compassDialTex);
+      compassDialTex = dialAlb;
+      compassDialMat.map = dialAlb;
+      compassDialMat.needsUpdate = true;
+      appliedCount++;
+    }
+
+    // 5. Pebbled dark saddle-leather & stitched gold-foil 'OUACHITA FIELD ASSAY' journal cover
+    const leaAlb = bindNew(pbrMap['leather-albedo'], { srgb: true, repeatX: 2, repeatY: 2 });
+    const leaNrm = bindNew(pbrMap['leather-normal'], { srgb: false, repeatX: 2, repeatY: 2 });
+    const leaOrm = bindNew(pbrMap['leather-orm'], { srgb: false, repeatX: 2, repeatY: 2 });
+    const covAlb = bindNew(pbrMap['journal-cover-albedo'], { srgb: true, clampEdge: true });
+    if (leaAlb) {
+      if (journalLeatherMat.map && journalLeatherMat.map !== leaAlb) retire(journalLeatherMat.map);
+      journalLeatherMat.map = leaAlb;
+      journalLeatherMat.color.setHex(0xffffff);
+      appliedCount++;
+    }
+    if (covAlb) {
+      retire(notebookCoverTex);
+      notebookCoverTex = covAlb;
+      journalTopMat.map = covAlb;
+      journalTopMat.color.setHex(0xffffff);
+      appliedCount++;
+    }
+    if (leaNrm) {
+      retire(leatherBumpTex);
+      leatherBumpTex = null;
+      for (const m of [journalLeatherMat, journalTopMat]) {
+        if (m.normalMap && m.normalMap !== leaNrm) retire(m.normalMap);
+        m.normalMap = leaNrm;
+        m.normalScale.set(0.75, 0.75);
+        m.bumpMap = null;
+      }
+      appliedCount++;
+    }
+    if (leaOrm) {
+      for (const m of [journalLeatherMat, journalTopMat]) {
+        if (m.roughnessMap && m.roughnessMap !== leaOrm) retire(m.roughnessMap);
+        m.roughnessMap = leaOrm;
+        m.aoMap = leaOrm;
+        m.aoMapIntensity = 0.55;
+        m.roughness = 1.0;
+      }
+      appliedCount++;
+    }
+    if (leaAlb || covAlb || leaNrm || leaOrm) {
+      journalLeatherMat.needsUpdate = true;
+      journalTopMat.needsUpdate = true;
+    }
+
+    // 6. Mossy stratified Ouachita Bigfork Chert / shale rock matrix (100% retiring leatherBumpTex!)
+    const shAlb = bindNew(pbrMap['shale-albedo'], { srgb: true, repeatX: 2, repeatY: 2 });
+    const shNrm = bindNew(pbrMap['shale-normal'], { srgb: false, repeatX: 2, repeatY: 2 });
+    const shOrm = bindNew(pbrMap['shale-orm'], { srgb: false, repeatX: 2, repeatY: 2 });
+    if (shAlb) {
+      if (shaleMatrixMat.map && shaleMatrixMat.map !== shAlb) retire(shaleMatrixMat.map);
+      shaleMatrixMat.map = shAlb;
+      shaleMatrixMat.color.setHex(0xffffff);
+      appliedCount++;
+    }
+    if (shNrm) {
+      if (shaleMatrixMat.normalMap && shaleMatrixMat.normalMap !== shNrm) retire(shaleMatrixMat.normalMap);
+      shaleMatrixMat.normalMap = shNrm;
+      shaleMatrixMat.normalScale.set(1.15, 1.15);
+      shaleMatrixMat.bumpMap = null;
+      appliedCount++;
+    }
+    if (shOrm) {
+      if (shaleMatrixMat.roughnessMap && shaleMatrixMat.roughnessMap !== shOrm) retire(shaleMatrixMat.roughnessMap);
+      shaleMatrixMat.roughnessMap = shOrm;
+      shaleMatrixMat.aoMap = shOrm;
+      shaleMatrixMat.aoMapIntensity = 0.65;
+      shaleMatrixMat.roughness = 1.0;
+      appliedCount++;
+    }
+    if (shAlb || shNrm || shOrm) shaleMatrixMat.needsUpdate = true;
+
+    // 7. Authentic horizontal Mount Ida quartz growth-striation normal map on clear crystal spires
+    const qNrm = bindNew(pbrMap['quartz-normal'], { srgb: false, repeatX: 1, repeatY: 2 });
+    if (qNrm) {
+      if (clearQuartzCrystalMat.normalMap && clearQuartzCrystalMat.normalMap !== qNrm) retire(clearQuartzCrystalMat.normalMap);
+      clearQuartzCrystalMat.normalMap = qNrm;
+      clearQuartzCrystalMat.normalScale.set(0.26, 0.26);
+      clearQuartzCrystalMat.needsUpdate = true;
+      appliedCount++;
+    }
+
+    // Dispose all replaced procedural placeholder textures cleanly once
+    for (const oldT of toDispose) {
+      if (!anisoTextures.has(oldT)) {
+        try { oldT.dispose(); } catch {}
+      }
+    }
+
+    if (appliedCount > 0) {
+      pbrTexturesLoaded = true;
+      pbrTextureCount = appliedCount;
+      requestRender();
+      return true;
+    }
+    return false;
   }
 
   function getLayout() {
@@ -4607,6 +4899,8 @@ export function createBoard3DRenderer(options = {}) {
       gridSize: state.gridSize,
       orientationMode: state.orientationMode,
       tableArtLoaded,
+      pbrTexturesLoaded,
+      pbrTextureCount,
       propsVisible: { ...propsVisibility },
       cameraPitchDeg: camPitchDeg,
       cameraFov: camera.fov,
@@ -4756,7 +5050,8 @@ export function createBoard3DRenderer(options = {}) {
     veinCollarGeos = null;
   }
 
-  // Initial setup & first frame
+  // Initial setup, optional constructor PBR hydration & first frame
+  if (options.pbrImages) setPbrImages(options.pbrImages);
   rebuildGridGeometry();
   resize({ width: viewW, height: viewH, dpr: rawDpr, gridSize: state.gridSize, immediate: true });
 
@@ -4773,6 +5068,7 @@ export function createBoard3DRenderer(options = {}) {
     setBoard,
     setState,
     setTableArtImage,
+    setPbrImages,
     startTumble,
     skipTumble,
     snapVeilClosed,
