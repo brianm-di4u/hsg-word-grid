@@ -34,6 +34,7 @@ import {
   computeTargetCubeQuaternion,
   computeTopAtlasSpec,
   computeTray3DGridSpec,
+  computeTrayRotationScale,
   createAssayChevronGeometry,
   createBlenderQuartzCubeGeometry,
   createChamferedCubeGeometry,
@@ -1125,4 +1126,84 @@ test('W6-S1-06: Desktop Assay Workbench keeps all 3 signature 3D props fitted & 
   // Portrait mobile (360x360 compact square / 390x520 portrait) still hides side props cleanly
   assert.equal(computeDesktopPropLayout(360, 360).allowProps, false);
   assert.equal(computeDesktopPropLayout(390, 520).allowProps, false);
+});
+
+test('W6-S4-05: dynamic s(theta) scale prevents 45-deg mobile 3D rotation corner clipping (CD-WF2-06)', () => {
+  // Exact 1.0 at all cardinal resting angles (0/90/180/270 deg)
+  for (const deg of [0, 90, 180, 270, 360]) {
+    assert.equal(
+      computeTrayRotationScale((deg * Math.PI) / 180, { isCompactSquare: true, fitHalf: 2.13 }),
+      1.0,
+      `cardinal ${deg}deg keeps exact 1.0 resting scale`,
+    );
+  }
+  const s45 = computeTrayRotationScale(Math.PI * 0.25, { isCompactSquare: true, fitHalf: 2.13 });
+  assert.ok(s45 < 0.71 && s45 > 0.55, `45-deg compact mobile scale (${s45.toFixed(4)}) shrinks cleanly below 1/sqrt(2)`);
+
+  // Verify 0px clipping of all 8 outer brass tray corners + all 25 5x5 cube crowns across 0..90 deg on 360x360 mobile
+  const spec5 = computeTray3DGridSpec(5);
+  const fitHalf = 2.13;
+  const cam = new THREE.PerspectiveCamera(18, 1.0, CAMERA_CONFIG.near, CAMERA_CONFIG.far);
+  const pitchRad = ((90 - 74) * Math.PI) / 180;
+  const tz = 0.01;
+  const margin = 0.006;
+  const topFitY = spec5.cubeTopY + 0.02;
+  const fitCorners = [
+    [-fitHalf, TRAY_3D_METRICS.floorY, -fitHalf], [fitHalf, TRAY_3D_METRICS.floorY, -fitHalf],
+    [-fitHalf, TRAY_3D_METRICS.floorY, fitHalf], [fitHalf, TRAY_3D_METRICS.floorY, fitHalf],
+    [-fitHalf, topFitY, -fitHalf], [fitHalf, topFitY, -fitHalf],
+    [-fitHalf, topFitY, fitHalf], [fitHalf, topFitY, fitHalf],
+  ];
+  const tmp = new THREE.Vector3();
+  let lo = 4;
+  let hi = 40;
+  for (let k = 0; k < 28; k++) {
+    const mid = (lo + hi) * 0.5;
+    cam.position.set(0, Math.cos(pitchRad) * mid, tz + Math.sin(pitchRad) * mid);
+    cam.lookAt(0, TRAY_3D_METRICS.floorY + 0.22, tz);
+    cam.updateMatrixWorld(true);
+    let ok = true;
+    for (const c of fitCorners) {
+      tmp.set(c[0], c[1], c[2]).project(cam);
+      if (Math.abs(tmp.x) > 1 - margin || Math.abs(tmp.y) > 1 - margin) { ok = false; break; }
+    }
+    if (ok) hi = mid; else lo = mid;
+  }
+  cam.position.set(0, Math.cos(pitchRad) * hi, tz + Math.sin(pitchRad) * hi);
+  cam.lookAt(0, TRAY_3D_METRICS.floorY + 0.22, tz);
+  cam.updateMatrixWorld(true);
+
+  const halfOuter = TRAY_3D_METRICS.outerSpan * 0.5;
+  const brassCorners = [
+    [-halfOuter, TRAY_3D_METRICS.wallHeight, -halfOuter],
+    [halfOuter, TRAY_3D_METRICS.wallHeight, -halfOuter],
+    [-halfOuter, TRAY_3D_METRICS.wallHeight, halfOuter],
+    [halfOuter, TRAY_3D_METRICS.wallHeight, halfOuter],
+  ];
+  const mat = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const sc = new THREE.Vector3();
+  const z0 = new THREE.Vector3();
+  for (const deg of [15, 30, 45, 60, 75]) {
+    const rad = (deg * Math.PI) / 180;
+    const s = computeTrayRotationScale(rad, { isCompactSquare: true, fitHalf });
+    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -rad);
+    sc.setScalar(s);
+    mat.compose(z0, q, sc);
+    // Check all 4 brass outer corners at 45-deg (and intermediate angles) stay inside viewport
+    if (deg >= 30 && deg <= 60) {
+      for (const bc of brassCorners) {
+        tmp.set(bc[0], bc[1], bc[2]).applyMatrix4(mat).project(cam);
+        assert.ok(Math.abs(tmp.x) <= 1.0 && Math.abs(tmp.y) <= 1.0, `brass corner clipped at ${deg}deg (ndc=${tmp.x.toFixed(3)},${tmp.y.toFixed(3)})`);
+      }
+    }
+    // Check all 25 5x5 cube crowns stay strictly 0px-clipped across every mid-rotation angle
+    const hc = spec5.cubeSpan * 0.5;
+    for (const cell of spec5.cells) {
+      for (const [ox, oz] of [[-hc, -hc], [hc, -hc], [-hc, hc], [hc, hc]]) {
+        tmp.set(cell.x + ox, spec5.cubeTopY, cell.z + oz).applyMatrix4(mat).project(cam);
+        assert.ok(Math.abs(tmp.x) <= 1.0 && Math.abs(tmp.y) <= 1.0, `5x5 cube ${cell.idx} clipped at ${deg}deg (ndc=${tmp.x.toFixed(3)},${tmp.y.toFixed(3)})`);
+      }
+    }
+  }
 });

@@ -20,6 +20,7 @@ import {
   ON_QUARTZ_SIGNALS,
   QUARTZ_STATES,
   SEMANTIC_CHANNELS,
+  rotationScale,
 } from './materials.js';
 import {
   effectiveCubeAngle,
@@ -213,6 +214,24 @@ export function computeDesktopPropLayout(viewW, viewH) {
     margin,
     props,
   };
+}
+
+// Smooth trigonometric s(theta) scale-down during 3D board rotation preventing 45-deg corner clipping (W6-S4-05, CD-WF2-06)
+export function computeTrayRotationScale(angleRad = 0, opts = {}) {
+  const baseS = rotationScale(angleRad);
+  const rotFrac = Math.abs(Math.sin(2 * angleRad));
+  if (rotFrac < 1e-5) return 1.0;
+  const isCompactSquare = Boolean(opts.isCompactSquare);
+  const isPortrait = Boolean(opts.isPortrait);
+  const outerHalf = TRAY_3D_METRICS.outerSpan * 0.5 + 0.08;
+  const fitHalf = Number(opts.fitHalf) > 0 ? Number(opts.fitHalf) : outerHalf;
+  let extraFit = 1.0;
+  if (isCompactSquare) {
+    extraFit = clamp(fitHalf / outerHalf, 0.78, 0.96);
+  } else if (isPortrait) {
+    extraFit = 0.94;
+  }
+  return baseS * (1 - rotFrac * (1 - extraFit));
 }
 
 export const TRAY_3D_METRICS = Object.freeze({
@@ -1338,6 +1357,28 @@ function buildCedarTableDiffuse(doc, renderer, artImg = null, anisoCap = 16) {
   g.fillRect(0, 0, w, h);
 
   const tex = makeTexture(c, renderer, true, anisoCap);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+// W6-S4-05: Radial edge feather mask blending portrait/mobile 3D tabletop surround smoothly into #1F3324 Ouachita pine
+function buildPortraitFeatherTex(doc, renderer) {
+  const s = 64;
+  const c = makeCanvas(doc, s, s);
+  const g = c.getContext('2d');
+  if (g) {
+    g.clearRect(0, 0, s, s);
+    const half = s * 0.5;
+    const grad = g.createRadialGradient(half, half, s * 0.24, half, half, s * 0.48);
+    grad.addColorStop(0.0, 'rgba(31, 51, 36, 0.0)');
+    grad.addColorStop(0.54, 'rgba(31, 51, 36, 0.0)');
+    grad.addColorStop(0.82, 'rgba(31, 51, 36, 0.72)');
+    grad.addColorStop(1.0, 'rgba(31, 51, 36, 1.0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, s, s);
+  }
+  const tex = makeTexture(c, renderer, true, 1);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   return tex;
@@ -2653,6 +2694,20 @@ export function createBoard3DRenderer(options = {}) {
   tableMesh.receiveShadow = true;
   scene.add(tableMesh);
 
+  // W6-S4-05: Soft #1F3324 radial vignette feathering portrait/compact mobile stage edges into Ouachita pine backdrop
+  const portraitFeatherTex = trackTex(buildPortraitFeatherTex(doc, renderer));
+  const portraitFeatherMat = new THREE.MeshBasicMaterial({
+    map: portraitFeatherTex,
+    transparent: true,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const portraitFeatherMesh = new THREE.Mesh(new THREE.PlaneGeometry(9.6, 9.6), portraitFeatherMat);
+  portraitFeatherMesh.rotation.x = -Math.PI * 0.5;
+  portraitFeatherMesh.position.y = 0.002;
+  portraitFeatherMesh.visible = false;
+  scene.add(portraitFeatherMesh);
+
   // Handcrafted Mitered Ouachita Cedar, Brushed Brass & Prop PBR Materials (all vertexColors: true for baked crevice AO!)
   const cedarFrameMat = registerBumpMat(
     registerEnvMat(
@@ -3403,6 +3458,8 @@ export function createBoard3DRenderer(options = {}) {
   let camPitchDeg = CAMERA_CONFIG.pitchDesktopDeg;
   let camDist = 12;
   let camTargetZ = 0.08;
+  let lastFraming = { isCompactSquare: false, isPortrait: false, fitHalf: TRAY_3D_METRICS.outerSpan * 0.5 + 0.08 };
+  let lastTrayRotScale = 1.0;
   let propsVisibility = { quartz: true, loupe: true, notebook: true };
 
   // Sleeping 0 Hz rAF & telemetry
@@ -3735,6 +3792,7 @@ export function createBoard3DRenderer(options = {}) {
           : CAMERA_CONFIG.pitchDesktopDeg;
     camTargetZ = isPortrait || isCompactSquare ? 0.01 : 0.14;
 
+    let activeFitHalf = TRAY_3D_METRICS.outerSpan * 0.5 + 0.08;
     if (isCompactSquare) {
       const lay2d = computeTrayLayout({
         outerPx: Math.min(viewW, viewH),
@@ -3744,11 +3802,15 @@ export function createBoard3DRenderer(options = {}) {
         dpr: viewDpr,
       });
       const innerFrac = Math.max(0.86, 1 - 2 * (lay2d.bezelPx / Math.max(120, lay2d.outerPx)));
-      const fitHalf = clamp((TRAY_3D_METRICS.innerSpan * 0.5) / innerFrac, 2.08, 2.22);
-      camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, 0.0, fitHalf, state.spec.cubeTopY + 0.02);
+      activeFitHalf = clamp((TRAY_3D_METRICS.innerSpan * 0.5) / innerFrac, 2.08, 2.22);
+      camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, 0.0, activeFitHalf, state.spec.cubeTopY + 0.02);
     } else {
       camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, 0.08);
     }
+    lastFraming = { isCompactSquare, isPortrait, fitHalf: activeFitHalf };
+    const usePortraitFeather = isCompactSquare || isPortrait;
+    portraitFeatherMesh.visible = usePortraitFeather;
+    scene.background.setHex(usePortraitFeather ? 0x1f3324 : 0x142117);
     applyCameraPose(camDist, camPitchDeg, camTargetZ);
 
     // W6-S1-06: Position 3D ambient workbench props responsively across S07, S08 & S10/S11 (aspect >= 1.08)
@@ -4102,8 +4164,10 @@ export function createBoard3DRenderer(options = {}) {
     const baseRot = frame ? frame.rotation : state.rotation;
     const trayAngleRad = currentTrayAngleRad();
 
-    // Update tray physical 3D rotation around Y (clockwise = negative Y rotation)
+    // Update tray physical 3D rotation around Y (clockwise = negative Y rotation) + dynamic s(theta) scale (W6-S4-05)
+    lastTrayRotScale = computeTrayRotationScale(trayAngleRad, lastFraming);
     trayGroup.rotation.y = -trayAngleRad;
+    trayGroup.scale.setScalar(lastTrayRotScale);
     classicPlate.visible = state.ruleset === 'classic';
     if (escutcheonMesh) escutcheonMesh.visible = state.ruleset === 'classic';
 
@@ -4444,9 +4508,9 @@ export function createBoard3DRenderer(options = {}) {
     _ndc.set((localX / viewW) * 2 - 1, -(localY / viewH) * 2 + 1);
     _raycaster.setFromCamera(_ndc, camera);
 
-    // Intersect top-face plane y = cubeTopY in world space, then transform into trayGroup local space
-    // (works smoothly even mid-90-degree rotation!).
-    _cubePlane.set(UP_AXIS, -spec.cubeTopY);
+    // Intersect top-face plane y = cubeTopY * scale in world space, then transform into trayGroup local space
+    // (works smoothly even mid-90-degree rotation with dynamic s(theta) scaling!).
+    _cubePlane.set(UP_AXIS, -(spec.cubeTopY * (trayGroup.scale.y || 1)));
     if (!_raycaster.ray.intersectPlane(_cubePlane, _hitWorld)) return null;
 
     _invTray.copy(trayGroup.matrixWorld).invert();
@@ -5269,6 +5333,8 @@ export function createBoard3DRenderer(options = {}) {
       sideWallMode: tumble.active ? 'tumble_glyphs' : 'settled_frosted',
       rotation: rig ? rig.getRotation() : state.rotation,
       rotating: rotAnim.active || Boolean(rig && rig.isRotating()),
+      trayRotationScale: +lastTrayRotScale.toFixed(4),
+      portraitEdgeFeatherActive: portraitFeatherMesh.visible,
       gridSize: state.gridSize,
       orientationMode: state.orientationMode,
       tableArtLoaded,
@@ -5369,6 +5435,7 @@ export function createBoard3DRenderer(options = {}) {
     collectMat(veinMineralDimMat);
     collectMat(veinPipMat);
     collectMat(tableMat);
+    collectMat(portraitFeatherMat);
     collectMat(cedarFrameMat);
     collectMat(cedarLipMat);
     collectMat(feltFootMat);
