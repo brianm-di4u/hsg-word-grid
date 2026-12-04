@@ -1166,3 +1166,33 @@ test('W6-S2-02: #assay-next-dig docks above #assay-replay-bar outside list, open
 
   ui.destroy();
 });
+
+test('W6-S2-04: Mode Drawer Rival bio stays synced with selected card on programmatic focus, surfaces tactical playstyle intel & compacts desktop spacing', () => {
+  // 1. All 4 rivals expose actionable mechanical counter-play cues in fieldTagLine2 (not wardrobe descriptions)
+  for (const id of ['boone', 'holloway', 'vance', 'mercer']) {
+    const c = formatRivalDrawerCard(id, {});
+    assert.match(c.fieldTagLine2, /(letter|Vein|Bridge|overlap|pressure|cluster|Specimen)/i, `${id} fieldTagLine2 contains tactical counter-play cue: "${c.fieldTagLine2}"`);
+    assert.equal(/(flannel|headscarf|spectacles|beard)/i.test(c.fieldTagLine2), false, `${id} fieldTagLine2 omits wardrobe description`);
+  }
+
+  // 2. Programmatic focus on unselected rival card MUST NOT desync #s03-rival-tag away from checked rival
+  const doc = makeFakeDom();
+  for (const id of [
+    'app', 'sheet-backdrop', 'sheet-modes', 's03-mode-tabs', 's03-rival-section', 's03-daily-section',
+    's03-relaxed-section', 's03-grid-section', 's03-dur-section', 's03-rival-list', 's03-rival-tag',
+    's03-rival-boast', 'btn-s03-classic', 's03-orient-group', 's03-orient-hint', 'btn-s03-launch-label',
+  ]) doc.makeNode('div', id);
+  const ui = createUiController({ document: doc });
+  ui.openModeDrawer({ defaultTab: 'rival', rivalId: 'boone', rivalRecords: {} });
+  assert.match(doc.getElementById('s03-rival-tag').textContent, /Boone/i, 'Initial bio matches selected Boone');
+  const hollowayBtn = doc.getElementById('s03-rival-list').children.find((c) => c.id === 'rival-opt-holloway');
+  assert.ok(hollowayBtn, 'Holloway rival card mounted in #s03-rival-list');
+  hollowayBtn.dispatch('focus', {});
+  assert.match(doc.getElementById('s03-rival-tag').textContent, /Boone/i, 'Programmatic focus on Holloway does not desync bio from selected Boone');
+  hollowayBtn.click();
+  assert.match(doc.getElementById('s03-rival-tag').textContent, /Holloway/i, 'Explicit selection click updates bio to Holloway');
+
+  // 3. Desktop CSS compacts #sheet-modes vertical rhythm so #s03-orient-hint fits above 800px fold
+  assert.match(CSS, /#sheet-modes \.sheet__body\{gap:6px/, 'Desktop #sheet-modes compacts vertical spacing above 800px fold');
+  ui.destroy();
+});

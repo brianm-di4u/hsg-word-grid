@@ -391,6 +391,7 @@ html[data-hand="left"] .bench-root:is([data-screen^="S10"],[data-screen^="S11"])
 .assay-s11-bar{height:58px;padding:8px 18px 6px;border-bottom:1px solid rgba(140,118,82,.35)}
 .bench-root:is([data-screen^="S10"],[data-screen^="S11"]) .workbench-rail{padding:10px 18px 16px}
 .sheet--drawer{top:0;left:auto;width:420px;max-height:100dvh;border-top:0;border-left:2px solid var(--br2);border-radius:0;box-shadow:-12px 0 32px rgba(7,11,8,.58)}
+#sheet-modes{gap:6px;padding:8px 14px}#sheet-modes .sheet__body{gap:6px;padding:2px}#sheet-modes .setup-block{gap:4px}#sheet-modes .rival-card{min-height:46px;padding:4px 6px}#sheet-modes .rival-field-tag,#sheet-modes .contested-rule-note{padding:4px 8px}#sheet-modes .rival-boast{font-size:12px;line-height:1.25}#sheet-modes .sheet__foot{padding-top:2px}
 .rival-card .rival-pip__avatar{width:44px;height:44px}
 .tray-banner__vignette{width:160px}
 .sheet--folio,.sheet--cabinet{max-width:920px;left:50%;right:auto;width:100%;transform:translate3d(-50%,0,0);border-left:1.5px solid var(--br2);border-right:1.5px solid var(--br2);box-shadow:0 0 40px rgba(7,11,8,.65)}

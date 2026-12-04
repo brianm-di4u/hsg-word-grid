@@ -159,10 +159,19 @@ export const tests = [
             monoHidden: mono ? mono.hasAttribute('hidden') : false,
           };
         });
-        return { activeId, cards };
+        return {
+          activeId,
+          cards,
+          tagText: document.getElementById('s03-rival-tag')?.textContent?.trim() || '',
+          orientHintBottom: +document.getElementById('s03-orient-hint').getBoundingClientRect().bottom.toFixed(1),
+          drawerFootTop: +document.querySelector('#sheet-modes .sheet__foot').getBoundingClientRect().top.toFixed(1),
+          vh: window.innerHeight,
+        };
       });
 
       t.equal(drawerAudit.activeId, 'rival-opt-holloway', 'CD-WF3-12: lazy rival WebP decode does not steal focus');
+      t.expect(/Boone/i.test(drawerAudit.tagText), `W6-S2-04: programmatic focus does not desync #s03-rival-tag away from checked Boone ("${drawerAudit.tagText}")`);
+      t.expect(drawerAudit.orientHintBottom <= drawerAudit.drawerFootTop + 2 && drawerAudit.orientHintBottom <= drawerAudit.vh, `W6-S2-04: #s03-orient-hint sits above 800px fold (${drawerAudit.orientHintBottom}px <= ${drawerAudit.drawerFootTop}px)`);
       t.equal(drawerAudit.cards.length, 4, 'All 4 Ouachita AI Rival cards mounted');
       for (const c of drawerAudit.cards) {
         t.equal(c.imgHidden, false, `Rival ${c.id} painted portrait visible`);

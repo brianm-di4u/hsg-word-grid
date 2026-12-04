@@ -19,6 +19,7 @@ export const RIVAL_META = Object.freeze({
   boone: Object.freeze({
     id: 'boone',
     boast: 'I mostly pan the easy creek gravel—plenty of short finds for a sunny morning.',
+    tacticalCue: 'Pans 3–4 letter creek finds · Low overlap · Out-assay him with 5+ letter words',
     traits: Object.freeze(['Weathered canvas sun-hat', 'Plaid flannel & creek bandana', 'Canvas creek-pouch strap']),
     lengthWeights: Object.freeze({ 3: 2.5, 4: 2.1, 5: 0.7, 6: 0.22, 7: 0.08, 8: 0.04 }),
     clusterBoost: 1.5,
@@ -29,6 +30,7 @@ export const RIVAL_META = Object.freeze({
   holloway: Object.freeze({
     id: 'holloway',
     boast: 'Sort the tray methodically—every root cluster hides two or three clean points.',
+    tacticalCue: 'Sweeps 4–5 letter root clusters · Moderate overlap · Dodge common plurals & hunt Veins',
     traits: Object.freeze(['Sage-forest headscarf', 'Brow-mounted brass eye-loupe', 'Clay-dusted sorting apron']),
     lengthWeights: Object.freeze({ 3: 0.95, 4: 1.85, 5: 1.75, 6: 0.95, 7: 0.35, 8: 0.15 }),
     clusterBoost: 2.6,
@@ -39,6 +41,7 @@ export const RIVAL_META = Object.freeze({
   vance: Object.freeze({
     id: 'vance',
     boast: 'Follow the quartz veins and read the geology—long formations always out-assay quick chatter.',
+    tacticalCue: 'Targets 5–7 letter Vein words & Specimens · High overlap · Race for 3× Bridges',
     traits: Object.freeze(['Dark bob & round field spectacles', 'Khaki field vest & brass lens', 'Slung canvas topo-map tube']),
     lengthWeights: Object.freeze({ 3: 0.4, 4: 1.05, 5: 2.2, 6: 2.5, 7: 2.0, 8: 1.2 }),
     clusterBoost: 2.2,
@@ -49,6 +52,7 @@ export const RIVAL_META = Object.freeze({
   mercer: Object.freeze({
     id: 'mercer',
     boast: 'I bridge both seams before last light hits. Bring your longest words if you want clear claims.',
+    tacticalCue: 'Hunts 6–8 letter Bridges & rare roots · Heavy pressure · Claim unique long Bridges early',
     traits: Object.freeze(['Squared dark prospector cap', 'Silver-white beard & brows', 'Leather satchel & brass pocket-watch fob']),
     lengthWeights: Object.freeze({ 3: 0.25, 4: 0.8, 5: 2.0, 6: 2.7, 7: 2.9, 8: 2.5 }),
     clusterBoost: 2.0,

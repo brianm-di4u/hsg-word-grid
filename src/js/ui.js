@@ -229,7 +229,7 @@ export function formatRivalDrawerCard(id, rec = {}) {
   return Object.freeze({
     id: p.id, tier: p.tier, name: p.name, role: p.role, monogram: MONO[p.id] || 'QS',
     metaLine: w > 0 ? `✓ Defeated · Best ${bm >= 0 ? '+' : ''}${bm}` : `Tier ${p.tier} · ${p.role}`, defeated: w > 0,
-    fieldTagLine1: `${p.name} — Tier ${p.tier} ${p.role}`, fieldTagLine2: m.traits.join(' · '), boast: m.boast,
+    fieldTagLine1: `${p.name} — Tier ${p.tier} ${p.role}`, fieldTagLine2: m.tacticalCue || m.traits.join(' · '), boast: m.boast,
   });
 }
 
@@ -663,7 +663,6 @@ export function createUiController(o = {}) {
         const inf = mk('span', 'rival-card__info'); inf.appendChild(mk('span', 'rival-card__name', c.name)); inf.appendChild(mk('span', 'rival-card__meta', c.metaLine));
         b.appendChild(av); b.appendChild(inf);
         b.addEventListener('click', () => { setup.rivalId = id; setGrp('s03-rival-list', 'data-rival-id', id); syncDrawer(recs); cb.onRivalPreview?.(id); });
-        b.addEventListener('focus', () => renderRivalTag(id, recs));
         ls.appendChild(b);
       }
     }
