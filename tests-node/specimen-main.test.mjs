@@ -25,6 +25,7 @@ import {
   getSpecimenStampsTotalBytes,
   renderStampSvgMarkup,
 } from '../src/js/specimen-ui.js';
+import { ASSAY_RANKS } from '../src/js/config.js';
 import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
 import { createDefaultSave } from '../src/js/storage.js';
 
@@ -2145,7 +2146,9 @@ test('W6-S2-03: Act-2 Midway fires on quartz_seam OR 50% clock with rank/brass p
   // 2. Reaching quartz_seam (rankIndex >= 1) triggers Act-2 Midway early (visual .is-promoted + brass gleam + midway_milestone audio)
   const beforeMid = ctrl.hooks.getAudioLog().filter((e) => (e.cue || e.event) === 'midway_milestone').length;
   ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3], submit: true }); // QUART (8 pts on tiny low-C_common tray -> crosses quartz_seam!)
-  assert.ok(['quartz_seam', 'crystal_cluster', 'motherlode', 'geode'].includes(ctrl.hooks.getState().rank), `Rank reached >= quartz_seam (got ${ctrl.hooks.getState().rank})`);
+  const validPostPebbleRanks = ['quartz_seam', 'crystal_cluster', 'cathedral_point', 'motherlode', 'crown'];
+  assert.deepEqual(validPostPebbleRanks, ASSAY_RANKS.slice(1).map((r) => r.id), 'Post-Pebble rank list matches ASSAY_RANKS in config.js');
+  assert.ok(validPostPebbleRanks.includes(ctrl.hooks.getState().rank), `Rank reached >= quartz_seam (got ${ctrl.hooks.getState().rank})`);
   const afterMid = ctrl.hooks.getAudioLog().filter((e) => (e.cue || e.event) === 'midway_milestone').length;
   assert.equal(afterMid, beforeMid + 1, 'Reaching quartz_seam triggers midway_milestone early');
   assert.equal(doc.getElementById('hud-rank-delta').classList.contains('is-promoted'), true, 'Midway pulses #hud-rank-delta.is-promoted');
@@ -2478,4 +2481,18 @@ test('W6-S6-05: deferred 3D boot skips WebGL init at first paint, warms via rAF/
   ctrl4.destroy();
   assert.deepEqual(win4._pendingCounts(), { raf: 0, idle: 0 }, 'destroy() cancels pending deferred warmup handles');
   assert.equal(spy4.stats.creates, 0, 'destroyed controller never constructs WebGL');
+});
+
+test('W6-S2-11: #rpanel-howto names real ASSAY_RANKS endpoints (Pebble to Crown) and never references non-existent Geode rank', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'src/index.html'), 'utf8');
+  const start = html.indexOf('id="rpanel-howto"');
+  const end = html.indexOf('id="rpanel-settings"', start);
+  assert.ok(start > 0 && end > start, '#rpanel-howto panel exists in src/index.html');
+  const howtoHtml = html.slice(start, end);
+  const firstRank = ASSAY_RANKS[0];
+  const topRank = ASSAY_RANKS[ASSAY_RANKS.length - 1];
+  assert.equal(firstRank.id, 'pebble');
+  assert.equal(topRank.id, 'crown');
+  assert.match(howtoHtml, /Assay Ranks \(Pebble to Crown\)/, '#rpanel-howto cites actual Assay Rank endpoints (Pebble to Crown)');
+  assert.equal(/\bGeode\b/i.test(howtoHtml), false, '#rpanel-howto must never cite non-existent Geode rank');
 });

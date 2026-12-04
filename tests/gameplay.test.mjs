@@ -676,13 +676,15 @@ export const tests = [
         const text = panel ? panel.textContent : '';
         return {
           visible: Boolean(panel && !panel.hasAttribute('hidden')),
-          hasTrayScaleCopy: /Assay Ranks.*scale to each tray/i.test(text),
+          hasTrayScaleCopy: /Assay Ranks \(Pebble to Crown\).*scale to each tray/i.test(text),
+          hasGeodeRank: /\bGeode\b/i.test(text),
           hasJargon: /\b(C_common|SCOWL|ENABLE|Chebyshev|DAWG|Trie)\b/i.test(text),
           overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
         };
       });
       t.equal(howtoCheck.visible, true, '#rpanel-howto panel visible');
-      t.equal(howtoCheck.hasTrayScaleCopy, true, 'W6-S2-11: #rpanel-howto explains tray-proportional Assay Ranks');
+      t.equal(howtoCheck.hasTrayScaleCopy, true, 'W6-S2-11: #rpanel-howto explains tray-proportional Assay Ranks (Pebble to Crown)');
+      t.equal(howtoCheck.hasGeodeRank, false, 'W6-S2-11: #rpanel-howto never cites non-existent Geode rank');
       t.equal(howtoCheck.hasJargon, false, 'CD-WF5-02: zero pipeline jargon in #rpanel-howto');
       t.equal(howtoCheck.overflowX, false, 'Zero horizontal overflow in #rpanel-howto');
       await t.shot('gp-w6-s2-11-howto');

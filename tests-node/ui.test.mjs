@@ -891,7 +891,8 @@ test('W6-S2-11: #rpanel-howto documents tray-proportional Assay Ranks with zero 
   const howtoEnd = HTML.indexOf('id="rpanel-settings"', howtoStart);
   assert.ok(howtoStart > 0 && howtoEnd > howtoStart, '#rpanel-howto panel exists in src/index.html');
   const howtoHtml = HTML.slice(howtoStart, howtoEnd);
-  assert.match(howtoHtml, /Assay Ranks.*scale to each tray/i, '#rpanel-howto explains tray-proportional Assay Ranks');
+  assert.match(howtoHtml, /Assay Ranks \(Pebble to Crown\).*scale to each tray/i, '#rpanel-howto explains tray-proportional Assay Ranks using real rank endpoints');
+  assert.equal(/\bGeode\b/i.test(howtoHtml), false, '#rpanel-howto must never reference non-existent Geode rank');
   assert.equal(/\b(C_common|SCOWL|ENABLE|Chebyshev|DAWG|Trie|Mulberry32|localStorage)\b/i.test(howtoHtml), false, 'Zero pipeline jargon in #rpanel-howto');
 
   // 2. Verify CSS .rank-meter__label.is-promoted has ochre highlight + reduced-motion static parity
