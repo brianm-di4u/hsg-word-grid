@@ -199,22 +199,28 @@ export const tests = [
       });
       t.expect(s01Check.ok, 'VP-01 S01_BOOT_LOADING renders cleanly with 0 overflow');
 
-      // S02 Title Bench at 100% scale (Visit 1: Quick Dig hero, Daily Dig '1 Shot Today', hero <= 30% / 168px)
+      // S02 Title Bench at 100% scale (Visit 1: Quick Dig 4x4 & 5x5 row per OD-W4-02, Daily Dig '1 Shot Today', hero <= 30% / 168px)
       await auditScreenGeometry(t, 'VP-01-S02-100%', { allowScrollY: false, checkInteractiveBorders: true });
       const titleHero100 = await t.page.evaluate(() => {
         const hero = document.getElementById('title-hero').getBoundingClientRect();
         const qd = document.getElementById('btn-quick-dig');
+        const qd5 = document.getElementById('btn-quick-dig-5');
+        const qdR = qd.getBoundingClientRect();
+        const qd5R = qd5.getBoundingClientRect();
         const ddCue = document.getElementById('daily-cta-cue');
         const peek = document.getElementById('title-specimen-peek');
         return {
           heroH: hero.height,
           quickDigPrimary: qd.classList.contains('btn--primary'),
+          quickDig5Primary: qd5.classList.contains('btn--primary'),
+          quickRowAligned: qdR.height >= 44 && qd5R.height >= 44 && qd5R.left >= qdR.right - 1 && Math.abs(qdR.top - qd5R.top) <= 2,
           dailyCueVisible: !ddCue.hasAttribute('hidden') && ddCue.textContent.trim() === '1 Shot Today',
           peekHiddenVisit1: peek.hasAttribute('hidden'),
         };
       });
       t.expect(titleHero100.heroH <= 168.5, `VP-01 Visit-1 hero height ${titleHero100.heroH.toFixed(1)} <= 168px`);
-      t.expect(titleHero100.quickDigPrimary, 'Visit-1 Quick Dig weighted primary');
+      t.expect(titleHero100.quickDigPrimary && titleHero100.quickDig5Primary, 'Visit-1 Quick Dig 4x4 & 5x5 weighted primary (OD-W4-02)');
+      t.expect(titleHero100.quickRowAligned, 'VP-01 Quick Dig 4x4 & 5x5 sit cleanly side-by-side (>= 44px height, 0 overlap, OD-W4-02)');
       t.expect(titleHero100.dailyCueVisible, 'Visit-1 Daily Dig shows inline 1 Shot Today cue');
       t.expect(titleHero100.peekHiddenVisit1, 'Visit-1 empty peeking Specimen badge hidden (CD-WF2-09)');
       await t.shot('gb-vp01-360x560-s02-title');
@@ -482,18 +488,32 @@ export const tests = [
       await t.shot('gb-vp06-1280x720-s04-specimens');
       await t.game('act', 'closeSheet');
 
-      // ── VP-07: 1440x900 & 2560x1080 Ultrawide (<= 920px Centered Workbench, <= 520px Tray) ──
+      // ── VP-07: 1440x900 & 2560x1080 Ultrawide (OD-W4-01 Full-Bleed Angled Tabletop Split-Pane + Compact HUD Rail) ──
       await setVp(t, 1440, 900);
+      await t.game('act', 'setForcedBoard', { faces: FORCED_4X4, veinIndices: [0, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+      await t.waitFrames(2);
       await auditScreenGeometry(t, 'VP-07-1440x900-S07', { allowScrollY: false });
+      const uw1440 = await t.page.evaluate(() => {
+        const wb = document.getElementById('screen-workbench').getBoundingClientRect();
+        const tray = document.getElementById('tray-wrap').getBoundingClientRect();
+        const rail = document.getElementById('workbench-rail').getBoundingClientRect();
+        return { wbWidth: wb.width, trayW: tray.width, trayH: tray.height, railW: rail.width, splitSideBySide: rail.left >= tray.right - 2 };
+      });
+      t.expect(uw1440.wbWidth >= 1438 && uw1440.wbWidth <= 1441, `1440x900 workbench full-bleed (got ${uw1440.wbWidth.toFixed(1)}px, OD-W4-01)`);
+      t.expect(uw1440.trayW >= 1000 && uw1440.trayH >= 890, `1440x900 full-bleed angled stage fills left pane (${uw1440.trayW.toFixed(0)}x${uw1440.trayH.toFixed(0)}px)`);
+      t.expect(uw1440.railW >= 300 && uw1440.railW <= 380 && uw1440.splitSideBySide, `1440x900 compact HUD rail (${uw1440.railW.toFixed(1)}px) sits cleanly right of stage`);
+
       await setVp(t, 2560, 1080);
+      await t.waitFrames(2);
       await auditScreenGeometry(t, 'VP-07-2560x1080-S07', { allowScrollY: false });
       const uwBounds = await t.page.evaluate(() => {
         const wb = document.getElementById('screen-workbench').getBoundingClientRect();
         const tray = document.getElementById('tray-wrap').getBoundingClientRect();
-        return { wbWidth: wb.width, trayW: tray.width };
+        const rail = document.getElementById('workbench-rail').getBoundingClientRect();
+        return { wbWidth: wb.width, trayW: tray.width, railW: rail.width, splitSideBySide: rail.left >= tray.right - 2 };
       });
-      t.expect(uwBounds.wbWidth <= 921, `Ultrawide workbench centered <= 920px (got ${uwBounds.wbWidth.toFixed(1)}px)`);
-      t.expect(uwBounds.trayW <= 521, `Desktop tray capped <= 520px (got ${uwBounds.trayW.toFixed(1)}px)`);
+      t.expect(uwBounds.wbWidth >= 2558 && uwBounds.wbWidth <= 2561, `Ultrawide 2560x1080 workbench fills full-bleed viewport cleanly (got ${uwBounds.wbWidth.toFixed(1)}px, OD-W4-01)`);
+      t.expect(uwBounds.trayW >= 2000 && uwBounds.railW <= 380 && uwBounds.splitSideBySide, `Ultrawide angled tabletop stage (${uwBounds.trayW.toFixed(0)}px) paired with compact HUD rail (${uwBounds.railW.toFixed(0)}px <= 380px)`);
     },
   },
   {

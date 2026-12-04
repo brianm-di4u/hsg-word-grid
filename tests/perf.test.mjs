@@ -1,5 +1,5 @@
-// Empirical Performance, VRAM, 4x-CPU DAWG Unpack, Bundle Budget & file:// Suite (W6-S6-04).
-// Authoritative spec: WF-3 §4B, WF-4 §1/§3, WF-6 §3A/§3C, OQ-WF6-01/06, OD-W1-01, OD-W2-01,
+// Empirical Performance, VRAM, 4x-CPU DAWG Unpack, Bundle Budget & file:// Suite (W6-S6-04, W5-OD-04).
+// Authoritative spec: WF-3 §4B, WF-4 §1/§3, WF-6 §3A/§3C, OQ-WF6-01/06, OD-W1-01, OD-W4-01..03,
 // CD-WF3-02/09/10/11, CD-WF4-07/08, CD-WF6-08.
 
 import fs from 'node:fs';
@@ -82,21 +82,23 @@ function fileUrlAuditInitScript() {
 
 export const tests = [
   {
-    name: 'perf: bundle, DAWG, heading font, WebP & zero-binary-audio budgets + sync DFS <= 1.5ms (OD-W2-01, CD-WF3-09/11)',
+    name: 'perf: bundle, DAWG, heading font, WebP & zero-binary-audio budgets + sync DFS <= 1.5ms (OD-W4-01, CD-WF3-09/11)',
     node: true,
     async run(t) {
-      // 1. Shipped index.html raw <= 1,000 KB & level-9 gzip <= 450 KB (OD-W2-01)
+      // 1. Shipped index.html raw <= 1,850 KB & level-9 gzip <= 700 KB (OD-W4-01 with vendored MIT Three.js)
+      t.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 1850 * 1024, 'OD-W4-01 raw bundle ceiling locked at 1,850 KB');
+      t.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 700 * 1024, 'OD-W4-01 gzip bundle ceiling locked at 700 KB');
       const htmlBuf = fs.readFileSync(path.join(REPO_ROOT, 'index.html'));
       const htmlText = htmlBuf.toString('utf8');
       const gzipBytes = zlib.gzipSync(htmlBuf, { level: 9 }).length;
 
       t.expect(
         htmlBuf.length <= ASSET_BUDGETS.maxIndexHtmlRawBytes,
-        `index.html raw ${(htmlBuf.length / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlRawBytes / 1024).toFixed(0)} KB (OD-W2-01)`,
+        `index.html raw ${(htmlBuf.length / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlRawBytes / 1024).toFixed(0)} KB (OD-W4-01)`,
       );
       t.expect(
         gzipBytes <= ASSET_BUDGETS.maxIndexHtmlGzipBytes,
-        `index.html gzip ${(gzipBytes / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlGzipBytes / 1024).toFixed(0)} KB (OD-W2-01)`,
+        `index.html gzip ${(gzipBytes / 1024).toFixed(2)} KB <= ${(ASSET_BUDGETS.maxIndexHtmlGzipBytes / 1024).toFixed(0)} KB (OD-W4-01)`,
       );
 
       // Zero external URLs and zero inlined WOFF2 data URIs in shipped index.html (CD-WF3-11, Wave 1 Ruling 2)
@@ -654,29 +656,35 @@ export const tests = [
       });
       await t.waitForStable(WAIT_TIMEOUT);
 
-      // Verify canvas is completely untainted under file:// (getImageData / toDataURL succeeds without SecurityError)
+      // Verify canvas is completely untainted under file:// (toDataURL + getImageData/gl.readPixels succeed without SecurityError)
       const activeSample = await t.page.evaluate(() => {
         const canvas = document.getElementById('sluice-canvas');
         const ctx = canvas.getContext('2d');
+        const gl = ctx ? null : (canvas.getContext('webgl2') || canvas.getContext('webgl'));
         const pip = document.getElementById('rival-pip-img');
         const pipOk = !pip.hasAttribute('hidden') && pip.complete && pip.naturalWidth === 256;
-        if (!ctx) {
-          // Real-GPU WebGL2 path: toDataURL() throws SecurityError if any file:// image tainted texImage2D
-          canvas.toDataURL('image/png');
-          const rs = window.__game.getRenderStats();
-          return { maxGray: rs.cubesVisible && !rs.veiled ? 235 : 0, pipOk, renderer: rs.renderer };
-        }
+        // Throws SecurityError if any file:// image tainted canvas 2D or WebGL texImage2D
+        canvas.toDataURL('image/png');
         const m = window.__game.getLayoutMetrics();
         const dpr = m.trayLayout.dpr;
+        const buf = new Uint8Array(4);
         let maxGray = 0;
         for (const r of m.cellRects) {
-          const d = ctx.getImageData(Math.round((r.x + r.width * 0.24) * dpr), Math.round((r.y + r.height * 0.24) * dpr), 1, 1).data;
+          const sx = Math.max(0, Math.min(canvas.width - 1, Math.round((r.x + r.width * 0.24) * dpr)));
+          const sy = Math.max(0, Math.min(canvas.height - 1, Math.round((r.y + r.height * 0.24) * dpr)));
+          let d;
+          if (ctx) {
+            d = ctx.getImageData(sx, sy, 1, 1).data;
+          } else {
+            gl.readPixels(sx, canvas.height - 1 - sy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            d = buf;
+          }
           const g = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
           if (g > maxGray) maxGray = g;
         }
-        return { maxGray: +maxGray.toFixed(1), pipOk, renderer: 'canvas25d' };
+        return { maxGray: +maxGray.toFixed(1), pipOk, renderer: window.__game.getRenderStats().renderer };
       });
-      t.expect(activeSample.maxGray >= 210, `file:// canvas untainted & renders clear quartz (maxGray=${activeSample.maxGray})`);
+      t.expect(activeSample.maxGray >= 210, `file:// canvas untainted & renders clear quartz (renderer=${activeSample.renderer}, maxGray=${activeSample.maxGray})`);
       t.equal(activeSample.pipOk, true, 'file:// active HUD rival pip WebP decoded');
 
       // Claim QUARTZ (2x Vein + Specimen AR-GQ-01 = 19 pts), rotate 90° CW, Pause (0-leak), Resume, claim NEAR (3x Bridge = 6 pts)
@@ -690,15 +698,21 @@ export const tests = [
       const pauseCheck = await t.page.evaluate(() => {
         const canvas = document.getElementById('sluice-canvas');
         const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          const rs = window.__game.getRenderStats();
-          return { maxGray: rs.veiled && rs.veilVisible && !rs.cubesVisible ? 40 : 255, veiled: window.__game.getState().veiled };
-        }
+        const gl = ctx ? null : (canvas.getContext('webgl2') || canvas.getContext('webgl'));
         const m = window.__game.getLayoutMetrics();
         const dpr = m.trayLayout.dpr;
+        const buf = new Uint8Array(4);
         let maxGray = 0;
         for (const r of m.cellRects) {
-          const d = ctx.getImageData(Math.round((r.x + r.width * 0.24) * dpr), Math.round((r.y + r.height * 0.24) * dpr), 1, 1).data;
+          const sx = Math.max(0, Math.min(canvas.width - 1, Math.round((r.x + r.width * 0.24) * dpr)));
+          const sy = Math.max(0, Math.min(canvas.height - 1, Math.round((r.y + r.height * 0.24) * dpr)));
+          let d;
+          if (ctx) {
+            d = ctx.getImageData(sx, sy, 1, 1).data;
+          } else {
+            gl.readPixels(sx, canvas.height - 1 - sy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            d = buf;
+          }
           const g = 0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2];
           if (g > maxGray) maxGray = g;
         }

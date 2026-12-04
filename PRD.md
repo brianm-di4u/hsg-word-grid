@@ -9,7 +9,8 @@
 
 ## 2. Modes, Grids & Rules Summary
 - **Modes**: Solo Timed (2 / 3 / 5 min, default 3 min), Daily Dig (shared local-date 4×4 board, 1 Official Ranked Shot per calendar date across Glowing Quartz / Pure Classic with single streak continuity — `OQ-WF6-03`), AI Rivals (head-to-head with duplicate-word cancellation against 4 fictional adult personas — `OQ-WF6-04`), and Relaxed (untimed with Harvest % & Vein Glints).
-- **Grid Sizes**: 4×4 Standard (3+ letter words, default & Daily) and 5×5 Big Vein (4+ letter words).
+- **Grid Sizes & 1-Click Quick Dig (`OD-W4-02`)**: 4×4 Standard (`3+` letter words, default & Daily) and 5×5 Big Vein (`4+` letter words), both directly launchable in one click via side-by-side **Quick Dig 4×4** and **Quick Dig 5×5** Title Bench buttons.
+- **Presentation & Tabletop Depth (`OD-W4-01`, `OD-W4-03`)**: Full-bleed angled 3D Ouachita oiled cedar workbench with handcrafted brass-cornered cedar sluice tray, 6-sided chamfered clear Mount Ida quartz cubes, ambient workbench props, and deterministic `780 ms` physical pre-round 3D cube tumble (`Three.js r186` primary on hardware GPU; automatic angled Canvas 2.5D fallback on `?gl=0`, software GL, slow frames, or context loss). Configurable difficulty-linked Cube Letter Orientation (`Auto` / `Aligned` / `Random` — `Auto` keeps Relaxed & Tier 1 Boone aligned while Solo Timed, Daily Dig, and Tiers 2–4 Rivals use seeded `0°/90°/180°/270°` cube orientations with engraved base-lines on ambiguous letters).
 - **Thematic Mechanics**: Glowing Quartz Multiplier Cubes (Chebyshev >= 2 spacing, `2×` single / capped `3×` Twin-Vein Bridge, opt-outable Pure Classic toggle), Hot Springs Bonus Words (+5 flat post-multiplier once per distinct Specimen Card per round), and interactive post-round Missed-Word Path Reveal.
 
 ## 3. Authoritative Locked Contracts & Owner Decisions
@@ -24,3 +25,6 @@ The complete binding specification lives in `_game_pipeline/runs/hsg-word-grid/`
   - `OQ-WF6-05`: Visit-1 weights Quick Dig primary above Daily Dig ("1 Shot Today"), elevating Daily Dig to co-hero from Visit 2+.
   - `OQ-WF6-06`: Reuse async post-first-paint front-coded deflate-raw `3..25L` DAWG decoder first (upgrade only if 4× CPU-throttled unpack > 450 ms).
   - `OQ-WF6-07`: Procedural *Porch-and-Sluice Folk-Glass* music defaults ON at quiet `musicVolume: 0.55` (gated on passing human phone+headphone ear-fatigue audition).
+  - `OD-W4-01`: Reopened `CD-WF2-01` & `CD-WF3-01` for an angled 3D Ouachita cedar tabletop (`Three.js r186` primary + automatic angled 2.5D Canvas fallback, full-bleed desktop split-pane, deterministic `780 ms` 3D pre-round tumble, `<= 1,850 KB` raw / `<= 700 KB` gzip single-file budget).
+  - `OD-W4-02`: 1-click **Quick Dig 4×4** & **Quick Dig 5×5** buttons directly on `S02_TITLE_BENCH` plus `44×44px` desktop Mode Drawer rival avatars.
+  - `OD-W4-03`: Reopened `CD-WF1-11` for difficulty-linked Cube Letter Orientation (`Auto` / `Aligned` / `Random`) with engraved orientation base-lines on ambiguous letters in `Random` mode and upright counter-rotated corner badges.
