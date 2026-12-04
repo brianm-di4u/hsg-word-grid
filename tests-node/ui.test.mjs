@@ -949,3 +949,48 @@ test('W6-P-N06: Visual Quality status labels use plain-language Ouachita workben
     assert.equal(banned.test(actual), false, `zero toolchain/shader jargon in "${actual}"`);
   }
 });
+
+test('W6-P-N03: openPauseVeil gates Daily Save/Finish strictly on official Daily (never Practice Daily) and avoids calling Practice "official"', () => {
+  const doc = makeFakeDom();
+  for (const id of [
+    'app', 'screen-workbench', 'pause-rail', 'veil-paused',
+    'btn-pause-resume', 'btn-pause-resume-rail',
+    'btn-pause-daily-save', 'btn-pause-daily-save-label', 'btn-pause-daily-finish',
+    'btn-pause-restart', 'btn-pause-restart-label', 'btn-pause-quit',
+    'pause-inline-confirm', 'pause-confirm-text', 'btn-pause-confirm-yes', 'btn-pause-confirm-no',
+  ]) {
+    doc.makeNode(id.startsWith('btn-') ? 'button' : 'div', id);
+  }
+  const ui = createUiController({ document: doc });
+
+  // 1. Official Daily Dig shows Save & Exit + Finish Early, hides Restart/Quit
+  ui.openPauseVeil({ mode: 'daily', isPracticeDaily: false, remainingMs: 125000 });
+  assert.equal(doc.getElementById('btn-pause-daily-save').hasAttribute('hidden'), false, 'Official Daily shows Save & Exit');
+  assert.equal(doc.getElementById('btn-pause-daily-finish').hasAttribute('hidden'), false, 'Official Daily shows Finish Early');
+  assert.equal(doc.getElementById('btn-pause-restart').hasAttribute('hidden'), true, 'Official Daily hides Restart');
+  assert.equal(doc.getElementById('btn-pause-quit').hasAttribute('hidden'), true, 'Official Daily hides Quit');
+
+  // 2. Practice (Unranked) Daily Dig MUST hide Daily Save/Finish and show honest Restart Practice + Exit to Title
+  ui.openPauseVeil({ mode: 'daily', isPracticeDaily: true, remainingMs: 125000 });
+  assert.equal(doc.getElementById('btn-pause-daily-save').hasAttribute('hidden'), true, 'Practice Daily hides Save & Exit');
+  assert.equal(doc.getElementById('btn-pause-daily-finish').hasAttribute('hidden'), true, 'Practice Daily hides Finish Daily Early');
+  assert.equal(doc.getElementById('btn-pause-restart').hasAttribute('hidden'), false, 'Practice Daily shows Restart Practice');
+  assert.equal(doc.getElementById('btn-pause-quit').hasAttribute('hidden'), false, 'Practice Daily shows Exit to Title');
+  assert.equal(doc.getElementById('btn-pause-restart-label').textContent, 'Restart Practice');
+
+  // Confirmation copy during Practice Daily never calls the run "official"
+  const rRestart = ui.requestPauseAction('restart', { mode: 'daily', isPracticeDaily: true, claimedWords: 2, elapsedMs: 15000 });
+  assert.equal(rRestart.prompted, true);
+  assert.equal(/\bofficial\b/i.test(doc.getElementById('pause-confirm-text').textContent), false, 'Practice restart confirm never claims official');
+  assert.match(doc.getElementById('pause-confirm-text').textContent, /Practice/i);
+
+  const rQuit = ui.requestPauseAction('quit', { mode: 'daily', isPracticeDaily: true, claimedWords: 2, elapsedMs: 15000 });
+  assert.equal(rQuit.prompted, true);
+  assert.equal(/\bofficial\b/i.test(doc.getElementById('pause-confirm-text').textContent), false, 'Practice quit confirm never claims official');
+
+  // 3. Regular Solo restores "Restart Tray"
+  ui.openPauseVeil({ mode: 'solo', isPracticeDaily: false, remainingMs: 125000 });
+  assert.equal(doc.getElementById('btn-pause-restart-label').textContent, 'Restart Tray');
+
+  ui.destroy();
+});

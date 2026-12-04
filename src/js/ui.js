@@ -673,12 +673,22 @@ export function createUiController(o = {}) {
   }
 
   function openPauseVeil(p = {}) {
-    const isD = (p.mode || 'solo') === 'daily';
+    const isOfficialDaily = (p.mode || 'solo') === 'daily' && !p.isPracticeDaily;
+    const isPracticeDaily = (p.mode || 'solo') === 'daily' && Boolean(p.isPracticeDaily);
     layoutHud.setScreen(S.S08_PAUSED_VEILED);
-    hide('btn-pause-daily-save', !isD); hide('btn-pause-daily-finish', !isD);
-    hide('btn-pause-restart', isD); hide('btn-pause-quit', isD);
+    hide('btn-pause-daily-save', !isOfficialDaily); hide('btn-pause-daily-finish', !isOfficialDaily);
+    hide('btn-pause-restart', isOfficialDaily); hide('btn-pause-quit', isOfficialDaily);
     hide('pause-inline-confirm', true); pendP = null;
-    if (isD) txt('btn-pause-daily-save-label', `Save & Exit to Title (Resume Today — ${formatClockMMSS(p.remainingMs ?? 0)} left)`);
+    if (isOfficialDaily) {
+      txt('btn-pause-daily-save-label', `Save & Exit to Title (Resume Today — ${formatClockMMSS(p.remainingMs ?? 0)} left)`);
+    } else {
+      const lbl = isPracticeDaily ? 'Restart Practice' : 'Restart Tray';
+      if ($('btn-pause-restart-label')) txt('btn-pause-restart-label', lbl);
+      else {
+        const surf = $('btn-pause-restart')?.querySelector?.('.btn__surface');
+        if (surf) surf.textContent = lbl;
+      }
+    }
     safeFocus($('btn-pause-resume'));
   }
 
@@ -686,8 +696,13 @@ export function createUiController(o = {}) {
     if (!requiresPauseConfirm({ mode: ctx.mode, action: act, claimedWords: ctx.claimedWords, elapsedMs: ctx.elapsedMs })) {
       cb.onPauseAction?.(act); return { confirmed: true, prompted: false };
     }
+    const isPracticeDaily = Boolean(ctx.isPracticeDaily);
     pendP = act;
-    txt('pause-confirm-text', act === 'daily_finish_early' ? 'Finish today’s official Daily Dig early and lock in your current words?' : act === 'restart' ? 'Restart with a fresh tray and clear your current words?' : 'Exit to Title and abandon this tray?');
+    txt('pause-confirm-text', act === 'daily_finish_early'
+      ? (isPracticeDaily ? 'Finish this Practice Daily tray early and assay your words?' : 'Finish today’s official Daily Dig early and lock in your current words?')
+      : act === 'restart'
+        ? (isPracticeDaily ? 'Restart today’s Practice Daily tray and clear your current words?' : 'Restart with a fresh tray and clear your current words?')
+        : (isPracticeDaily ? 'Exit to Title and end this Practice Daily run?' : 'Exit to Title and abandon this tray?'));
     hide('pause-inline-confirm', false);
     focus.openInlineConfirm({ id: 'pause-confirm', containerEl: $('pause-inline-confirm'), initialFocusEl: $('btn-pause-confirm-no'), onDismiss: () => { hide('pause-inline-confirm', true); pendP = null; } });
     return { confirmed: false, prompted: true };

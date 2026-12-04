@@ -494,6 +494,9 @@ function makeWorkbenchMockDoc() {
     'heartbreaker-text', 'rival-showdown-name', 'tally-player-gross', 'tally-rival-gross',
     'tally-player-net', 'tally-rival-net', 'tally-contested-count', 'rival-outcome-seal',
     'beat1b-list', 'btn-beat1-skip', 'btn-assay-replay-label', 'btn-s10-inspect-label',
+    'btn-pause-resume-rail', 'btn-pause-daily-save', 'btn-pause-daily-save-label',
+    'btn-pause-daily-finish', 'btn-pause-restart', 'btn-pause-restart-label', 'btn-pause-quit',
+    'pause-inline-confirm', 'pause-confirm-text', 'btn-pause-confirm-yes', 'btn-pause-confirm-no',
   ];
   for (const id of ids) {
     const el = doc.createElement(id.startsWith('btn-') ? 'button' : 'div');
@@ -1878,4 +1881,44 @@ test('W6-P-N05: Last-Light assertive ARIA announcement matches actual 120s (20s)
     );
     ctrl.destroy();
   }
+});
+
+test('W6-P-N03: Practice Daily Dig Pause menu hides fake Save/Finish-Official buttons and supports Restart Practice & Exit cleanly', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const storageBackend = makeMemoryStorage();
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // 1. Complete today's official Daily Dig first
+  ctrl.hooks.act('startDaily', { openSluice: true, skipVeil: true });
+  assert.equal(ctrl.hooks.getState().isPracticeDaily, false, 'First daily run is official');
+  ctrl.hooks.act('pause');
+  assert.equal(doc.getElementById('btn-pause-daily-save').hasAttribute('hidden'), false, 'Official Daily Pause shows Save & Exit');
+  assert.equal(doc.getElementById('btn-pause-daily-finish').hasAttribute('hidden'), false, 'Official Daily Pause shows Finish Daily Early');
+  ctrl.hooks.act('resume');
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+
+  // 2. Launch today's Practice (Unranked) Daily Dig and pause
+  ctrl.hooks.act('startDaily', { openSluice: true, skipVeil: true });
+  assert.equal(ctrl.hooks.getState().isPracticeDaily, true, 'Second daily run today is Practice Daily');
+  ctrl.hooks.act('pause');
+  assert.equal(doc.getElementById('btn-pause-daily-save').hasAttribute('hidden'), true, 'Practice Daily Pause hides Save & Exit');
+  assert.equal(doc.getElementById('btn-pause-daily-finish').hasAttribute('hidden'), true, 'Practice Daily Pause hides Finish Daily Early');
+  assert.equal(doc.getElementById('btn-pause-restart').hasAttribute('hidden'), false, 'Practice Daily Pause shows Restart Practice');
+  assert.equal(doc.getElementById('btn-pause-quit').hasAttribute('hidden'), false, 'Practice Daily Pause shows Exit to Title');
+  assert.equal(doc.getElementById('btn-pause-restart-label').textContent, 'Restart Practice');
+
+  // Clicking Restart Practice restarts cleanly as Practice Daily (0 claims, still isPracticeDaily=true)
+  doc.getElementById('btn-pause-restart').click();
+  assert.equal(ctrl.hooks.getState().screen, 'S07_ACTIVE_PLAY');
+  assert.equal(ctrl.hooks.getState().mode, 'daily');
+  assert.equal(ctrl.hooks.getState().isPracticeDaily, true);
+
+  ctrl.destroy();
 });

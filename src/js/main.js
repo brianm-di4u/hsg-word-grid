@@ -1348,7 +1348,7 @@ export function createGameController(opts = {}) {
     const exp = cp.action === 'expired_to_assay' && cp.checkpoint?.startDate === today;
     const ruleset = res || exp ? cp.lockedRuleset : (cfg.ruleset === 'classic' ? 'classic' : 'quartz');
     const prep = prepareBoard({ mode: 'daily', ruleset, dailyDate: today, forcedBoard: cfg.forcedBoard });
-    const prac = ds.completed || storage.isConcurrentDailyPractice();
+    const prac = Boolean(cfg.isPracticeDaily) || ds.completed || storage.isConcurrentDailyPractice();
     mountRound(prep, {
       isPracticeDaily: prac,
       resumeClaims: res || exp ? cp.checkpoint.claimedPaths : null,
@@ -1397,7 +1397,7 @@ export function createGameController(opts = {}) {
     if (R.mode === 'daily' && !R.isPracticeDaily) {
       storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: isManualPause });
     }
-    ui.openPauseVeil({ mode: R.mode, remainingMs: R.mode === 'relaxed' ? 0 : scheduler.getRemainingMs() });
+    ui.openPauseVeil({ mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), remainingMs: R.mode === 'relaxed' ? 0 : scheduler.getRemainingMs() });
     syncSettingsUi(); audio.suspendForPause(reason);
     ariaGrid.getAnnouncer().announceAssertive('Game paused. Tray veiled.');
     return true;
@@ -1698,7 +1698,8 @@ export function createGameController(opts = {}) {
 
   function replayCurrent() {
     cancelAll();
-    return R.mode === 'daily' ? openDailyFlow({ ruleset: R.ruleset, openSluice: true })
+    return R.mode === 'daily'
+      ? openDailyFlow({ dateStr: R.dailyDate || undefined, ruleset: R.ruleset, openSluice: true, isPracticeDaily: Boolean(R.isPracticeDaily) })
       : startMode({ mode: R.mode, gridSize: R.gridSize, durationSec: R.durationSec, ruleset: R.ruleset, rivalId: R.rivalId });
   }
 
@@ -1758,10 +1759,10 @@ export function createGameController(opts = {}) {
     click('btn-relaxed-confirm-no', () => ui.focus.dismissInlineConfirm('cancel'));
     click('btn-pause-resume', () => resumeRound('veil_button'));
     click('btn-pause-resume-rail', () => resumeRound('rail_button'));
-    click('btn-pause-daily-save', () => ui.requestPauseAction('daily_save_exit', { mode: 'daily' }));
-    click('btn-pause-daily-finish', () => ui.requestPauseAction('daily_finish_early', { mode: 'daily' }));
-    click('btn-pause-restart', () => ui.requestPauseAction('restart', { mode: R.mode, claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
-    click('btn-pause-quit', () => ui.requestPauseAction('quit', { mode: R.mode, claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
+    click('btn-pause-daily-save', () => { if (R.mode === 'daily' && !R.isPracticeDaily) ui.requestPauseAction('daily_save_exit', { mode: 'daily', isPracticeDaily: false }); });
+    click('btn-pause-daily-finish', () => { if (R.mode === 'daily' && !R.isPracticeDaily) ui.requestPauseAction('daily_finish_early', { mode: 'daily', isPracticeDaily: false }); });
+    click('btn-pause-restart', () => ui.requestPauseAction('restart', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
+    click('btn-pause-quit', () => ui.requestPauseAction('quit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
     click('btn-assay-title', () => returnToTitle());
     click('btn-copy-daily', () => { if (R.lastDailySummary) { specimenUi.copyDailySummary(R.lastDailySummary); ariaGrid.getAnnouncer().announcePolite('Daily Dig summary copied.'); } });
     click('btn-heartbreaker', () => { const w = $('btn-heartbreaker')?.getAttribute('data-word'); if (w) { ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); selectAssayWord(w); } });
@@ -1842,7 +1843,11 @@ export function createGameController(opts = {}) {
     storage.attachStorageSync(win || null);
     unbinds.push(storage.subscribe((ev) => {
       if (!ev) return;
-      if (ev.type === 'concurrent_daily_flagged') { R.isPracticeDaily = true; ariaGrid.getAnnouncer().announceAssertive(ev.notice); }
+      if (ev.type === 'concurrent_daily_flagged') {
+        R.isPracticeDaily = true;
+        if (ui.getScreen() === S.S08_PAUSED_VEILED) ui.openPauseVeil({ mode: R.mode, isPracticeDaily: true, remainingMs: scheduler.getRemainingMs() });
+        ariaGrid.getAnnouncer().announceAssertive(ev.notice);
+      }
       else {
         if (ev.type === 'external_merge') applyGraphicsQualityLive({ fromUser: false });
         refreshTitle(); syncSettingsUi(); if (ui.getScreen() === S.S04_SPECIMEN_CASE) specimenUi.render();
