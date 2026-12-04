@@ -375,12 +375,12 @@ export const tests = [
           for (const cue of manifest.cues) await checkTarget(cue, 1.0, 0.02, 101);
           for (const amb of manifest.ambience) await checkTarget(amb, 2.0, 0.02, 201);
           for (const mus of manifest.music) await checkTarget(mus, 3.0, 0.05, 301);
-          for (const mix of ['mix:act3-bridge-specimen', 'mix:act3-rival-strikethrough']) {
+          for (const mix of ['mix:act3-bridge-specimen', 'mix:act3-rival-strikethrough', 'mix:act3-stacked-showdown']) {
             for (let k = 0; k < 4; k++) await checkTarget(mix, 2.0, 0.1, 401 + k);
           }
 
           return {
-            checkedCount: manifest.cues.length + manifest.ambience.length + manifest.music.length + 8,
+            checkedCount: manifest.cues.length + manifest.ambience.length + manifest.music.length + 12,
             distinctRepeats,
             worstPeak: +worstPeak.toFixed(4),
             worstName,
@@ -643,6 +643,116 @@ export const tests = [
         `tumble_cancel cancelled ${cancelEv?.meta?.cancelledEnvs} envelopes over ${cancelEv?.meta?.fadeMs}ms`,
       );
       t.expect(Boolean(clickEv && clickEv.gain > 0), 'Single 30ms cedar-settle click emitted on skip');
+    },
+  },
+  {
+    name: 'audio: W6-S6-06 default-volume live showdown & offline stacked mix stay cleanly linear (<= 0.72, below 0.78 knee) and full 1.0/1.0 < 0.92',
+    viewports: ['desktop'],
+    initScript: function initPeakTap() {
+      // Tap live ctx.destination through an AnalyserNode (same methodology as probe-lib.mjs audioTraceInit)
+      if (window.__peakTap) return;
+      const tap = (window.__peakTap = { maxPeak: 0, samples: 0, taps: [] });
+      const origConnect = AudioNode.prototype.connect;
+      const seen = new WeakMap();
+      AudioNode.prototype.connect = function (dest, ...rest) {
+        const res = origConnect.call(this, dest, ...rest);
+        try {
+          if (dest && this.context && dest === this.context.destination && !this.__isPeakTap) {
+            let analyser = seen.get(this.context);
+            if (!analyser) {
+              analyser = this.context.createAnalyser();
+              analyser.fftSize = 2048;
+              analyser.__isPeakTap = true;
+              seen.set(this.context, analyser);
+              tap.taps.push(analyser);
+            }
+            origConnect.call(this, analyser);
+          }
+        } catch {}
+        return res;
+      };
+      const buf = new Float32Array(2048);
+      setInterval(() => {
+        for (const a of tap.taps) {
+          a.getFloatTimeDomainData(buf);
+          tap.samples++;
+          for (let i = 0; i < buf.length; i++) {
+            const v = Math.abs(buf[i]);
+            if (v > tap.maxPeak) tap.maxPeak = v;
+          }
+        }
+      }, 25);
+    },
+    async run(t) {
+      await waitBootReady(t);
+
+      // 1. Offline stacked stress mix at default (0.85/0.55) <= 0.72 linear knee AND at full (1.00/1.00) < 0.92
+      const offline = await t.page.evaluate(async () => {
+        let defaultWorst = 0;
+        let fullWorst = 0;
+        for (let k = 0; k < 4; k++) {
+          const def = await window.__game.audioRender('mix:act3-stacked-showdown', 2.0, false, {
+            sfxVolume: 0.85,
+            musicVolume: 0.55,
+            ambienceVolume: 0.55,
+            masterVolume: 1.0,
+            seed: 501 + k,
+          });
+          if (def.peak > defaultWorst) defaultWorst = def.peak;
+          const ful = await window.__game.audioRender('mix:act3-stacked-showdown', 2.0, false, {
+            sfxVolume: 1.0,
+            musicVolume: 1.0,
+            ambienceVolume: 1.0,
+            masterVolume: 1.0,
+            seed: 501 + k,
+          });
+          if (ful.peak > fullWorst) fullWorst = ful.peak;
+        }
+        return { defaultWorst: +defaultWorst.toFixed(4), fullWorst: +fullWorst.toFixed(4) };
+      });
+      t.log(`W6-S6-06 offline mix:act3-stacked-showdown: default(0.85/0.55)=${offline.defaultWorst}, full(1.00/1.00)=${offline.fullWorst}`);
+      t.expect(offline.defaultWorst > 0.15 && offline.defaultWorst <= 0.72, `Offline default stacked peak ${offline.defaultWorst} <= 0.72 (below 0.78 knee)`);
+      t.expect(offline.fullWorst > 0.20 && offline.fullWorst < 0.92, `Offline full 1.0/1.0 stacked peak ${offline.fullWorst} < 0.92 ERR-07 target`);
+
+      // 2. Live Chromium default-volume rapid 4-claim Rival Holloway Showdown (mirroring play.test.mjs:221-238)
+      await t.page.click('#btn-quick-dig');
+      await t.page.waitForFunction(
+        () => window.__game.getState().screen === 'S07_ACTIVE_PLAY' && window.__game.getState().audioState.unlocked,
+        null,
+        { timeout: 5000 },
+      );
+      await t.waitForStable();
+      await t.page.evaluate(() => { window.__peakTap.maxPeak = 0; });
+
+      await t.game('act', 'setForcedBoard', {
+        faces: [
+          'Qu', 'A', 'R', 'T',
+          'S',  'E', 'Z', 'O',
+          'P',  'I', 'N', 'E',
+          'C',  'L', 'A', 'S',
+        ],
+        veinIndices: [1, 10],
+        mode: 'rival',
+        rivalId: 'holloway',
+        ruleset: 'quartz',
+        durationSec: 180,
+        seed: 707,
+      });
+      await t.game('act', 'tracePath', { path: [0, 1, 2, 3, 6], submit: true }); // QUARTZ (2x Vein + Specimen)
+      await t.game('act', 'tracePath', { path: [8, 9, 10, 11], submit: true }); // PINE (2x Vein + Specimen)
+      await t.game('act', 'tracePath', { path: [10, 5, 1, 2], submit: true }); // NEAR (3x Bridge)
+      await t.game('act', 'tracePath', { path: [4, 5, 1, 2], submit: true }); // SEAR (2x Vein)
+      await t.game('act', 'finishRound', { immediateAssay: true });
+      await t.waitForStable();
+
+      const live = await t.page.evaluate(() => ({
+        maxPeak: +window.__peakTap.maxPeak.toFixed(4),
+        samples: window.__peakTap.samples,
+        taps: window.__peakTap.taps.length,
+      }));
+      t.log(`W6-S6-06 live default-volume Holloway rapid 4-claim + showdown peak=${live.maxPeak} (${live.samples} samples, taps=${live.taps})`);
+      t.expect(live.taps >= 1 && live.maxPeak > 0.05, `Live AudioContext output detected (peak=${live.maxPeak})`);
+      t.expect(live.maxPeak <= 0.72, `Live default-volume peak ${live.maxPeak} <= 0.72 (strictly linear below 0.78 WaveShaper knee, down from 0.811/0.822)`);
     },
   },
 ];

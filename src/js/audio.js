@@ -84,7 +84,19 @@ export const AUDIO_MANIFEST = Object.freeze({
 export const NAMED_MIXES = Object.freeze([
   'mix:act3-bridge-specimen',
   'mix:act3-rival-strikethrough',
+  'mix:act3-stacked-showdown',
 ]);
+
+// W6-S6-06: Pre-limiter headroom trim (~-2.8 dB on cue tone() scale from 2.15 -> 1.56,
+// ~-2.5 dB on ambience noise beds from 1.45-1.95 -> 1.09-1.46) so default-volume live peaks
+// stay cleanly linear (<= 0.72, below the 0.78 WaveShaper knee).
+export const CUE_TONE_GAIN_SCALE = 1.56;
+export const AMBIENCE_BED_GAINS = Object.freeze({
+  active_sluice: Object.freeze([1.32, 1.09]),
+  relaxed_creek_bed: Object.freeze([1.46, 1.24]),
+  assay_porch: Object.freeze([1.39, 1.09]),
+  title_bench: Object.freeze([1.46, 1.16]),
+});
 
 const MUSIC_SET = new Set(AUDIO_MANIFEST.music);
 const AMBIENCE_SET = new Set(AUDIO_MANIFEST.ambience);
@@ -897,21 +909,25 @@ function createAmbienceNodes(ctx, graph, ambId, startTime, durationSec, rng) {
   };
 
   if (canonical === 'active_sluice') {
-    // CD-WF4-11: Dry pine canopy hush ONLY (0% creek water, <= 750 Hz)
-    addNoiseBed(380, 0.9, 1.75, 0.14, 0.28, -0.22);
-    addNoiseBed(260, 0.85, 1.45, 0.09, 0.22, 0.22);
+    // CD-WF4-11: Dry pine canopy hush ONLY (0% creek water, <= 750 Hz); W6-S6-06 trimmed -2.5 dB
+    const [gA, gB] = AMBIENCE_BED_GAINS.active_sluice;
+    addNoiseBed(380, 0.9, gA, 0.14, 0.28, -0.22);
+    addNoiseBed(260, 0.85, gB, 0.09, 0.22, 0.22);
   } else if (canonical === 'relaxed_creek_bed') {
     // Pine canopy + distant <= 750 Hz Ouachita creek murmur
-    addNoiseBed(360, 0.85, 1.95, 0.16, 0.30, -0.28);
-    addNoiseBed(540, 0.95, 1.65, 0.24, 0.34, 0.30);
+    const [gA, gB] = AMBIENCE_BED_GAINS.relaxed_creek_bed;
+    addNoiseBed(360, 0.85, gA, 0.16, 0.30, -0.28);
+    addNoiseBed(540, 0.95, gB, 0.24, 0.34, 0.30);
   } else if (canonical === 'assay_porch') {
     // Open-porch cedar eaves pine breeze
-    addNoiseBed(410, 0.85, 1.85, 0.15, 0.28, 0.25);
-    addNoiseBed(250, 0.8, 1.45, 0.11, 0.22, -0.25);
+    const [gA, gB] = AMBIENCE_BED_GAINS.assay_porch;
+    addNoiseBed(410, 0.85, gA, 0.15, 0.28, 0.25);
+    addNoiseBed(250, 0.8, gB, 0.11, 0.22, -0.25);
   } else {
     // title_bench: pine breeze + very distant <= 750 Hz valley creek horizon
-    addNoiseBed(340, 0.85, 1.95, 0.17, 0.30, -0.25);
-    addNoiseBed(520, 1.0, 1.55, 0.21, 0.28, 0.26);
+    const [gA, gB] = AMBIENCE_BED_GAINS.title_bench;
+    addNoiseBed(340, 0.85, gA, 0.17, 0.30, -0.25);
+    addNoiseBed(520, 1.0, gB, 0.21, 0.28, 0.26);
   }
 
   return nodes;
@@ -957,7 +973,7 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     const d = Math.max(0.005, dMs / 1000);
     const r = Math.max(0.005, rMs / 1000);
     const end = start + a + d + r;
-    const scaledLevel = level * 2.15;
+    const scaledLevel = level * CUE_TONE_GAIN_SCALE;
     const osc = ctx.createOscillator();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, start);
@@ -1570,6 +1586,28 @@ export async function renderAudioOffline(name, seconds = 2.0, wantWav = false, o
       }
       if (durSec > 0.45) playCueOnGraph(oc, graph, 'specimen_card_flip', 0.35, mergedOpts, rng, modalRef);
       if (durSec > 1.05) playCueOnGraph(oc, graph, 'assay_outcome_win', 0.98, mergedOpts, rng, modalRef);
+    } else if (target.id === 'mix:act3-stacked-showdown') {
+      // W6-S6-06: Worst-case stacked live showdown stress mix (rapid overlapping claims + 3x bridge +
+      // specimen + rank-up + escapement + rival showdown + Beat 1B + music + ambience)
+      const cfg = getMusicScoreConfig('STATE_LAST_LIGHT', { ...mergedOpts, rivalId: mergedOpts.rivalId || 'mercer' });
+      const bars = Math.max(1, Math.ceil(durSec / ((60 / cfg.bpm) * 4)) + 1);
+      built = scheduleMusicRange(oc, graph, 0, bars, 'STATE_LAST_LIGHT', { ...mergedOpts, rivalId: mergedOpts.rivalId || 'mercer', rng, maxEndTime: durSec });
+      createAmbienceNodes(oc, graph, 'active_sluice', 0, Math.min(0.6, durSec), rng);
+      createAmbienceNodes(oc, graph, 'assay_porch', 0, durSec, rng);
+      playCueOnGraph(oc, graph, 'claim_vein_2x', 0.04, mergedOpts, rng, modalRef);
+      playCueOnGraph(oc, graph, 'claim_specimen_bonus', 0.055, mergedOpts, rng, modalRef);
+      playCueOnGraph(oc, graph, 'claim_bridge_3x', 0.06, mergedOpts, rng, modalRef);
+      playCueOnGraph(oc, graph, 'assay_rank_up', 0.085, { ...mergedOpts, tier: 5 }, rng, modalRef);
+      playCueOnGraph(oc, graph, 'last_light_escapement', 0.07, { ...mergedOpts, finalFive: true }, rng, modalRef);
+      playCueOnGraph(oc, graph, 'rival_claim_pip', 0.08, { ...mergedOpts, pan: 0.55 }, rng, modalRef);
+      playCueOnGraph(oc, graph, 'round_end_resolve', 0.095, mergedOpts, rng, modalRef);
+      for (let i = 0; i < AUDIO.beat1BMaxAudioTicks; i++) {
+        const at = 0.11 + i * (AUDIO.beat1BAudioMinIntervalMs / 1000 + 0.004);
+        if (at >= durSec - 0.08) break;
+        playCueOnGraph(oc, graph, 'beat1b_strike_tick', at, mergedOpts, rng, modalRef);
+      }
+      if (durSec > 0.35) playCueOnGraph(oc, graph, 'specimen_card_flip', 0.22, mergedOpts, rng, modalRef);
+      if (durSec > 0.50) playCueOnGraph(oc, graph, 'assay_outcome_win', 0.32, mergedOpts, rng, modalRef);
     } else {
       // Generic '+'-delimited mix specification: 'mix:STATE_LAST_LIGHT+claim_bridge_3x@0.05'
       const parts = target.id.slice(4).split('+').filter(Boolean);

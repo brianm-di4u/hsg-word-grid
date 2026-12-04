@@ -17,7 +17,9 @@ import { createGameController } from '../src/js/main.js';
 import { createTumblePlan } from '../src/js/board3d.js';
 import { loadDict } from '../src/js/dict.js';
 import {
+  AMBIENCE_BED_GAINS,
   AUDIO_MANIFEST,
+  CUE_TONE_GAIN_SCALE,
   NAMED_MIXES,
   NK07_ARPEGGIO_MIDI,
   TRACE_PENTATONIC_MIDI,
@@ -241,7 +243,11 @@ test('W4-S4-01: src/js/audio.js satisfies 0 KB binary audio, inline.mjs hygiene,
   assert.equal(AUDIO_MANIFEST.music.length, 6, '6 music states');
   assert.equal(AUDIO_MANIFEST.ambience.length, 4, '4 ambience beds');
   assert.equal(AUDIO_MANIFEST.cues.length, 24, '24 canonical cues');
-  assert.deepEqual(NAMED_MIXES, ['mix:act3-bridge-specimen', 'mix:act3-rival-strikethrough']);
+  assert.deepEqual(NAMED_MIXES, [
+    'mix:act3-bridge-specimen',
+    'mix:act3-rival-strikethrough',
+    'mix:act3-stacked-showdown',
+  ]);
 });
 
 test('W4-S4-01: ±0.86 2x Master WaveShaper, 0.30s open-air IR, and 4-bus EQ graph match ERR-07 & CD-WF6-06', () => {
@@ -1162,4 +1168,67 @@ test('W6-S5-04: tray_tumble anchors Vein chime to (max(landingTimestampsMs)+60)/
   assert.ok(skipLog.some((e) => e.cue === 'tumble_cancel' && e.meta?.fadeMs === 25 && e.meta?.cancelledEnvs >= 16), 'skipActiveTumble invokes audio.cancelTumble(25)');
   assert.ok(skipLog.some((e) => e.cue === 'tumble_settle_click' && e.gain > 0), 'skipActiveTumble plays 30ms cedar-settle click');
   engine.destroy();
+});
+
+test('W6-S6-06: cue tone() & ambience bed gains are trimmed ~2-3 dB and mix:act3-stacked-showdown stress-tests full overlap', async () => {
+  // 1. Verify ~2-3 dB trim on cue tone() multiplier (2.15 -> 1.56 = -2.79 dB) & ambience noise beds (1.45-1.95 -> 1.09-1.46)
+  const toneTrimDb = 20 * Math.log10(CUE_TONE_GAIN_SCALE / 2.15);
+  assert.ok(toneTrimDb <= -2.0 && toneTrimDb >= -3.2, `CUE_TONE_GAIN_SCALE trim ${toneTrimDb.toFixed(2)} dB within [-3.2, -2.0] dB`);
+  assert.ok(CUE_TONE_GAIN_SCALE <= 1.70 && CUE_TONE_GAIN_SCALE >= 1.48, `CUE_TONE_GAIN_SCALE=${CUE_TONE_GAIN_SCALE}`);
+
+  for (const [bed, pair] of Object.entries(AMBIENCE_BED_GAINS)) {
+    assert.equal(pair.length, 2, `${bed} defines 2 noise bands`);
+    for (const g of pair) {
+      assert.ok(g >= 1.0 && g <= 1.50, `${bed} ambience gain ${g} trimmed below legacy 1.55-1.95 ceiling`);
+    }
+  }
+
+  // Verify actual tone() gain node scheduling uses trimmed CUE_TONE_GAIN_SCALE (not legacy 2.15x)
+  const ctx = makeMockAudioContext({ currentTime: 1.0 });
+  const graph = createAudioGraph(ctx, { sfxVolume: 0.85, musicVolume: 0.55, seed: 5 });
+  playCueOnGraph(ctx, graph, 'claim_bridge_3x', 1.0, { seed: 5 });
+  const maxVoicePeakGain = Math.max(
+    ...ctx.created.gains
+      .flatMap((g) => g.gain.events.filter((e) => e.op === 'lin').map((e) => e.v)),
+  );
+  // Highest base tone level in claim_bridge_3x is 0.26 -> 0.26 * 1.56 = 0.4056 (vs legacy 0.26 * 2.15 = 0.559)
+  assert.ok(maxVoicePeakGain <= 0.43, `claim_bridge_3x peak tone envelope ${maxVoicePeakGain.toFixed(4)} <= 0.43 (trimmed vs legacy 0.559)`);
+  assert.ok(maxVoicePeakGain >= 0.30, `claim_bridge_3x stays clearly audible (${maxVoicePeakGain.toFixed(4)})`);
+
+  // 2. Verify mix:act3-stacked-showdown schedules dense overlapping claims + Beat 1B + music + ambience
+  let scheduledOscs = 0;
+  let scheduledBufs = 0;
+  class InspectOfflineAudioContext {
+    constructor(channels, length, sampleRate) {
+      Object.assign(this, makeMockAudioContext({ sampleRate, currentTime: 0 }));
+      this._channels = channels;
+      this._length = length;
+      this._sampleRate = sampleRate;
+    }
+    async startRendering() {
+      scheduledOscs = this.created.oscillators.length;
+      scheduledBufs = this.created.sources.length;
+      const buf = this.createBuffer(this._channels, this._length, this._sampleRate);
+      const L = buf.getChannelData(0);
+      const R = buf.getChannelData(1);
+      for (let i = 0; i < this._length; i++) {
+        L[i] = 0.52 * Math.sin((2 * Math.PI * 587.33 * i) / this._sampleRate);
+        R[i] = 0.48 * Math.sin((2 * Math.PI * 880 * i) / this._sampleRate);
+      }
+      return buf;
+    }
+  }
+  const stacked = await renderAudioOffline('mix:act3-stacked-showdown', 2.0, false, {
+    OfflineAudioContext: InspectOfflineAudioContext,
+    sampleRate: 8000,
+    sfxVolume: 1.0,
+    musicVolume: 1.0,
+    ambienceVolume: 1.0,
+    masterVolume: 1.0,
+    seed: 301,
+  });
+  assert.equal(stacked.ok, true);
+  assert.equal(stacked.resolvedName, 'mix:act3-stacked-showdown');
+  assert.ok(scheduledOscs >= 60, `mix:act3-stacked-showdown exercises dense voice overlap (${scheduledOscs} oscillators)`);
+  assert.ok(scheduledBufs >= 18, `mix:act3-stacked-showdown stacks ambience + Beat 1B + bridge noise (${scheduledBufs} buffer sources)`);
 });
