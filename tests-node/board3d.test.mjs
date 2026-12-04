@@ -38,6 +38,7 @@ import {
   computeTrayRotationScale,
   createAssayChevronGeometry,
   createBlenderQuartzCubeGeometry,
+  createBlenderQuartzCubeSubGeometries,
   createChamferedCubeGeometry,
   createFrameWatchdog,
   createTumblePlan,
@@ -46,6 +47,7 @@ import {
   estimateWebglGpuVram,
   evaluateTumbleCube,
   evaluateVeilLift,
+  mergeBakedGeometries,
   paintQuartzFaceSlot,
   probe,
   resolve3DCubeState,
@@ -879,10 +881,10 @@ test('W6-S1-03: upper-bevel conduits clear 72% top-face safe zone & active_body 
   assert.equal(bodyCollars.length, 1, 'active_body paints crisp #174A54 octagonal perimeter collar');
   assert.ok(recorded.includes(ON_QUARTZ_SIGNALS.activeHeadCollar));
 
-  // Verify syncGlintBracket uses toneMapped: false in board3d.js
+  // Verify glintBracketMat uses toneMapped: false in board3d.js
   const src = fs.readFileSync(path.join(ROOT, 'src', 'js', 'board3d.js'), 'utf8');
-  const glintBlock = src.slice(src.indexOf('function syncGlintBracket'), src.indexOf('function syncPocketEcho'));
-  assert.match(glintBlock, /toneMapped:\s*false/, 'syncGlintBracket material sets toneMapped: false');
+  const glintMatBlock = src.slice(src.indexOf('const glintBracketMat ='), src.indexOf('const glintBracketMesh ='));
+  assert.match(glintMatBlock, /toneMapped:\s*false/, 'glintBracketMat sets toneMapped: false');
 });
 
 test('W6-S1-04: preserves 6-face sibling letters during tumble & mutes settled side walls to frosted quartz (<= 1.35:1)', () => {
@@ -1274,4 +1276,40 @@ test('W6-S4-07: tumble constrains scatter (<= +/-0.16 cellSpan), enforces >=1.15
   assert.equal(shouldShowVeinCollar({ hasVein: true, ruleset: 'quartz', tumbleActive: false, elapsedMs: 0, cubeLandMs: 410 }), true);
   assert.equal(shouldShowVeinCollar({ hasVein: true, ruleset: 'classic', tumbleActive: false, elapsedMs: 500, cubeLandMs: 410 }), false);
   assert.equal(shouldShowVeinCollar({ hasVein: false, ruleset: 'quartz', tumbleActive: false, elapsedMs: 500, cubeLandMs: 410 }), false);
+});
+
+test('W6-S6-01: instanced cube sub-geometries, merged journal details & zero-allocation conduit/focus/glint/echo pools', () => {
+  // 1. Shared immutable quartz_cube sub-geometries unshare cross-face vertices with exact aSideFace in {-1, 0..4}
+  const sub = createBlenderQuartzCubeSubGeometries(0.72, 0.50);
+  assert.ok(sub.sidesGeo && sub.bevelGeo && sub.topGeo, 'all 3 immutable sub-geometries created');
+  const sideFaceAttr = sub.sidesGeo.attributes.aSideFace;
+  assert.ok(sideFaceAttr && sideFaceAttr.count === sub.sidesGeo.attributes.position.count, 'aSideFace attribute covers every vertex');
+  const seenFaces = new Set();
+  for (let i = 0; i < sideFaceAttr.count; i++) {
+    const f = sideFaceAttr.getX(i);
+    assert.ok(f >= -1 && f <= 4, `aSideFace ${f} in [-1..4]`);
+    if (f >= 0) seenFaces.add(f);
+  }
+  assert.equal(seenFaces.size, 5, 'all 5 sibling faces tagged in aSideFace');
+  sub.sidesGeo.dispose();
+  sub.bevelGeo.dispose();
+  sub.topGeo.dispose();
+
+  // 2. mergeBakedGeometries combines field_journal flat-colored sub-parts into 1 draw geometry with baked linear colors
+  const jDec = decodePiece('field_journal');
+  const flatParts = jDec.groups.filter((g) => !['leather_top', 'leather_cover', 'brass_antique'].includes(g.name));
+  assert.ok(flatParts.length >= 6, `field_journal has >= 6 flat sub-parts to merge (got ${flatParts.length})`);
+  const merged = mergeBakedGeometries(flatParts.map((g) => ({ geo: g.geo, bakeColorHex: 0x754f30 })));
+  const expectedVerts = flatParts.reduce((a, g) => a + g.geo.attributes.position.count, 0);
+  const expectedIdx = flatParts.reduce((a, g) => a + g.geo.index.count, 0);
+  assert.equal(merged.attributes.position.count, expectedVerts, 'merged geometry preserves exact vertex count');
+  assert.equal(merged.index.count, expectedIdx, 'merged geometry preserves exact index count');
+  merged.dispose();
+
+  // 3. Static contract: zero dynamic new Geometry/Material allocations inside syncConduits/Focus/Glint/Echo
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'js', 'board3d.js'), 'utf8');
+  const syncBlock = src.slice(src.indexOf('function syncConduits('), src.indexOf('function syncParticles3D('));
+  assert.equal(/new\s+THREE\.\w*(Geometry|Material)/.test(syncBlock), false, 'syncConduits/Focus/Glint/Echo perform ZERO per-step GPU geometry/material allocations');
+  assert.equal(/createAssayChevronGeometry\s*\(/.test(syncBlock), false, 'syncConduits reuses pre-allocated chevron pool geometry');
+  assert.equal(/clearGroupMeshes/.test(src), false, 'legacy clearGroupMeshes churn removed');
 });

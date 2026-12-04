@@ -398,7 +398,44 @@ export const tests = [
         `5x5 exact 25/25 raycast & ARIA overlay match: ${JSON.stringify(align5)}`);
       t.expect(align5.minWidth >= 44 && align5.minHeight >= 44,
         `5x5 projected cell touch targets >= 44px on ${t.viewport}: got ${align5.minWidth}x${align5.minHeight}px`);
-      t.log(`5x5 ${t.viewport} min projected cell: ${align5.minWidth}x${align5.minHeight}px, drawCalls=${align5.stats.drawCalls}, tris=${align5.stats.triangles}`);
+      t.log(`5x5 ${t.viewport} min projected cell: ${align5.minWidth}x${align5.minHeight}px, drawCalls=${align5.stats.drawCalls}, tris=${align5.stats.triangles}, gpuGeos=${align5.stats.gpuGeometries}`);
+      t.expect(
+        align5.stats.drawCalls <= 90,
+        `W6-S6-01: 5x5 ${t.viewport} drawCalls (${align5.stats.drawCalls}) <= 90`,
+      );
+
+      // W6-S6-01: Zero per-drag / per-Assay-word GPU geometry allocation churn across trace steps & Assay switches
+      const poolChurn = await t.page.evaluate(() => {
+        const { r3d } = window.__b3d;
+        r3d.setState({ isAssay: false, tracePath: [0, 1], focusedVisualIndex: 0, glintCellIndex: 2 });
+        r3d.renderFrame();
+        const before = r3d.getRenderStats();
+        for (const p of [[0, 1, 6], [0, 1, 6, 12], [0, 1, 6, 12, 18], [0, 1, 6], []]) {
+          r3d.setState({ tracePath: p, focusedVisualIndex: p.length ? p[p.length - 1] : -1 });
+          r3d.renderFrame();
+        }
+        const afterDrag = r3d.getRenderStats();
+        r3d.setState({ isAssay: true, assayPath: [0, 1, 6, 12, 18], assayPathIsSpecimen: true });
+        r3d.renderFrame();
+        const assay1 = r3d.getRenderStats();
+        r3d.setState({ isAssay: true, assayPath: [24, 18, 13, 8, 3, 2], assayPathIsSpecimen: false });
+        r3d.renderFrame();
+        const assay2 = r3d.getRenderStats();
+        // Restore clean 5x5 active state before screenshot
+        r3d.setState({ isAssay: false, assayPath: [], tracePath: [0, 1, 6, 12], focusedVisualIndex: -1, glintCellIndex: -1 });
+        r3d.renderFrame();
+        return {
+          beforeGeos: before.gpuGeometries,
+          afterDragGeos: afterDrag.gpuGeometries,
+          assay1Geos: assay1.gpuGeometries,
+          assay2Geos: assay2.gpuGeometries,
+          assay1DrawCalls: assay1.drawCalls,
+          assay2DrawCalls: assay2.drawCalls,
+        };
+      });
+      t.equal(poolChurn.afterDragGeos, poolChurn.beforeGeos, `W6-S6-01: 0 GPU geometry allocations across trace drag steps (${poolChurn.beforeGeos} -> ${poolChurn.afterDragGeos})`);
+      t.equal(poolChurn.assay2Geos, poolChurn.assay1Geos, `W6-S6-01: 0 GPU geometry allocations across Assay word switches (${poolChurn.assay1Geos} -> ${poolChurn.assay2Geos})`);
+      t.expect(poolChurn.assay1DrawCalls <= 90 && poolChurn.assay2DrawCalls <= 90, `W6-S6-01: 5x5 Assay drawCalls (${poolChurn.assay1DrawCalls}/${poolChurn.assay2DrawCalls}) <= 90`);
 
       await t.shot('board3d-5x5-random', { wait: false });
 

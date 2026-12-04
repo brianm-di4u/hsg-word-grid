@@ -746,6 +746,310 @@ export function createBlenderQuartzCubeGeometry(cubeSpan = 1, cubeHeight = BLEND
   return geo;
 }
 
+// W6-S6-01: Lightweight InstancedBufferAttribute factory (zero three-lib.js rebuild required)
+function makeInstancedAttr(arr, itemSize) {
+  const attr = new THREE.BufferAttribute(arr, itemSize);
+  attr.isInstancedBufferAttribute = true;
+  attr.meshPerAttribute = 1;
+  return attr;
+}
+
+// W6-S6-01: Merge multiple static decoded Blender BufferGeometries into one draw call,
+// optionally baking each part's linear sRGB diffuse hex directly into vertex colors.
+export function mergeBakedGeometries(items) {
+  let totalVerts = 0;
+  let totalIdx = 0;
+  for (const it of items) {
+    const g = it.geo;
+    if (!g || !g.attributes?.position) continue;
+    totalVerts += g.attributes.position.count;
+    totalIdx += g.index ? g.index.count : g.attributes.position.count;
+  }
+  const pos = new Float32Array(totalVerts * 3);
+  const nor = new Float32Array(totalVerts * 3);
+  const uv = new Float32Array(totalVerts * 2);
+  const col = new Float32Array(totalVerts * 3);
+  const idx = new Uint32Array(totalIdx);
+  const tmpCol = new THREE.Color();
+  let vCur = 0;
+  let iCur = 0;
+
+  for (const it of items) {
+    const g = it.geo;
+    if (!g || !g.attributes?.position) continue;
+    const gPos = g.attributes.position.array;
+    const gNor = g.attributes.normal?.array;
+    const gUv = g.attributes.uv?.array;
+    const gCol = g.attributes.color?.array;
+    const vCount = g.attributes.position.count;
+    let cr = 1;
+    let cg = 1;
+    let cb = 1;
+    if (it.bakeColorHex != null) {
+      tmpCol.setHex(it.bakeColorHex);
+      cr = tmpCol.r;
+      cg = tmpCol.g;
+      cb = tmpCol.b;
+    }
+    for (let i = 0; i < vCount; i++) {
+      const s3 = i * 3;
+      const d3 = (vCur + i) * 3;
+      pos[d3] = gPos[s3];
+      pos[d3 + 1] = gPos[s3 + 1];
+      pos[d3 + 2] = gPos[s3 + 2];
+      nor[d3] = gNor ? gNor[s3] : 0;
+      nor[d3 + 1] = gNor ? gNor[s3 + 1] : 1;
+      nor[d3 + 2] = gNor ? gNor[s3 + 2] : 0;
+      const br = gCol ? gCol[s3] : 1;
+      const bg = gCol ? gCol[s3 + 1] : 1;
+      const bb = gCol ? gCol[s3 + 2] : 1;
+      col[d3] = br * cr;
+      col[d3 + 1] = bg * cg;
+      col[d3 + 2] = bb * cb;
+      const s2 = i * 2;
+      const d2 = (vCur + i) * 2;
+      uv[d2] = gUv ? gUv[s2] : 0;
+      uv[d2 + 1] = gUv ? gUv[s2 + 1] : 0;
+    }
+    if (g.index) {
+      const gIdx = g.index.array;
+      for (let k = 0; k < gIdx.length; k++) idx[iCur + k] = gIdx[k] + vCur;
+      iCur += gIdx.length;
+    } else {
+      for (let k = 0; k < vCount; k++) idx[iCur + k] = k + vCur;
+      iCur += vCount;
+    }
+    vCur += vCount;
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  out.setIndex(new THREE.BufferAttribute(totalVerts <= 65535 ? new Uint16Array(idx) : idx, 1));
+  out.computeBoundingSphere();
+  out.computeBoundingBox();
+  return out;
+}
+
+// W6-S6-01: Build 3 immutable shared sub-geometries (sides, bevel, top) for instanced quartz cubes (0 clones/cube!).
+// Unshares the 8 cross-face vertices on quartz_sides so every vertex carries an exact aSideFace (0..4 or -1 skirt).
+export function createBlenderQuartzCubeSubGeometries(cubeSpan = 1, cubeHeight = BLENDER_CUBE_CANON_H) {
+  const dec = decodePiece('quartz_cube');
+  const byName = Object.fromEntries(dec.groups.map((g) => [g.name, g]));
+  if (!byName.quartz_sides || !byName.quartz_bevel || !byName.quartz_top) {
+    throw new Error('quartz_cube missing required material groups (quartz_sides, quartz_bevel, quartz_top)');
+  }
+  const sy = cubeHeight / BLENDER_CUBE_CANON_H;
+  const sx = cubeSpan;
+  const sz = cubeSpan;
+  const yShift = -cubeHeight * 0.5;
+  const invSx = 1 / (sx || 1);
+  const invSy = 1 / (sy || 1);
+  const invSz = 1 / (sz || 1);
+
+  const scaleGroupGeo = (g) => {
+    const gPos = g.geo.attributes.position.array;
+    const gNor = g.geo.attributes.normal.array;
+    const gUv = g.geo.attributes.uv.array;
+    const gCol = g.geo.attributes.color.array;
+    const gIdx = g.geo.index.array;
+    const pos = new Float32Array(g.vertCount * 3);
+    const nor = new Float32Array(g.vertCount * 3);
+    const uv = new Float32Array(g.vertCount * 2);
+    const col = new Float32Array(g.vertCount * 3);
+    for (let i = 0; i < g.vertCount; i++) {
+      const i3 = i * 3;
+      const i2 = i * 2;
+      pos[i3] = gPos[i3] * sx;
+      pos[i3 + 1] = gPos[i3 + 1] * sy + yShift;
+      pos[i3 + 2] = gPos[i3 + 2] * sz;
+      const nx = gNor[i3] * invSx;
+      const ny = gNor[i3 + 1] * invSy;
+      const nz = gNor[i3 + 2] * invSz;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nor[i3] = nx / nl;
+      nor[i3 + 1] = ny / nl;
+      nor[i3 + 2] = nz / nl;
+      col[i3] = gCol[i3];
+      col[i3 + 1] = gCol[i3 + 1];
+      col[i3 + 2] = gCol[i3 + 2];
+      uv[i2] = gUv[i2];
+      uv[i2 + 1] = gUv[i2 + 1];
+    }
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    out.setIndex(new THREE.BufferAttribute(new Uint16Array(gIdx), 1));
+    out.computeBoundingSphere();
+    out.computeBoundingBox();
+    return out;
+  };
+
+  // Build quartz_sides with unshared vertices per sibling face group (exact aSideFace in {0..4} or -1 skirt)
+  const sg = byName.quartz_sides;
+  const sgPos = sg.geo.attributes.position.array;
+  const sgNor = sg.geo.attributes.normal.array;
+  const sgUv = sg.geo.attributes.uv.array;
+  const sgCol = sg.geo.attributes.color.array;
+  const sgIdx = sg.geo.index.array;
+  const indexFaceTag = new Int8Array(sgIdx.length).fill(-1);
+  if (Array.isArray(sg.fg)) {
+    for (const f of sg.fg) {
+      const tag = Math.max(0, Math.min(4, (f.f || 1) - 1));
+      for (let k = f.s; k < f.s + f.n && k < sgIdx.length; k++) {
+        indexFaceTag[k] = tag;
+      }
+    }
+  }
+  const keyToNew = new Map();
+  const sPos = [];
+  const sNor = [];
+  const sUv = [];
+  const sCol = [];
+  const sFace = [];
+  const sIdx = new Uint16Array(sgIdx.length);
+  for (let k = 0; k < sgIdx.length; k++) {
+    const oldV = sgIdx[k];
+    const tag = indexFaceTag[k];
+    const mapKey = `${oldV}:${tag}`;
+    let nv = keyToNew.get(mapKey);
+    if (nv === undefined) {
+      nv = sFace.length;
+      keyToNew.set(mapKey, nv);
+      const i3 = oldV * 3;
+      const i2 = oldV * 2;
+      sPos.push(sgPos[i3] * sx, sgPos[i3 + 1] * sy + yShift, sgPos[i3 + 2] * sz);
+      const nx = sgNor[i3] * invSx;
+      const ny = sgNor[i3 + 1] * invSy;
+      const nz = sgNor[i3 + 2] * invSz;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      sNor.push(nx / nl, ny / nl, nz / nl);
+      sUv.push(sgUv[i2], sgUv[i2 + 1]);
+      sCol.push(sgCol[i3], sgCol[i3 + 1], sgCol[i3 + 2]);
+      sFace.push(tag);
+    }
+    sIdx[k] = nv;
+  }
+  const sidesGeo = new THREE.BufferGeometry();
+  sidesGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(sPos), 3));
+  sidesGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(sNor), 3));
+  sidesGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(sUv), 2));
+  sidesGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(sCol), 3));
+  sidesGeo.setAttribute('aSideFace', new THREE.BufferAttribute(new Float32Array(sFace), 1));
+  sidesGeo.setIndex(new THREE.BufferAttribute(sIdx, 1));
+  sidesGeo.computeBoundingSphere();
+  sidesGeo.computeBoundingBox();
+
+  return {
+    sidesGeo,
+    bevelGeo: scaleGroupGeo(byName.quartz_bevel),
+    topGeo: scaleGroupGeo(byName.quartz_top),
+  };
+}
+
+function computeTopAtlasUvRect(slotIndex, topSpec) {
+  const topCols = topSpec ? topSpec.cols : 5;
+  const topCell = topSpec ? topSpec.cellPx : 112;
+  const topW = topSpec ? topSpec.width : topCols * topCell;
+  const topH = topSpec ? topSpec.height : topCols * topCell;
+  const col = slotIndex % topCols;
+  const row = Math.floor(slotIndex / topCols);
+  const pad = Math.max(1, topCell * 0.008);
+  const u0 = (col * topCell + pad) / topW;
+  const u1 = ((col + 1) * topCell - pad) / topW;
+  const v1 = 1 - (row * topCell + pad) / topH;
+  const v0 = 1 - ((row + 1) * topCell - pad) / topH;
+  return [u1 - u0, v1 - v0, u0, v0];
+}
+
+function applyInstancedTopUvShader(mat, cacheKey) {
+  mat.customProgramCacheKey = () => cacheKey;
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 aUvRect;')
+      .replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        #ifdef USE_MAP
+          vMapUv = vMapUv * aUvRect.xy + aUvRect.zw;
+        #endif
+        #ifdef USE_EMISSIVEMAP
+          vEmissiveMapUv = vEmissiveMapUv * aUvRect.xy + aUvRect.zw;
+        #endif`,
+      );
+  };
+  return mat;
+}
+
+function applyInstancedSideUvShader(mat, cacheKey) {
+  mat.customProgramCacheKey = () => cacheKey;
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute float aSideFace;\nattribute vec4 aSideSlotsA;\nattribute float aSideSlotB;',
+      )
+      .replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        #ifdef USE_MAP
+          if (aSideFace < -0.5) {
+            vMapUv = vec2(0.9375, 0.125);
+          } else {
+            float sIdx = aSideSlotB;
+            if (aSideFace < 0.5) sIdx = aSideSlotsA.x;
+            else if (aSideFace < 1.5) sIdx = aSideSlotsA.y;
+            else if (aSideFace < 2.5) sIdx = aSideSlotsA.z;
+            else if (aSideFace < 3.5) sIdx = aSideSlotsA.w;
+            float sCol = mod(sIdx, 8.0);
+            float sRow = floor(sIdx * 0.125);
+            vMapUv = vec2(
+              (sCol * 64.0 + 1.0 + vMapUv.x * 62.0) / 512.0,
+              ((3.0 - sRow) * 64.0 + 1.0 + vMapUv.y * 62.0) / 256.0
+            );
+          }
+        #endif`,
+      );
+  };
+  return mat;
+}
+
+// Single-mesh 4-corner [ ] Relaxed Glint bracket in unit cubeSpan coordinates (+Y normal)
+function createCornerBracketGeometry(half = 0.525, leg = 0.24, thick = 0.064) {
+  const pos = [];
+  const nrm = [];
+  const idx = [];
+  let vOff = 0;
+  const addQuad = (cx, cz, w, d) => {
+    const hw = w * 0.5;
+    const hd = d * 0.5;
+    pos.push(
+      cx - hw, 0, cz - hd,
+      cx - hw, 0, cz + hd,
+      cx + hw, 0, cz + hd,
+      cx + hw, 0, cz - hd,
+    );
+    nrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+    idx.push(vOff, vOff + 1, vOff + 2, vOff, vOff + 2, vOff + 3);
+    vOff += 4;
+  };
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      addQuad(sx * (half - leg * 0.5), sz * half, leg, thick);
+      addQuad(sx * half, sz * (half - leg * 0.5), thick, leg);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nrm), 3));
+  geo.setIndex(idx);
+  return geo;
+}
+
 function buildScaledVeinCollarGeos(spec) {
   const dec = decodePiece('vein_collar');
   const sy = spec.cubeHeight / BLENDER_CUBE_CANON_H;
@@ -2651,25 +2955,47 @@ function buildAmbientProps(materials, loadedPieces) {
   loadedPieces.add('brass_loupe');
 
   // 3) Sculpted Saddle-Leather Field Journal & Hexagonal Cedar Drafting Pencil
-  const notebookGroup = buildPieceGroup(
-    'field_journal',
-    (m) => {
-      switch (m.name) {
-        case 'leather_top': return materials.journalTopMat;
-        case 'leather_cover': return materials.journalLeatherMat;
-        case 'journal_pages': return materials.journalPagesMat;
-        case 'ribbon_teal': return materials.journalRibbonMat;
-        case 'brass_antique': return materials.brassMat;
-        case 'brass_dark': return materials.brassDarkMat;
-        case 'pencil_cedar': return materials.pencilCedarMat;
-        case 'pencil_wood': return materials.pencilWoodMat;
-        case 'pencil_eraser': return materials.pencilEraserMat;
-        case 'pencil_graphite': return materials.pencilGraphiteMat;
-        default: return materials.journalLeatherMat;
-      }
-    },
-  );
+  // W6-S6-01: Merge 7 static flat-colored matte/detail sub-parts into 1 vertex-colored BufferGeometry
+  // (cutting field_journal from 10 meshes / 30 draw calls down to 4 meshes / 12 draw calls!).
+  const journalDec = decodePiece('field_journal');
+  const notebookGroup = new THREE.Group();
   notebookGroup.name = 'prop-field-notebook';
+  const detailMergeColors = {
+    journal_pages: 0xd8d0be,
+    ribbon_teal: 0x1f5f6b,
+    pencil_cedar: 0x754f30,
+    pencil_wood: 0xc8a87e,
+    pencil_eraser: 0xa85848,
+    pencil_graphite: 0x232220,
+    brass_dark: 0x3d3120,
+  };
+  const detailMergeItems = [];
+  for (const grp of journalDec.groups) {
+    if (grp.name === 'leather_top' || grp.name === 'leather_cover' || grp.name === 'brass_antique') {
+      const mat = grp.name === 'leather_top'
+        ? materials.journalTopMat
+        : grp.name === 'leather_cover'
+          ? materials.journalLeatherMat
+          : materials.brassMat;
+      const m = new THREE.Mesh(cloneDecodedGeo(grp.geo), mat);
+      m.name = grp.name;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      notebookGroup.add(m);
+    } else {
+      detailMergeItems.push({
+        geo: grp.geo,
+        bakeColorHex: detailMergeColors[grp.name] ?? 0x3d2d20,
+      });
+    }
+  }
+  if (detailMergeItems.length > 0) {
+    const mergedDetails = new THREE.Mesh(mergeBakedGeometries(detailMergeItems), materials.journalDetailsMat);
+    mergedDetails.name = 'journal_details_merged';
+    mergedDetails.castShadow = true;
+    mergedDetails.receiveShadow = true;
+    notebookGroup.add(mergedDetails);
+  }
   notebookGroup.position.set(TRAY_3D_METRICS.outerSpan * 0.5 + 0.78, 0, 0.58);
   notebookGroup.scale.setScalar(0.76);
   notebookGroup.rotation.y = -0.18;
@@ -3080,23 +3406,10 @@ export function createBoard3DRenderer(options = {}) {
     () => leatherBumpTex,
     0.015,
   );
-  const journalPagesMat = registerEnvMat(
-    new THREE.MeshStandardMaterial({ color: 0xd8d0be, roughness: 0.92, metalness: 0.0, vertexColors: true }),
-    0.08,
-  );
-  const journalRibbonMat = registerEnvMat(
-    new THREE.MeshStandardMaterial({ color: 0x1f5f6b, roughness: 0.70, metalness: 0.0, vertexColors: true }),
-    0.14,
-  );
-  const pencilCedarMat = registerEnvMat(
-    new THREE.MeshStandardMaterial({ color: 0x754f30, roughness: 0.66, metalness: 0.02, vertexColors: true }),
-    0.18,
-  );
-  const pencilWoodMat = new THREE.MeshStandardMaterial({ color: 0xc8a87e, roughness: 0.82, metalness: 0.0, vertexColors: true });
-  const pencilEraserMat = new THREE.MeshStandardMaterial({ color: 0xa85848, roughness: 0.88, metalness: 0.0, vertexColors: true });
-  const pencilGraphiteMat = registerEnvMat(
-    new THREE.MeshStandardMaterial({ color: 0x232220, roughness: 0.36, metalness: 0.35, vertexColors: true }),
-    0.45,
+  // W6-S6-01: Single shared material for merged field_journal pages/ribbon/pencil vertex-colored geometry
+  const journalDetailsMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.76, metalness: 0.05, vertexColors: true }),
+    0.16,
   );
 
   // Ambient Workbench Props (3 Blender pieces: quartz_cluster, brass_loupe, field_journal)
@@ -3111,12 +3424,7 @@ export function createBoard3DRenderer(options = {}) {
       brassDarkMat,
       journalLeatherMat,
       journalTopMat,
-      journalPagesMat,
-      journalRibbonMat,
-      pencilCedarMat,
-      pencilWoodMat,
-      pencilEraserMat,
-      pencilGraphiteMat,
+      journalDetailsMat,
     },
     loadedPieces,
   );
@@ -3415,19 +3723,22 @@ export function createBoard3DRenderer(options = {}) {
   let topAtlasCtx = topAtlasCanvas.getContext('2d');
   let topAtlasTex = trackTex(makeTexture(topAtlasCanvas, renderer, true, aniso0));
 
-  // Blender `quartz_cube` 3-material-slot setup:
+  // Blender `quartz_cube` 3-material-slot setup (W6-S6-01 instanced with per-instance atlas UV shaders):
   // [0] quartz_sides (full 6-face sibling letters mid-tumble -> frosted translucent quartz once seated per W6-S1-04)
   // [1] quartz_bevel (refractive clearcoat rim), [2] quartz_top (glare-free crown)
-  const sideQuartzMat = registerEnvMat(
-    new THREE.MeshPhysicalMaterial({
-      map: sideAtlasTex,
-      roughness: 0.34,
-      metalness: 0.02,
-      clearcoat: 0.48,
-      clearcoatRoughness: 0.22,
-      vertexColors: true,
-    }),
-    ENV_INTENSITIES.quartzSides,
+  const sideQuartzMat = applyInstancedSideUvShader(
+    registerEnvMat(
+      new THREE.MeshPhysicalMaterial({
+        map: sideAtlasTex,
+        roughness: 0.34,
+        metalness: 0.02,
+        clearcoat: 0.48,
+        clearcoatRoughness: 0.22,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.quartzSides,
+    ),
+    'hsg-inst-side-tumble-uv-v1',
   );
   const sideQuartzSettledMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
@@ -3477,28 +3788,31 @@ export function createBoard3DRenderer(options = {}) {
     envMapIntensity: ENV_INTENSITIES.matteDim,
   });
   // Ruling 21: quartz_top flat letter crown envMapIntensity <= 0.10 (0.08) -> zero glare washout, >= 11.5:1 ink contrast!
-  const topQuartzMat = registerEnvMat(
-    new THREE.MeshPhysicalMaterial({
-      map: topAtlasTex,
-      emissive: 0xffffff,
-      emissiveMap: topAtlasTex,
-      emissiveIntensity: 0.28,
-      roughness: 0.66,
-      metalness: 0.0,
-      clearcoat: 0.10,
-      clearcoatRoughness: 0.48,
-      vertexColors: true,
-    }),
-    ENV_INTENSITIES.quartzTop,
+  const topQuartzMat = applyInstancedTopUvShader(
+    registerEnvMat(
+      new THREE.MeshPhysicalMaterial({
+        map: topAtlasTex,
+        emissive: 0xffffff,
+        emissiveMap: topAtlasTex,
+        emissiveIntensity: 0.28,
+        roughness: 0.66,
+        metalness: 0.0,
+        clearcoat: 0.10,
+        clearcoatRoughness: 0.48,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.quartzTop,
+    ),
+    'hsg-inst-top-active-uv-v1',
   );
   // Flat-matte 100%-opaque #969B93 inactive Assay top face (CD-WF2-03, exact rgb(150,155,147), no vertex AO tint)
-  const topQuartzDimMat = new THREE.MeshBasicMaterial({
-    map: topAtlasTex,
-    toneMapped: false,
-  });
-  const matsActiveTumble = [sideQuartzMat, bevelQuartzMat, topQuartzMat];
-  const matsActiveSettled = [sideQuartzSettledMat, bevelQuartzMat, topQuartzMat];
-  const matsDim = [sideQuartzDimMat, bevelQuartzDimMat, topQuartzDimMat];
+  const topQuartzDimMat = applyInstancedTopUvShader(
+    new THREE.MeshBasicMaterial({
+      map: topAtlasTex,
+      toneMapped: false,
+    }),
+    'hsg-inst-top-dim-uv-v1',
+  );
 
   // Piece 2 (`vein_collar`) PBR Materials: faceted translucent-sheen mineral-jade bezel (#174A54 warm-light compensated, IOR 1.544, >= 4.5:1) + brilliant corner pips
   const veinMineralMat = registerEnvMat(
@@ -3564,14 +3878,42 @@ export function createBoard3DRenderer(options = {}) {
 
   let sideAtlasUnderlineMode = null;
   const topSlotKeys = new Array(25).fill('');
-  let cubeMeshes = [];
-  let veinCollars = [];
-  let cubeBaseGeo = null;
+  const topUvRects = Array.from({ length: 25 }, () => [0.2, 0.2, 0, 0]);
+  const cubeSideSlotTable = Array.from({ length: 25 }, () => [0, 0, 0, 0, 0]);
+  const MAX_CUBES = 25;
+  const MAX_VEINS = 4;
+  const MAX_RIFFLES = 24;
+  let cubeSubGeos = null;
+  let cubeTopActiveGeo = null;
+  let cubeTopDimGeo = null;
+  let cubeSidesTumbleGeo = null;
+  let cubeTopActiveUvAttr = null;
+  let cubeTopDimUvAttr = null;
+  let cubeSidesTumbleSlotsA = null;
+  let cubeSidesTumbleSlotB = null;
+  let cubeSidesSettledInst = null;
+  let cubeSidesTumbleInst = null;
+  let cubeSidesDimInst = null;
+  let cubeBevelActiveInst = null;
+  let cubeBevelDimInst = null;
+  let cubeTopActiveInst = null;
+  let cubeTopDimInst = null;
+  let veinRingActiveInst = null;
+  let veinRingDimInst = null;
+  let veinPipInst = null;
   let veinCollarGeos = null;
+  let riffleFrameInst = null;
+  let riffleLipInst = null;
+  let riffleFrameGeo = null;
+  let riffleLipGeo = null;
   let lastConduitKey = '';
   let lastFocusVIdx = -2;
   let lastGlintIdx = -2;
   let lastEchoKey = '';
+  const _instMat4 = new THREE.Matrix4();
+  const _instPos = new THREE.Vector3();
+  const _instQuat = new THREE.Quaternion();
+  const _instScale = new THREE.Vector3();
 
   // Independent 3D Tumble & Rotation Animation State (deterministic under step(ms)!)
   const tumble = {
@@ -3675,9 +4017,7 @@ export function createBoard3DRenderer(options = {}) {
     bakedAtlasSig = sig;
     topSlotKeys.fill('');
     stats.atlasRebuilds++;
-    if (cubeMeshes.length > 0) {
-      syncCubeFaceUvs();
-    }
+    syncCubeFaceUvs();
     return true;
   }
 
@@ -3703,9 +4043,67 @@ export function createBoard3DRenderer(options = {}) {
 
   function applyVeinCollarQuality() {
     const isUltra = getQualityConfig().veinCollarDetail === 'full';
-    for (const vc of veinCollars) {
-      vc.ringMesh.castShadow = isUltra;
-      vc.pipMesh.castShadow = isUltra;
+    if (veinRingActiveInst) veinRingActiveInst.castShadow = isUltra;
+    if (veinRingDimInst) veinRingDimInst.castShadow = isUltra;
+    if (veinPipInst) veinPipInst.castShadow = isUltra;
+  }
+
+  function disposeGridInstancedPools() {
+    const rmInst = (grp, inst) => {
+      if (!inst) return;
+      grp.remove(inst);
+      if (typeof inst.dispose === 'function') inst.dispose();
+    };
+    rmInst(dividersGroup, riffleFrameInst);
+    rmInst(dividersGroup, riffleLipInst);
+    riffleFrameGeo?.dispose();
+    riffleLipGeo?.dispose();
+    riffleFrameInst = null;
+    riffleLipInst = null;
+    riffleFrameGeo = null;
+    riffleLipGeo = null;
+
+    rmInst(cubesGroup, cubeSidesSettledInst);
+    rmInst(cubesGroup, cubeSidesTumbleInst);
+    rmInst(cubesGroup, cubeSidesDimInst);
+    rmInst(cubesGroup, cubeBevelActiveInst);
+    rmInst(cubesGroup, cubeBevelDimInst);
+    rmInst(cubesGroup, cubeTopActiveInst);
+    rmInst(cubesGroup, cubeTopDimInst);
+    rmInst(cubesGroup, veinRingActiveInst);
+    rmInst(cubesGroup, veinRingDimInst);
+    rmInst(cubesGroup, veinPipInst);
+    cubeSidesSettledInst = null;
+    cubeSidesTumbleInst = null;
+    cubeSidesDimInst = null;
+    cubeBevelActiveInst = null;
+    cubeBevelDimInst = null;
+    cubeTopActiveInst = null;
+    cubeTopDimInst = null;
+    veinRingActiveInst = null;
+    veinRingDimInst = null;
+    veinPipInst = null;
+
+    cubeTopActiveGeo?.dispose();
+    cubeTopDimGeo?.dispose();
+    cubeSidesTumbleGeo?.dispose();
+    cubeTopActiveGeo = null;
+    cubeTopDimGeo = null;
+    cubeSidesTumbleGeo = null;
+    cubeTopActiveUvAttr = null;
+    cubeTopDimUvAttr = null;
+    cubeSidesTumbleSlotsA = null;
+    cubeSidesTumbleSlotB = null;
+
+    if (cubeSubGeos) {
+      cubeSubGeos.sidesGeo?.dispose();
+      cubeSubGeos.bevelGeo?.dispose();
+      cubeSubGeos.topGeo?.dispose();
+      cubeSubGeos = null;
+    }
+    if (veinCollarGeos) {
+      for (const g of Object.values(veinCollarGeos)) g?.dispose();
+      veinCollarGeos = null;
     }
   }
 
@@ -3720,15 +4118,27 @@ export function createBoard3DRenderer(options = {}) {
     floorMat.bumpMap = getQualityConfig().useBumpMaps ? floorBumpTex : null;
     floorMat.needsUpdate = true;
 
-    // 2. Piece 5: Rebuild sculpted Blender `riffle_bar` cedar pocket dividers
-    //    Low-profile grid bars preserve recessed floor-groove conduit visibility (floorY + 0.055..0.12),
-    //    while matching wall-mortise cedar end-tenons anchor every divider cleanly into the tall tray frame.
-    while (dividersGroup.children.length > 0) {
-      const ch = dividersGroup.children.pop();
-      ch.traverse((o) => {
-        if (o.isMesh && o.geometry) o.geometry.dispose();
-      });
+    disposeGridInstancedPools();
+
+    // 2. Piece 5 (W6-S6-01): Batch all static Blender `riffle_bar` dividers + wall tenons into 2 InstancedMesh objects!
+    const riffleDec = decodePiece('riffle_bar');
+    const rfFrameGrp = riffleDec.groups.find((g) => g.name !== 'cedar_lip') || riffleDec.groups[0];
+    const rfLipGrp = riffleDec.groups.find((g) => g.name === 'cedar_lip') || null;
+    riffleFrameGeo = cloneDecodedGeo(rfFrameGrp.geo);
+    riffleLipGeo = rfLipGrp ? cloneDecodedGeo(rfLipGrp.geo) : null;
+    riffleFrameInst = new THREE.InstancedMesh(riffleFrameGeo, cedarDividerMat, MAX_RIFFLES);
+    riffleFrameInst.castShadow = true;
+    riffleFrameInst.receiveShadow = false;
+    riffleFrameInst.frustumCulled = false;
+    dividersGroup.add(riffleFrameInst);
+    if (riffleLipGeo) {
+      riffleLipInst = new THREE.InstancedMesh(riffleLipGeo, cedarDividerLipMat, MAX_RIFFLES);
+      riffleLipInst.castShadow = true;
+      riffleLipInst.receiveShadow = false;
+      riffleLipInst.frustumCulled = false;
+      dividersGroup.add(riffleLipInst);
     }
+
     const riffleH = spec.gridSize === 5 ? CONDUIT_3D_METRICS.riffleHeight5x5 : CONDUIT_3D_METRICS.riffleHeight4x4;
     const riffleScaleY = riffleH / BLENDER_RIFFLE_CANON_H;
     const riffleScaleZ = spec.dividerSpan / BLENDER_RIFFLE_CANON_W;
@@ -3736,96 +4146,80 @@ export function createBoard3DRenderer(options = {}) {
     const tenonScaleY = CONDUIT_3D_METRICS.riffleTenonHeight / BLENDER_RIFFLE_CANON_H;
     const half = spec.innerSpan * 0.5;
     const tenonInset = half - CONDUIT_3D_METRICS.riffleTenonLength * 0.5;
-    const makeRiffleBar = () => buildPieceGroup(
-      'riffle_bar',
-      (m) => (m.name === 'cedar_lip' ? cedarDividerLipMat : cedarDividerMat),
-      { castShadow: true, receiveShadow: false },
-    );
+    const tenonScaleZ = riffleScaleZ * 1.12;
+
+    let rCount = 0;
+    const pushRiffle = (px, py, pz, rotY, sx, sy, sz) => {
+      if (rCount >= MAX_RIFFLES) return;
+      _instPos.set(px, py, pz);
+      _instQuat.setFromAxisAngle(UP_AXIS, rotY);
+      _instScale.set(sx, sy, sz);
+      _instMat4.compose(_instPos, _instQuat, _instScale);
+      riffleFrameInst.setMatrixAt(rCount, _instMat4);
+      if (riffleLipInst) riffleLipInst.setMatrixAt(rCount, _instMat4);
+      rCount++;
+    };
     for (let i = 1; i < spec.gridSize; i++) {
       const pos = -half + i * spec.stride - spec.dividerSpan * 0.5;
-      const hBar = makeRiffleBar();
-      hBar.scale.set(1, riffleScaleY, riffleScaleZ);
-      hBar.position.set(0, spec.floorY, pos);
-
-      const vBar = makeRiffleBar();
-      vBar.scale.set(1, riffleScaleY, riffleScaleZ);
-      vBar.rotation.y = Math.PI * 0.5;
-      vBar.position.set(pos, spec.floorY, 0);
-
-      // Handcrafted mortise-and-tenon cedar wall cleats at N/S/W/E rail terminations (all Blender riffle_bar!)
-      const tenonScaleZ = riffleScaleZ * 1.12;
+      pushRiffle(0, spec.floorY, pos, 0, 1, riffleScaleY, riffleScaleZ);
+      pushRiffle(pos, spec.floorY, 0, Math.PI * 0.5, 1, riffleScaleY, riffleScaleZ);
       for (const side of [-1, 1]) {
-        const vTenon = makeRiffleBar();
-        vTenon.scale.set(tenonScaleX, tenonScaleY, tenonScaleZ);
-        vTenon.rotation.y = Math.PI * 0.5;
-        vTenon.position.set(pos, spec.floorY, side * tenonInset);
-
-        const hTenon = makeRiffleBar();
-        hTenon.scale.set(tenonScaleX, tenonScaleY, tenonScaleZ);
-        hTenon.position.set(side * tenonInset, spec.floorY, pos);
-
-        dividersGroup.add(vTenon, hTenon);
+        pushRiffle(pos, spec.floorY, side * tenonInset, Math.PI * 0.5, tenonScaleX, tenonScaleY, tenonScaleZ);
+        pushRiffle(side * tenonInset, spec.floorY, pos, 0, tenonScaleX, tenonScaleY, tenonScaleZ);
       }
-
-      dividersGroup.add(hBar, vBar);
+    }
+    riffleFrameInst.count = rCount;
+    riffleFrameInst.instanceMatrix.needsUpdate = true;
+    if (riffleLipInst) {
+      riffleLipInst.count = rCount;
+      riffleLipInst.instanceMatrix.needsUpdate = true;
     }
     loadedPieces.add('riffle_bar');
 
-    // 3. Pieces 1 & 2: Rebuild 16 / 25 Blender `quartz_cube` meshes + child sculpted `vein_collar` inlays
-    for (const m of cubeMeshes) {
-      cubesGroup.remove(m);
-      m.geometry?.dispose();
-    }
-    cubeBaseGeo?.dispose();
-    if (veinCollarGeos) {
-      for (const g of Object.values(veinCollarGeos)) g?.dispose();
-    }
-    cubeMeshes = [];
-    veinCollars = [];
-
-    cubeBaseGeo = createBlenderQuartzCubeGeometry(spec.cubeSpan, spec.cubeHeight);
+    // 3. Pieces 1 & 2 (W6-S6-01): Shared immutable sub-geometries + InstancedMesh pools for all 16/25 quartz cubes & vein collars!
+    cubeSubGeos = createBlenderQuartzCubeSubGeometries(spec.cubeSpan, spec.cubeHeight);
     veinCollarGeos = buildScaledVeinCollarGeos(spec);
     loadedPieces.add('quartz_cube');
     loadedPieces.add('vein_collar');
 
-    const baseUvCopy = cubeBaseGeo.userData.baseUv;
-    const faceGroupsCopy = cubeBaseGeo.userData.faceGroups;
-    const count = spec.gridSize * spec.gridSize;
+    cubeTopActiveGeo = cubeSubGeos.topGeo.clone();
+    cubeTopActiveUvAttr = makeInstancedAttr(new Float32Array(MAX_CUBES * 4), 4);
+    cubeTopActiveGeo.setAttribute('aUvRect', cubeTopActiveUvAttr);
+
+    cubeTopDimGeo = cubeSubGeos.topGeo.clone();
+    cubeTopDimUvAttr = makeInstancedAttr(new Float32Array(MAX_CUBES * 4), 4);
+    cubeTopDimGeo.setAttribute('aUvRect', cubeTopDimUvAttr);
+
+    cubeSidesTumbleGeo = cubeSubGeos.sidesGeo.clone();
+    cubeSidesTumbleSlotsA = makeInstancedAttr(new Float32Array(MAX_CUBES * 4), 4);
+    cubeSidesTumbleSlotB = makeInstancedAttr(new Float32Array(MAX_CUBES), 1);
+    cubeSidesTumbleGeo.setAttribute('aSideSlotsA', cubeSidesTumbleSlotsA);
+    cubeSidesTumbleGeo.setAttribute('aSideSlotB', cubeSidesTumbleSlotB);
+
+    const makeCubeInst = (geo, mat, cap, castShadow, receiveShadow) => {
+      const im = new THREE.InstancedMesh(geo, mat, cap);
+      im.count = 0;
+      im.visible = false;
+      im.castShadow = castShadow;
+      im.receiveShadow = receiveShadow;
+      im.frustumCulled = false;
+      cubesGroup.add(im);
+      return im;
+    };
+
     const isUltra = getQualityConfig().veinCollarDetail === 'full';
+    cubeSidesSettledInst = makeCubeInst(cubeSubGeos.sidesGeo, sideQuartzSettledMat, MAX_CUBES, true, true);
+    cubeSidesTumbleInst = makeCubeInst(cubeSidesTumbleGeo, sideQuartzMat, MAX_CUBES, true, true);
+    cubeSidesDimInst = makeCubeInst(cubeSubGeos.sidesGeo, sideQuartzDimMat, MAX_CUBES, true, true);
+    cubeBevelActiveInst = makeCubeInst(cubeSubGeos.bevelGeo, bevelQuartzMat, MAX_CUBES, true, true);
+    cubeBevelDimInst = makeCubeInst(cubeSubGeos.bevelGeo, bevelQuartzDimMat, MAX_CUBES, true, true);
+    cubeTopActiveInst = makeCubeInst(cubeTopActiveGeo, topQuartzMat, MAX_CUBES, false, true);
+    cubeTopDimInst = makeCubeInst(cubeTopDimGeo, topQuartzDimMat, MAX_CUBES, false, false);
+    veinRingActiveInst = makeCubeInst(veinCollarGeos.vein_mineral, veinMineralMat, MAX_VEINS, isUltra, true);
+    veinRingDimInst = makeCubeInst(veinCollarGeos.vein_mineral, veinMineralDimMat, MAX_VEINS, isUltra, true);
+    veinPipInst = makeCubeInst(veinCollarGeos.vein_pip, veinPipMat, MAX_VEINS, isUltra, true);
 
-    for (let i = 0; i < count; i++) {
-      const geo = cubeBaseGeo.clone();
-      geo.userData.baseUv = baseUvCopy;
-      geo.userData.faceGroups = faceGroupsCopy;
-      const mesh = new THREE.Mesh(geo, matsActiveSettled);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.name = `quartz-cube-${i}`;
-      mesh.userData.logicalIdx = i;
-      const cell = spec.cells[i];
-      mesh.position.set(cell.x, spec.restCenterY, cell.z);
-
-      // Attach sculpted 3D `vein_collar` (shown strictly on 2x/3x Vein cubes in Quartz ruleset)
-      const collarGroup = new THREE.Group();
-      collarGroup.name = `vein-collar-${i}`;
-      collarGroup.visible = false;
-      const ringMesh = new THREE.Mesh(veinCollarGeos.vein_mineral, veinMineralMat);
-      ringMesh.name = 'vein_mineral';
-      ringMesh.castShadow = isUltra;
-      ringMesh.receiveShadow = true;
-      const pipMesh = new THREE.Mesh(veinCollarGeos.vein_pip, veinPipMat);
-      pipMesh.name = 'vein_pip';
-      pipMesh.castShadow = isUltra;
-      pipMesh.receiveShadow = true;
-      collarGroup.add(ringMesh, pipMesh);
-      mesh.add(collarGroup);
-
-      cubesGroup.add(mesh);
-      cubeMeshes.push(mesh);
-      veinCollars.push({ group: collarGroup, ringMesh, pipMesh });
-      topSlotKeys[i] = '';
-    }
-
+    topSlotKeys.fill('');
     repaintSideAtlas(state.orientationMode === 'random');
     syncCubeFaceUvs();
     lastConduitKey = '';
@@ -3860,8 +4254,15 @@ export function createBoard3DRenderer(options = {}) {
 
   function syncCubeFaceUvs() {
     ensureBoardArrays();
-    for (let i = 0; i < cubeMeshes.length; i++) {
-      assignCubeFaceUvs(cubeMeshes[i].geometry, i, state.cubeFaces[i], topAtlasSpec);
+    const count = state.gridSize * state.gridSize;
+    for (let i = 0; i < count; i++) {
+      topUvRects[i] = computeTopAtlasUvRect(i, topAtlasSpec);
+      const six = state.cubeFaces[i];
+      const slots = cubeSideSlotTable[i];
+      for (let f = 0; f < 5; f++) {
+        const faceStr = normalizeFace((six && six[f + 1]) || 'E');
+        slots[f] = GLYPH_INDEX[faceStr] != null ? GLYPH_INDEX[faceStr] : 0;
+      }
     }
   }
 
@@ -3976,21 +4377,7 @@ export function createBoard3DRenderer(options = {}) {
     notebookGroup.visible = propsVisibility.notebook;
   }
 
-  // ── Pocket-Floor Glowing Conduits, Focus Ring, Glint Bracket & Pocket Echo ──
-  function clearGroupMeshes(grp) {
-    const uniqueMats = new Set();
-    while (grp.children.length > 0) {
-      const ch = grp.children.pop();
-      ch.geometry?.dispose();
-      if (Array.isArray(ch.material)) {
-        for (const m of ch.material) if (m) uniqueMats.add(m);
-      } else if (ch.material) {
-        uniqueMats.add(ch.material);
-      }
-    }
-    for (const m of uniqueMats) m.dispose?.();
-  }
-
+  // ── Pre-Allocated Zero-Allocation Pools: Conduits, Focus Ring, Glint & Echo (W6-S6-01) ──
   // Hollow single-mesh XZ bevel perimeter collar (8 verts, 8 tris, +Y normal)
   function createSquareFrameGeometry(innerHalf, outerHalf) {
     const o = outerHalf;
@@ -4016,17 +4403,88 @@ export function createBoard3DRenderer(options = {}) {
     return geo;
   }
 
+  const MAX_CONDUIT_SEGS = 24;
+  const MAX_CONDUIT_NODES = 25;
+  const conduitSheathGeo = new THREE.CylinderGeometry(1, 1, 1, 8);
+  const conduitCoreGeo = new THREE.CylinderGeometry(1, 1, 1, 6);
+  const conduitChevronGeo = createAssayChevronGeometry();
+  const conduitPadGeo = createSquareFrameGeometry(0.482, 0.532);
+
+  const conduitMats = {
+    sheathTeal: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.66, depthWrite: false, toneMapped: false }),
+    sheathBridge: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.76, depthWrite: false, toneMapped: false }),
+    sheathRose: new THREE.MeshBasicMaterial({ color: 0xc99a92, transparent: true, opacity: 0.74, depthWrite: false, toneMapped: false }),
+    coreTeal: new THREE.MeshStandardMaterial({ color: 0x3ad4c2, emissive: 0x4ce3d0, emissiveIntensity: 0.85, roughness: 0.22, metalness: 0.04, toneMapped: false }),
+    coreBridge: new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xd8fff9, emissiveIntensity: 1.15, roughness: 0.20, metalness: 0.04, toneMapped: false }),
+    coreRose: new THREE.MeshStandardMaterial({ color: 0xa05a52, emissive: 0xc99a92, emissiveIntensity: 0.76, roughness: 0.22, metalness: 0.04, toneMapped: false }),
+    padTeal: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.72, depthWrite: false, toneMapped: false }),
+    padBridge: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.84, depthWrite: false, toneMapped: false }),
+    padRose: new THREE.MeshBasicMaterial({ color: 0xd0887e, transparent: true, opacity: 0.80, depthWrite: false, toneMapped: false }),
+    chevronTeal: new THREE.MeshStandardMaterial({ color: 0x174a54, emissive: 0x3ad4c2, emissiveIntensity: 0.78, roughness: 0.24, metalness: 0.08, toneMapped: false }),
+    chevronRose: new THREE.MeshStandardMaterial({ color: 0x7a3b34, emissive: 0xb8685e, emissiveIntensity: 0.72, roughness: 0.24, metalness: 0.08, toneMapped: false }),
+  };
+
+  const conduitSheathInst = new THREE.InstancedMesh(conduitSheathGeo, conduitMats.sheathTeal, MAX_CONDUIT_SEGS);
+  const conduitCoreInst = new THREE.InstancedMesh(conduitCoreGeo, conduitMats.coreTeal, MAX_CONDUIT_SEGS);
+  const conduitChevronInst = new THREE.InstancedMesh(conduitChevronGeo, conduitMats.chevronTeal, MAX_CONDUIT_SEGS);
+  const conduitPadInst = new THREE.InstancedMesh(conduitPadGeo, conduitMats.padTeal, MAX_CONDUIT_NODES);
+  for (const im of [conduitSheathInst, conduitCoreInst, conduitChevronInst, conduitPadInst]) {
+    im.count = 0;
+    im.visible = false;
+    im.castShadow = false;
+    im.receiveShadow = false;
+    im.frustumCulled = false;
+    conduitsGroup.add(im);
+  }
+
+  // Pre-allocated Focus Ring (2 cached single-mesh square frames, 0 per-step allocations)
+  const focusOuterGeo = createSquareFrameGeometry(0.496, 0.568);
+  const focusInnerGeo = createSquareFrameGeometry(0.430, 0.494);
+  const focusOuterMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const focusInnerMat = new THREE.MeshBasicMaterial({ color: 0x2b2a27, toneMapped: false });
+  const focusOuterMesh = new THREE.Mesh(focusOuterGeo, focusOuterMat);
+  const focusInnerMesh = new THREE.Mesh(focusInnerGeo, focusInnerMat);
+  focusOuterMesh.visible = false;
+  focusInnerMesh.visible = false;
+  focusRingGroup.add(focusOuterMesh, focusInnerMesh);
+
+  // Pre-allocated Relaxed Glint Bracket (1 cached merged 4-corner [ ] geometry, toneMapped: false, 0 allocations)
+  const glintBracketGeo = createCornerBracketGeometry(0.525, 0.24, 0.064);
+  const glintBracketMat = new THREE.MeshBasicMaterial({ color: 0x3ad4c2, toneMapped: false });
+  const glintBracketMesh = new THREE.Mesh(glintBracketGeo, glintBracketMat);
+  glintBracketMesh.visible = false;
+  glintBracketGroup.add(glintBracketMesh);
+
+  // Pre-allocated Pocket Echo Pool (1 InstancedMesh up to 25 cells, 0 per-step allocations)
+  const pocketEchoGeo = createSquareFrameGeometry(0.495, 0.540);
+  const pocketEchoMat = new THREE.MeshBasicMaterial({ color: 0xedeae2, toneMapped: false });
+  const pocketEchoInst = new THREE.InstancedMesh(pocketEchoGeo, pocketEchoMat, MAX_CUBES);
+  pocketEchoInst.count = 0;
+  pocketEchoInst.visible = false;
+  pocketEchoInst.frustumCulled = false;
+  pocketEchoGroup.add(pocketEchoInst);
+
   function syncConduits(path, opts = {}) {
-    const key = `${opts.kind || 'none'}:${opts.isBridge ? 1 : 0}:${opts.isSpecimen ? 1 : 0}:${path.join(',')}`;
+    const key = `${state.gridSize}:${opts.kind || 'none'}:${opts.isBridge ? 1 : 0}:${opts.isSpecimen ? 1 : 0}:${path.join(',')}`;
     if (key === lastConduitKey) return;
     lastConduitKey = key;
-    clearGroupMeshes(conduitsGroup);
-    if (!Array.isArray(path) || path.length < 2) return;
+    if (!Array.isArray(path) || path.length < 2) {
+      conduitSheathInst.count = 0;
+      conduitCoreInst.count = 0;
+      conduitChevronInst.count = 0;
+      conduitPadInst.count = 0;
+      conduitSheathInst.visible = false;
+      conduitCoreInst.visible = false;
+      conduitChevronInst.visible = false;
+      conduitPadInst.visible = false;
+      return;
+    }
 
     const spec = state.spec;
     const isAssay = opts.kind === 'assay';
     const isBridge = Boolean(opts.isBridge);
     const isSpecimen = Boolean(opts.isSpecimen);
+    const useRose = isAssay && isSpecimen;
 
     // W6-S1-03: Upper inter-cube bevel channel (cubeTopY - 0.08..+0.004), strictly outside 72% top-face safe zone!
     const padY = spec.cubeTopY + CONDUIT_3D_METRICS.nodePadTopOffset;
@@ -4034,177 +4492,144 @@ export function createBoard3DRenderer(options = {}) {
     const coreY = spec.cubeTopY + CONDUIT_3D_METRICS.coreTopOffset;
     const chevronY = spec.cubeTopY + CONDUIT_3D_METRICS.chevronTopOffset;
 
-    const mainHex = isAssay && isSpecimen
-      ? 0xc99a92 // Novaculite Rose strictly for Buried Specimens
-      : 0x4ce3d0; // Thermal-Water Teal for Traces & Veins
-    const coreHex = isBridge
-      ? 0xffffff
-      : (isAssay && isSpecimen ? 0xffe4dc : 0xd8fff9);
-
-    // Translucent outer glow sheath + bright emissive inner vein core
-    const sheathMat = new THREE.MeshBasicMaterial({
-      color: mainHex,
-      transparent: true,
-      opacity: isBridge ? 0.72 : 0.62,
-      depthWrite: false,
-      toneMapped: false,
-    });
-    const coreMat = new THREE.MeshStandardMaterial({
-      color: coreHex,
-      emissive: isBridge ? 0xe6fffb : mainHex,
-      emissiveIntensity: isBridge ? 1.65 : 1.30,
-      roughness: 0.20,
-      metalness: 0.04,
-      toneMapped: false,
-    });
-    const padMat = new THREE.MeshBasicMaterial({
-      color: mainHex,
-      transparent: true,
-      opacity: isBridge ? 0.80 : 0.66,
-      depthWrite: false,
-      toneMapped: false,
-    });
-    const chevronMat = isAssay
-      ? new THREE.MeshStandardMaterial({
-        color: coreHex,
-        emissive: mainHex,
-        emissiveIntensity: 1.25,
-        roughness: 0.20,
-        metalness: 0.08,
-        toneMapped: false,
-      })
-      : null;
+    conduitSheathInst.material = useRose ? conduitMats.sheathRose : (isBridge ? conduitMats.sheathBridge : conduitMats.sheathTeal);
+    conduitCoreInst.material = useRose ? conduitMats.coreRose : (isBridge ? conduitMats.coreBridge : conduitMats.coreTeal);
+    conduitPadInst.material = useRose ? conduitMats.padRose : (isBridge ? conduitMats.padBridge : conduitMats.padTeal);
+    conduitChevronInst.material = useRose ? conduitMats.chevronRose : conduitMats.chevronTeal;
 
     const sheathR = isBridge ? CONDUIT_3D_METRICS.bridgeSheathRadius : CONDUIT_3D_METRICS.sheathRadius;
     const coreR = isBridge ? CONDUIT_3D_METRICS.bridgeCoreRadius : CONDUIT_3D_METRICS.coreRadius;
+    const chevScale = spec.gridSize === 5 ? 0.84 : 0.96;
 
-    for (let i = 0; i < path.length - 1; i++) {
+    let segN = 0;
+    for (let i = 0; i < path.length - 1 && segN < MAX_CONDUIT_SEGS; i++) {
       const seg = computeConduitSegmentSpan(spec, path[i], path[i + 1]);
       if (!seg) continue;
 
-      // 1. Translucent outer glow sheath ribbon spanning strictly across the upper bevel gap
-      const sheath = new THREE.Mesh(
-        new THREE.CylinderGeometry(sheathR, sheathR, seg.len, 8),
-        sheathMat,
-      );
-      sheath.rotation.order = 'YXZ';
-      sheath.rotation.y = seg.angle;
-      sheath.rotation.x = Math.PI * 0.5;
-      sheath.scale.set(1, 1, 0.34);
-      sheath.position.set(seg.midX, sheathY, seg.midZ);
-      conduitsGroup.add(sheath);
+      _tmpEuler.set(Math.PI * 0.5, seg.angle, 0, 'YXZ');
+      _instQuat.setFromEuler(_tmpEuler);
 
-      // 2. Emissive inner vein core beam nested cleanly inside outer sheath
-      const core = new THREE.Mesh(
-        new THREE.CylinderGeometry(coreR, coreR, seg.len, 6),
-        coreMat,
-      );
-      core.rotation.order = 'YXZ';
-      core.rotation.y = seg.angle;
-      core.rotation.x = Math.PI * 0.5;
-      core.scale.set(1, 1, 0.42);
-      core.position.set(seg.midX, coreY, seg.midZ);
-      conduitsGroup.add(core);
+      _instPos.set(seg.midX, sheathY, seg.midZ);
+      _instScale.set(sheathR, seg.len, sheathR * 0.34);
+      _instMat4.compose(_instPos, _instQuat, _instScale);
+      conduitSheathInst.setMatrixAt(segN, _instMat4);
 
-      // 3. Sculpted directional Assay chevron raised into the upper bevel junction midpoint
-      if (isAssay && chevronMat) {
-        const chevron = new THREE.Mesh(createAssayChevronGeometry(), chevronMat);
-        const chevScale = spec.gridSize === 5 ? 0.84 : 0.96;
-        chevron.scale.set(chevScale, 1, chevScale);
-        chevron.rotation.y = seg.angle;
-        chevron.position.set(seg.midX, chevronY, seg.midZ);
-        conduitsGroup.add(chevron);
+      _instPos.set(seg.midX, coreY, seg.midZ);
+      _instScale.set(coreR, seg.len, coreR * 0.42);
+      _instMat4.compose(_instPos, _instQuat, _instScale);
+      conduitCoreInst.setMatrixAt(segN, _instMat4);
+
+      if (isAssay) {
+        _instPos.set(seg.midX, chevronY, seg.midZ);
+        _instQuat.setFromAxisAngle(UP_AXIS, seg.angle);
+        _instScale.set(chevScale, 1, chevScale);
+        _instMat4.compose(_instPos, _instQuat, _instScale);
+        conduitChevronInst.setMatrixAt(segN, _instMat4);
       }
+      segN++;
     }
 
-    // Hollow upper-bevel perimeter glow collar wrapping outside each active/Assay cube (0% glyph overlap)
-    const padInnerH = spec.cubeSpan * 0.482;
-    const padOuterH = spec.cubeSpan * 0.532;
-    for (let i = 0; i < path.length; i++) {
+    let padN = 0;
+    _instQuat.identity();
+    _instScale.set(spec.cubeSpan, 1, spec.cubeSpan);
+    for (let i = 0; i < path.length && padN < MAX_CONDUIT_NODES; i++) {
       const cell = spec.cells[path[i]];
       if (!cell) continue;
-      const pad = new THREE.Mesh(createSquareFrameGeometry(padInnerH, padOuterH), padMat);
-      pad.position.set(cell.x, padY, cell.z);
-      conduitsGroup.add(pad);
+      _instPos.set(cell.x, padY, cell.z);
+      _instMat4.compose(_instPos, _instQuat, _instScale);
+      conduitPadInst.setMatrixAt(padN, _instMat4);
+      padN++;
+    }
+
+    conduitSheathInst.count = segN;
+    conduitSheathInst.visible = segN > 0;
+    conduitCoreInst.count = segN;
+    conduitCoreInst.visible = segN > 0;
+    conduitChevronInst.count = isAssay ? segN : 0;
+    conduitChevronInst.visible = isAssay && segN > 0;
+    conduitPadInst.count = padN;
+    conduitPadInst.visible = padN > 0;
+    if (segN > 0) {
+      conduitSheathInst.instanceMatrix.needsUpdate = true;
+      conduitCoreInst.instanceMatrix.needsUpdate = true;
+      if (isAssay) conduitChevronInst.instanceMatrix.needsUpdate = true;
+    }
+    if (padN > 0) {
+      conduitPadInst.instanceMatrix.needsUpdate = true;
     }
   }
 
   function syncFocusRing(focusedVisualIndex, currentRot) {
-    const key = focusedVisualIndex >= 0 ? `${focusedVisualIndex}:${currentRot}` : '-1';
+    const key = focusedVisualIndex >= 0 ? `${state.gridSize}:${focusedVisualIndex}:${currentRot}` : '-1';
     if (key === lastFocusVIdx) return;
     lastFocusVIdx = key;
-    clearGroupMeshes(focusRingGroup);
-    if (focusedVisualIndex < 0 || focusedVisualIndex >= state.gridSize * state.gridSize) return;
-
+    if (focusedVisualIndex < 0 || focusedVisualIndex >= state.gridSize * state.gridSize) {
+      focusOuterMesh.visible = false;
+      focusInnerMesh.visible = false;
+      return;
+    }
     const logicalIdx = visualToLogicalIndex(focusedVisualIndex, state.gridSize, currentRot);
     const cell = state.spec.cells[logicalIdx];
-    if (!cell) return;
+    if (!cell) {
+      focusOuterMesh.visible = false;
+      focusInnerMesh.visible = false;
+      return;
+    }
     const s = state.spec.cubeSpan;
     const y = state.spec.cubeTopY + 0.002;
-    const addSquareFrame = (span, thick, hex, yOff) => {
-      const mat = new THREE.MeshBasicMaterial({ color: hex, toneMapped: false });
-      const half = span * 0.5;
-      for (const [w, d, x, z] of [
-        [span + thick, thick, 0, -half],
-        [span + thick, thick, 0, half],
-        [thick, span + thick, -half, 0],
-        [thick, span + thick, half, 0],
-      ]) {
-        const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
-        m.rotation.x = -Math.PI * 0.5;
-        m.position.set(cell.x + x, y + yOff, cell.z + z);
-        focusRingGroup.add(m);
-      }
-    };
-    addSquareFrame(s + 0.056, 0.064, 0xffffff, 0);
-    addSquareFrame(s - 0.066, 0.056, 0x2b2a27, 0.001);
+    focusOuterMesh.position.set(cell.x, y, cell.z);
+    focusOuterMesh.scale.set(s, 1, s);
+    focusOuterMesh.visible = true;
+    focusInnerMesh.position.set(cell.x, y + 0.001, cell.z);
+    focusInnerMesh.scale.set(s, 1, s);
+    focusInnerMesh.visible = true;
   }
 
   function syncGlintBracket(glintIdx) {
-    if (glintIdx === lastGlintIdx) return;
-    lastGlintIdx = glintIdx;
-    clearGroupMeshes(glintBracketGroup);
-    if (glintIdx < 0 || glintIdx >= state.gridSize * state.gridSize) return;
-    const cell = state.spec.cells[glintIdx];
-    if (!cell) return;
-    // W6-S1-03: Lift Relaxed [ ] Glint bracket to cubeTopY + 0.003 wrapping outer bevel perimeter
-    // matching syncFocusRing (toneMapped: false, static under reduced motion, 0% glyph overlap).
-    const half = state.spec.cubeSpan * 0.525;
-    const leg = state.spec.cubeSpan * 0.24;
-    const thick = 0.056;
-    const y = state.spec.cubeTopY + CONDUIT_3D_METRICS.glintTopOffset;
-    const mat = new THREE.MeshBasicMaterial({ color: 0x3ad4c2, toneMapped: false });
-    for (const sx of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        const hBar = new THREE.Mesh(new THREE.PlaneGeometry(leg, thick), mat);
-        hBar.rotation.x = -Math.PI * 0.5;
-        hBar.position.set(cell.x + sx * (half - leg * 0.5), y, cell.z + sz * half);
-        const vBar = new THREE.Mesh(new THREE.PlaneGeometry(thick, leg), mat);
-        vBar.rotation.x = -Math.PI * 0.5;
-        vBar.position.set(cell.x + sx * half, y, cell.z + sz * (half - leg * 0.5));
-        glintBracketGroup.add(hBar, vBar);
-      }
+    const key = `${state.gridSize}:${glintIdx}`;
+    if (key === lastGlintIdx) return;
+    lastGlintIdx = key;
+    if (glintIdx < 0 || glintIdx >= state.gridSize * state.gridSize) {
+      glintBracketMesh.visible = false;
+      return;
     }
+    const cell = state.spec.cells[glintIdx];
+    if (!cell) {
+      glintBracketMesh.visible = false;
+      return;
+    }
+    // W6-S1-03 + W6-S6-01: Pre-allocated Relaxed [ ] Glint bracket at cubeTopY + 0.003 (toneMapped: false)
+    const s = state.spec.cubeSpan;
+    glintBracketMesh.position.set(cell.x, state.spec.cubeTopY + CONDUIT_3D_METRICS.glintTopOffset, cell.z);
+    glintBracketMesh.scale.set(s, 1, s);
+    glintBracketMesh.visible = true;
   }
 
   function syncPocketEcho(echoIndices) {
-    const key = echoIndices.join(',');
+    const key = `${state.gridSize}:${echoIndices.join(',')}`;
     if (key === lastEchoKey) return;
     lastEchoKey = key;
-    clearGroupMeshes(pocketEchoGroup);
-    if (!echoIndices.length) return;
-    // W6-S1-03: Elevate rejection pocket echoes into upper inter-cube pocket channel (#EDEAE2 strictly in dark pocket)
-    const mat = new THREE.MeshBasicMaterial({ color: 0xedeae2, toneMapped: false });
-    const innerH = state.spec.cubeSpan * 0.495;
-    const outerH = state.spec.cubeSpan * 0.540;
+    if (!echoIndices.length) {
+      pocketEchoInst.count = 0;
+      pocketEchoInst.visible = false;
+      return;
+    }
+    const s = state.spec.cubeSpan;
     const y = state.spec.cubeTopY + CONDUIT_3D_METRICS.echoTopOffset;
+    let n = 0;
+    _instQuat.identity();
+    _instScale.set(s, 1, s);
     for (const idx of echoIndices) {
       const cell = state.spec.cells[idx];
-      if (!cell) continue;
-      const frame = new THREE.Mesh(createSquareFrameGeometry(innerH, outerH), mat);
-      frame.position.set(cell.x, y, cell.z);
-      pocketEchoGroup.add(frame);
+      if (!cell || n >= MAX_CUBES) continue;
+      _instPos.set(cell.x, y, cell.z);
+      _instMat4.compose(_instPos, _instQuat, _instScale);
+      pocketEchoInst.setMatrixAt(n, _instMat4);
+      n++;
     }
+    pocketEchoInst.count = n;
+    pocketEchoInst.visible = n > 0;
+    if (n > 0) pocketEchoInst.instanceMatrix.needsUpdate = true;
   }
 
   // Sync 3D shimmer motes from particles.js state (pocket-confined Z-Layer 2.5)
@@ -4401,14 +4826,29 @@ export function createBoard3DRenderer(options = {}) {
       syncGlintBracket(state.glintCellIndex);
     }
 
-    // 3. Update each 6-sided 3D Quartz Cube (top-atlas slot repaint if dirty + 3D transform!)
+    // 3. Update each 6-sided 3D Quartz Cube (top-atlas slot repaint if dirty + instanced 3D transforms!)
     let topAtlasDirty = false;
     const echoIndices = [];
     const onQuartzSet = new Set();
     const recordOnQuartzColor = (col) => { if (col) onQuartzSet.add(String(col).toUpperCase()); };
 
-    for (let i = 0; i < count && i < cubeMeshes.length; i++) {
-      const mesh = cubeMeshes[i];
+    let sideSettledN = 0;
+    let sideTumbleN = 0;
+    let sideDimN = 0;
+    let bevelActN = 0;
+    let bevelDimN = 0;
+    let topActN = 0;
+    let topDimN = 0;
+    let veinRingActN = 0;
+    let veinRingDimN = 0;
+    let veinPipN = 0;
+    const showFullPips = getQualityConfig().veinCollarDetail === 'full';
+    const topActUvArr = cubeTopActiveUvAttr ? cubeTopActiveUvAttr.array : null;
+    const topDimUvArr = cubeTopDimUvAttr ? cubeTopDimUvAttr.array : null;
+    const sideSlotsAArr = cubeSidesTumbleSlotsA ? cubeSidesTumbleSlotsA.array : null;
+    const sideSlotBArr = cubeSidesTumbleSlotB ? cubeSidesTumbleSlotB.array : null;
+
+    for (let i = 0; i < count && i < MAX_CUBES; i++) {
       const cell = spec.cells[i];
       const face = state.faces[i] || 'A';
       const hasVein = veinSet.has(i);
@@ -4470,29 +4910,16 @@ export function createBoard3DRenderer(options = {}) {
       }
 
       const isDimCube = cubeState === 'assay_dim';
-      const cubeLanded = !tumble.active || (tumble.plan && tumble.elapsedMs >= tumble.plan.cubes[i].landMs);
+      const cubeLandMs = tumble.plan?.cubes?.[i]?.landMs ?? 0;
+      const cubeLanded = !tumble.active || (tumble.plan && tumble.elapsedMs >= cubeLandMs);
       const sideMode = selectSideWallMode({ tumbleActive: tumble.active, cubeLanded, isAssayDim: isDimCube });
-      mesh.material = sideMode === 'assay_dim'
-        ? matsDim
-        : sideMode === 'tumble_glyphs'
-          ? matsActiveTumble
-          : matsActiveSettled;
-      const vc = veinCollars[i];
-      if (vc) {
-        const cubeLandMs = tumble.plan?.cubes?.[i]?.landMs ?? 0;
-        const showCollar = shouldShowVeinCollar({
-          hasVein,
-          ruleset: state.ruleset,
-          tumbleActive: tumble.active,
-          elapsedMs: tumble.elapsedMs,
-          cubeLandMs,
-        });
-        vc.group.visible = showCollar;
-        if (showCollar) {
-          vc.ringMesh.material = isDimCube ? veinMineralDimMat : veinMineralMat;
-          vc.pipMesh.visible = !isDimCube && getQualityConfig().veinCollarDetail === 'full';
-        }
-      }
+      const showCollar = shouldShowVeinCollar({
+        hasVein,
+        ruleset: state.ruleset,
+        tumbleActive: tumble.active,
+        elapsedMs: tumble.elapsedMs,
+        cubeLandMs,
+      });
 
       // Local cube orientation inside trayGroup:
       // - 'random': cube sits at its own physical seeded orientation -cubeOrientations[i], rotating with trayGroup!
@@ -4503,9 +4930,9 @@ export function createBoard3DRenderer(options = {}) {
 
       if (tumble.active && tumble.plan) {
         const tb = evaluateTumbleCube(tumble.plan.cubes[i], tumble.elapsedMs, restLocalAngleDeg);
-        mesh.position.set(tb.x, tb.y, tb.z);
-        mesh.quaternion.set(tb.qx, tb.qy, tb.qz, tb.qw);
-        mesh.scale.set(1, 1, 1);
+        _instPos.set(tb.x, tb.y, tb.z);
+        _instQuat.set(tb.qx, tb.qy, tb.qz, tb.qw);
+        _instScale.set(1, 1, 1);
       } else {
         // Resting / Active-Play / Assay physical 3D micro-pose
         let liftY = 0;
@@ -4538,14 +4965,90 @@ export function createBoard3DRenderer(options = {}) {
           sy = clamp(pose.bevelScaleY || 1, 0.96, 1.035);
         }
 
-        mesh.position.set(cell.x + ox, spec.restCenterY + liftY, cell.z + oz);
+        _instPos.set(cell.x + ox, spec.restCenterY + liftY, cell.z + oz);
         const localYawRad = state.orientationMode === 'aligned'
           ? trayAngleRad
           : -(restLocalAngleDeg * Math.PI) / 180;
         _tmpEuler.set(tiltX, localYawRad, 0, 'YXZ');
-        mesh.quaternion.setFromEuler(_tmpEuler);
-        mesh.scale.set(sx, sy, sx);
+        _instQuat.setFromEuler(_tmpEuler);
+        _instScale.set(sx, sy, sx);
       }
+
+      _instMat4.compose(_instPos, _instQuat, _instScale);
+
+      // Route cube i into shared InstancedMesh pools (W6-S6-01: 25 cubes -> 3 draw calls active / 6 mixed Assay!)
+      const uvR = topUvRects[i];
+      if (isDimCube) {
+        if (cubeSidesDimInst) cubeSidesDimInst.setMatrixAt(sideDimN++, _instMat4);
+        if (cubeBevelDimInst) cubeBevelDimInst.setMatrixAt(bevelDimN++, _instMat4);
+        if (cubeTopDimInst && topDimUvArr) {
+          cubeTopDimInst.setMatrixAt(topDimN, _instMat4);
+          const o = topDimN * 4;
+          topDimUvArr[o] = uvR[0];
+          topDimUvArr[o + 1] = uvR[1];
+          topDimUvArr[o + 2] = uvR[2];
+          topDimUvArr[o + 3] = uvR[3];
+          topDimN++;
+        }
+      } else {
+        if (sideMode === 'tumble_glyphs') {
+          if (cubeSidesTumbleInst && sideSlotsAArr && sideSlotBArr) {
+            cubeSidesTumbleInst.setMatrixAt(sideTumbleN, _instMat4);
+            const slots = cubeSideSlotTable[i];
+            const o = sideTumbleN * 4;
+            sideSlotsAArr[o] = slots[0];
+            sideSlotsAArr[o + 1] = slots[1];
+            sideSlotsAArr[o + 2] = slots[2];
+            sideSlotsAArr[o + 3] = slots[3];
+            sideSlotBArr[sideTumbleN] = slots[4];
+            sideTumbleN++;
+          }
+        } else if (cubeSidesSettledInst) {
+          cubeSidesSettledInst.setMatrixAt(sideSettledN++, _instMat4);
+        }
+        if (cubeBevelActiveInst) cubeBevelActiveInst.setMatrixAt(bevelActN++, _instMat4);
+        if (cubeTopActiveInst && topActUvArr) {
+          cubeTopActiveInst.setMatrixAt(topActN, _instMat4);
+          const o = topActN * 4;
+          topActUvArr[o] = uvR[0];
+          topActUvArr[o + 1] = uvR[1];
+          topActUvArr[o + 2] = uvR[2];
+          topActUvArr[o + 3] = uvR[3];
+          topActN++;
+        }
+      }
+
+      if (showCollar) {
+        if (isDimCube) {
+          if (veinRingDimInst && veinRingDimN < MAX_VEINS) veinRingDimInst.setMatrixAt(veinRingDimN++, _instMat4);
+        } else {
+          if (veinRingActiveInst && veinRingActN < MAX_VEINS) veinRingActiveInst.setMatrixAt(veinRingActN++, _instMat4);
+          if (showFullPips && veinPipInst && veinPipN < MAX_VEINS) veinPipInst.setMatrixAt(veinPipN++, _instMat4);
+        }
+      }
+    }
+
+    const commitInst = (inst, n) => {
+      if (!inst) return;
+      inst.count = n;
+      inst.visible = n > 0;
+      if (n > 0) inst.instanceMatrix.needsUpdate = true;
+    };
+    commitInst(cubeSidesSettledInst, sideSettledN);
+    commitInst(cubeSidesTumbleInst, sideTumbleN);
+    commitInst(cubeSidesDimInst, sideDimN);
+    commitInst(cubeBevelActiveInst, bevelActN);
+    commitInst(cubeBevelDimInst, bevelDimN);
+    commitInst(cubeTopActiveInst, topActN);
+    commitInst(cubeTopDimInst, topDimN);
+    commitInst(veinRingActiveInst, veinRingActN);
+    commitInst(veinRingDimInst, veinRingDimN);
+    commitInst(veinPipInst, veinPipN);
+    if (topActN > 0 && cubeTopActiveUvAttr) cubeTopActiveUvAttr.needsUpdate = true;
+    if (topDimN > 0 && cubeTopDimUvAttr) cubeTopDimUvAttr.needsUpdate = true;
+    if (sideTumbleN > 0 && cubeSidesTumbleSlotsA && cubeSidesTumbleSlotB) {
+      cubeSidesTumbleSlotsA.needsUpdate = true;
+      cubeSidesTumbleSlotB.needsUpdate = true;
     }
 
     if (topAtlasDirty) {
@@ -5053,7 +5556,7 @@ export function createBoard3DRenderer(options = {}) {
       if (lidDailyFrameMesh) lidDailyFrameMesh.visible = showPlate;
     }
 
-    if (gridChanged || cubeMeshes.length !== state.gridSize * state.gridSize) {
+    if (gridChanged || !cubeSubGeos) {
       rebuildTopAtlas(true);
       rebuildGridGeometry();
     } else {
@@ -5549,6 +6052,7 @@ export function createBoard3DRenderer(options = {}) {
     scene.traverse((obj) => {
       if (obj.geometry && typeof obj.geometry.dispose === 'function') geos.add(obj.geometry);
       if (obj.material) collectMat(obj.material);
+      if (obj.isInstancedMesh && typeof obj.dispose === 'function') obj.dispose();
       if (obj.isLight) {
         if (obj.shadow?.map) {
           if (obj.shadow.map.depthTexture) {
@@ -5569,10 +6073,15 @@ export function createBoard3DRenderer(options = {}) {
         if (typeof obj.dispose === 'function') obj.dispose();
       }
     });
-    if (cubeBaseGeo) geos.add(cubeBaseGeo);
-    if (veinCollarGeos) {
-      for (const g of Object.values(veinCollarGeos)) if (g) geos.add(g);
-    }
+    disposeGridInstancedPools();
+    geos.add(conduitSheathGeo);
+    geos.add(conduitCoreGeo);
+    geos.add(conduitChevronGeo);
+    geos.add(conduitPadGeo);
+    geos.add(focusOuterGeo);
+    geos.add(focusInnerGeo);
+    geos.add(glintBracketGeo);
+    geos.add(pocketEchoGeo);
     for (const t of anisoTextures) if (t) texs.add(t);
     if (studioEnvTex) texs.add(studioEnvTex);
 
@@ -5618,13 +6127,12 @@ export function createBoard3DRenderer(options = {}) {
     collectMat(loupeGlassMat);
     collectMat(journalLeatherMat);
     collectMat(journalTopMat);
-    collectMat(journalPagesMat);
-    collectMat(journalRibbonMat);
-    collectMat(pencilCedarMat);
-    collectMat(pencilWoodMat);
-    collectMat(pencilEraserMat);
-    collectMat(pencilGraphiteMat);
-    if (typeof moteInst.dispose === 'function') moteInst.dispose();
+    collectMat(journalDetailsMat);
+    for (const cm of Object.values(conduitMats)) collectMat(cm);
+    collectMat(focusOuterMat);
+    collectMat(focusInnerMat);
+    collectMat(glintBracketMat);
+    collectMat(pocketEchoMat);
 
     scene.environment = null;
     for (const t of texs) t.dispose();
@@ -5639,10 +6147,6 @@ export function createBoard3DRenderer(options = {}) {
     if (!opts.fromContextLoss) {
       try { renderer.forceContextLoss?.(); } catch {}
     }
-    cubeMeshes = [];
-    veinCollars = [];
-    cubeBaseGeo = null;
-    veinCollarGeos = null;
   }
 
   // Initial setup, optional constructor PBR hydration & first frame
