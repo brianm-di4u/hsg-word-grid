@@ -1815,6 +1815,94 @@ function buildCompassDialTex(doc, renderer, lowKey = false, anisoCap = 16) {
 }
 
 // ── 5. Quartz Cube Face Painters (256px Top Atlas + 128px Sibling Side Atlas) ─
+// Single-source top-crown layout math for glyph, orientation underline & Vein pill (W6-P-N02).
+// Guarantees 0px AABB overlap across all 4 cube rotations (0/90/180/270 deg) for all ambiguous
+// letters (M, W, N, Z, U, C, H, I, O, S, X, Qu) while pinning the pill strictly outside |dy| <= 0.31.
+export function compute3DTopCrownLayout(cellPx, opts = {}) {
+  const norm = normalizeFace(opts.face || 'A');
+  const isAssay = Boolean(opts.isAssay);
+  const showUnderline = Boolean(opts.showUnderline);
+  const isTopCrown = opts.isTopCrown !== false;
+  const veinLabel = typeof opts.veinLabel === 'string' ? opts.veinLabel : '';
+  const effAngleDeg = normalizeOrientationAngle(opts.effAngleDeg ?? opts.badgeCounterDeg ?? 0);
+  const half = cellPx * 0.5;
+  const glyphLift = showUnderline ? -cellPx * 0.025 : 0;
+
+  // Conservative central glyph bounding box (relative to crown center (0, 0))
+  const glyphScale = isAssay ? 0.78 : 1.0;
+  const glyphHalfW = cellPx * (norm === 'Qu' ? 0.29 : 0.27) * glyphScale;
+  const glyphHalfH = cellPx * 0.215 * glyphScale;
+  const glyphBox = {
+    minX: -glyphHalfW,
+    maxX: glyphHalfW,
+    minY: glyphLift - glyphHalfH,
+    maxY: glyphLift + glyphHalfH,
+  };
+
+  // Engraved orientation base-line strictly inside |dy| <= 0.30 (W6-P-N02)
+  const barW = cellPx * 0.28;
+  const barH = Math.max(2, cellPx * 0.026);
+  const debH = Math.max(1, barH * 0.55);
+  const barY = cellPx * 0.256;
+  const underline = {
+    x: -barW * 0.5,
+    y: barY,
+    w: barW,
+    h: barH,
+    debH,
+    minX: -barW * 0.5,
+    maxX: barW * 0.5,
+    minY: barY,
+    maxY: barY + barH * 0.7 + debH,
+  };
+
+  // Top-right Vein pill pinned cleanly to outer chamfer margin (height <= 0.17 * cellPx, outside |dy| <= 0.31)
+  let veinPill = null;
+  let veinPillGlyphLocal = null;
+  if (veinLabel) {
+    const pw = cellPx * (veinLabel.length > 3 ? 0.36 : 0.34);
+    const ph = cellPx * (isTopCrown ? 0.162 : 0.160);
+    const marginX = cellPx * (isTopCrown ? 0.026 : 0.016);
+    const marginY = cellPx * (isTopCrown ? 0.016 : 0.014);
+    const px = half - pw - marginX;
+    const py = -half + marginY;
+    veinPill = {
+      x: px,
+      y: py,
+      w: pw,
+      h: ph,
+      minX: px,
+      maxX: px + pw,
+      minY: py,
+      maxY: py + ph,
+    };
+    const rad = -(effAngleDeg * Math.PI) / 180;
+    const cs = Math.cos(rad);
+    const sn = Math.sin(rad);
+    const pts = [
+      [px, py],
+      [px + pw, py],
+      [px + pw, py + ph],
+      [px, py + ph],
+    ];
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const [x, y] of pts) {
+      const gx = x * cs - y * sn;
+      const gy = x * sn + y * cs;
+      if (gx < minX) minX = gx;
+      if (gx > maxX) maxX = gx;
+      if (gy < minY) minY = gy;
+      if (gy > maxY) maxY = gy;
+    }
+    veinPillGlyphLocal = { minX, maxX, minY, maxY };
+  }
+
+  return { cellPx, glyphLift, glyphBox, underline, veinPill, veinPillGlyphLocal };
+}
+
 function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
   const isAssay = Boolean(opts.isAssay);
   const showUnderline = Boolean(opts.showUnderline);
@@ -1825,7 +1913,8 @@ function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
   ctx.textBaseline = 'middle';
 
   const norm = normalizeFace(face || 'A');
-  const glyphLift = showUnderline ? -cellPx * 0.025 : 0;
+  const crown = compute3DTopCrownLayout(cellPx, { face: norm, isAssay, showUnderline });
+  const glyphLift = crown.glyphLift;
 
   if (norm === 'Qu') {
     const qScale = isAssay ? 0.39 : 0.46;
@@ -1863,15 +1952,13 @@ function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
     ctx.fillText(norm, cx, cy + glyphLift);
   }
 
-  // Engraved orientation base-line strictly under ambiguous letters in Random mode (OD-W4-03)
+  // Engraved orientation base-line strictly under ambiguous letters in Random mode (OD-W4-03, W6-P-N02)
   if (showUnderline) {
-    const barW = cellPx * 0.30;
-    const barH = Math.max(2, cellPx * 0.028);
-    const barY = cy + cellPx * 0.275;
+    const ul = crown.underline;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-    ctx.fillRect(cx - barW * 0.5, barY + barH * 0.7, barW, Math.max(1, barH * 0.55));
+    ctx.fillRect(cx + ul.x, cy + ul.y + ul.h * 0.7, ul.w, ul.debH);
     ctx.fillStyle = ink;
-    ctx.fillRect(cx - barW * 0.5, barY, barW, barH);
+    ctx.fillRect(cx + ul.x, cy + ul.y, ul.w, ul.h);
   }
 
   ctx.restore();
@@ -2107,17 +2194,22 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
     ctx.textBaseline = 'middle';
 
     if (spec.veinLabel) {
-      const pw = cellPx * (spec.veinLabel.length > 3 ? 0.44 : 0.42);
-      const ph = cellPx * (isTopCrown ? 0.24 : 0.22);
-      const px = half - pw - cellPx * (isTopCrown ? 0.024 : 0.015);
-      const py = -half + cellPx * (isTopCrown ? 0.022 : 0.015);
+      const crown = compute3DTopCrownLayout(cellPx, {
+        face: spec.face,
+        isAssay: Boolean(spec.isAssay),
+        showUnderline: Boolean(spec.showUnderline),
+        isTopCrown,
+        veinLabel: spec.veinLabel,
+        effAngleDeg: spec.badgeCounterDeg || 0,
+      });
+      const vp = crown.veinPill;
       // Compensate warm 0xfff1d8 key light so rendered GPU pixel lands squarely on #174A54 (rgb 23,74,84)
       ctx.fillStyle = '#063B50';
-      ctx.fillRect(px, py, pw, ph);
+      ctx.fillRect(vp.x, vp.y, vp.w, vp.h);
       ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
-      const fpx = Math.max(8, Math.round(ph * 0.56));
+      const fpx = Math.max(8, Math.round(vp.h * 0.64));
       ctx.font = `700 ${fpx}px ${GLYPH_FONT_STACK}`;
-      ctx.fillText(spec.veinLabel, px + pw * 0.5, py + ph * 0.52);
+      ctx.fillText(spec.veinLabel, vp.x + vp.w * 0.49, vp.y + vp.h * 0.54);
     }
 
     if (spec.stepLabel) {

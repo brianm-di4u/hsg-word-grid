@@ -25,6 +25,7 @@ import {
   buildOuachitaStudioEnvTexture,
   buildSettledQuartzSideCanvas,
   buildVeilCoverTex,
+  compute3DTopCrownLayout,
   computeConduitSegmentSpan,
   computeTargetCubeQuaternion,
   computeTopAtlasSpec,
@@ -895,4 +896,64 @@ test('W6-S1-04: preserves 6-face sibling letters during tumble & mutes settled s
   assert.equal(c.height, SETTLED_SIDE_QUARTZ.sizePx);
   const textDraws = ctx.ops.filter((o) => o.op === 'fillText');
   assert.equal(textDraws.length, 0, 'settled side-wall texture renders ZERO dark decoy letter glyphs');
+});
+
+function boxesOverlap(a, b, eps = 0) {
+  return a.minX < b.maxX + eps && a.maxX > b.minX - eps && a.minY < b.maxY + eps && a.maxY > b.minY - eps;
+}
+
+test('W6-P-N02: zero overlap between orientation base-line/glyph and top-right 3D Vein pill across all 4 rotations', () => {
+  const ambiguousFaces = ['M', 'W', 'N', 'Z', 'U', 'C', 'H', 'I', 'O', 'S', 'X', 'Qu'];
+  const rotations = [0, 90, 180, 270];
+  const labels = ['◇ 2x', '◇3x', '◇2'];
+
+  for (const cellPx of [96, 128, 256]) {
+    for (const face of ambiguousFaces) {
+      for (const effAngleDeg of rotations) {
+        for (const veinLabel of labels) {
+          const lay = compute3DTopCrownLayout(cellPx, {
+            face,
+            isAssay: false,
+            showUnderline: true,
+            isTopCrown: true,
+            veinLabel,
+            effAngleDeg,
+          });
+          assert.ok(lay.veinPill.h <= cellPx * 0.17, `Vein pill height (${lay.veinPill.h}) <= 0.17 * cellPx`);
+          assert.ok(lay.veinPill.maxY < -cellPx * 0.31, `Vein pill sits strictly outside |dy| <= 0.31 (maxY=${lay.veinPill.maxY / cellPx})`);
+          assert.ok(
+            !boxesOverlap(lay.underline, lay.veinPillGlyphLocal, 0),
+            `0px overlap between underline and ${veinLabel} pill on ${face}@${effAngleDeg}deg (${cellPx}px)`,
+          );
+          assert.ok(
+            !boxesOverlap(lay.glyphBox, lay.veinPillGlyphLocal, 0),
+            `0px overlap between glyph and ${veinLabel} pill on ${face}@${effAngleDeg}deg (${cellPx}px)`,
+          );
+        }
+      }
+    }
+  }
+
+  // Verify actual painted fillRects on N @ 180deg with ◇3x stay strictly disjoint
+  const ctx = createRecordingCanvasCtx();
+  paintQuartzFaceSlot(ctx, 0, 0, 256, {
+    face: 'N',
+    state: 'bridge_3x',
+    isTopCrown: true,
+    showUnderline: true,
+    veinLabel: '◇3x',
+    badgeCounterDeg: 180,
+  });
+  const ulRect = ctx.ops.find((o) => o.op === 'fillRect' && o.fillStyle === QUARTZ_STATES.idle.glyphInk);
+  const pillRect = ctx.ops.find((o) => o.op === 'fillRect' && o.fillStyle === '#063B50');
+  assert.ok(ulRect && pillRect, 'both orientation underline and ◇3x pill are painted');
+  // Transform pillRect by 180 deg around center (128, 128) -> (-x, -y) relative to center
+  const ulBox = { minX: ulRect.x - 128, maxX: ulRect.x + ulRect.w - 128, minY: ulRect.y - 128, maxY: ulRect.y + ulRect.h - 128 };
+  const pillBox180 = {
+    minX: -(pillRect.x + pillRect.w),
+    maxX: -pillRect.x,
+    minY: -(pillRect.y + pillRect.h),
+    maxY: -pillRect.y,
+  };
+  assert.ok(!boxesOverlap(ulBox, pillBox180, 0), `painted 180deg underline (${ulBox.maxY.toFixed(1)}) clears painted ◇3x pill (${pillBox180.minY.toFixed(1)})`);
 });
