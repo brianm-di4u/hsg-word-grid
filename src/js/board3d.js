@@ -4433,11 +4433,11 @@ export function createBoard3DRenderer(options = {}) {
     chevronRose: new THREE.MeshStandardMaterial({ color: 0x7a3b34, emissive: 0xb8685e, emissiveIntensity: 0.72, roughness: 0.24, metalness: 0.08, toneMapped: false }),
   };
 
-  // Pre-allocated Visit-1 Ghost-Trace head bead (W6-S2-01, 0 per-frame allocations)
+  // Pre-allocated Visit-1 Ghost-Trace head bead (W6-S2-01, 0 per-frame allocations, reuses conduitSheathGeo)
   const GHOST_GLIDE_MS = 1200;
-  const ghostBeadGeo = new THREE.SphereGeometry(0.115, 12, 10);
   const ghostBeadMat = new THREE.MeshBasicMaterial({ color: 0xd8fff9, transparent: true, opacity: 0.84, depthWrite: false, toneMapped: false });
-  const ghostBeadMesh = new THREE.Mesh(ghostBeadGeo, ghostBeadMat);
+  const ghostBeadMesh = new THREE.Mesh(conduitSheathGeo, ghostBeadMat);
+  ghostBeadMesh.scale.set(0.115, 0.055, 0.115);
   ghostBeadMesh.visible = false;
   ghostBeadMesh.castShadow = false;
   ghostBeadMesh.receiveShadow = false;
@@ -4864,7 +4864,7 @@ export function createBoard3DRenderer(options = {}) {
         if (cA && cB) {
           ghostBeadMesh.position.set(
             cA.x + (cB.x - cA.x) * localT,
-            spec.cubeTopY + CONDUIT_3D_METRICS.chevronTopOffset + 0.055,
+            spec.cubeTopY + CONDUIT_3D_METRICS.chevronTopOffset + 0.025,
             cA.z + (cB.z - cA.z) * localT,
           );
           ghostBeadMat.opacity = state.motionProfile === 'reduced' ? 0.78 : (0.72 + 0.22 * Math.sin(u * Math.PI));
@@ -6159,7 +6159,6 @@ export function createBoard3DRenderer(options = {}) {
     geos.add(conduitCoreGeo);
     geos.add(conduitChevronGeo);
     geos.add(conduitPadGeo);
-    geos.add(ghostBeadGeo);
     geos.add(focusOuterGeo);
     geos.add(focusInnerGeo);
     geos.add(glintBracketGeo);

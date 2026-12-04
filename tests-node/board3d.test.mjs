@@ -1321,3 +1321,14 @@ test('W6-S6-01: instanced cube sub-geometries, merged journal details & zero-all
   assert.equal(/createAssayChevronGeometry\s*\(/.test(syncBlock), false, 'syncConduits reuses pre-allocated chevron pool geometry');
   assert.equal(/clearGroupMeshes/.test(src), false, 'legacy clearGroupMeshes churn removed');
 });
+
+test('W6-S2-01: every THREE.<Symbol> referenced in board3d.js exists in tree-shaken three-lib.js', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'js', 'board3d.js'), 'utf8');
+  const refs = new Set();
+  for (const m of src.matchAll(/\bTHREE\.([A-Za-z0-9_]+)\b/g)) {
+    refs.add(m[1]);
+  }
+  assert.ok(refs.size >= 15, `expected >= 15 THREE.* references, got ${refs.size}`);
+  const missing = [...refs].filter((name) => typeof THREE[name] === 'undefined');
+  assert.deepEqual(missing, [], `missing tree-shaken THREE exports in three-lib.js: ${missing.join(', ')}`);
+});
