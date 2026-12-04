@@ -3,7 +3,7 @@
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let, zero Math.random).
 
 import {
-  ASSAY_RANKS, AUDIO, CUBE_ORIENTATION, DAILY_DIG_CONFIG, GRAPHICS_QUALITY, GRID_CONFIGS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
+  ASSAY_RANKS, AUDIO, CUBE_ORIENTATION, DAILY_DIG_CONFIG, GRAPHICS_QUALITY, GRID_CONFIGS, INPUT_GUARDS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
   RIVAL_IDS, RIVALS, SCORING, SPECIMEN_CONFIG, getLastLightSec,
   normalizeGraphicsQualityMode, parseGraphicsQualityQuery, resolveGraphicsQualityPlan,
 } from './config.js';
@@ -1014,6 +1014,7 @@ export function createGameController(opts = {}) {
   function rotateBoard(dir) {
     const scr = ui.getScreen();
     if ((scr !== S.S07_ACTIVE_PLAY && !inAssayScreen(scr)) || rig.isVeiled()) return null;
+    clearGhost();
     return input.rotateTray(dir < 0 ? -1 : 1);
   }
 
@@ -1241,7 +1242,7 @@ export function createGameController(opts = {}) {
     scheduler.start({
       untimed: rel, durationMs: fullMs, initialElapsedMs: initEl,
       rivalTimestampsMs: R.rivalPlan ? R.rivalPlan.claims.map((c) => c.foundAtMs) : [],
-      ghostTraceDelayMs: allowGhost ? KINEMATICS.VISIT1_GHOST_IDLE_MS : null,
+      ghostTraceDelayMs: allowGhost ? INPUT_GUARDS.visit1GhostTraceIdleMs : null,
       onSecondTick: ({ remainingMs }) => {
         if (!R.active) return;
         syncHud();
@@ -1282,7 +1283,7 @@ export function createGameController(opts = {}) {
         } else if (id === 'final_5s') ariaGrid.getAnnouncer().announceTimerMilestone(5);
       },
       onGhostTrace: () => {
-        if (!R.active || R.claims.length > 0) return;
+        if (!R.active || R.claims.length > 0 || R.isLastLight) return;
         const gp = pickGhostPath(R.board);
         if (gp) { rig.setGhostTrace(gp); renderer.requestRender(); }
       },
@@ -1903,6 +1904,8 @@ export function createGameController(opts = {}) {
       } : null,
       remainingMs: R.mode === 'relaxed' ? null : Math.round(scheduler.getRemainingMs()),
       elapsedMs: Math.round(scheduler.getElapsedMs()), isLastLight: R.isLastLight, autoBankedPoints: R.autoBanked,
+      ghostTraceActive: Boolean(rig.getFrameState().ghostTraceActive),
+      ghostTracePath: [...(rig.getFrameState().ghostTracePath || [])],
       dailyDate: R.dailyDate, isPracticeDaily: R.isPracticeDaily,
       assayTab: R.assayTab, assaySelectedWord: R.assayWord, assaySelectedPath: Array.isArray(R.assayPath) ? [...R.assayPath] : [], assayFilterLetter: R.filterLetter, assayFilterCount: R.filterCount,
       activeChain: [...ins.chain], activeWord: ins.word, inputState: ins.fsmState,
@@ -2012,6 +2015,7 @@ export function createGameController(opts = {}) {
         const ms = typeof payload === 'number' ? payload : Number(p.ms);
         scheduler.setRemainingMs(ms);
         if (R.active && R.mode !== 'relaxed') {
+          if (ms <= getLastLightSec(R.durationSec) * 1000) clearGhost();
           if (ms <= getLastLightSec(R.durationSec) * 1000 && !R.isLastLight) {
             R.isLastLight = true; rig.triggerLastLightEntry(untVeins());
             audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());

@@ -2070,3 +2070,46 @@ test('W6-S2-08: S09 expiry banner dwells 650ms (180ms reduced) and Rival claim p
 
   ctrl.destroy();
 });
+
+test('W6-S2-01: Visit-1 4s idle triggers Ghost-Trace demo via INPUT_GUARDS.visit1GhostTraceIdleMs and auto-dismisses on input', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  const faces = [
+    'Qu', 'A', 'R', 'T',
+    'S',  'E', 'Z', 'O',
+    'P',  'I', 'N', 'E',
+    'C',  'L', 'A', 'S',
+  ];
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  assert.equal(ctrl.hooks.getState().roundsCompleted, 0, 'Fresh Visit-1 save has 0 rounds completed');
+  assert.equal(ctrl.rig.getFrameState().ghostTraceActive, false, 'Ghost trace is inactive before 4000ms idle');
+
+  clk.advance(3900);
+  assert.equal(ctrl.rig.getFrameState().ghostTraceActive, false, 'Ghost trace does not fire before 4000ms');
+
+  clk.advance(200); // 4100ms total idle
+  assert.equal(ctrl.rig.getFrameState().ghostTraceActive, true, 'Visit-1 4000ms idle triggers Ghost-Trace demo');
+  assert.ok(ctrl.rig.getFrameState().ghostTracePath.length >= 2, 'Ghost-Trace exposes a valid multi-cube seed path');
+  assert.equal(ctrl.hooks.isIdle(), true, 'Ghost-Trace does not block isIdle()');
+
+  // First user input auto-dismisses Ghost-Trace cleanly
+  ctrl.hooks.act('tracePath', { path: [8, 9, 10, 11], submit: true });
+  assert.equal(ctrl.rig.getFrameState().ghostTraceActive, false, 'User claim auto-dismisses Ghost-Trace');
+
+  // After Visit 1 completes (roundsCompleted >= 1), Visit 2 must NOT fire Ghost-Trace
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  assert.ok(ctrl.hooks.getState().roundsCompleted >= 1);
+  clk.advance(5000);
+  assert.equal(ctrl.rig.getFrameState().ghostTraceActive, false, 'Visit 2+ does not fire Visit-1 Ghost-Trace');
+
+  ctrl.destroy();
+});

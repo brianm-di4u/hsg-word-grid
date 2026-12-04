@@ -3972,6 +3972,7 @@ export function createBoard3DRenderer(options = {}) {
     lastFrameGlyphDraws: 0,
     lastFrameOnQuartzColors: [],
     lastFrameVeiled: true,
+    ghostTraceVisible: false,
     lastSubmitMs: 0,
   };
 
@@ -4417,15 +4418,28 @@ export function createBoard3DRenderer(options = {}) {
     sheathTeal: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.66, depthWrite: false, toneMapped: false }),
     sheathBridge: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.76, depthWrite: false, toneMapped: false }),
     sheathRose: new THREE.MeshBasicMaterial({ color: 0xc99a92, transparent: true, opacity: 0.74, depthWrite: false, toneMapped: false }),
+    sheathGhost: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.42, depthWrite: false, toneMapped: false }),
     coreTeal: new THREE.MeshStandardMaterial({ color: 0x3ad4c2, emissive: 0x4ce3d0, emissiveIntensity: 0.85, roughness: 0.22, metalness: 0.04, toneMapped: false }),
     coreBridge: new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xd8fff9, emissiveIntensity: 1.15, roughness: 0.20, metalness: 0.04, toneMapped: false }),
     coreRose: new THREE.MeshStandardMaterial({ color: 0xa05a52, emissive: 0xc99a92, emissiveIntensity: 0.76, roughness: 0.22, metalness: 0.04, toneMapped: false }),
+    coreGhost: new THREE.MeshBasicMaterial({ color: 0xb8fff5, transparent: true, opacity: 0.72, depthWrite: false, toneMapped: false }),
     padTeal: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.72, depthWrite: false, toneMapped: false }),
     padBridge: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.84, depthWrite: false, toneMapped: false }),
     padRose: new THREE.MeshBasicMaterial({ color: 0xd0887e, transparent: true, opacity: 0.80, depthWrite: false, toneMapped: false }),
+    padGhost: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.48, depthWrite: false, toneMapped: false }),
     chevronTeal: new THREE.MeshStandardMaterial({ color: 0x174a54, emissive: 0x3ad4c2, emissiveIntensity: 0.78, roughness: 0.24, metalness: 0.08, toneMapped: false }),
     chevronRose: new THREE.MeshStandardMaterial({ color: 0x7a3b34, emissive: 0xb8685e, emissiveIntensity: 0.72, roughness: 0.24, metalness: 0.08, toneMapped: false }),
   };
+
+  // Pre-allocated Visit-1 Ghost-Trace head bead (W6-S2-01, 0 per-frame allocations)
+  const GHOST_GLIDE_MS = 1200;
+  const ghostBeadGeo = new THREE.SphereGeometry(0.115, 12, 10);
+  const ghostBeadMat = new THREE.MeshBasicMaterial({ color: 0xd8fff9, transparent: true, opacity: 0.84, depthWrite: false, toneMapped: false });
+  const ghostBeadMesh = new THREE.Mesh(ghostBeadGeo, ghostBeadMat);
+  ghostBeadMesh.visible = false;
+  ghostBeadMesh.castShadow = false;
+  ghostBeadMesh.receiveShadow = false;
+  conduitsGroup.add(ghostBeadMesh);
 
   const conduitSheathInst = new THREE.InstancedMesh(conduitSheathGeo, conduitMats.sheathTeal, MAX_CONDUIT_SEGS);
   const conduitCoreInst = new THREE.InstancedMesh(conduitCoreGeo, conduitMats.coreTeal, MAX_CONDUIT_SEGS);
@@ -4485,6 +4499,7 @@ export function createBoard3DRenderer(options = {}) {
 
     const spec = state.spec;
     const isAssay = opts.kind === 'assay';
+    const isGhost = opts.kind === 'ghost';
     const isBridge = Boolean(opts.isBridge);
     const isSpecimen = Boolean(opts.isSpecimen);
     const useRose = isAssay && isSpecimen;
@@ -4495,9 +4510,9 @@ export function createBoard3DRenderer(options = {}) {
     const coreY = spec.cubeTopY + CONDUIT_3D_METRICS.coreTopOffset;
     const chevronY = spec.cubeTopY + CONDUIT_3D_METRICS.chevronTopOffset;
 
-    conduitSheathInst.material = useRose ? conduitMats.sheathRose : (isBridge ? conduitMats.sheathBridge : conduitMats.sheathTeal);
-    conduitCoreInst.material = useRose ? conduitMats.coreRose : (isBridge ? conduitMats.coreBridge : conduitMats.coreTeal);
-    conduitPadInst.material = useRose ? conduitMats.padRose : (isBridge ? conduitMats.padBridge : conduitMats.padTeal);
+    conduitSheathInst.material = isGhost ? conduitMats.sheathGhost : useRose ? conduitMats.sheathRose : (isBridge ? conduitMats.sheathBridge : conduitMats.sheathTeal);
+    conduitCoreInst.material = isGhost ? conduitMats.coreGhost : useRose ? conduitMats.coreRose : (isBridge ? conduitMats.coreBridge : conduitMats.coreTeal);
+    conduitPadInst.material = isGhost ? conduitMats.padGhost : useRose ? conduitMats.padRose : (isBridge ? conduitMats.padBridge : conduitMats.padTeal);
     conduitChevronInst.material = useRose ? conduitMats.chevronRose : conduitMats.chevronTeal;
 
     const sheathR = isBridge ? CONDUIT_3D_METRICS.bridgeSheathRadius : CONDUIT_3D_METRICS.sheathRadius;
@@ -4763,6 +4778,8 @@ export function createBoard3DRenderer(options = {}) {
       glintBracketGroup.visible = false;
       pocketEchoGroup.visible = false;
       moteInst.visible = false;
+      ghostBeadMesh.visible = false;
+      stats.ghostTraceVisible = false;
       stats.lastFrameVeiled = true;
       stats.lastFrameCubeDraws = 0;
       stats.lastFrameGlyphDraws = 0;
@@ -4805,9 +4822,11 @@ export function createBoard3DRenderer(options = {}) {
       ? 0
       : assayPath.reduce((acc, idx) => acc + (veinSet.has(idx) ? 1 : 0), 0);
 
-    // Conduits, focus ring & glint bracket
+    // Conduits, ghost-trace demo, focus ring & glint bracket
+    let ghostVisible = false;
     if (tumble.active) {
       syncConduits([], { kind: 'none' });
+      ghostBeadMesh.visible = false;
       syncFocusRing(-1, baseRot);
       syncGlintBracket(-1);
     } else if (isAssay) {
@@ -4816,18 +4835,48 @@ export function createBoard3DRenderer(options = {}) {
         isBridge: assayVeinHits >= 2,
         isSpecimen: state.assayPathIsSpecimen,
       });
+      ghostBeadMesh.visible = false;
       syncFocusRing(state.focusedVisualIndex, baseRot);
       syncGlintBracket(-1);
     } else {
       const claimPath = frame?.seamClaimFx?.path?.length >= 2 ? frame.seamClaimFx.path : null;
-      const showPath = activePath.length >= 2 ? activePath : (claimPath || []);
-      syncConduits(showPath, {
-        kind: 'active',
-        isBridge: activePath.length >= 2 ? activeVeinHits >= 2 : Boolean(frame?.seamClaimFx?.isBridge),
-      });
+      const ghostPath = (!activePath.length && !claimPath && frame?.ghostTraceActive && frame.ghostTracePath?.length >= 2)
+        ? frame.ghostTracePath
+        : null;
+      if (ghostPath) {
+        syncConduits(ghostPath, { kind: 'ghost' });
+        const segCount = ghostPath.length - 1;
+        const gElapsed = Math.max(0, Number(frame.ghostTraceElapsedMs) || 0);
+        const u = state.motionProfile === 'reduced' ? 1 : clamp01(gElapsed / GHOST_GLIDE_MS);
+        const segPos = u * segCount;
+        const segIdx = Math.min(segCount - 1, Math.floor(segPos));
+        const localT = clamp01(segPos - segIdx);
+        const cA = spec.cells[ghostPath[segIdx]];
+        const cB = spec.cells[ghostPath[segIdx + 1]];
+        if (cA && cB) {
+          ghostBeadMesh.position.set(
+            cA.x + (cB.x - cA.x) * localT,
+            spec.cubeTopY + CONDUIT_3D_METRICS.chevronTopOffset + 0.055,
+            cA.z + (cB.z - cA.z) * localT,
+          );
+          ghostBeadMat.opacity = state.motionProfile === 'reduced' ? 0.78 : (0.72 + 0.22 * Math.sin(u * Math.PI));
+          ghostBeadMesh.visible = true;
+          ghostVisible = true;
+        } else {
+          ghostBeadMesh.visible = false;
+        }
+      } else {
+        const showPath = activePath.length >= 2 ? activePath : (claimPath || []);
+        syncConduits(showPath, {
+          kind: 'active',
+          isBridge: activePath.length >= 2 ? activeVeinHits >= 2 : Boolean(frame?.seamClaimFx?.isBridge),
+        });
+        ghostBeadMesh.visible = false;
+      }
       syncFocusRing(state.focusedVisualIndex, baseRot);
       syncGlintBracket(state.glintCellIndex);
     }
+    stats.ghostTraceVisible = ghostVisible;
 
     // 3. Update each 6-sided 3D Quartz Cube (top-atlas slot repaint if dirty + instanced 3D transforms!)
     let topAtlasDirty = false;
@@ -5259,6 +5308,10 @@ export function createBoard3DRenderer(options = {}) {
     if (destroyed) return false;
     if (tumble.active || rotAnim.active) return true;
     if (rig && !rig.isIdle()) return true;
+    if (rig && state.motionProfile === 'full' && !isCurrentlyVeiled() && !state.isAssay) {
+      const gf = rig.getFrameState();
+      if (gf.ghostTraceActive && (gf.ghostTraceElapsedMs || 0) < GHOST_GLIDE_MS) return true;
+    }
     if (particles && particles.getActiveCount() > 0) return true;
     return false;
   }
@@ -5981,6 +6034,7 @@ export function createBoard3DRenderer(options = {}) {
       lastFrameOnQuartzColors: [...stats.lastFrameOnQuartzColors],
       lastSubmitMs: stats.lastSubmitMs,
       lastFrameVeiled: stats.lastFrameVeiled,
+      ghostTraceVisible: stats.ghostTraceVisible,
       veiled: isCurrentlyVeiled(),
       veilVisible: veilGroup.visible,
       cubesVisible: cubesGroup.visible,
@@ -6081,6 +6135,7 @@ export function createBoard3DRenderer(options = {}) {
     geos.add(conduitCoreGeo);
     geos.add(conduitChevronGeo);
     geos.add(conduitPadGeo);
+    geos.add(ghostBeadGeo);
     geos.add(focusOuterGeo);
     geos.add(focusInnerGeo);
     geos.add(glintBracketGeo);
@@ -6132,6 +6187,7 @@ export function createBoard3DRenderer(options = {}) {
     collectMat(journalTopMat);
     collectMat(journalDetailsMat);
     for (const cm of Object.values(conduitMats)) collectMat(cm);
+    collectMat(ghostBeadMat);
     collectMat(focusOuterMat);
     collectMat(focusInnerMat);
     collectMat(glintBracketMat);

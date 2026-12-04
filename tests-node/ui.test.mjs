@@ -1112,3 +1112,11 @@ test('W6-S2-08: KINEMATICS defines EXPIRY_TRANSITION_MS (650/180), Specimen .is-
   assert.equal(pip.classList.contains('is-flash'), false, 'cancelAllCeremonies clears .is-flash synchronously');
   ui.destroy();
 });
+
+test('W6-S2-01: #rpanel-howto Pan & Trace card explains engraved base-lines on rotated cubes with zero jargon', () => {
+  const start = HTML.indexOf('id="rpanel-howto"');
+  const end = HTML.indexOf('id="rpanel-settings"', start);
+  const howto = HTML.slice(start, end);
+  assert.match(howto, /base-line/i, '#rpanel-howto explains engraved base-lines on rotated cubes');
+  assert.equal(/\b(C_common|SCOWL|ENABLE|Chebyshev|DAWG|Mulberry32|WebGL|Three\.js)\b/i.test(howto), false);
+});

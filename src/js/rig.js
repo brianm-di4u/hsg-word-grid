@@ -1485,6 +1485,7 @@ export function createTrayRig(options = {}) {
       assayCascadeIsSpecimen: assay.cascadeIsSpecimen,
       ghostTraceActive: ghostTrace.active,
       ghostTracePath: [...ghostTrace.path],
+      ghostTraceElapsedMs: ghostTrace.elapsedMs,
       idle: isIdle(),
     };
   }
