@@ -2017,3 +2017,56 @@ test('W6-S5-07: OS prefers-reduced-motion live change updates 3D renderer motion
 
   ctrl.destroy();
 });
+
+test('W6-S2-08: S09 expiry banner dwells 650ms (180ms reduced) and Rival claim pip pulses #btn-rival-pip DOM', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  const faces = [
+    'Qu', 'A', 'R', 'T',
+    'S',  'E', 'Z', 'O',
+    'P',  'I', 'N', 'E',
+    'C',  'L', 'A', 'S',
+  ];
+
+  // 1. Full motion: S09 stays visible past 400ms and transitions to S10 at 650ms
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  ctrl.hooks.act('triggerAutoCommit', { immediateAssay: false });
+  assert.equal(ctrl.hooks.getState().screen, 'S09_EXPIRY_AUTO_COMMIT');
+  clk.advance(400);
+  assert.equal(ctrl.hooks.getState().screen, 'S09_EXPIRY_AUTO_COMMIT', 'S09 remains readable at 400ms (< 650ms)');
+  clk.advance(260);
+  assert.equal(ctrl.hooks.getState().screen, 'S10_ASSAY_BEAT1_2_SUMMARY', 'S09 transitions to S10 after 650ms');
+
+  // 2. Reduced motion: S09 dwells briefly (180ms) before entering S10
+  ctrl.hooks.act('setMotion', 'reduced');
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  ctrl.hooks.act('triggerAutoCommit', { immediateAssay: false });
+  assert.equal(ctrl.hooks.getState().screen, 'S09_EXPIRY_AUTO_COMMIT', 'Reduced motion shows brief S09 expiry banner');
+  clk.advance(100);
+  assert.equal(ctrl.hooks.getState().screen, 'S09_EXPIRY_AUTO_COMMIT');
+  clk.advance(90);
+  assert.equal(ctrl.hooks.getState().screen, 'S10_ASSAY_BEAT1_2_SUMMARY', 'Reduced motion enters S10 after 180ms');
+
+  // 3. AI Rival claim pip pulses #btn-rival-pip.is-pip-pulse cleanly
+  ctrl.hooks.act('setMotion', 'full');
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [1, 10], mode: 'rival', rivalId: 'mercer', durationSec: 180 });
+  const rpip = doc.getElementById('btn-rival-pip');
+  let sawPulse = false;
+  for (let i = 0; i < 60 && !sawPulse; i++) {
+    clk.advance(250);
+    if (rpip.classList.contains('is-pip-pulse')) sawPulse = true;
+  }
+  assert.equal(sawPulse, true, 'Rival claim tick toggles .is-pip-pulse on #btn-rival-pip');
+  clk.advance(400);
+  assert.equal(rpip.classList.contains('is-pip-pulse'), false, '.is-pip-pulse clears after pulse duration');
+
+  ctrl.destroy();
+});

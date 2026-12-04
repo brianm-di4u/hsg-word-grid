@@ -373,7 +373,7 @@ export const tests = [
       t.equal((await t.state()).screen, 'S09_EXPIRY_AUTO_COMMIT', 'enters S09_EXPIRY_AUTO_COMMIT');
       await auditScreenGeometry(t, 'VP-01-S09', { allowScrollY: false });
 
-      await stepMs(t, 400);
+      await stepMs(t, 700);
       await t.waitFrames(2);
       // 0-Specimen Solo on 360x560 opens directly in S11 (ERR-10)
       t.equal((await t.state()).screen, 'S11_ASSAY_BEAT3_FORENSICS', '0-Specimen portrait Solo opens directly in S11');

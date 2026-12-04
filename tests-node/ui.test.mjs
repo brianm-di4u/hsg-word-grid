@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { KINEMATICS } from '../src/js/config.js';
 import { createVirtualClock } from '../src/js/clock.js';
 import {
   bindRovingGroup,
@@ -1068,4 +1069,46 @@ test('W6-S5-08: Tall portrait active play anchors #hud-deck in lower thumb arc w
     /padding-bottom:max\(10px,var\(--sb\)\)/,
     'Portrait active play preserves safe-area-bottom clearance below #hud-deck'
   );
+});
+
+test('W6-S2-08: KINEMATICS defines EXPIRY_TRANSITION_MS (650/180), Specimen .is-flash resets after 220ms & pulseRivalPip toggles .is-pip-pulse', () => {
+  assert.equal(KINEMATICS.EXPIRY_TRANSITION_MS, 650, 'Full-motion expiry banner dwells 650ms');
+  assert.equal(KINEMATICS.EXPIRY_TRANSITION_REDUCED_MS, 180, 'Reduced-motion expiry banner dwells 180ms');
+  assert.match(CSS, /\.rival-pip\.is-pip-pulse\{[^}]*border-color:var\(--bd1\)/, '.rival-pip.is-pip-pulse highlights border');
+  assert.match(CSS, /html\[data-motion="reduced"\][^\n]*\.rival-pip\.is-pip-pulse[^\n]*transform:none!important/, 'Reduced motion disables Rival Pip scale transform');
+
+  const clk = createVirtualClock({ mode: 'frozen_deterministic', initialNowMs: 0 });
+  const doc = makeFakeDom();
+  for (const id of [
+    'trace-pill', 'trace-text', 'trace-vein-badge', 'trace-tab-badge', 'trace-result-badge',
+    'hud-specimen-pip', 'btn-rival-pip',
+  ]) doc.makeNode('div', id);
+  const ui = createUiController({ document: doc, clock: clk });
+
+  // 1. Specimen .is-flash appears at +95ms, resets after 220ms, and re-flashes on a 2nd Specimen
+  const pip = doc.getElementById('hud-specimen-pip');
+  ui.updateTracePreview({ phase: 'claim', word: 'QUARTZ', points: 19, isSpecimen: true, specimenTitle: 'Clear Quartz' });
+  assert.equal(pip.classList.contains('is-flash'), false);
+  clk.advance(KINEMATICS.MICRO_STAGGER_MS.specimenFlash + 5);
+  assert.equal(pip.classList.contains('is-flash'), true, '1st Specimen sets .is-flash');
+  clk.advance(230);
+  assert.equal(pip.classList.contains('is-flash'), false, '1st Specimen resets .is-flash after 220ms');
+
+  ui.updateTracePreview({ phase: 'claim', word: 'BATHS', points: 11, isSpecimen: true, specimenTitle: 'Bathhouse Row' });
+  clk.advance(KINEMATICS.MICRO_STAGGER_MS.specimenFlash + 5);
+  assert.equal(pip.classList.contains('is-flash'), true, '2nd Specimen re-triggers .is-flash cleanly');
+
+  // 2. pulseRivalPip toggles .is-pip-pulse and clears cleanly on timer & cancelAllCeremonies
+  const rpip = doc.getElementById('btn-rival-pip');
+  ui.pulseRivalPip('boone');
+  assert.equal(rpip.classList.contains('is-pip-pulse'), true, 'pulseRivalPip applies .is-pip-pulse');
+  clk.advance(300);
+  assert.equal(rpip.classList.contains('is-pip-pulse'), false, '.is-pip-pulse clears after rival pipPulseMs');
+
+  ui.pulseRivalPip('mercer');
+  assert.equal(rpip.classList.contains('is-pip-pulse'), true);
+  ui.cancelAllCeremonies();
+  assert.equal(rpip.classList.contains('is-pip-pulse'), false, 'cancelAllCeremonies clears .is-pip-pulse synchronously');
+  assert.equal(pip.classList.contains('is-flash'), false, 'cancelAllCeremonies clears .is-flash synchronously');
+  ui.destroy();
 });

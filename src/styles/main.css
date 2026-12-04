@@ -136,6 +136,7 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .hud-deck__group{display:flex;align-items:center;gap:8px;flex:none}
 .hud-deck__center{flex:1 1 auto;min-width:0;display:flex;align-items:center;justify-content:center}
 .rival-pip{display:inline-flex;align-items:center;gap:5px;min-height:44px;min-width:44px;max-width:68px;padding:2px 6px 2px 2px;background:var(--folio);color:var(--ink);border:1.5px solid var(--bd);border-radius:6px;user-select:none}
+.rival-pip.is-pip-pulse{border-color:var(--bd1);transform:scale(1.04);transition:transform 140ms var(--e-cnt)}
 .rival-pip__avatar{width:36px;height:36px;border-radius:4px;background:var(--scrim);border:1px solid var(--br2);display:inline-flex;align-items:center;justify-content:center;overflow:hidden;flex:none}
 .rival-pip__img{width:100%;height:100%;object-fit:cover;display:block}.rival-pip__img:not([hidden])+.rival-pip__mono{display:none}.rival-pip__mono{font-size:12px;font-weight:700;color:var(--ink0)}
 .rival-pip__text{font-size:12px;font-weight:700;white-space:nowrap}
@@ -390,7 +391,7 @@ html[data-hand="left"] .bench-root:is([data-screen^="S10"],[data-screen^="S11"])
 .field-record__kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
 }
 html[data-motion="reduced"] *,html[data-motion="reduced"] *::before,html[data-motion="reduced"] *::after{transition-duration:0ms!important;animation-duration:0ms!important}
-html[data-motion="reduced"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__surface,.hud-specimen-pip.is-flash,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card.is-flipping){transform:none!important}
+html[data-motion="reduced"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__surface,.hud-specimen-pip.is-flash,.rival-pip.is-pip-pulse,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card.is-flipping){transform:none!important}
 html[data-motion="reduced"] .btn.is-pressed::before{background:var(--fo)}
 @media (prefers-reduced-motion: reduce){
 html[data-motion="auto"] *,html[data-motion="auto"] *::before,html[data-motion="auto"] *::after{transition-duration:0ms!important;animation-duration:0ms!important}

@@ -196,17 +196,24 @@ export const tests = [
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true }));
       });
 
-      // Step to finish S09 transition (EXPIRY_TRANSITION_MS = 260ms -> now at +280ms < 300ms guard!)
-      await stepMs(t, 180); // t = 280ms post-expiry (< 300ms guard!)
-      const assayAt280 = await t.state();
-      t.equal(assayAt280.screen, 'S10_ASSAY_BEAT1_2_SUMMARY', 'Entered S10 Assay Summary');
+      // W6-S2-08: S09 Expiry Transition stays readable for EXPIRY_TRANSITION_MS = 650ms before entering S10
+      await stepMs(t, 180); // t = 280ms post-expiry (< 650ms dwell!)
+      t.equal((await t.state()).screen, 'S09_EXPIRY_AUTO_COMMIT', 'W6-S2-08: S09 remains readable at t=280ms (< 650ms dwell)');
+      await stepMs(t, 420); // t = 700ms (> 650ms dwell!)
+      t.equal((await t.state()).screen, 'S10_ASSAY_BEAT1_2_SUMMARY', 'Entered S10 Assay Summary after 650ms S09 dwell');
 
-      // Clicking Replay at t=280ms (< 300ms expiryGuardMs) MUST be blocked!
+      // Direct S10 expiry guard check (300ms expiryGuardMs on immediateAssay / reduced-motion entry)
+      await t.game('act', 'setForcedBoard', { faces: FORCED_4X4, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+      await t.game('act', 'triggerAutoCommit', { immediateAssay: true });
+      await stepMs(t, 200); // t = 200ms post-expiry (< 300ms guard!)
+      t.equal((await t.state()).screen, 'S10_ASSAY_BEAT1_2_SUMMARY', 'Entered S10 Assay Summary');
+
+      // Clicking Replay at t=200ms (< 300ms expiryGuardMs) MUST be blocked!
       await t.page.click('#btn-assay-replay');
       t.equal((await t.state()).screen, 'S10_ASSAY_BEAT1_2_SUMMARY', 'ERR-10: Replay click blocked inside 300ms expiry guard');
 
       // Advance past 300ms guard (t = 360ms <= directReplayMaxMs) -> deliberate Replay succeeds!
-      await stepMs(t, 80); // t = 360ms
+      await stepMs(t, 160); // t = 360ms
       await t.page.click('#btn-assay-replay');
       await stepMs(t, 600);
       t.equal((await t.state()).screen, 'S07_ACTIVE_PLAY', 'ERR-10: Fresh deliberate Replay click succeeds cleanly by t <= 360ms');
@@ -216,8 +223,8 @@ export const tests = [
       await t.page.evaluate(() => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
       });
-      await t.game('act', 'triggerAutoCommit', { immediateAssay: false });
-      await stepMs(t, 280); // enters S10 Beat 1A while Enter was held at 0:00.0
+      await t.game('act', 'triggerAutoCommit', { immediateAssay: true });
+      await stepMs(t, 200); // enters S10 Beat 1A while Enter was held at 0:00.0
       await t.page.evaluate(() => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true }));
       });

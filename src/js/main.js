@@ -1257,7 +1257,7 @@ export function createGameController(opts = {}) {
       onRivalPip: ({ index }) => {
         if (!R.active || !R.rivalPlan) return;
         R.rivalClaims = Math.max(R.rivalClaims, index + 1);
-        rig.triggerRivalPip(R.rivalId); renderer.requestRender(); syncHud();
+        rig.triggerRivalPip(R.rivalId); ui.pulseRivalPip(R.rivalId); renderer.requestRender(); syncHud();
         audio.playCue('rival_claim_pip', { rivalId: R.rivalId, claims: R.rivalClaims, pan: ui.getLayout().rivalPanValue });
         ariaGrid.getAnnouncer().announceRivalClaims(R.rivalPlan.rivalName, R.rivalClaims);
       },
@@ -1470,14 +1470,15 @@ export function createGameController(opts = {}) {
     audio.clearPauseState({ sync: false });
     audio.playCue('round_end_resolve', { mode: R.mode, autoBanked: R.autoBanked > 0, autoBankedPoints: R.autoBanked });
     ariaGrid.getAnnouncer().announceAssertive(R.autoBanked > 0 ? `Time is up. Auto-banked ${R.autoBanked} points.` : 'Time is up. Assaying sluice.');
-    if (opt.immediateAssay || R.mode === 'relaxed' || getMotion() === 'reduced') {
+    if (opt.immediateAssay || R.mode === 'relaxed') {
       enterAssay(expAt);
       ui.focus.armExpiryGuard(exp.heldKeysAtExpiry, $('assay-heading'));
       return;
     }
+    const dwellMs = getMotion() === 'reduced' ? KINEMATICS.EXPIRY_TRANSITION_REDUCED_MS : KINEMATICS.EXPIRY_TRANSITION_MS;
     ui.openExpiryTransition({ autoBankedPoints: R.autoBanked, heldKeys: exp.heldKeysAtExpiry });
     renderer.requestRender(); cancelExpTimer();
-    expiryTimerId = clk.setTimeout(() => { expiryTimerId = null; enterAssay(expAt); }, KINEMATICS.EXPIRY_TRANSITION_MS);
+    expiryTimerId = clk.setTimeout(() => { expiryTimerId = null; enterAssay(expAt); }, dwellMs);
   }
 
   function finalizeStaleDaily(cp) {
