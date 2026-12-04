@@ -13,6 +13,8 @@ art-src/**/*.png
 # Blender backups, renders and caches (keep .blend sources and exported assets)
 art-src/**/*.blend1
 art-src/**/renders/
+art-src/blender/renders/
+optix7cache.db
 # Benchmark screenshots of other games (review only, never shipped)
 /benchmarks/
 # Downloaded elevation caches (re-fetched by game tools)

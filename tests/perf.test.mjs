@@ -85,9 +85,9 @@ export const tests = [
     name: 'perf: bundle, DAWG, heading font, WebP & zero-binary-audio budgets + sync DFS <= 1.5ms (OD-W4-01, CD-WF3-09/11)',
     node: true,
     async run(t) {
-      // 1. Shipped index.html raw <= 1,850 KB & level-9 gzip <= 700 KB (OD-W4-01 with vendored MIT Three.js)
-      t.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 1850 * 1024, 'OD-W4-01 raw bundle ceiling locked at 1,850 KB');
-      t.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 700 * 1024, 'OD-W4-01 gzip bundle ceiling locked at 700 KB');
+      // 1. Shipped index.html raw <= 2,200 KB & level-9 gzip <= 850 KB (OD-W5-01: Three.js r186 + Blender 5.2 meshes)
+      t.equal(ASSET_BUDGETS.maxIndexHtmlRawBytes, 2200 * 1024, 'OD-W5-01 raw bundle ceiling locked at 2,200 KB');
+      t.equal(ASSET_BUDGETS.maxIndexHtmlGzipBytes, 850 * 1024, 'OD-W5-01 gzip bundle ceiling locked at 850 KB');
       const htmlBuf = fs.readFileSync(path.join(REPO_ROOT, 'index.html'));
       const htmlText = htmlBuf.toString('utf8');
       const gzipBytes = zlib.gzipSync(htmlBuf, { level: 9 }).length;

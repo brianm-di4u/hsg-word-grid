@@ -142,8 +142,8 @@ export function checkStaticConfigAndMaterials() {
   expect(RENDER_BUDGETS.imageSmoothingHighAllowed === false, 'imageSmoothingHighAllowed must be false');
 
   expect(ASSET_BUDGETS.maxDawgBase64Bytes === 385 * 1024, 'maxDawgBase64Bytes must be 385 KB');
-  expect(ASSET_BUDGETS.maxIndexHtmlRawBytes === 1850 * 1024, 'maxIndexHtmlRawBytes must be 1,850 KB (OD-W4-01)');
-  expect(ASSET_BUDGETS.maxIndexHtmlGzipBytes === 700 * 1024, 'maxIndexHtmlGzipBytes must be 700 KB (OD-W4-01)');
+  expect(ASSET_BUDGETS.maxIndexHtmlRawBytes === 2200 * 1024, 'maxIndexHtmlRawBytes must be 2,200 KB (OD-W5-01)');
+  expect(ASSET_BUDGETS.maxIndexHtmlGzipBytes === 850 * 1024, 'maxIndexHtmlGzipBytes must be 850 KB (OD-W5-01)');
   expect(ASSET_BUDGETS.maxHeadingFontCssBytes === 38 * 1024, 'maxHeadingFontCssBytes must be 38 KB (OQ-WF6-01)');
   expect(ASSET_BUDGETS.maxBootWebpBytes === 250 * 1024, 'maxBootWebpBytes must be 250 KB');
   expect(ASSET_BUDGETS.maxTotalWebpBytes === 450 * 1024, 'maxTotalWebpBytes must be 450 KB');
@@ -463,6 +463,22 @@ export function checkPipeline(opts = {}) {
     }
     if (/https?:\/\//i.test(threeSrc)) {
       errors.push('src/js/three-lib.js must not contain http(s):// URLs (sanitize in tools/build-three.mjs)');
+    }
+  }
+
+  // 6d. Blender 5.2 LTS quantized mesh bundle hygiene (OD-W5-01, OD-W5-03, W6-BL-01)
+  const piecesMeshPath = path.join(rootDir, 'src', 'js', 'pieces-mesh.js');
+  if (!fs.existsSync(piecesMeshPath)) {
+    errors.push('src/js/pieces-mesh.js missing — run npm run build:meshes');
+  } else {
+    const meshSrc = fs.readFileSync(piecesMeshPath, 'utf8');
+    const meshCode = stripCommentsForScan(meshSrc);
+    metrics.piecesMeshBytes = Buffer.byteLength(meshSrc, 'utf8');
+    if (!meshCode.includes('export const MESHES = ')) {
+      errors.push('src/js/pieces-mesh.js must export `export const MESHES = ...`');
+    }
+    if (/https?:\/\//i.test(meshCode) || /\bfetch\s*\(/.test(meshCode)) {
+      errors.push('src/js/pieces-mesh.js must be 100% offline/file://-safe (zero URLs or fetch)');
     }
   }
 

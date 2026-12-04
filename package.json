@@ -9,6 +9,8 @@
     "data": "node tools/fetch-wordlists.mjs && node tools/build-dict.mjs && node tools/derive-cubes.mjs && node tools/check-facts.mjs && node tools/calibrate-cubes.mjs",
     "build": "node shared/tools/inline.mjs .",
     "build:three": "node tools/build-three.mjs",
+    "build:meshes": "node tools/build-meshes.mjs",
+    "render:meshes": "node tools/build-meshes.mjs render",
     "build:fonts": "node tools/build-fonts.mjs",
     "art": "node tools/build-art.mjs",
     "check:facts": "node tools/check-facts.mjs",
@@ -26,7 +28,8 @@
     "test:fonts": "node --test tests-node/fonts.test.mjs",
     "test:art": "node --test tests-node/art.test.mjs",
     "test:board3d": "node --test tests-node/board3d.test.mjs",
-    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs tests-node/ui.test.mjs tests-node/specimen-main.test.mjs tests-node/audio.test.mjs tests-node/fonts.test.mjs tests-node/art.test.mjs tests-node/board3d.test.mjs",
+    "test:meshes": "node --test tests-node/meshes.test.mjs",
+    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs tests-node/ui.test.mjs tests-node/specimen-main.test.mjs tests-node/audio.test.mjs tests-node/fonts.test.mjs tests-node/art.test.mjs tests-node/board3d.test.mjs tests-node/meshes.test.mjs",
     "pretest": "npm run test:node && npm run check:facts && npm run check:pipeline"
   }
 }
