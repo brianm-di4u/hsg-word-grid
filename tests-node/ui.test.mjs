@@ -26,6 +26,7 @@ import {
   formatAdaptiveOnboardingCue,
   formatAssayHeaderLabel,
   formatCubeOrientationHint,
+  formatGraphicsQualityStatus,
   formatNk08FilterLabel,
   formatRankDeltaLabel,
   formatRivalDrawerCard,
@@ -811,4 +812,74 @@ test('W5-OD-01D: desktop full-bleed cedar workbench split-pane CSS & brass-trimm
 
   // Pre-start & Pause veil panels sit as crisp centered brass-trimmed cards over full-bleed veiled tabletop
   assert.match(deskBlock, /\.veil-panel\{inset:auto;left:50%;top:50%;transform:translate3d\(-50%,-50%,0\)/);
+});
+
+test('W6-BL-03: S05 Settings & S08 Pause Options mount 4-way Visual Quality controls, >=44px CSS & status readout', () => {
+  const s05Html = HTML.slice(HTML.indexOf('id="sheet-settings"'), HTML.indexOf('id="sheet-about"'));
+  const pauseHtml = HTML.slice(HTML.indexOf('id="ppanel-options"'), HTML.indexOf('id="ppanel-rules"'));
+
+  assert.ok(s05Html.includes('id="set-quality-group"') && s05Html.includes('id="set-quality-status"'), 'S05 mounts Visual Quality group & status');
+  assert.ok(pauseHtml.includes('id="pause-quality-group"') && pauseHtml.includes('id="pause-quality-status"'), 'Pause Options mounts Visual Quality mirror & status');
+  for (const val of ['auto', 'ultra', 'high', '25d']) {
+    assert.ok(s05Html.includes(`data-quality-val="${val}"`), `S05 has ${val} quality radio`);
+    assert.ok(pauseHtml.includes(`data-quality-val="${val}"`), `Pause Options has ${val} quality radio`);
+  }
+
+  // 4-column segmented grid maintains >= 44px touch targets with unclipped interactive hosts
+  assert.match(CSS, /\.seg-group--4\{grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
+  assert.match(CSS, /\.seg-group--4 \.seg-btn\{min-width:44px;/);
+
+  // Active-tier status readout formatter across all resolved tiers & fallback reasons (zero banned jargon)
+  const sUltra = formatGraphicsQualityStatus({ resolvedTier: 'ultra' });
+  const sHigh = formatGraphicsQualityStatus({ resolvedTier: 'high' });
+  const s25d = formatGraphicsQualityStatus({ resolvedTier: '25d', fallbackReason: 'manual-25d' });
+  const sSlow = formatGraphicsQualityStatus({ resolvedTier: '25d', fallbackReason: 'slow_frames' });
+  const sSw = formatGraphicsQualityStatus({ resolvedTier: '25d', fallbackReason: 'software-gl' });
+  const sUrl = formatGraphicsQualityStatus({ resolvedTier: 'high', queryOverride: true });
+  assert.equal(sUltra, 'Active: Ultra 3D (Blender Sculpted · 2048px Shadows)');
+  assert.equal(sHigh, 'Active: High 3D (Blender Sculpted · 1024px Shadows)');
+  assert.equal(s25d, 'Active: 2.5D Tabletop (Angled Canvas)');
+  assert.equal(sSlow, 'Active: 2.5D Tabletop (Auto Performance Fallback)');
+  assert.equal(sSw, 'Active: 2.5D Tabletop (Compatibility Fallback)');
+  assert.equal(sUrl, 'Active: High 3D (Blender Sculpted · 1024px Shadows) · URL override');
+  for (const line of [sUltra, sHigh, s25d, sSlow, sSw, sUrl]) {
+    assert.equal(/\b(SCOWL|ENABLE|Chebyshev|DAWG|C_common|Mulberry32|localStorage)\b/i.test(line), false, `zero jargon in "${line}"`);
+  }
+
+  // setGraphicsQualityStatus syncs both S05 and Pause Options radiogroups + roving ArrowRight keyboard nav
+  const doc = makeFakeDom();
+  for (const id of ['set-quality-group', 'pause-quality-group', 'set-quality-status', 'pause-quality-status']) {
+    doc.makeNode(id.endsWith('status') ? 'p' : 'div', id);
+  }
+  for (const [gid, prefix] of [['set-quality-group', 'set-quality'], ['pause-quality-group', 'pause-quality']]) {
+    const grp = doc.getElementById(gid);
+    for (const val of ['auto', 'ultra', 'high', '25d']) {
+      const b = doc.makeNode('button', `${prefix}-${val}`);
+      b.setAttribute('role', 'radio');
+      b.setAttribute('data-quality-val', val);
+      b.setAttribute('aria-checked', val === 'auto' ? 'true' : 'false');
+      b.setAttribute('tabindex', val === 'auto' ? '0' : '-1');
+      grp.appendChild(b);
+    }
+  }
+  const clicked = [];
+  for (const id of ['set-quality-ultra', 'pause-quality-high']) {
+    doc.getElementById(id).addEventListener('click', () => clicked.push(id));
+  }
+  const ui = createUiController({ document: doc });
+  ui.bindDomControls();
+  const statusTxt = ui.setGraphicsQualityStatus({ setting: 'high', resolvedTier: 'high' });
+  assert.equal(statusTxt, sHigh);
+  assert.equal(doc.getElementById('set-quality-status').textContent, sHigh);
+  assert.equal(doc.getElementById('pause-quality-status').textContent, sHigh);
+  assert.equal(doc.getElementById('set-quality-high').getAttribute('aria-checked'), 'true');
+  assert.equal(doc.getElementById('set-quality-auto').getAttribute('aria-checked'), 'false');
+  assert.equal(doc.getElementById('pause-quality-high').getAttribute('aria-checked'), 'true');
+  assert.equal(doc.getElementById('pause-quality-high').getAttribute('tabindex'), '0');
+
+  // ArrowRight inside S05 quality radiogroup moves focus & activates next radio
+  doc.getElementById('set-quality-group').dispatch('keydown', { key: 'ArrowRight', target: doc.getElementById('set-quality-auto') });
+  assert.equal(doc.activeElement, doc.getElementById('set-quality-ultra'));
+  assert.ok(clicked.includes('set-quality-ultra'), 'roving ArrowRight activates Ultra radio in S05');
+  ui.destroy();
 });

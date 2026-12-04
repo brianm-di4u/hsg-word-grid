@@ -2,7 +2,7 @@
 // Authoritative spec: WF-6 CONTRACT.md §3C, WF-3 §5C, W2-S5-03, W6-S6-02.
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
 
-import { AUDIO } from './config.js';
+import { AUDIO, GRAPHICS_QUALITY } from './config.js';
 import { gameClock } from './clock.js';
 import { AUDIO_MANIFEST, renderAudioOffline } from './audio.js';
 
@@ -107,8 +107,28 @@ export function createGameHooks(controller, options = {}) {
     },
     getRenderStats() {
       const st = controller.getRenderStats();
-      if (!st || typeof st !== 'object') return { renderer: 'canvas25d' };
-      return st.renderer ? st : { renderer: 'canvas25d', ...st };
+      if (!st || typeof st !== 'object') {
+        return {
+          renderer: 'canvas25d',
+          graphicsQualitySetting: GRAPHICS_QUALITY.defaultMode,
+          resolvedQualityTier: '25d',
+          blenderMeshesLoaded: false,
+          meshPieceCount: 0,
+          envMapActive: false,
+        };
+      }
+      const rendererName = st.renderer || 'canvas25d';
+      const resolvedQualityTier =
+        st.resolvedQualityTier || (rendererName === 'webgl3d' ? (st.qualityTier || 'ultra') : '25d');
+      return {
+        renderer: rendererName,
+        graphicsQualitySetting: st.graphicsQualitySetting || GRAPHICS_QUALITY.defaultMode,
+        resolvedQualityTier,
+        blenderMeshesLoaded: Boolean(st.blenderMeshesLoaded),
+        meshPieceCount: Number.isFinite(st.meshPieceCount) ? st.meshPieceCount : 0,
+        envMapActive: Boolean(st.envMapActive),
+        ...st,
+      };
     },
     getAudioLog() {
       return audioLog.map((e) => ({ ...e, meta: { ...e.meta } }));

@@ -1,7 +1,7 @@
 // Ouachita Field-Assay Ledger UI Controller, 4-Class Layout Solver, Non-Oracle Trace Preview,
 // Beat 1/2/3 Ceremonies & Reversible S10<->S11 Assay (WF-2/5/6 ERR-01/03/09/10, CD-WF5-01..12).
 import {
-  ASSAY_RANKS, AUDIO, CUBE_ORIENTATION, GRID_CONFIGS, INPUT_GUARDS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
+  ASSAY_RANKS, AUDIO, CUBE_ORIENTATION, GRAPHICS_QUALITY, GRID_CONFIGS, INPUT_GUARDS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
   RIVAL_IDS, RIVALS, SPECIMEN_CONFIG,
   computeBeat1BStrideMs, computePortraitTrayOuterPx, getEffectiveDpr, getRivalPanForLayout,
 } from './config.js';
@@ -41,6 +41,30 @@ export function formatCubeOrientationHint(setting = CUBE_ORIENTATION.defaultMode
   if (mode === 'relaxed') return 'Auto: Aligned (upright letters) in Relaxed';
   if (mode === 'daily') return 'Auto: Real-life rotated cubes in Daily Dig';
   return 'Auto: Real-life rotated cubes in Solo Timed';
+}
+
+export function formatGraphicsQualityStatus(info = {}) {
+  const tier = info.resolvedTier === 'ultra' || info.resolvedTier === 'high' || info.resolvedTier === '25d'
+    ? info.resolvedTier
+    : info.renderer === 'webgl3d'
+      ? 'ultra'
+      : '25d';
+  const suffix = info.queryOverride ? ' · URL override' : '';
+  if (tier === 'ultra') return `Active: Ultra 3D (Blender Sculpted · 2048px Shadows)${suffix}`;
+  if (tier === 'high') return `Active: High 3D (Blender Sculpted · 1024px Shadows)${suffix}`;
+  const reason = String(info.fallbackReason || '');
+  if (reason === 'slow_frames') return `Active: 2.5D Tabletop (Auto Performance Fallback)${suffix}`;
+  if (
+    reason &&
+    reason !== 'manual-25d' &&
+    reason !== 'manual-switch' &&
+    reason !== 'manual-canvas25d' &&
+    reason !== 'off' &&
+    reason !== 'query-25d'
+  ) {
+    return `Active: 2.5D Tabletop (Compatibility Fallback)${suffix}`;
+  }
+  return `Active: 2.5D Tabletop (Angled Canvas)${suffix}`;
 }
 
 export function classifyViewport(vw, dvh) {
@@ -575,6 +599,16 @@ export function createUiController(o = {}) {
     return setup.cubeOrientation;
   }
 
+  function setGraphicsQualityStatus(info = {}) {
+    const setting = GRAPHICS_QUALITY.modes.includes(info.setting) ? info.setting : GRAPHICS_QUALITY.defaultMode;
+    setGrp('set-quality-group', 'data-quality-val', setting);
+    setGrp('pause-quality-group', 'data-quality-val', setting);
+    const label = formatGraphicsQualityStatus(info);
+    txt('set-quality-status', label);
+    txt('pause-quality-status', label);
+    return label;
+  }
+
   function openModeDrawer(p = {}) {
     setup.mode = p.defaultTab || 'rival'; setup.rivalId = p.rivalId || setup.rivalId || 'boone';
     if (p.gridSize === 4 || p.gridSize === 5) setup.gridSize = p.gridSize;
@@ -747,7 +781,7 @@ export function createUiController(o = {}) {
     const on = (e, t, fn) => { if (!e?.addEventListener) return; e.addEventListener(t, fn); unbinds.push(() => e.removeEventListener(t, fn)); };
     const onId = (id, fn) => on($(id), 'click', fn);
 
-    for (const id of ['s03-mode-tabs', 's03-rival-list', 's03-orient-group', 'assay-tabs', 's04-tray-tabs', 's05-tabs', 'set-motion-group', 'set-scale-group', 'set-hand-group', 'set-orient-group']) {
+    for (const id of ['s03-mode-tabs', 's03-rival-list', 's03-orient-group', 'assay-tabs', 's04-tray-tabs', 's05-tabs', 'set-motion-group', 'set-scale-group', 'set-hand-group', 'set-orient-group', 'set-quality-group', 'pause-quality-group']) {
       const e = $(id); if (e) unbinds.push(bindRovingGroup(e, { onSelect: (t) => t?.click?.() }));
     }
     const pT = $('pause-rail')?.querySelector?.('[role="tablist"]');
@@ -821,7 +855,7 @@ export function createUiController(o = {}) {
     applyPreferences, applyViewportLayout: layoutHud.applyViewportLayout, setScreen: layoutHud.setScreen,
     updateTracePreview: layoutHud.updateTracePreview, updateHudSlots: layoutHud.updateHudSlots,
     pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
-    applyTitleState, openModeDrawer, setCubeOrientationSetting, openPreStartVeil, toggleS06Classic, openPauseVeil, requestPauseAction,
+    applyTitleState, openModeDrawer, setCubeOrientationSetting, setGraphicsQualityStatus, openPreStartVeil, toggleS06Classic, openPauseVeil, requestPauseAction,
     openExpiryTransition, openAssay, toggleAssayView, openSpecimenCase, openSettings, openAbout,
     triggerNk07SealGleam, cancelAllCeremonies,
     isIdle: () => layoutHud.getActiveDomAnims() === 0 && ceremony.isIdle() && gId === null,

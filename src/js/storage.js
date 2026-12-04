@@ -3,7 +3,7 @@
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
 
 import {
-  AUDIO, ASSAY_RANKS, CUBE_ORIENTATION, DAILY_DIG_CONFIG, INPUT_GUARDS,
+  AUDIO, ASSAY_RANKS, CUBE_ORIENTATION, DAILY_DIG_CONFIG, GRAPHICS_QUALITY, INPUT_GUARDS,
   LAYOUT, RIVAL_IDS, SPECIMEN_CONFIG, STORAGE_CONFIG,
 } from './config.js';
 
@@ -17,6 +17,7 @@ const VALID_MOTION = new Set(['auto', 'reduced', 'full']);
 const VALID_CONTRAST = new Set(['standard', 'high']);
 const VALID_HANDEDNESS = new Set(['right', 'left']);
 const VALID_CUBE_ORIENTATION = new Set(CUBE_ORIENTATION.modes);
+const VALID_GRAPHICS_QUALITY = new Set(GRAPHICS_QUALITY.modes);
 const VALID_RULESETS = new Set(['quartz', 'classic']);
 const VALID_SEALS = new Set([SPECIMEN_CONFIG.seals.fieldAssayed, SPECIMEN_CONFIG.seals.relaxedStudy]);
 const VALID_UI_SCALES = new Set(LAYOUT.uiScaleOptions);
@@ -104,6 +105,7 @@ export function createDefaultSave() {
       tapOnly: false,
       handedness: 'right',
       cubeOrientation: CUBE_ORIENTATION.defaultMode,
+      graphicsQuality: GRAPHICS_QUALITY.defaultMode,
       controls: {
         rotateCcw: INPUT_GUARDS.defaultControls.rotateCcw,
         rotateCw: INPUT_GUARDS.defaultControls.rotateCw,
@@ -183,6 +185,7 @@ function sanitizeSettings(raw, def) {
     tapOnly: Boolean(raw.tapOnly),
     handedness: VALID_HANDEDNESS.has(raw.handedness) ? raw.handedness : def.handedness,
     cubeOrientation: VALID_CUBE_ORIENTATION.has(raw.cubeOrientation) ? raw.cubeOrientation : def.cubeOrientation,
+    graphicsQuality: VALID_GRAPHICS_QUALITY.has(raw.graphicsQuality) ? raw.graphicsQuality : def.graphicsQuality,
     controls: {
       rotateCcw: key(c.rotateCcw, def.controls.rotateCcw),
       rotateCw: key(c.rotateCw, def.controls.rotateCw),

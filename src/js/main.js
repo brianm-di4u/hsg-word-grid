@@ -3,8 +3,9 @@
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let, zero Math.random).
 
 import {
-  ASSAY_RANKS, AUDIO, CUBE_ORIENTATION, DAILY_DIG_CONFIG, GRID_CONFIGS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
+  ASSAY_RANKS, AUDIO, CUBE_ORIENTATION, DAILY_DIG_CONFIG, GRAPHICS_QUALITY, GRID_CONFIGS, KINEMATICS, LAYOUT, RELAXED_CONFIG,
   RIVAL_IDS, RIVALS, SCORING, SPECIMEN_CONFIG, getLastLightSec,
+  normalizeGraphicsQualityMode, parseGraphicsQualityQuery, resolveGraphicsQualityPlan,
 } from './config.js';
 import { RoundClockScheduler, gameClock } from './clock.js';
 import { createStorageManager, getLocalDateString } from './storage.js';
@@ -296,11 +297,27 @@ export function createGameController(opts = {}) {
   }
 
   // ── Dual-Renderer Lifecycle: WebGL 3D (board3d.js) + Angled 2.5D Fallback (render.js) ──
-  const initStage = computeStageDimensions(initLay, S.S02_TITLE_BENCH);
+  const probeGpu = typeof opts.probeWebGL === 'function' ? opts.probeWebGL : probeWebGL3D;
+  const create3D = typeof opts.create3DRenderer === 'function' ? opts.create3DRenderer : createBoard3DRenderer;
+  const allow3DInEnv = typeof opts.create3DRenderer === 'function' || (opts.canvas === undefined && typeof opts.createCanvas !== 'function');
+  const urlSearch = typeof win?.location?.search === 'string' ? win.location.search : '';
+  const initialQueryQuality = parseGraphicsQualityQuery(urlSearch);
+  const initialQueryGlOff =
+    opts.forceWebGL === 'off' || opts.forceWebGL === '0' || opts.forceWebGL === false ||
+    /(?:^|[?&])gl=0(?:&|$)/i.test(urlSearch);
+  const initialQueryGlOn =
+    opts.forceWebGL === 'on' || opts.forceWebGL === '1' || opts.forceWebGL === '3d' || opts.forceWebGL === true ||
+    /(?:^|[?&])gl=(?:1|3d|on)(?:&|$)/i.test(urlSearch);
+
   let activeCanvas = opts.canvas !== undefined ? opts.canvas : $('sluice-canvas');
   let activeRenderer = null;
   let activeRendererType = 'canvas25d';
+  let activeQualityTier = '25d';
   let fallbackReason = null;
+  let explicitQualitySwitch = false;
+  let watchdogDowngraded = false;
+  let hardwareProbed = false;
+  let hardwareProbeResult = { ok: false, why: 'node-mock', name: '', forced: false };
   let webglProbeResult = { ok: false, why: 'node-mock', name: '', forced: false };
   let lastBoardSpec = {
     faces: [...DEFAULT_FACES_4],
@@ -326,9 +343,54 @@ export function createGameController(opts = {}) {
     motionProfile: getMotion(),
   };
 
-  function stampRendererAttr(type) {
+  function getResolvedQualityTier() {
+    if (activeRendererType === 'webgl3d') {
+      const t = activeRenderer?.getQuality?.() || activeQualityTier;
+      return t === 'high' ? 'high' : 'ultra';
+    }
+    return '25d';
+  }
+
+  function stampRendererAttr(type, tier = getResolvedQualityTier()) {
     $('app')?.setAttribute?.('data-renderer', type);
     $('tray-wrap')?.setAttribute?.('data-renderer', type);
+    $('app')?.setAttribute?.('data-quality', tier);
+    $('tray-wrap')?.setAttribute?.('data-quality', tier);
+  }
+
+  function ensureHardwareProbe() {
+    if (hardwareProbed) return hardwareProbeResult;
+    hardwareProbed = true;
+    if (!allow3DInEnv) {
+      hardwareProbeResult = { ok: false, why: 'mock-canvas', name: '', forced: false };
+      webglProbeResult = hardwareProbeResult;
+      return hardwareProbeResult;
+    }
+    hardwareProbeResult = probeGpu(opts.forceWebGL, win);
+    webglProbeResult = hardwareProbeResult;
+    return hardwareProbeResult;
+  }
+
+  function computeQualityPlan(overrideSetting) {
+    const setting = normalizeGraphicsQualityMode(
+      overrideSetting !== undefined ? overrideSetting : storage.getState().settings.graphicsQuality,
+    );
+    const lay = ui.getLayout();
+    const vpW = Number(win?.innerWidth) || lay.vw || 1280;
+    const vpH = Number(win?.innerHeight) || lay.dvh || 800;
+    const coarse = Boolean(win?.matchMedia?.('(pointer: coarse)')?.matches);
+    return resolveGraphicsQualityPlan({
+      setting,
+      explicitUserSwitch: explicitQualitySwitch,
+      queryQuality: initialQueryQuality,
+      queryGlOff: initialQueryGlOff,
+      queryGlOn: initialQueryGlOn,
+      hasHardwareGpu: Boolean(hardwareProbeResult && hardwareProbeResult.ok),
+      watchdogDowngraded,
+      viewportWidth: vpW,
+      viewportHeight: vpH,
+      coarsePointer: coarse,
+    });
   }
 
   function replaceSluiceCanvas() {
@@ -372,11 +434,11 @@ export function createGameController(opts = {}) {
     });
   }
 
-  function create3DInstance(canvasEl, stage, forceFlag) {
-    if (opts.canvas !== undefined || typeof opts.createCanvas === 'function') {
+  function create3DInstance(canvasEl, stage, forceFlag, qualityTier = 'ultra') {
+    if (!allow3DInEnv) {
       return { ok: false, reason: 'mock-canvas', probeResult: { ok: false, why: 'mock-canvas', name: '', forced: false } };
     }
-    return createBoard3DRenderer({
+    return create3D({
       canvas: canvasEl,
       document: doc,
       window: win,
@@ -384,6 +446,7 @@ export function createGameController(opts = {}) {
       rig,
       particles,
       forceWebGL: forceFlag,
+      qualityTier: qualityTier === 'high' ? 'high' : 'ultra',
       preserveDrawingBuffer: true,
       tableArtImage: tableArtImg,
       width: stage.width,
@@ -400,41 +463,85 @@ export function createGameController(opts = {}) {
       dailyDateStr: lastBoardSpec.dailyDateStr,
       startVeiled: rig.isVeiled(),
       motionProfile: getMotion(),
-      onSlowFrames: () => downgradeTo25D('slow_frames'),
-      onContextLost: () => downgradeTo25D('context_lost'),
+      onSlowFrames: () => {
+        watchdogDowngraded = true;
+        downgradeTo25D('slow_frames');
+        syncQualityStatusUi();
+      },
+      onContextLost: () => {
+        downgradeTo25D('context_lost');
+        syncQualityStatusUi();
+      },
     });
   }
 
-  function initActiveRenderer(preferred = 'auto') {
+  function rehydrateSwappedRenderer(wasVeiled) {
+    activeRenderer.setBoard({ ...lastBoardSpec, rotation: R.rotation, orientationMode: R.orientationMode });
+    activeRenderer.setState({ ...lastViewState, veiled: wasVeiled, orientationMode: R.orientationMode, motionProfile: getMotion() });
+    if (wasVeiled) activeRenderer.snapVeilClosed();
+    else activeRenderer.openFromPause();
+    rig.configure({ cubeSize: activeRenderer.getLayout().cubeSize });
+    if (input) {
+      input.setLayout(activeRenderer.getLayout());
+      input.setGeometryProvider({
+        hitTestCell: (x, y) => activeRenderer.hitTestCell(x, y),
+        getCellRects: () => activeRenderer.projectCellRects(),
+      });
+    }
+    if (ariaGrid) {
+      if (wasVeiled) ariaGrid.stripForVeil();
+      else if (R.board) syncAria();
+      else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
+    }
+    activeRenderer.renderFrame();
+  }
+
+  function initActiveRenderer() {
     const stage = computeStageDimensions(ui.getLayout(), ui.getScreen());
-    if (preferred !== 'canvas25d' && opts.canvas === undefined && typeof opts.createCanvas !== 'function') {
-      const forceFlag = preferred === 'webgl3d' ? 'on' : opts.forceWebGL;
-      webglProbeResult = probeWebGL3D(forceFlag, win);
-      if (webglProbeResult.ok) {
-        const b3 = create3DInstance(activeCanvas, stage, forceFlag);
-        if (b3 && b3.ok) {
-          activeRenderer = b3;
-          activeRendererType = 'webgl3d';
-          fallbackReason = null;
-          stampRendererAttr('webgl3d');
-          return activeRendererType;
+    const initSetting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
+    const effBeforeProbe = initialQueryQuality || (initialQueryGlOff ? '25d' : initSetting);
+    if (effBeforeProbe === 'auto') {
+      ensureHardwareProbe();
+    }
+    const plan = computeQualityPlan(initSetting);
+    if (plan.rendererType === 'webgl3d' && allow3DInEnv) {
+      const b3 = create3DInstance(activeCanvas, stage, plan.forceWebGL, plan.qualityTier);
+      if (b3 && b3.ok) {
+        activeRenderer = b3;
+        activeRendererType = 'webgl3d';
+        activeQualityTier = b3.getQuality?.() || plan.qualityTier;
+        if (b3.probeResult) {
+          webglProbeResult = b3.probeResult;
+          if (!b3.probeResult.forced) {
+            hardwareProbeResult = b3.probeResult;
+            hardwareProbed = true;
+          }
         }
-        fallbackReason = b3?.reason || 'webgl-init-failed';
-        activeCanvas = replaceSluiceCanvas();
-      } else {
-        fallbackReason = webglProbeResult.why || 'webgl-unavailable';
+        fallbackReason = null;
+        stampRendererAttr('webgl3d', activeQualityTier);
+        return activeRendererType;
       }
-    } else if (preferred === 'canvas25d') {
-      fallbackReason = 'manual-canvas25d';
+      fallbackReason = b3?.reason || 'webgl-init-failed';
+      if (b3?.probeResult) webglProbeResult = b3.probeResult;
+      activeCanvas = replaceSluiceCanvas();
+    } else {
+      fallbackReason = plan.fallbackReason || webglProbeResult.why || 'webgl-unavailable';
     }
     activeRenderer = create25DInstance(activeCanvas, stage);
     activeRendererType = 'canvas25d';
-    stampRendererAttr('canvas25d');
+    activeQualityTier = '25d';
+    stampRendererAttr('canvas25d', '25d');
     return activeRendererType;
   }
 
   function downgradeTo25D(reason = 'fallback') {
-    if (destroyed || activeRendererType === 'canvas25d') return false;
+    if (destroyed || activeRendererType === 'canvas25d') {
+      if (activeRendererType === 'canvas25d' && reason) fallbackReason = String(reason);
+      activeQualityTier = '25d';
+      stampRendererAttr('canvas25d', '25d');
+      return false;
+    }
+    if (activeRenderer?.isTumbling?.()) skipActiveTumble();
     const wasVeiled = rig.isVeiled();
     const prev = activeRenderer;
     fallbackReason = String(reason || 'fallback');
@@ -443,80 +550,120 @@ export function createGameController(opts = {}) {
     const stage = computeStageDimensions(ui.getLayout(), ui.getScreen());
     activeRenderer = create25DInstance(freshCanvas, stage);
     activeRendererType = 'canvas25d';
-    stampRendererAttr('canvas25d');
-    activeRenderer.setBoard({ ...lastBoardSpec, rotation: R.rotation });
-    activeRenderer.setState({ ...lastViewState, veiled: wasVeiled });
-    if (wasVeiled) activeRenderer.snapVeilClosed();
-    else activeRenderer.openFromPause();
-    if (input) {
-      input.setLayout(activeRenderer.getLayout());
-      input.setGeometryProvider({
-        hitTestCell: (x, y) => activeRenderer.hitTestCell(x, y),
-        getCellRects: () => activeRenderer.projectCellRects(),
-      });
-    }
-    if (ariaGrid) {
-      if (wasVeiled) ariaGrid.stripForVeil();
-      else if (R.board) syncAria();
-      else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
-    }
-    activeRenderer.renderFrame();
+    activeQualityTier = '25d';
+    stampRendererAttr('canvas25d', '25d');
+    rehydrateSwappedRenderer(wasVeiled);
     return true;
   }
 
-  function switchRenderer(target = 'canvas25d') {
+  function switchRenderer(target = 'canvas25d', swOpts = {}) {
     if (destroyed) return activeRendererType;
     const want = target === 'webgl3d' ? 'webgl3d' : 'canvas25d';
-    if (want === activeRendererType) return activeRendererType;
-    if (want === 'canvas25d') {
-      downgradeTo25D('manual-switch');
+    const desiredTier =
+      swOpts.qualityTier === 'high' || swOpts.qualityTier === 'ultra'
+        ? swOpts.qualityTier
+        : (computeQualityPlan().qualityTier === 'high' ? 'high' : 'ultra');
+    if (want === activeRendererType) {
+      if (want === 'webgl3d' && activeRenderer?.setQuality) {
+        const applied = activeRenderer.setQuality(desiredTier);
+        activeQualityTier = applied || desiredTier;
+        stampRendererAttr('webgl3d', activeQualityTier);
+        if (input) input.setLayout(activeRenderer.getLayout());
+        if (ariaGrid) {
+          if (rig.isVeiled()) ariaGrid.stripForVeil();
+          else if (R.board) syncAria();
+          else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
+        }
+      }
       return activeRendererType;
     }
+    if (want === 'canvas25d') {
+      downgradeTo25D(swOpts.reason || 'manual-switch');
+      return activeRendererType;
+    }
+    if (activeRenderer?.isTumbling?.()) skipActiveTumble();
     const wasVeiled = rig.isVeiled();
     const prev = activeRenderer;
     const freshCanvas = replaceSluiceCanvas();
     const stage = computeStageDimensions(ui.getLayout(), ui.getScreen());
-    const b3 = create3DInstance(freshCanvas, stage, 'on');
+    const b3 = create3DInstance(freshCanvas, stage, swOpts.forceWebGL !== undefined ? swOpts.forceWebGL : 'on', desiredTier);
     if (!b3 || !b3.ok) {
       activeCanvas = replaceSluiceCanvas();
       activeRenderer = create25DInstance(activeCanvas, stage);
       activeRendererType = 'canvas25d';
+      activeQualityTier = '25d';
       fallbackReason = b3?.reason || 'webgl-switch-failed';
-      stampRendererAttr('canvas25d');
-      activeRenderer.renderFrame();
+      stampRendererAttr('canvas25d', '25d');
+      rehydrateSwappedRenderer(wasVeiled);
       return activeRendererType;
     }
     try { prev?.destroy?.(); } catch {}
     activeRenderer = b3;
     activeRendererType = 'webgl3d';
+    activeQualityTier = b3.getQuality?.() || desiredTier;
+    if (b3.probeResult) webglProbeResult = b3.probeResult;
     fallbackReason = null;
-    stampRendererAttr('webgl3d');
-    activeRenderer.setBoard({ ...lastBoardSpec, rotation: R.rotation });
-    activeRenderer.setState({ ...lastViewState, veiled: wasVeiled });
-    if (wasVeiled) activeRenderer.snapVeilClosed();
-    else activeRenderer.openFromPause();
-    if (input) {
-      input.setLayout(activeRenderer.getLayout());
-      input.setGeometryProvider({
-        hitTestCell: (x, y) => activeRenderer.hitTestCell(x, y),
-        getCellRects: () => activeRenderer.projectCellRects(),
-      });
-    }
-    if (ariaGrid) {
-      if (wasVeiled) ariaGrid.stripForVeil();
-      else if (R.board) syncAria();
-      else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
-    }
-    activeRenderer.renderFrame();
+    stampRendererAttr('webgl3d', activeQualityTier);
+    rehydrateSwappedRenderer(wasVeiled);
     return activeRendererType;
   }
 
-  initActiveRenderer('auto');
+  function applyGraphicsQualityLive({ fromUser = false } = {}) {
+    if (destroyed) return getResolvedQualityTier();
+    const setting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
+    if (fromUser) {
+      explicitQualitySwitch = true;
+      if (setting !== '25d') watchdogDowngraded = false;
+    }
+    let plan = computeQualityPlan(setting);
+    if (plan.effectiveMode === 'auto' && !hardwareProbed) {
+      ensureHardwareProbe();
+      plan = computeQualityPlan(setting);
+    }
+    if (plan.rendererType === 'canvas25d') {
+      if (activeRendererType !== 'canvas25d') {
+        downgradeTo25D(plan.fallbackReason || webglProbeResult.why || 'manual-25d');
+      } else {
+        fallbackReason = plan.fallbackReason || webglProbeResult.why || fallbackReason;
+        activeQualityTier = '25d';
+        stampRendererAttr('canvas25d', '25d');
+      }
+    } else if (activeRendererType === 'webgl3d') {
+      if (activeRenderer?.setQuality) {
+        const applied = activeRenderer.setQuality(plan.qualityTier);
+        activeQualityTier = applied || plan.qualityTier;
+      } else {
+        activeQualityTier = plan.qualityTier;
+      }
+      fallbackReason = null;
+      stampRendererAttr('webgl3d', activeQualityTier);
+      if (input) input.setLayout(activeRenderer.getLayout());
+      if (ariaGrid) {
+        if (rig.isVeiled()) ariaGrid.stripForVeil();
+        else if (R.board) syncAria();
+        else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
+      }
+    } else {
+      switchRenderer('webgl3d', { qualityTier: plan.qualityTier, forceWebGL: plan.forceWebGL });
+    }
+    return getResolvedQualityTier();
+  }
+
+  initActiveRenderer();
 
   const renderer = {
     getType: () => activeRendererType,
     fallbackTo25D: downgradeTo25D,
     switchRenderer,
+    setQuality: (tier) => {
+      if (activeRendererType === 'webgl3d' && activeRenderer?.setQuality) {
+        const applied = activeRenderer.setQuality(tier);
+        activeQualityTier = applied || activeQualityTier;
+        stampRendererAttr('webgl3d', activeQualityTier);
+      }
+      return getResolvedQualityTier();
+    },
+    getQuality: () => getResolvedQualityTier(),
     renderFrame: () => activeRenderer?.renderFrame?.(),
     requestRender: () => activeRenderer?.requestRender?.(),
     step: (dtMs) => activeRenderer?.step?.(dtMs),
@@ -527,6 +674,9 @@ export function createGameController(opts = {}) {
     },
     setState: (next = {}) => {
       lastViewState = { ...lastViewState, ...next };
+      if (next.orientationMode === 'aligned' || next.orientationMode === 'random') {
+        lastBoardSpec = { ...lastBoardSpec, orientationMode: next.orientationMode };
+      }
       return activeRenderer?.setState?.(next);
     },
     setTableArtImage: (img) => activeRenderer?.setTableArtImage?.(img),
@@ -544,11 +694,20 @@ export function createGameController(opts = {}) {
     getLayout: () => activeRenderer?.getLayout?.() || initLay.activeTrayLayout,
     getRenderStats: () => {
       const base = activeRenderer?.getRenderStats?.() || {};
+      const setting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
+      const resolvedTier = getResolvedQualityTier();
       return {
         renderer: activeRendererType,
         fallbackReason,
         probeResult: { ...webglProbeResult },
+        blenderMeshesLoaded: activeRendererType === 'webgl3d' ? Boolean(base.blenderMeshesLoaded) : false,
+        meshPieceCount: activeRendererType === 'webgl3d' ? (Number(base.meshPieceCount) || 0) : 0,
+        envMapActive: activeRendererType === 'webgl3d' ? Boolean(base.envMapActive) : false,
         ...base,
+        graphicsQualitySetting: setting,
+        resolvedQualityTier: resolvedTier,
+        qualityTier: resolvedTier,
+        qualityQueryOverride: !explicitQualitySwitch ? initialQueryQuality : null,
       };
     },
     destroy: () => activeRenderer?.destroy?.(),
@@ -620,6 +779,17 @@ export function createGameController(opts = {}) {
   });
   specimenUi.bindDom();
 
+  function syncQualityStatusUi() {
+    const setting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
+    ui.setGraphicsQualityStatus({
+      setting,
+      resolvedTier: getResolvedQualityTier(),
+      renderer: activeRendererType,
+      fallbackReason,
+      queryOverride: !explicitQualitySwitch && Boolean(initialQueryQuality || initialQueryGlOff),
+    });
+  }
+
   function syncSettingsUi() {
     const st = storage.getState().settings;
     const sfx = Math.round((st.audio.sfxVolume ?? AUDIO.defaultSfxVolume) * 100);
@@ -635,6 +805,7 @@ export function createGameController(opts = {}) {
     const orientPref = st.cubeOrientation || CUBE_ORIENTATION.defaultMode;
     R.orientationMode = resolveCubeOrientationMode(orientPref, { mode: R.mode, rivalId: R.rivalId });
     ui.setCubeOrientationSetting(orientPref);
+    syncQualityStatusUi();
     for (const [gid, attr, val] of [['set-motion-group', 'data-motion-val', st.motion], ['set-scale-group', 'data-scale-val', st.uiScale], ['set-hand-group', 'data-hand-val', st.handedness], ['set-orient-group', 'data-orient-val', orientPref]]) {
       for (const b of $(gid)?.querySelectorAll?.('[role="radio"]') || []) {
         const on = b.getAttribute(attr) === String(val);
@@ -665,6 +836,9 @@ export function createGameController(opts = {}) {
     }
     input.setTapOnly(Boolean(st.tapOnly));
     R.orientationMode = resolveCubeOrientationMode(st.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: R.mode, rivalId: R.rivalId });
+    if (partial && partial.graphicsQuality !== undefined) {
+      applyGraphicsQualityLive({ fromUser: true });
+    }
     renderer.setState({ highContrast: st.contrast === 'high', orientationMode: R.orientationMode, motionProfile: getMotion() });
     syncLayoutAll({ immediate: true });
     syncSettingsUi();
@@ -710,6 +884,13 @@ export function createGameController(opts = {}) {
   function syncLayoutAll(opt = {}) {
     const st = storage.getState().settings;
     const lay = ui.applyViewportLayout({ gridSize: R.gridSize, uiScale: st.uiScale, handedness: st.handedness });
+    if (activeRendererType === 'webgl3d') {
+      const plan = computeQualityPlan(st.graphicsQuality);
+      if (plan.effectiveMode === 'auto' && plan.rendererType === 'webgl3d' && plan.qualityTier !== activeQualityTier) {
+        renderer.setQuality(plan.qualityTier);
+        syncQualityStatusUi();
+      }
+    }
     const assay = inAssayScreen();
     const stage = computeStageDimensions(lay, ui.getScreen());
     const tl = renderer.resize({
@@ -1550,6 +1731,15 @@ export function createGameController(opts = {}) {
     for (const b of $('set-scale-group')?.querySelectorAll?.('[data-scale-val]') || []) on(b, 'click', () => applySettings({ uiScale: Number(b.getAttribute('data-scale-val')) }));
     for (const b of $('set-hand-group')?.querySelectorAll?.('[data-hand-val]') || []) on(b, 'click', () => applySettings({ handedness: b.getAttribute('data-hand-val') }));
     for (const b of $('set-orient-group')?.querySelectorAll?.('[data-orient-val]') || []) on(b, 'click', () => applySettings({ cubeOrientation: b.getAttribute('data-orient-val') }));
+    for (const gid of ['set-quality-group', 'pause-quality-group']) {
+      for (const b of $(gid)?.querySelectorAll?.('[data-quality-val]') || []) {
+        on(b, 'click', () => {
+          const val = b.getAttribute('data-quality-val');
+          audio.playCue('ui_click', { id: b.id || gid });
+          applySettings({ graphicsQuality: val });
+        });
+      }
+    }
     for (const id of ['btn-set-contrast', 'btn-pause-contrast']) click(id, () => applySettings({ contrast: storage.getState().settings.contrast === 'high' ? 'standard' : 'high' }));
     for (const id of ['btn-set-taponly', 'btn-pause-taponly']) click(id, () => applySettings({ tapOnly: !storage.getState().settings.tapOnly }));
 
@@ -1583,7 +1773,10 @@ export function createGameController(opts = {}) {
     unbinds.push(storage.subscribe((ev) => {
       if (!ev) return;
       if (ev.type === 'concurrent_daily_flagged') { R.isPracticeDaily = true; ariaGrid.getAnnouncer().announceAssertive(ev.notice); }
-      else { refreshTitle(); syncSettingsUi(); if (ui.getScreen() === S.S04_SPECIMEN_CASE) specimenUi.render(); }
+      else {
+        if (ev.type === 'external_merge') applyGraphicsQualityLive({ fromUser: false });
+        refreshTitle(); syncSettingsUi(); if (ui.getScreen() === S.S04_SPECIMEN_CASE) specimenUi.render();
+      }
     }));
   }
 
@@ -1594,7 +1787,7 @@ export function createGameController(opts = {}) {
   function getState() {
     const sv = storage.getState(), st = storage.getStatus();
     const sp = computeSpecimenCounts(sv.specimens, SPECIMEN_CONFIG.totalCards);
-    const ins = input.getState(), rf = rig.getFrameState();
+    const ins = input.getState(), rf = rig.getFrameState(), rs = renderer.getRenderStats();
     return {
       ready: true, dictReady, dictDecodeMs: dict && Number.isFinite(dict.decodeMs) ? dict.decodeMs : null, bootDecodeSettled: dictReady && art.isBootSettled(),
       bootArtSettled: art.isBootArtSettled(),
@@ -1602,6 +1795,12 @@ export function createGameController(opts = {}) {
       headingFontLoaded: art.isHeadingFontLoaded(), headingFontSettled: art.isFontSettled(),
       screen: ui.getScreen(), mode: R.mode, ruleset: R.ruleset, gridSize: R.gridSize, durationSec: R.durationSec,
       renderer: activeRendererType, tumbleActive: renderer.isTumbling(),
+      graphicsQualitySetting: rs.graphicsQualitySetting,
+      resolvedQualityTier: rs.resolvedQualityTier,
+      qualityQueryOverride: rs.qualityQueryOverride,
+      blenderMeshesLoaded: rs.blenderMeshesLoaded,
+      meshPieceCount: rs.meshPieceCount,
+      envMapActive: rs.envMapActive,
       rotation: R.rotation, veiled: rf.veiled, paused: ui.getScreen() === S.S08_PAUSED_VEILED, expired: scheduler.isExpired(),
       score: R.score, wordCount: R.claims.length, foundWords: R.claims.map((c) => c.word),
       specimenCount: R.awardedSpec.size, unlockedSpecimens: R.unlockedSpecs.map((s) => s.cardId),
@@ -1680,9 +1879,23 @@ export function createGameController(opts = {}) {
       case 'openSluice': return openSluiceFromS06(p);
       case 'rotate': return rotateBoard(typeof payload === 'number' ? payload : (p.dir ?? 1));
       case 'skipTumble': return skipActiveTumble();
-      case 'setRenderer': return switchRenderer(typeof payload === 'string' ? payload : p.renderer);
-      case 'simulateSlowFrames': return downgradeTo25D('slow_frames');
-      case 'simulateContextLost': return downgradeTo25D('context_lost');
+      case 'setRenderer': {
+        const res = switchRenderer(typeof payload === 'string' ? payload : p.renderer, p);
+        syncQualityStatusUi();
+        return res;
+      }
+      case 'setGraphicsQuality': applySettings({ graphicsQuality: typeof payload === 'string' ? payload : (p.graphicsQuality ?? p.quality) }); return getState();
+      case 'simulateSlowFrames': {
+        watchdogDowngraded = true;
+        const ok = downgradeTo25D('slow_frames');
+        syncQualityStatusUi();
+        return ok;
+      }
+      case 'simulateContextLost': {
+        const ok = downgradeTo25D('context_lost');
+        syncQualityStatusUi();
+        return ok;
+      }
       case 'tracePath': {
         skipActiveTumble();
         const path = Array.isArray(payload) ? payload : (p.path || []);

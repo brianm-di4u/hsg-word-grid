@@ -151,7 +151,7 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .tab-btn,.seg-btn,.switch-row,.accordion-btn{min-height:44px;border:1.5px solid var(--bd);border-radius:6px;font-family:var(--f-ui);font-size:calc(13px * var(--ui-scale));color:var(--ink);cursor:pointer}
 .tab-btn{flex:1 1 0;min-width:44px;padding:4px 6px;background:var(--ch);font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap}
 .tab-btn[aria-selected="true"]{background:var(--cta);color:var(--ink0);border-color:var(--bd1);box-shadow:inset 0 -3px 0 var(--bd1)}
-.seg-group{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.seg-group--3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.seg-group{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.seg-group--3{grid-template-columns:repeat(3,minmax(0,1fr))}.seg-group--4{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}.seg-group--4 .seg-btn{min-width:44px;padding:6px 4px;white-space:nowrap}
 .seg-btn{padding:6px 8px;background:var(--folio);font-weight:600}
 .seg-btn[aria-checked="true"]{background:var(--cta);color:var(--ink0);border-color:var(--bd1);font-weight:700}
 .switch-row{width:100%;padding:6px 10px;display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--folio);font-weight:600;text-align:left}

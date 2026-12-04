@@ -1253,3 +1253,320 @@ test('W5-OD-01D: dual-renderer contract, desktop full-bleed stage sizing, pre-ro
 
   ctrl.destroy();
 });
+
+test('W6-BL-03: Visual Quality Auto/Ultra/High/2.5D resolution, ?quality= override, live hot-switching, Pause Veil & telemetry', async () => {
+  const dict = await getDict();
+
+  function addQualityControls(doc) {
+    for (const [gid, prefix, statusId] of [
+      ['set-quality-group', 'set-quality', 'set-quality-status'],
+      ['pause-quality-group', 'pause-quality', 'pause-quality-status'],
+    ]) {
+      const grp = doc.createElement('div');
+      grp.id = gid;
+      grp.setAttribute('role', 'radiogroup');
+      for (const val of ['auto', 'ultra', 'high', '25d']) {
+        const b = doc.createElement('button');
+        b.id = `${prefix}-${val}`;
+        b.setAttribute('role', 'radio');
+        b.setAttribute('data-quality-val', val);
+        b.setAttribute('aria-checked', val === 'auto' ? 'true' : 'false');
+        b.setAttribute('tabindex', val === 'auto' ? '0' : '-1');
+        grp.appendChild(b);
+      }
+      const st = doc.createElement('p');
+      st.id = statusId;
+      doc.body.appendChild(grp);
+      doc.body.appendChild(st);
+    }
+  }
+
+  function makeFake3DFactory() {
+    const tracker = { creates: [], destroys: 0, setQualityCalls: [], instances: [] };
+    const factory = (opts3d) => {
+      let quality = opts3d.qualityTier === 'high' ? 'high' : 'ultra';
+      let gridSize = opts3d.gridSize === 5 ? 5 : 4;
+      let width = opts3d.width || 960;
+      let height = opts3d.height || 800;
+      let veiled = Boolean(opts3d.startVeiled);
+      let rotation = 0;
+      let boardSpec = { faces: opts3d.faces || [], rotation: 0 };
+      const inst = {
+        ok: true,
+        rendererType: 'webgl3d',
+        probeResult: { ok: true, why: 'ok', name: 'Mock Hardware GPU', forced: opts3d.forceWebGL === 'on' },
+        setQuality(tier) {
+          quality = tier === 'high' ? 'high' : 'ultra';
+          tracker.setQualityCalls.push(quality);
+          return quality;
+        },
+        getQuality: () => quality,
+        renderFrame() {},
+        requestRender() {},
+        step() {},
+        resize(n = {}) {
+          if (n.width) width = n.width;
+          if (n.height) height = n.height;
+          if (n.gridSize) gridSize = n.gridSize;
+          return inst.getLayout();
+        },
+        setBoard(b = {}) {
+          boardSpec = { ...boardSpec, ...b };
+          if (b.gridSize) gridSize = b.gridSize;
+          if (Number.isInteger(b.rotation)) rotation = b.rotation;
+        },
+        setState(s = {}) {
+          if (typeof s.veiled === 'boolean') veiled = s.veiled;
+        },
+        setTableArtImage() {},
+        startTumble(tOpts = {}) {
+          if (typeof tOpts.onComplete === 'function') tOpts.onComplete({ instant: true, skipped: false, landingTimestampsMs: [] });
+          return { durationMs: 0, landingTimestampsMs: [] };
+        },
+        skipTumble: () => false,
+        isTumbling: () => false,
+        snapVeilClosed() { veiled = true; },
+        openFromPause() { veiled = false; },
+        rotate(dir = 1) { rotation = (rotation + (dir < 0 ? 3 : 1)) % 4; return rotation; },
+        projectCellRects() {
+          const out = [];
+          const step = Math.floor(Math.min(width, height) / gridSize);
+          for (let v = 0; v < gridSize * gridSize; v++) {
+            const r = Math.floor(v / gridSize);
+            const c = v % gridSize;
+            out.push({ vIdx: v, logicalIdx: v, x: c * step, y: r * step, width: step, height: step, cx: c * step + step * 0.5, cy: r * step + step * 0.5, size: step });
+          }
+          return out;
+        },
+        hitTestCell: () => null,
+        raycastCell: () => null,
+        isIdle: () => true,
+        getLayout: () => ({
+          renderer: 'webgl3d', gridSize, outerPx: Math.min(width, height), width, height,
+          dpr: quality === 'high' ? 1.5 : 2, cubeSize: 80, projectedMinCubePx: 80,
+          pivotX: width * 0.5, pivotY: height * 0.5, bezelPx: 16, dividerPx: 4, cellStride: 84,
+        }),
+        getRenderStats: () => ({
+          renderer: 'webgl3d',
+          qualityTier: quality,
+          blenderMeshesLoaded: true,
+          meshPieceCount: 10,
+          envMapActive: true,
+          shadowMapSize: quality === 'high' ? 1024 : 2048,
+          anisotropy: quality === 'high' ? 8 : 16,
+          bumpMapsActive: quality === 'ultra',
+          veinCollarDetail: quality === 'ultra' ? 'full' : 'simple',
+          veiled,
+          cubesVisible: !veiled,
+          lastFrameCubeDraws: veiled ? 0 : gridSize * gridSize,
+          shadowBlurCalls: 0,
+          atlasVramBytes: 1200000,
+          totalCanvasVramBytes: 3600000,
+          dpr: quality === 'high' ? 1.5 : 2,
+          rafTicks: 0,
+          rafArmed: false,
+        }),
+        destroy() { tracker.destroys++; },
+        _getBoardSpec: () => boardSpec,
+        _getRotation: () => rotation,
+      };
+      tracker.creates.push({ qualityTier: quality, forceWebGL: opts3d.forceWebGL });
+      tracker.instances.push(inst);
+      return inst;
+    };
+    return { factory, tracker };
+  }
+
+  const hwProbe = () => ({ ok: true, why: 'ok', name: 'Mock Hardware GPU', forced: false });
+  const swProbe = () => ({ ok: false, why: 'software-gl', name: 'SwiftShader', forced: false });
+
+  // 1. Desktop hardware GPU under Auto -> Ultra 3D; resizing to mobile -> High 3D in-place (zero destroy/recreate!)
+  const store = makeMemoryStorage();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC });
+  const doc = makeWorkbenchMockDoc();
+  addQualityControls(doc);
+  const win = makeMockWindow(1280, 800);
+  win.location = { search: '', protocol: 'http:' };
+  const fake3d = makeFake3DFactory();
+
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk, dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: store, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    probeWebGL: hwProbe, create3DRenderer: fake3d.factory,
+  });
+
+  const bootState = ctrl.hooks.getState();
+  const bootStats = ctrl.hooks.getRenderStats();
+  assert.equal(bootState.renderer, 'webgl3d');
+  assert.equal(bootState.graphicsQualitySetting, 'auto');
+  assert.equal(bootState.resolvedQualityTier, 'ultra');
+  assert.equal(bootState.blenderMeshesLoaded, true);
+  assert.equal(bootState.meshPieceCount, 10);
+  assert.equal(bootState.envMapActive, true);
+  assert.equal(bootStats.graphicsQualitySetting, 'auto');
+  assert.equal(bootStats.resolvedQualityTier, 'ultra');
+  assert.equal(bootStats.blenderMeshesLoaded, true);
+  assert.equal(bootStats.meshPieceCount, 10);
+  assert.equal(bootStats.envMapActive, true);
+  assert.equal(doc.getElementById('app').getAttribute('data-quality'), 'ultra');
+  assert.equal(doc.getElementById('set-quality-status').textContent, 'Active: Ultra 3D (Blender Sculpted · 2048px Shadows)');
+  assert.equal(fake3d.tracker.creates.length, 1);
+
+  // Resize Desktop -> Mobile (< 768px) under Auto -> switches in-place to High 3D!
+  win.innerWidth = 390;
+  win.innerHeight = 844;
+  win.dispatchEvent({ type: 'resize' });
+  assert.equal(ctrl.hooks.getRenderStats().resolvedQualityTier, 'high');
+  assert.equal(fake3d.tracker.creates.length, 1, 'Auto resize Ultra->High reconfigures in-place without recreating WebGL context');
+  assert.equal(fake3d.tracker.destroys, 0);
+  assert.deepEqual(fake3d.tracker.setQualityCalls, ['high']);
+  assert.equal(doc.getElementById('pause-quality-status').textContent, 'Active: High 3D (Blender Sculpted · 1024px Shadows)');
+
+  // Restore Desktop viewport -> switches back to Ultra in-place
+  win.innerWidth = 1280;
+  win.innerHeight = 800;
+  win.dispatchEvent({ type: 'resize' });
+  assert.equal(ctrl.hooks.getRenderStats().resolvedQualityTier, 'ultra');
+  assert.equal(fake3d.tracker.creates.length, 1);
+
+  // 2. Live hot-switching during Paused mid-round (Ultra -> High -> 2.5D -> Ultra) preserves board, score, timer, rotation & 0-leak Veil!
+  const faces = ['Qu', 'A', 'R', 'T', 'S', 'E', 'Z', 'O', 'P', 'I', 'N', 'E', 'C', 'L', 'A', 'S'];
+  ctrl.hooks.act('setForcedBoard', { faces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true }); // QUARTZ = 19 pts
+  ctrl.hooks.act('rotate', 1);
+  ctrl.hooks.step(200);
+  ctrl.hooks.act('setTimeRemaining', 120000);
+  ctrl.hooks.act('pause');
+
+  assert.equal(ctrl.hooks.getState().screen, 'S08_PAUSED_VEILED');
+  assert.equal(ctrl.hooks.getState().veiled, true);
+  assert.equal(ctrl.ariaGrid.getCellButtons().length, 0);
+
+  // Pause -> Options: Ultra -> High (in-place)
+  doc.getElementById('pause-quality-high').click();
+  assert.equal(ctrl.hooks.getRenderStats().resolvedQualityTier, 'high');
+  assert.equal(ctrl.hooks.getState().graphicsQualitySetting, 'high');
+  assert.equal(ctrl.hooks.getState().screen, 'S08_PAUSED_VEILED');
+  assert.equal(ctrl.hooks.getState().veiled, true);
+  assert.equal(ctrl.hooks.getRenderStats().cubesVisible, false, 'Ultra->High while paused keeps cubes hidden');
+  assert.equal(ctrl.ariaGrid.getCellButtons().length, 0, 'Ultra->High while paused keeps 0 ARIA gridcells');
+  assert.equal(ctrl.hooks.getState().remainingMs, 120000);
+  assert.equal(ctrl.hooks.getState().score, 19);
+  assert.equal(fake3d.tracker.creates.length, 1);
+
+  // Pause -> Options: High (3D) -> 2.5D (swaps renderer cleanly while preserving pause veil, board, timer & score!)
+  doc.getElementById('pause-quality-25d').click();
+  const s25 = ctrl.hooks.getState();
+  const rs25 = ctrl.hooks.getRenderStats();
+  assert.equal(s25.renderer, 'canvas25d');
+  assert.equal(s25.graphicsQualitySetting, '25d');
+  assert.equal(s25.resolvedQualityTier, '25d');
+  assert.equal(s25.blenderMeshesLoaded, false);
+  assert.equal(s25.meshPieceCount, 0);
+  assert.equal(s25.envMapActive, false);
+  assert.equal(rs25.resolvedQualityTier, '25d');
+  assert.equal(rs25.lastFrameCubeDraws, 0, '3D->2.5D while paused draws 0 cubes');
+  assert.equal(s25.veiled, true);
+  assert.equal(ctrl.ariaGrid.getCellButtons().length, 0);
+  assert.equal(s25.remainingMs, 120000);
+  assert.equal(s25.score, 19);
+  assert.equal(s25.rotation, 1);
+  assert.equal(fake3d.tracker.destroys, 1, '3D->2.5D cleanly destroys previous WebGL renderer');
+
+  // Pause -> Options: 2.5D -> Ultra (3D) while still paused -> stays veiled, restores rotation=1 & board, then Resume works cleanly!
+  doc.getElementById('pause-quality-ultra').click();
+  const sBack = ctrl.hooks.getState();
+  const rsBack = ctrl.hooks.getRenderStats();
+  assert.equal(sBack.renderer, 'webgl3d');
+  assert.equal(sBack.resolvedQualityTier, 'ultra');
+  assert.equal(sBack.blenderMeshesLoaded, true);
+  assert.equal(sBack.meshPieceCount, 10);
+  assert.equal(sBack.envMapActive, true);
+  assert.equal(rsBack.cubesVisible, false, '2.5D->3D while paused keeps Pause Veil sealed');
+  assert.equal(ctrl.ariaGrid.getCellButtons().length, 0);
+  assert.equal(sBack.remainingMs, 120000);
+  assert.equal(sBack.score, 19);
+  assert.equal(sBack.rotation, 1);
+  assert.equal(fake3d.tracker.instances[1]._getRotation(), 1, 'newly mounted 3D renderer inherits board rotation === 1');
+
+  ctrl.hooks.act('resume');
+  assert.equal(ctrl.hooks.getState().screen, 'S07_ACTIVE_PLAY');
+  assert.equal(ctrl.hooks.getState().veiled, false);
+  assert.equal(ctrl.hooks.getState().remainingMs, 120000);
+  assert.equal(ctrl.hooks.getState().score, 19);
+  assert.equal(ctrl.hooks.getState().rotation, 1);
+  assert.equal(ctrl.ariaGrid.getCellButtons().length, 16, 'Resuming after live 3D<->2.5D swap restores all 16 ARIA cells');
+  assert.equal(JSON.parse(store.getItem('hsg_word_grid_save_v1')).settings.graphicsQuality, 'ultra');
+
+  // Slow-frame watchdog fallback updates resolvedQualityTier & status readout cleanly
+  ctrl.hooks.act('setGraphicsQuality', 'auto');
+  ctrl.hooks.act('simulateSlowFrames');
+  assert.equal(ctrl.hooks.getState().renderer, 'canvas25d');
+  assert.equal(ctrl.hooks.getState().resolvedQualityTier, '25d');
+  assert.equal(doc.getElementById('set-quality-status').textContent, 'Active: 2.5D Tabletop (Auto Performance Fallback)');
+
+  // Persisted '25d' survives full reload
+  ctrl.hooks.act('setGraphicsQuality', '25d');
+  ctrl.destroy();
+
+  // 3. Reload with persisted '25d' -> boots in 2.5D even on hardware GPU
+  const docReload = makeWorkbenchMockDoc();
+  addQualityControls(docReload);
+  const winReload = makeMockWindow(1280, 800);
+  winReload.location = { search: '', protocol: 'http:' };
+  const fakeReload = makeFake3DFactory();
+  const ctrlReload = createGameController({
+    document: docReload, window: winReload, clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC }),
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: store, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    probeWebGL: hwProbe, create3DRenderer: fakeReload.factory,
+  });
+  assert.equal(ctrlReload.hooks.getState().graphicsQualitySetting, '25d');
+  assert.equal(ctrlReload.hooks.getState().resolvedQualityTier, '25d');
+  assert.equal(ctrlReload.hooks.getState().renderer, 'canvas25d');
+  assert.equal(fakeReload.tracker.creates.length, 0, 'persisted 25d does not spin up WebGL at boot');
+  ctrlReload.destroy();
+
+  // 4. ?quality=high URL override beats persisted '25d' WITHOUT clobbering saved setting!
+  const docQuery = makeWorkbenchMockDoc();
+  addQualityControls(docQuery);
+  const winQuery = makeMockWindow(1280, 800);
+  winQuery.location = { search: '?quality=high', protocol: 'http:' };
+  const fakeQuery = makeFake3DFactory();
+  const ctrlQuery = createGameController({
+    document: docQuery, window: winQuery, clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC }),
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: store, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    probeWebGL: hwProbe, create3DRenderer: fakeQuery.factory,
+  });
+  assert.equal(ctrlQuery.hooks.getState().renderer, 'webgl3d');
+  assert.equal(ctrlQuery.hooks.getState().resolvedQualityTier, 'high');
+  assert.equal(ctrlQuery.hooks.getState().graphicsQualitySetting, '25d', '?quality=high does not overwrite persisted setting');
+  assert.equal(ctrlQuery.hooks.getState().qualityQueryOverride, 'high');
+  assert.ok(docQuery.getElementById('set-quality-status').textContent.includes('URL override'));
+
+  // Clicking Auto in Settings supersedes the URL override and persists 'auto'
+  docQuery.getElementById('set-quality-auto').click();
+  assert.equal(ctrlQuery.hooks.getState().graphicsQualitySetting, 'auto');
+  assert.equal(ctrlQuery.hooks.getState().resolvedQualityTier, 'ultra');
+  assert.equal(ctrlQuery.hooks.getState().qualityQueryOverride, null);
+  assert.equal(JSON.parse(store.getItem('hsg_word_grid_save_v1')).settings.graphicsQuality, 'auto');
+  ctrlQuery.destroy();
+
+  // 5. Software-GL machine under Auto boots cleanly into 2.5D Compatibility Fallback
+  const docSw = makeWorkbenchMockDoc();
+  addQualityControls(docSw);
+  const winSw = makeMockWindow(1280, 800);
+  winSw.location = { search: '', protocol: 'http:' };
+  const fakeSw = makeFake3DFactory();
+  const ctrlSw = createGameController({
+    document: docSw, window: winSw, clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC }),
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    probeWebGL: swProbe, create3DRenderer: fakeSw.factory,
+  });
+  assert.equal(ctrlSw.hooks.getState().renderer, 'canvas25d');
+  assert.equal(ctrlSw.hooks.getState().resolvedQualityTier, '25d');
+  assert.equal(docSw.getElementById('set-quality-status').textContent, 'Active: 2.5D Tabletop (Compatibility Fallback)');
+  ctrlSw.destroy();
+});

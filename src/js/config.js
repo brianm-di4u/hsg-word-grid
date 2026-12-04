@@ -579,6 +579,14 @@ export const CUBE_ORIENTATION = deepFreeze({
   autoAlignedRivals: ['boone'],
 });
 
+// ── Visual Quality Tiers (OD-W5-02, Wave 6 Ruling 22) ────────────────────────
+export const GRAPHICS_QUALITY = deepFreeze({
+  modes: ['auto', 'ultra', 'high', '25d'],
+  defaultMode: 'auto',
+  resolvedTiers: ['ultra', 'high', '25d'],
+  ultraMinViewportPx: 768,
+});
+
 // ── Dictionary Bit Layout (WF-3 §5B.7, CD-WF3-09) ────────────────────────────
 export const DICT_CONFIG = deepFreeze({
   minWordLength: 3,
@@ -629,6 +637,114 @@ export function getRivalPanForLayout(layoutSlot) {
   return AUDIO.rivalPan.portrait;
 }
 
+export function normalizeGraphicsQualityMode(val) {
+  if (typeof val !== 'string') return GRAPHICS_QUALITY.defaultMode;
+  const norm = val.trim().toLowerCase();
+  if (norm === '2.5d' || norm === 'canvas25d') return '25d';
+  return GRAPHICS_QUALITY.modes.includes(norm) ? norm : GRAPHICS_QUALITY.defaultMode;
+}
+
+export function parseGraphicsQualityQuery(search) {
+  if (typeof search !== 'string' || !search) return null;
+  const m = /(?:^|[?&])quality=([^&]+)/i.exec(search);
+  if (!m) return null;
+  let raw = m[1];
+  try {
+    raw = decodeURIComponent(raw);
+  } catch {}
+  const norm = raw.trim().toLowerCase();
+  if (norm === '2.5d' || norm === 'canvas25d' || norm === '25d') return '25d';
+  if (norm === 'ultra' || norm === 'high' || norm === 'auto') return norm;
+  return null;
+}
+
+export function resolveGraphicsQualityPlan(opts = {}) {
+  const setting = normalizeGraphicsQualityMode(opts.setting);
+  const explicitUserSwitch = Boolean(opts.explicitUserSwitch);
+  const queryQuality =
+    !explicitUserSwitch && opts.queryQuality ? parseGraphicsQualityQuery(`?quality=${opts.queryQuality}`) : null;
+  const queryGlOff = !explicitUserSwitch && Boolean(opts.queryGlOff);
+  const queryGlOn = Boolean(opts.queryGlOn);
+  const hasHardwareGpu = Boolean(opts.hasHardwareGpu);
+  const watchdogDowngraded = Boolean(opts.watchdogDowngraded);
+  const viewportWidth = Number.isFinite(Number(opts.viewportWidth)) ? Number(opts.viewportWidth) : 1280;
+  const viewportHeight =
+    opts.viewportHeight !== undefined && Number.isFinite(Number(opts.viewportHeight))
+      ? Number(opts.viewportHeight)
+      : null;
+  const coarsePointer = Boolean(opts.coarsePointer);
+
+  let effectiveMode = setting;
+  let source = 'setting';
+  let isGlQueryOff = false;
+
+  if (queryQuality) {
+    effectiveMode = queryQuality;
+    source = 'query_quality';
+  } else if (queryGlOff) {
+    effectiveMode = '25d';
+    source = 'query_gl_off';
+    isGlQueryOff = true;
+  }
+
+  if (effectiveMode === '25d') {
+    return Object.freeze({
+      effectiveMode,
+      source,
+      rendererType: 'canvas25d',
+      qualityTier: '25d',
+      forceWebGL: 'off',
+      fallbackReason: isGlQueryOff ? 'off' : source === 'query_quality' ? 'query-25d' : 'manual-25d',
+    });
+  }
+
+  if (effectiveMode === 'ultra' || effectiveMode === 'high') {
+    return Object.freeze({
+      effectiveMode,
+      source,
+      rendererType: 'webgl3d',
+      qualityTier: effectiveMode,
+      forceWebGL: 'on',
+      fallbackReason: null,
+    });
+  }
+
+  // Auto: Ultra on desktop hardware GPU (>= 768px non-coarse, non-compact-landscape),
+  // High on mobile/tablet hardware GPU, 2.5D on software GL / slow-frame watchdog.
+  if (watchdogDowngraded) {
+    return Object.freeze({
+      effectiveMode: 'auto',
+      source,
+      rendererType: 'canvas25d',
+      qualityTier: '25d',
+      forceWebGL: 'off',
+      fallbackReason: 'slow_frames',
+    });
+  }
+  if (!hasHardwareGpu && !queryGlOn) {
+    return Object.freeze({
+      effectiveMode: 'auto',
+      source,
+      rendererType: 'canvas25d',
+      qualityTier: '25d',
+      forceWebGL: undefined,
+      fallbackReason: null,
+    });
+  }
+  const isDesktopViewport =
+    viewportWidth >= GRAPHICS_QUALITY.ultraMinViewportPx &&
+    !coarsePointer &&
+    (viewportHeight === null || viewportHeight > LAYOUT.landscapeCompactMaxDvh);
+  return Object.freeze({
+    effectiveMode: 'auto',
+    source,
+    rendererType: 'webgl3d',
+    qualityTier: isDesktopViewport ? 'ultra' : 'high',
+    forceWebGL: queryGlOn ? 'on' : undefined,
+    fallbackReason: null,
+  });
+}
+
 export const CONFIG = deepFreeze({
   GAME_META,
   RENDER_BUDGETS,
@@ -650,5 +766,6 @@ export const CONFIG = deepFreeze({
   RIVALS,
   STORAGE_CONFIG,
   CUBE_ORIENTATION,
+  GRAPHICS_QUALITY,
   DICT_CONFIG,
 });

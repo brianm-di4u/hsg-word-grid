@@ -22,10 +22,14 @@ import {
   RIVAL_IDS,
   STORAGE_CONFIG,
   CUBE_ORIENTATION,
+  GRAPHICS_QUALITY,
   getEffectiveDpr,
   computeBeat1BStrideMs,
   computePortraitTrayOuterPx,
   getRivalPanForLayout,
+  normalizeGraphicsQualityMode,
+  parseGraphicsQualityQuery,
+  resolveGraphicsQualityPlan,
 } from '../src/js/config.js';
 
 import {
@@ -1083,4 +1087,154 @@ test('W5-OD-01A: vendored MIT Three.js r186, tree-shaken src/js/three-lib.js, OD
   assert.ok(samples.includes('Three.js r186') && samples.includes('MIT License'), 'SAMPLES.md cites Three.js r186 MIT');
   const html = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');
   assert.ok(html.includes('id="about-three-credit"') && html.includes('Three.js r186'), 'About screen cites Three.js r186 MIT');
+});
+
+// ── W6-BL-03 (OD-W5-02): Visual Quality Tiers Config, Resolution & Lossless v1 Persistence ──
+test('W6-BL-03: GRAPHICS_QUALITY config, URL parser, Auto/Ultra/High/2.5D resolution & lossless v1 persistence', () => {
+  // 1. Canonical config constants
+  assert.deepEqual(GRAPHICS_QUALITY.modes, ['auto', 'ultra', 'high', '25d']);
+  assert.equal(GRAPHICS_QUALITY.defaultMode, 'auto');
+  assert.deepEqual(GRAPHICS_QUALITY.resolvedTiers, ['ultra', 'high', '25d']);
+  assert.equal(GRAPHICS_QUALITY.ultraMinViewportPx, 768);
+  assert.equal(CONFIG.GRAPHICS_QUALITY, GRAPHICS_QUALITY);
+
+  // 2. Normalizer & URL query parser
+  assert.equal(normalizeGraphicsQualityMode('ultra'), 'ultra');
+  assert.equal(normalizeGraphicsQualityMode('HIGH'), 'high');
+  assert.equal(normalizeGraphicsQualityMode('2.5D'), '25d');
+  assert.equal(normalizeGraphicsQualityMode('canvas25d'), '25d');
+  assert.equal(normalizeGraphicsQualityMode('nonsense'), 'auto');
+
+  assert.equal(parseGraphicsQualityQuery('?quality=ultra'), 'ultra');
+  assert.equal(parseGraphicsQualityQuery('?art=0&quality=HIGH&foo=1'), 'high');
+  assert.equal(parseGraphicsQualityQuery('?quality=25d'), '25d');
+  assert.equal(parseGraphicsQualityQuery('?quality=2.5d'), '25d');
+  assert.equal(parseGraphicsQualityQuery('?quality=auto'), 'auto');
+  assert.equal(parseGraphicsQualityQuery('?quality=invalid'), null);
+  assert.equal(parseGraphicsQualityQuery('?gl=0'), null);
+
+  // 3. Resolution precedence: ?quality= -> ?gl=0 -> user setting -> Auto (desktop GPU >=768 Ultra, mobile/tablet High, software/watchdog 2.5D)
+  const autoDesk = resolveGraphicsQualityPlan({ setting: 'auto', hasHardwareGpu: true, viewportWidth: 1280, viewportHeight: 800, coarsePointer: false });
+  assert.equal(autoDesk.rendererType, 'webgl3d');
+  assert.equal(autoDesk.qualityTier, 'ultra');
+
+  const autoEdge768 = resolveGraphicsQualityPlan({ setting: 'auto', hasHardwareGpu: true, viewportWidth: 768, viewportHeight: 700, coarsePointer: false });
+  assert.equal(autoEdge768.qualityTier, 'ultra');
+
+  const autoMob = resolveGraphicsQualityPlan({ setting: 'auto', hasHardwareGpu: true, viewportWidth: 390, viewportHeight: 844, coarsePointer: true });
+  assert.equal(autoMob.rendererType, 'webgl3d');
+  assert.equal(autoMob.qualityTier, 'high');
+
+  const autoTablet = resolveGraphicsQualityPlan({ setting: 'auto', hasHardwareGpu: true, viewportWidth: 768, viewportHeight: 1024, coarsePointer: true });
+  assert.equal(autoTablet.qualityTier, 'high', 'Touch tablet hardware GPU defaults to High under Auto');
+
+  const autoCompactLand = resolveGraphicsQualityPlan({ setting: 'auto', hasHardwareGpu: true, viewportWidth: 812, viewportHeight: 375, coarsePointer: false });
+  assert.equal(autoCompactLand.qualityTier, 'high', 'Compact mobile landscape <= 500dvh defaults to High under Auto');
+
+  const autoSw = resolveGraphicsQualityPlan({ setting: 'auto', hasHardwareGpu: false, viewportWidth: 1280, viewportHeight: 800 });
+  assert.equal(autoSw.rendererType, 'canvas25d');
+  assert.equal(autoSw.qualityTier, '25d');
+
+  const autoWatchdog = resolveGraphicsQualityPlan({ setting: 'auto', hasHardwareGpu: true, viewportWidth: 1280, viewportHeight: 800, watchdogDowngraded: true });
+  assert.equal(autoWatchdog.rendererType, 'canvas25d');
+  assert.equal(autoWatchdog.qualityTier, '25d');
+  assert.equal(autoWatchdog.fallbackReason, 'slow_frames');
+
+  // URL ?quality= overrides persisted setting until explicit user switch
+  const qHigh = resolveGraphicsQualityPlan({ setting: 'ultra', queryQuality: 'high', hasHardwareGpu: true, viewportWidth: 1280 });
+  assert.equal(qHigh.rendererType, 'webgl3d');
+  assert.equal(qHigh.qualityTier, 'high');
+  assert.equal(qHigh.source, 'query_quality');
+
+  const q25d = resolveGraphicsQualityPlan({ setting: 'ultra', queryQuality: '25d', hasHardwareGpu: true, viewportWidth: 1280 });
+  assert.equal(q25d.rendererType, 'canvas25d');
+  assert.equal(q25d.qualityTier, '25d');
+
+  const qGl0 = resolveGraphicsQualityPlan({ setting: 'ultra', queryGlOff: true, hasHardwareGpu: true, viewportWidth: 1280 });
+  assert.equal(qGl0.rendererType, 'canvas25d');
+  assert.equal(qGl0.fallbackReason, 'off', '?gl=0 preserves fallbackReason === "off"');
+
+  const userAfterQuery = resolveGraphicsQualityPlan({ setting: 'ultra', queryQuality: '25d', explicitUserSwitch: true, hasHardwareGpu: true, viewportWidth: 1280 });
+  assert.equal(userAfterQuery.rendererType, 'webgl3d');
+  assert.equal(userAfterQuery.qualityTier, 'ultra', 'explicit user switch supersedes initial URL query');
+
+  // 4. Default save + lossless Wave 4/5 v1 migration + sanitization + two-tab merge + OD1 pre-write guard
+  const def = createDefaultSave();
+  assert.equal(def.schemaVersion, 1);
+  assert.equal(def.settings.graphicsQuality, 'auto');
+
+  const wave5Save = {
+    schemaVersion: 1,
+    solo_quartz: { '5x5_180s': { bestScore: 164, bestRank: 'crown', bestWordCount: 34, roundsPlayed: 6 } },
+    solo_classic: {},
+    daily_official: {
+      '2026-12-03': { score: 108, rank: 'motherlode', words: 25, gridSize: 4, durationSec: 180, ruleset: 'quartz', completedAtEpochMs: 1764770000000, specimensFound: 1 },
+    },
+    daily_classic: {},
+    dailyStreak: { current: 4, best: 6, lastOfficialDate: '2026-12-03' },
+    dailyInProgress: null,
+    rivals: {
+      boone: { wins: 3, losses: 0, ties: 0, bestMargin: 32 },
+      holloway: { wins: 2, losses: 1, ties: 0, bestMargin: 18 },
+      vance: { wins: 1, losses: 2, ties: 0, bestMargin: 9 },
+      mercer: { wins: 0, losses: 1, ties: 1, bestMargin: 0 },
+    },
+    relaxed: { completedTrays: 3, bestHarvestPct: 74 },
+    specimens: { 'AR-GQ-01': { count: 3, roots: ['CRYSTAL', 'QUARTZ'], seal: 'field_assayed' } },
+    career: { longestWord: 'NOVACULITE', bestBridgeScore: 54, totalWords: 145 },
+    onboarding: { roundsCompleted: 12, round1CueDismissed: true, hasUsedRotate: true, rivalRuleSeen: true, hasUnlockedSpecimen: true },
+    settings: {
+      audio: { muted: false, sfxVolume: 0.8, musicVolume: 0.5 },
+      motion: 'full',
+      contrast: 'standard',
+      uiScale: 1.0,
+      tapOnly: false,
+      handedness: 'right',
+      cubeOrientation: 'random',
+      controls: { rotateCcw: '[', rotateCw: ']', mute: 'Alt+M' },
+    },
+  };
+
+  const backend = makeMockStorage({ [SAVE_STORAGE_KEY]: JSON.stringify(wave5Save) });
+  const mgr = createStorageManager({ backend, eventTarget: null });
+  const loaded = mgr.load();
+  assert.equal(loaded.repairedFromCorruption, false);
+  assert.equal(loaded.newerVersionBlocked, false);
+  assert.equal(loaded.state.settings.graphicsQuality, 'auto', 'Wave 5 v1 save migrates losslessly to graphicsQuality: "auto"');
+  assert.equal(loaded.state.settings.cubeOrientation, 'random');
+  assert.deepEqual(loaded.state.solo_quartz, wave5Save.solo_quartz);
+  assert.deepEqual(loaded.state.specimens, wave5Save.specimens);
+
+  for (const mode of ['ultra', 'high', '25d', 'auto']) {
+    mgr.updateSettings({ graphicsQuality: mode });
+    assert.equal(mgr.getState().settings.graphicsQuality, mode);
+    const reloaded = createStorageManager({ backend, eventTarget: null });
+    reloaded.load();
+    assert.equal(reloaded.getState().settings.graphicsQuality, mode, `graphicsQuality="${mode}" persists across reload`);
+  }
+
+  const dirty = sanitizeSave({ schemaVersion: 1, settings: { graphicsQuality: 'raytraced-8k' } });
+  assert.equal(dirty.settings.graphicsQuality, 'auto', 'invalid graphicsQuality sanitizes back to auto');
+
+  mgr.updateSettings({ graphicsQuality: 'high' });
+  const otherTab = createDefaultSave();
+  otherTab.settings.graphicsQuality = '25d';
+  const merged = mergeSaves(mgr.getState(), otherTab);
+  assert.equal(merged.settings.graphicsQuality, '25d', 'two-tab merge propagates remote graphicsQuality');
+
+  // Owner Decision 1: newer schemaVersion > 1 must NEVER be overwritten by graphicsQuality update
+  const newerRaw = JSON.stringify({ schemaVersion: 2, futureFeature: true, settings: { graphicsQuality: 'ultra' } });
+  const od1Backend = makeMockStorage({ [SAVE_STORAGE_KEY]: newerRaw });
+  const od1Mgr = createStorageManager({ backend: od1Backend, eventTarget: null });
+  od1Mgr.load();
+  assert.equal(od1Mgr.isNewerVersionBlocked(), true);
+  const writeAttempt = od1Mgr.updateSettings({ graphicsQuality: 'high' });
+  assert.equal(writeAttempt.ok, false);
+  assert.equal(writeAttempt.reason, 'newer_version_blocked');
+  assert.equal(od1Mgr.getState().settings.graphicsQuality, 'high', 'in-memory visit setting still updates cleanly under OD1');
+  assert.equal(od1Backend.getItem(SAVE_STORAGE_KEY), newerRaw, 'v2 save remains untouched byte-for-byte');
+
+  // Reset restores default 'auto'
+  mgr.resetSave();
+  assert.equal(mgr.getState().settings.graphicsQuality, 'auto');
 });

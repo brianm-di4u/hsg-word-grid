@@ -571,16 +571,37 @@ export const tests = [
         t.equal(m430.trayLayout.gridSize, 5, 'mobile-430x932-dpr3-5x5: trayLayout.gridSize === 5');
         t.equal(m430.trayLayout.outerPx, 406, 'mobile-430x932-dpr3-5x5: trayLayout.outerPx === 406 (active tray, not 320px Assay)');
         const dpr3Stats = await checkVram('mobile-430x932-dpr3-5x5');
-        t.equal(dpr3Stats.dpr, 2, 'CD-WF3-10: devicePixelRatio=3 clamps backing buffer strictly to dpr === 2');
+        const expectedAutoDpr = dpr3Stats.renderer === 'webgl3d' && dpr3Stats.resolvedQualityTier === 'high' ? 1.5 : 2;
+        const expectedAutoSide = Math.round(406 * expectedAutoDpr);
+        t.equal(
+          dpr3Stats.dpr,
+          expectedAutoDpr,
+          `CD-WF3-10: devicePixelRatio=3 clamps backing buffer strictly to dpr === ${expectedAutoDpr} (tier=${dpr3Stats.resolvedQualityTier || dpr3Stats.renderer})`,
+        );
         t.equal(
           dpr3Stats.mainVramBytes,
-          406 * 2 * 406 * 2 * 4,
-          `mobile-430x932-dpr3-5x5: mainVramBytes reflects rebuilt 406px@2x active tray (${dpr3Stats.mainVramBytes})`,
+          expectedAutoSide * expectedAutoSide * 4,
+          `mobile-430x932-dpr3-5x5: mainVramBytes reflects rebuilt 406px@${expectedAutoDpr}x active tray (${dpr3Stats.mainVramBytes})`,
         );
         t.expect(
           dpr3Stats.totalCanvasVramBytes > assay430Stats.totalCanvasVramBytes,
           `mobile-430x932-dpr3-5x5: totalCanvasVramBytes (${dpr3Stats.totalCanvasVramBytes}) reflects 406px active tray, not stale 320px Assay (${assay430Stats.totalCanvasVramBytes})`,
         );
+        // Under OD-W5-02 mobile hardware GPU Auto resolves to High (dprCap=1.5); also verify Ultra's strict CD-WF3-10 dpr === 2 cap
+        if (expectedAutoDpr === 1.5) {
+          await t.game('act', 'setGraphicsQuality', 'ultra');
+          await t.waitForStable(WAIT_TIMEOUT);
+          const ultraDpr3Stats = await checkVram('mobile-430x932-dpr3-5x5-ultra');
+          t.equal(ultraDpr3Stats.resolvedQualityTier, 'ultra', 'mobile-430x932-dpr3-5x5-ultra: resolvedQualityTier === ultra');
+          t.equal(ultraDpr3Stats.dpr, 2, 'CD-WF3-10: Ultra tier clamps devicePixelRatio=3 strictly to dpr === 2');
+          t.equal(
+            ultraDpr3Stats.mainVramBytes,
+            406 * 2 * 406 * 2 * 4,
+            `mobile-430x932-dpr3-5x5-ultra: mainVramBytes reflects rebuilt 406px@2x active tray (${ultraDpr3Stats.mainVramBytes})`,
+          );
+          await t.game('act', 'setGraphicsQuality', 'auto');
+          await t.waitForStable(WAIT_TIMEOUT);
+        }
 
         await t.page.setViewportSize({ width: t.vp.width, height: t.vp.height });
         await t.page.evaluate(() => {
