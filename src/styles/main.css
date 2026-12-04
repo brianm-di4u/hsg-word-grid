@@ -101,21 +101,23 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 .rank-meter__label.is-promoted{color:var(--och)}
 .btn--assay-cta{min-width:108px;min-height:44px}.btn--assay-cta.is-milestone-pulse::before{background:var(--och)}
 .trace-hit{width:100%;min-width:160px;min-height:44px;padding:4px 0;margin:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation}
-.trace-pill{position:relative;width:100%;height:36px;padding:0 8px;border-radius:6px;background:var(--folio);border:1.5px solid var(--bd);color:var(--ink);display:flex;align-items:center;justify-content:flex-start;gap:6px}
+.trace-pill{position:relative;width:100%;height:36px;padding:0 8px;border-radius:6px;background:var(--folio);border:1.5px solid var(--bd);color:var(--ink);display:flex;align-items:center;justify-content:flex-start;gap:6px;overflow:hidden}
 .trace-pill[data-phase="tracing"]{background:var(--scrim);border-color:var(--bd1);color:var(--ink0)}
 .trace-pill[data-phase="claim"]{background:var(--cta);border-color:var(--bd1);color:var(--ink0)}
 .trace-pill[data-phase="specimen"]{background:var(--spec);border-color:var(--bd);color:var(--ink0)}
 .trace-pill[data-phase="reject"]{background:var(--caut);border-color:var(--och);color:var(--ink)}
-.trace-pill__text{flex:1;min-width:0;text-align:center;font-size:16px;font-weight:800;letter-spacing:.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trace-pill__text{flex:1;min-width:0;height:100%;line-height:33px;text-align:center;font-size:16px;font-weight:800;letter-spacing:.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .trace-pill[data-phase="empty"] .trace-pill__text,.trace-pill[data-phase="reject"] .trace-pill__text{font-size:13px;font-weight:600;letter-spacing:0}
 .trace-pill.is-long-word .trace-pill__text{font-size:13px;letter-spacing:.02em}
 .trace-pill.has-badges .trace-pill__text{text-align:left;margin-right:126px}
+.trace-pill.has-badges[data-phase="specimen"] .trace-pill__text{margin-right:164px}
 .trace-pill__badges{position:absolute;inset:0 8px;pointer-events:none}
 .micro-badge{position:absolute;top:50%;margin-top:-11px;height:22px;display:inline-flex;align-items:center;justify-content:center;padding:0 3px;border-radius:4px;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .micro-badge--vein{right:64px;width:58px;background:var(--cta);color:var(--ink0);border:1px solid var(--bd1)}
+.trace-pill[data-phase="specimen"] .micro-badge--vein{transform:translate3d(-38px,0,0)}
 .micro-badge--tab{right:0;width:60px;background:var(--ch);color:var(--ink);border:1px solid var(--bd)}
-.micro-badge--result{right:0;width:60px;background:var(--scrim);color:var(--ink0)}
-.micro-badge--specimen{background:var(--spec);color:var(--ink0)}
+.micro-badge--result{left:calc(100% - 60px);width:60px;background:var(--scrim);color:var(--ink0)}
+.micro-badge--specimen{width:98px;transform:translate3d(-38px,0,0);background:var(--spec);color:var(--ink0)}
 .tray-wrap{position:relative;width:var(--tray-size);height:var(--tray-size);border-radius:10px;background:var(--ced);border:2px solid var(--br2);box-shadow:0 10px 26px rgba(7,11,8,.60);overflow:hidden;touch-action:none}
 html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .sluice-canvas{display:block;width:100%;height:100%}.aria-grid-mount{position:absolute;inset:0;z-index:2}
