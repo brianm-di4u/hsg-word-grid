@@ -305,6 +305,9 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .bench-root[data-screen^="S06"] .view--workbench{grid-template-rows:1fr;grid-template-areas:"tray";align-items:center}
 .bench-root[data-screen^="S06"] :is(.hud-top,.hud-trace-row,.hud-deck,.workbench-rail){display:none}
 .bench-root:is([data-screen^="S07"],[data-screen^="S09"]) .workbench-rail:not(.has-confirm){display:none}
+.bench-root:is([data-vp-class="A"],[data-vp-class="C"]):is([data-screen^="S07"],[data-screen^="S09"]) .view--workbench{grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-areas:"hudtop" "trace" "tray" "deck";align-content:stretch;padding-bottom:max(10px,var(--sb))}
+.bench-root:is([data-vp-class="A"],[data-vp-class="C"]):is([data-screen^="S07"],[data-screen^="S09"]) .view--workbench:has(.workbench-rail.has-confirm){grid-template-rows:auto auto auto auto auto;grid-template-areas:"hudtop" "trace" "tray" "deck" "rail";align-content:start}
+.bench-root:is([data-vp-class="A"],[data-vp-class="C"]):is([data-screen^="S07"],[data-screen^="S09"]) .hud-deck{margin-top:8px}
 .bench-root[data-screen^="S08"] .view--workbench{grid-template-rows:auto minmax(0,1fr);grid-template-areas:"tray" "rail"}
 .bench-root[data-screen^="S08"] :is(.hud-top,.hud-trace-row,.hud-deck){display:none}
 .bench-root[data-screen^="S08"] .tray-wrap{width:var(--pause-tray-size,220px);height:var(--pause-tray-size,220px)}

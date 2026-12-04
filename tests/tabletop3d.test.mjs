@@ -1080,6 +1080,15 @@ export const tests = [
         Math.abs(timerSym.leftGap - timerSym.rightGap) <= 3,
         `[${t.viewport}] W6-S1-09: Acts 1-2 timer numeral centered symmetrically (L=${timerSym.leftGap}px, R=${timerSym.rightGap}px)`,
       );
+      if (t.viewport === 'mobile') {
+        const deckPos = await t.page.evaluate(() => {
+          const deck = document.getElementById('hud-deck').getBoundingClientRect();
+          const tray = document.getElementById('tray-wrap').getBoundingClientRect();
+          return { deckBottom: +deck.bottom.toFixed(1), trayGap: +(deck.top - tray.bottom).toFixed(1), vh: window.innerHeight };
+        });
+        t.expect(deckPos.deckBottom >= deckPos.vh - 28, `[mobile] W6-S5-08: #hud-deck anchored in lower thumb arc (bottom=${deckPos.deckBottom}/${deckPos.vh})`);
+        t.expect(deckPos.trayGap >= 12, `[mobile] W6-S5-08: >= 12px tray-to-deck buffer (gap=${deckPos.trayGap}px)`);
+      }
 
       // 4. Settled 5x5 Active Play with Random Cube Orientations + Engraved Underlines + Sculpted Vein Collars
       await t.game('act', 'setForcedBoard', {

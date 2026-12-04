@@ -1056,3 +1056,16 @@ test('W6-S1-09: Active Timer numeral centers symmetrically in Acts 1-2 with 0.00
   assert.match(CSS, /\.hud-timer\.is-last-light \.hud-num--timer\{transform:translate3d\(/, 'Last-Light shifts numeral smoothly via GPU translate3d');
   assert.match(CSS, /\.tray-wrap\[data-renderer="webgl3d"\]\{[^}]*background:var\(--bg\)/, 'Mobile 3D .tray-wrap blends smoothly with dark pine --bg');
 });
+
+test('W6-S5-08: Tall portrait active play anchors #hud-deck in lower thumb arc with 1fr tray centering & safe-area clearance', () => {
+  assert.match(
+    CSS,
+    /\.bench-root:is\(\[data-vp-class="A"\],\[data-vp-class="C"\]\):is\(\[data-screen\^="S07"\],\[data-screen\^="S09"\]\) \.view--workbench\{[^}]*grid-template-rows:auto auto minmax\(0,1fr\) auto;[^}]*grid-template-areas:"hudtop" "trace" "tray" "deck";[^}]*align-content:stretch/,
+    'Active portrait workbench uses auto auto 1fr auto to anchor #hud-deck at bottom'
+  );
+  assert.match(
+    CSS,
+    /padding-bottom:max\(10px,var\(--sb\)\)/,
+    'Portrait active play preserves safe-area-bottom clearance below #hud-deck'
+  );
+});
