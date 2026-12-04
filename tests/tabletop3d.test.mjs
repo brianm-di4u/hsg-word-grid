@@ -1071,6 +1071,15 @@ export const tests = [
         );
       }
       await t.shot('ultra-03-active-4x4', { wait: false });
+      const timerSym = await t.page.evaluate(() => {
+        const box = document.getElementById('hud-timer-box').getBoundingClientRect();
+        const val = document.getElementById('hud-timer-val').getBoundingClientRect();
+        return { leftGap: +(val.left - box.left).toFixed(1), rightGap: +(box.right - val.right).toFixed(1) };
+      });
+      t.expect(
+        Math.abs(timerSym.leftGap - timerSym.rightGap) <= 3,
+        `[${t.viewport}] W6-S1-09: Acts 1-2 timer numeral centered symmetrically (L=${timerSym.leftGap}px, R=${timerSym.rightGap}px)`,
+      );
 
       // 4. Settled 5x5 Active Play with Random Cube Orientations + Engraved Underlines + Sculpted Vein Collars
       await t.game('act', 'setForcedBoard', {

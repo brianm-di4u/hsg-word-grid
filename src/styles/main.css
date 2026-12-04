@@ -84,9 +84,9 @@ html[data-contrast="high"] .bench-art-img{opacity:.38}
 .hud-slot{display:flex;align-items:center;gap:6px}.hud-slot--right{flex:1;justify-content:flex-end;min-width:0}
 .hud-capsule{display:flex;align-items:center;background:#1F3223;border:1px solid var(--br1);border-radius:7px;padding:5px 10px;box-shadow:0 3px 10px rgba(7,11,8,.34),inset 0 1px 0 rgba(237,234,226,.06)}
 html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
-.hud-timer{gap:4px;min-height:44px;padding:5px 8px}.hud-timer.is-last-light{border-color:var(--och);color:var(--och)}.hud-timer__ico{color:var(--och)}.hud-timer__ico[hidden]{display:inline-block!important;visibility:hidden}
+.hud-timer{position:relative;justify-content:center;gap:0;min-width:108px;min-height:44px;padding:5px 16px}.hud-timer.is-last-light{border-color:var(--och);color:var(--och)}.hud-timer__ico{position:absolute;left:8px;top:50%;margin-top:-9px;color:var(--och);pointer-events:none}
 .hud-num{font-variant-numeric:tabular-nums;font-weight:700;font-size:clamp(1.125rem,4.2vw,1.5rem);line-height:1.1}
-.hud-num--timer{min-width:4.5ch;text-align:center}.hud-num--score{min-width:3.5ch;text-align:right;color:var(--ink0)}
+.hud-num--timer{display:inline-block;min-width:5ch;text-align:center;transform:translate3d(0,0,0);transition:transform 160ms var(--e-out)}.hud-timer.is-last-light .hud-num--timer{transform:translate3d(10px,0,0)}.hud-num--score{min-width:3.5ch;text-align:right;color:var(--ink0)}
 .hud-num--mini{font-variant-numeric:tabular-nums;font-weight:700;font-size:12px}
 .hud-score-box{flex-direction:column;align-items:stretch;gap:3px;min-width:152px;max-width:236px;width:100%;padding:4px 8px}
 .hud-score-row{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
@@ -119,6 +119,8 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 .micro-badge--result{left:calc(100% - 60px);width:60px;background:var(--scrim);color:var(--ink0)}
 .micro-badge--specimen{width:98px;transform:translate3d(-38px,0,0);background:var(--spec);color:var(--ink0)}
 .tray-wrap{position:relative;width:var(--tray-size);height:var(--tray-size);border-radius:10px;background:var(--ced);border:2px solid var(--br2);box-shadow:0 10px 26px rgba(7,11,8,.60);overflow:hidden;touch-action:none}
+.tray-wrap[data-renderer="webgl3d"]{background:var(--bg);border-color:rgba(140,118,82,.32);box-shadow:0 10px 24px rgba(7,11,8,.42)}
+.tray-wrap[data-renderer="webgl3d"]::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;border-radius:inherit;box-shadow:inset 0 0 18px 4px rgba(20,33,23,.72)}
 html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .sluice-canvas{display:block;width:100%;height:100%}.aria-grid-mount{position:absolute;inset:0;z-index:2}
 .veil-panel{position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:10px;overflow-y:auto;background:repeating-linear-gradient(180deg,#3A2C21 0,#3A2C21 30px,#2E2219 30px,#2E2219 33px);border:2px solid var(--br2);text-align:center;transition:none}
@@ -352,6 +354,8 @@ html[data-hand="left"] .bench-root:is([data-screen^="S10"],[data-screen^="S11"])
 html[data-hand="left"] .view--workbench{grid-template-columns:clamp(316px,25vw,368px) minmax(0,1fr);grid-template-areas:"hudtop tray" "trace tray" "rail tray" "deck tray"}
 .tray-stage{width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;align-items:stretch;justify-content:stretch}
 .tray-wrap,html[data-art="painted"] .tray-wrap{width:100%;height:100%;border:0;border-radius:0;background:transparent;box-shadow:none}
+.tray-wrap[data-renderer="webgl3d"]{border:0;background:transparent;box-shadow:none}
+.tray-wrap[data-renderer="webgl3d"]::after{display:none}
 .hud-top,.hud-trace-row,.workbench-rail,.hud-deck,.assay-s11-bar{max-width:none;width:100%;background-color:#18271C;border-left:2px solid var(--br2);box-shadow:-10px 0 26px rgba(7,11,8,.48)}
 html[data-hand="left"] :is(.hud-top,.hud-trace-row,.workbench-rail,.hud-deck,.assay-s11-bar){border-left:0;border-right:2px solid var(--br2);box-shadow:10px 0 26px rgba(7,11,8,.48)}
 .hud-top{flex-direction:column;align-items:stretch;gap:8px;padding:16px 18px 8px}

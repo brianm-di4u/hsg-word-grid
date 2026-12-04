@@ -1048,3 +1048,11 @@ test('W6-S5-03: Pause consolidates to single rail #btn-pause-resume-rail CTA, sl
   assert.equal(doc.activeElement, doc.getElementById('btn-pause-resume-rail'), 'openPauseVeil focuses sole #btn-pause-resume-rail CTA');
   ui.destroy();
 });
+
+test('W6-S1-09: Active Timer numeral centers symmetrically in Acts 1-2 with 0.000 CLS Last-Light offset & blends mobile 3D stage edges', () => {
+  assert.equal(/\.hud-timer__ico\[hidden\]\{[^}]*visibility:hidden/.test(CSS), false, 'Removed invisible left-gap reservation from .hud-timer__ico[hidden]');
+  assert.match(CSS, /\.hud-timer\{[^}]*position:relative;justify-content:center/, '.hud-timer centers numeral symmetrically in Acts 1-2');
+  assert.match(CSS, /\.hud-timer__ico\{[^}]*position:absolute;left:8px/, 'Last-Light hourglass icon is out-of-flow so capsule width stays fixed (CLS 0.000)');
+  assert.match(CSS, /\.hud-timer\.is-last-light \.hud-num--timer\{transform:translate3d\(/, 'Last-Light shifts numeral smoothly via GPU translate3d');
+  assert.match(CSS, /\.tray-wrap\[data-renderer="webgl3d"\]\{[^}]*background:var\(--bg\)/, 'Mobile 3D .tray-wrap blends smoothly with dark pine --bg');
+});
