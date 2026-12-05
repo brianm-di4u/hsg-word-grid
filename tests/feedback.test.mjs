@@ -173,4 +173,105 @@ export const tests = [
       t.expect(ambAud.ok && ambAud.peak > 0.005 && ambAud.peak < 0.92, `audition_ambience_slider renders cleanly (peak=${ambAud.peak})`);
     },
   },
+  {
+    name: 'feedback-random-round-seeds-across-reloads',
+    viewports: ['desktop'],
+    url: 'index.html?art=0',
+    run: async (t) => {
+      const seenLayouts = new Set();
+      const seenMultisets = new Set();
+      const seenSeeds = new Set();
+
+      const recordAndAssertUnique = (st, label) => {
+        const layout = `${st.gridSize}:${st.faces.join(',')}`;
+        const multiset = `${st.gridSize}:${[...st.faces].sort().join(',')}`;
+        t.expect(st.seed !== 20261202, `${label}: seed (${st.seed}) is not hardcoded 20261202`);
+        t.equal(seenSeeds.has(st.seed), false, `${label}: seed (${st.seed}) is unique`);
+        t.equal(seenLayouts.has(layout), false, `${label}: board layout is unique`);
+        t.equal(seenMultisets.has(multiset), false, `${label}: letter multiset is unique`);
+        seenSeeds.add(st.seed);
+        seenLayouts.add(layout);
+        seenMultisets.add(multiset);
+      };
+
+      // 1. Fresh page loads with identical Quick Dig 4x4 clicks (both with cleared storage & persisted storage)
+      for (let i = 0; i < 3; i++) {
+        await waitDictReady(t);
+        if (i === 0) {
+          await t.page.evaluate(() => localStorage.clear());
+          await t.page.reload({ waitUntil: 'domcontentloaded' });
+          await waitDictReady(t);
+        }
+        await t.page.click('#btn-quick-dig');
+        await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY', null, { timeout: 10000 });
+        await t.game('act', 'skipTumble');
+        recordAndAssertUnique(await t.state(), `Quick Dig 4x4 reload #${i + 1}`);
+        if (i < 2) {
+          await t.page.reload({ waitUntil: 'domcontentloaded' });
+        }
+      }
+
+      // 2. Identical Quick Dig 5x5 clicks across a fresh reload
+      for (let i = 0; i < 2; i++) {
+        await t.page.reload({ waitUntil: 'domcontentloaded' });
+        await waitDictReady(t);
+        await t.page.click('#btn-quick-dig-5');
+        await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY', null, { timeout: 10000 });
+        await t.game('act', 'skipTumble');
+        recordAndAssertUnique(await t.state(), `Quick Dig 5x5 reload #${i + 1}`);
+      }
+
+      // 3. Pause -> Restart Tray and Assay -> Tumble Again deal fresh unique boards
+      await t.page.click('#btn-pause');
+      await t.waitFrames(1);
+      await t.page.click('#btn-pause-restart');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY', null, { timeout: 10000 });
+      await t.game('act', 'skipTumble');
+      recordAndAssertUnique(await t.state(), 'Pause Restart Tray');
+
+      await t.game('act', 'finishRound', { immediateAssay: true });
+      await t.game('act', 'freezeFx', true);
+      await t.game('step', 200);
+      await t.game('step', 200);
+      await t.page.click('#btn-assay-replay');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY', null, { timeout: 10000 });
+      await t.game('act', 'skipTumble');
+      recordAndAssertUnique(await t.state(), 'Assay Tumble Again');
+
+      // 4. More Modes Drawer -> AI Rivals & Relaxed also deal fresh unique boards
+      await t.game('act', 'returnToTitle');
+      await t.page.click('#btn-more-modes');
+      await t.waitFrames(1);
+      await t.page.click('#btn-s03-launch');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY', null, { timeout: 10000 });
+      await t.game('act', 'skipTumble');
+      recordAndAssertUnique(await t.state(), 'S03 AI Rival Launch');
+
+      await t.game('act', 'returnToTitle');
+      await t.page.click('#btn-more-modes');
+      await t.waitFrames(1);
+      await t.page.click('#mtab-relaxed');
+      await t.waitFrames(1);
+      await t.page.click('#btn-s03-launch');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY', null, { timeout: 10000 });
+      await t.game('act', 'skipTumble');
+      recordAndAssertUnique(await t.state(), 'S03 Relaxed Launch');
+
+      // 5. Explicit window.__game.seed(n) remains deterministic for test harnesses, and seed(null) restores random mode
+      await t.game('seed', 4242);
+      await t.game('act', 'startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+      const det1 = await t.state();
+      await t.game('seed', 4242);
+      await t.game('act', 'startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+      const det2 = await t.state();
+      t.equal(det1.seed, 4242, 'Explicit seed hook locks seed to 4242');
+      t.equal(det1.faces.join(','), det2.faces.join(','), 'Explicit seed hook reproduces identical board');
+
+      await t.game('seed', null);
+      await t.game('act', 'startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+      const postClear = await t.state();
+      t.expect(postClear.seed !== 4242 && postClear.seed !== 4243, `seed(null) restores random seeding (got ${postClear.seed})`);
+      t.expect(postClear.faces.join(',') !== det1.faces.join(','), 'seed(null) deals a fresh non-repeating board');
+    },
+  },
 ];

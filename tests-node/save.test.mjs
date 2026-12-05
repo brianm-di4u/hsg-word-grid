@@ -58,6 +58,7 @@ import {
 import {
   SAVE_STORAGE_KEY,
   SAVE_SCHEMA_VERSION,
+  RECENT_BOARDS_LIMIT,
   STALE_DAILY_NOTICE,
   PRACTICE_UNRANKED_LABEL,
   createDefaultSave,
@@ -587,6 +588,7 @@ test('W6-S6-01: canonical schema uses hsg_word_grid_save_v1, all Section 3B fiel
     'daily_classic',
     'daily_official',
     'onboarding',
+    'recentBoards',
     'relaxed',
     'rivals',
     'schemaVersion',
@@ -1427,4 +1429,58 @@ test('W6-S6-02: portal-synced vendor/ excludes build-only Three.js JS and check-
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('recentBoards ring buffer: lossless v1 migration, uint32 sanitization, 128 cap, two-tab merge & OD1 read-only safety', () => {
+  assert.equal(RECENT_BOARDS_LIMIT, 128);
+  const def = createDefaultSave();
+  assert.deepEqual(def.recentBoards, { layouts: [], letterSets: [] });
+
+  // Legacy v1 save without recentBoards migrates losslessly
+  const migrated = sanitizeSave({ schemaVersion: 1, solo_quartz: {} });
+  assert.deepEqual(migrated.recentBoards, { layouts: [], letterSets: [] });
+
+  // Sanitizer rejects invalid entries, deduplicates keeping most recent order, and enforces 128 cap
+  const overfill = Array.from({ length: 150 }, (_, i) => i + 1);
+  const dirty = sanitizeSave({
+    schemaVersion: 1,
+    recentBoards: {
+      layouts: [-1, 1.5, NaN, 'abc', 0x100000000, 10, 20, 10, ...overfill],
+      letterSets: [5, 6, 5, 7],
+    },
+  });
+  assert.equal(dirty.recentBoards.layouts.length, RECENT_BOARDS_LIMIT);
+  assert.equal(dirty.recentBoards.layouts[0], 23);
+  assert.equal(dirty.recentBoards.layouts.at(-1), 150);
+  assert.deepEqual(dirty.recentBoards.letterSets, [6, 5, 7]);
+
+  // Persistence across reload & two-tab merge
+  const backend = makeMockStorage();
+  const mgr = createStorageManager({ backend, eventTarget: null });
+  mgr.load();
+  const r1 = mgr.recordRecentBoard({ layoutHash: 111, letterSetHash: 222 });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.persisted, true);
+  mgr.recordRecentBoard({ layoutHash: 333, letterSetHash: 444 });
+
+  const reloaded = createStorageManager({ backend, eventTarget: null });
+  reloaded.load();
+  assert.deepEqual(reloaded.getRecentBoards(), { layouts: [111, 333], letterSets: [222, 444] });
+
+  const otherTab = createDefaultSave();
+  otherTab.recentBoards = { layouts: [333, 555], letterSets: [444, 666] };
+  const merged = mergeSaves(reloaded.getState(), otherTab);
+  assert.deepEqual(merged.recentBoards, { layouts: [111, 333, 555], letterSets: [222, 444, 666] });
+
+  // Owner Decision 1: newer schemaVersion > 1 blocks persist while still updating in-memory recentBoards
+  const futureRaw = JSON.stringify({ schemaVersion: 2, keep: 'exact' });
+  const od1Backend = makeMockStorage({ [SAVE_STORAGE_KEY]: futureRaw });
+  const od1Mgr = createStorageManager({ backend: od1Backend, eventTarget: null });
+  od1Mgr.load();
+  const od1Rec = od1Mgr.recordRecentBoard({ layoutHash: 999, letterSetHash: 888 });
+  assert.equal(od1Rec.ok, true);
+  assert.equal(od1Rec.persisted, false);
+  assert.deepEqual(od1Mgr.getRecentBoards(), { layouts: [999], letterSets: [888] });
+  assert.equal(od1Backend.setCalls, 0);
+  assert.equal(od1Backend.raw(SAVE_STORAGE_KEY), futureRaw);
 });
