@@ -44,6 +44,15 @@ function makeCubeFaces(faces) {
   ]);
 }
 
+async function flushSoftwareGl(t) {
+  if (t.gpu) return;
+  await t.page.evaluate(() => {
+    const gl = window.__b3d?.canvas?.getContext?.('webgl2') || window.__b3d?.canvas?.getContext?.('webgl');
+    if (gl && typeof gl.finish === 'function') gl.finish();
+  });
+  await t.waitFrames(1);
+}
+
 export const tests = [
   {
     name: 'board3d: real-GPU 3D cedar workbench, pre-round tumble, 4x4 & 5x5 raycast/ARIA parity, Assay & 0ms Pause Veil',
@@ -186,6 +195,7 @@ export const tests = [
       t.expect(midTumble.done === null, 'onComplete has not fired mid-tumble');
 
       if (t.viewport === 'desktop') {
+        await flushSoftwareGl(t);
         await t.shot('board3d-tumble-mid', { wait: false });
       }
 
@@ -237,6 +247,7 @@ export const tests = [
         );
       }
 
+      await flushSoftwareGl(t);
       await t.shot('board3d-4x4-active', { wait: false });
 
       // 1b. Verify live Ultra <-> High in-place switching with zero GPU texture/geometry leaks (W6-BL-02 / W6-BL-04)
@@ -437,6 +448,7 @@ export const tests = [
       t.equal(poolChurn.assay2Geos, poolChurn.assay1Geos, `W6-S6-01: 0 GPU geometry allocations across Assay word switches (${poolChurn.assay1Geos} -> ${poolChurn.assay2Geos})`);
       t.expect(poolChurn.assay1DrawCalls <= 90 && poolChurn.assay2DrawCalls <= 90, `W6-S6-01: 5x5 Assay drawCalls (${poolChurn.assay1DrawCalls}/${poolChurn.assay2DrawCalls}) <= 90`);
 
+      await flushSoftwareGl(t);
       await t.shot('board3d-5x5-random', { wait: false });
 
       // 5. Desktop visual verification of Assay Review (#969B93 opaque dim + numbered path) & 0ms Pause Veil
@@ -446,6 +458,7 @@ export const tests = [
           r3d.setState({ isAssay: true, assayPath: [0, 1, 6, 12, 18], assayPathIsSpecimen: true });
           r3d.renderFrame();
         });
+        await flushSoftwareGl(t);
         await t.shot('board3d-5x5-assay', { wait: false });
 
         const veilCheck = await t.page.evaluate(() => {
@@ -457,6 +470,7 @@ export const tests = [
         });
         t.expect(veilCheck.veiled === true && veilCheck.veilVisible === true && veilCheck.cubesVisible === false,
           '0ms snapVeilClosed() guarantees zero cube pixel leakage');
+        await flushSoftwareGl(t);
         await t.shot('board3d-pause-veil', { wait: false });
       }
 
