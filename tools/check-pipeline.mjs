@@ -49,6 +49,8 @@ const DETERMINISTIC_MODULES = new Set([
   'scoring.js',
   'rivals.js',
   'dict.js',
+  'defs.js',
+  'hourglass.js',
   'storage.js',
   'clock.js',
   'config.js',
@@ -613,10 +615,37 @@ export function checkPipeline(opts = {}) {
     }
   }
 
+  const defsDataPath = path.join(assetsDir, 'defs-data.js');
+  if (!fs.existsSync(defsDataPath)) {
+    errors.push('assets/defs-data.js missing — run node tools/build-defs.mjs');
+  } else {
+    const defsDataSrc = fs.readFileSync(defsDataPath, 'utf8');
+    metrics.defsDataBytes = Buffer.byteLength(defsDataSrc, 'utf8');
+    if (defsDataSrc.includes('\r')) {
+      errors.push('assets/defs-data.js must use LF line endings');
+    }
+    const defsDataCode = stripCommentsForScan(defsDataSrc);
+    if (/https?:\/\//i.test(defsDataCode) || /\bfetch\s*\(/.test(defsDataCode)) {
+      errors.push('assets/defs-data.js must be 100% offline/file://-safe (zero URLs or fetch)');
+    }
+    try {
+      const sandbox = { window: {} };
+      vm.runInNewContext(defsDataSrc, sandbox, { filename: 'assets/defs-data.js' });
+      if (typeof sandbox.window.__HSG_DEFS_B64 !== 'string' || sandbox.window.__HSG_DEFS_B64.length < 10000) {
+        errors.push('assets/defs-data.js must populate window.__HSG_DEFS_B64');
+      }
+    } catch (e) {
+      errors.push(`assets/defs-data.js failed to evaluate: ${e.message}`);
+    }
+  }
+  if (!fs.existsSync(path.join(rootDir, 'data', 'LICENSES', 'OEWN-CC-BY-4.0.txt'))) {
+    errors.push('data/LICENSES/OEWN-CC-BY-4.0.txt missing Open English WordNet CC BY 4.0 attribution');
+  }
+
   if (fs.existsSync(srcIndexPath)) {
     const srcHtml = fs.readFileSync(srcIndexPath, 'utf8');
-    if (/(?:art-data|meshes-data)\.js/i.test(srcHtml)) {
-      errors.push('src/index.html must not statically link assets/art-data.js or assets/meshes-data.js (inline.mjs would double-ship them; load dynamically in src/js/art.js)');
+    if (/(?:art-data|meshes-data|defs-data)\.js/i.test(srcHtml)) {
+      errors.push('src/index.html must not statically link assets/art-data.js, assets/meshes-data.js, or assets/defs-data.js (inline.mjs would double-ship them; load dynamically)');
     }
   }
   const mainJsPath = path.join(rootDir, 'src', 'js', 'main.js');

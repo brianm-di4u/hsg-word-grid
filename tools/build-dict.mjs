@@ -52,13 +52,20 @@ const wordRe = new RegExp(`^[a-z]{${MIN_WORD_LEN},${MAX_WORD_LEN}}$`);
 const enableAll = readLines(enablePath);
 const enable = enableAll.filter((w) => wordRe.test(w));
 
-// Load data/blocklist.txt (stem:<prefix> and exact matches)
+// Load data/blocklist.txt (stem:<prefix> and exact matches) + optional data/proper-names-blocklist.txt
 const stems = [];
 const exact = new Set();
 for (const line of readLines(path.join(root, 'data/blocklist.txt'))) {
   if (line.startsWith('#')) continue;
   if (line.startsWith('stem:')) stems.push(line.slice(5));
   else exact.add(line);
+}
+const properBlockPath = path.join(root, 'data/proper-names-blocklist.txt');
+if (fs.existsSync(properBlockPath)) {
+  for (const line of readLines(properBlockPath)) {
+    if (line.startsWith('#')) continue;
+    exact.add(line.toLowerCase());
+  }
 }
 
 const blocked = enable.filter((w) => exact.has(w) || stems.some((s) => w.startsWith(s)));

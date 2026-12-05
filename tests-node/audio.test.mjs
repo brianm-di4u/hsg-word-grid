@@ -297,8 +297,11 @@ test('W4-S4-01: ±0.86 2x Master WaveShaper, 0.30s open-air IR, and 4-bus EQ gra
   assert.equal(g.convolver.normalize, false);
 
   // Verify musicWetSend is post-musicOutGain (zero reverb leak at musicVolume = 0)
+  // AND Porch Music and Ambience volumes are independent channels
   g.setVolumes({ musicVolume: 0, immediate: true });
   assert.equal(g.buses.musicOut.gain.value, 0);
+  assert.ok(g.buses.ambienceOut.gain.value > 0, 'setting musicVolume = 0 leaves ambience independent');
+  g.setVolumes({ ambienceVolume: 0, immediate: true });
   assert.equal(g.buses.ambienceOut.gain.value, 0);
 });
 
@@ -522,11 +525,25 @@ test('W4-S4-01: live engine enforces Beat 1B >=48ms/<=16 throttle, Rival Pip coo
   engine.setMuted(false);
   assert.equal(intervals.size, 1);
 
+  // Independent Porch Music vs Ambience hibernation (CD-WF4-10)
   engine.setVolumes({ musicVolume: 0 });
-  assert.equal(intervals.size, 0, 'musicVolume === 0 halts music scheduler (0% idle CPU)');
-  assert.equal(engine.getDebugState().activeAmbienceNodeCount, 0);
+  assert.equal(intervals.size, 0, 'musicVolume === 0 halts music scheduler (0% music CPU)');
+  assert.ok(engine.getDebugState().activeAmbienceNodeCount > 0, 'musicVolume === 0 keeps ambience active when ambienceVolume > 0');
+  engine.setVolumes({ ambienceVolume: 0 });
+  assert.equal(engine.getDebugState().activeAmbienceNodeCount, 0, 'ambienceVolume === 0 disconnects ambience nodes');
   engine.setVolumes({ musicVolume: 0.55 });
-  assert.equal(intervals.size, 1);
+  assert.equal(intervals.size, 1, 'restoring musicVolume restarts music while ambience stays off');
+  assert.equal(engine.getDebugState().activeAmbienceNodeCount, 0, 'ambience remains off when ambienceVolume === 0');
+  engine.setVolumes({ ambienceVolume: 0.55 });
+  assert.ok(engine.getDebugState().activeAmbienceNodeCount > 0, 'restoring ambienceVolume reconnects ambience');
+
+  // Ambience slider audition works while paused without waking continuous loops
+  engine.suspendForPause('button');
+  const ambAud = engine.playSliderAudition('ambience');
+  assert.equal(ambAud.played, true, 'ambience slider audition plays while paused');
+  assert.equal(ambAud.bus, 'ambienceBus');
+  assert.equal(intervals.size, 0, 'ambience slider audition does not wake paused scheduler');
+  engine.resumeFromPause('button');
 
   // document.hidden: 15ms ramp + suspend + 0% background CPU
   engine.suspendForHidden('hidden');
@@ -1044,9 +1061,14 @@ test('W6-S5-04: tray_tumble anchors Vein chime to (max(landingTimestampsMs)+60)/
   assert.equal(res1.veinChimeDelayMs, 580);
   const expectedChimeAt = 1.0 + 0.58;
   const chimeOscs = ctx1.created.oscillators.filter((o) => Math.abs(o.startedAt - expectedChimeAt) < 0.002);
-  const prematureOscs = ctx1.created.oscillators.filter((o) => o.startedAt >= 1.20 && o.startedAt <= 1.30);
+  const prematureVeinOscs = ctx1.created.oscillators.filter(
+    (o) => o.startedAt >= 1.20 && o.startedAt <= 1.30 && (o.frequency.value >= 2000 || (o.frequency.events || []).some((e) => e.v >= 2000)),
+  );
   assert.ok(chimeOscs.length >= 2, `Vein chime oscillators scheduled at ${expectedChimeAt}s (found ${chimeOscs.length})`);
-  assert.equal(prematureOscs.length, 0, 'ZERO premature Vein chime oscillators around legacy t+0.24s');
+  assert.equal(prematureVeinOscs.length, 0, 'ZERO premature high-frequency Vein chime oscillators around legacy t+0.24s');
+  // Verify Phase-1 wooden shaker rattle & cube clacks occur before first landing (1.0..1.35s)
+  const phase1NoiseHits = ctx1.created.sources.filter((s) => s.startedAt >= 1.0 && s.startedAt < 1.35);
+  assert.ok(phase1NoiseHits.length >= 10, `3-phase wooden tray rattle fires clustered cube-on-cube clacks (got ${phase1NoiseHits.length})`);
 
   // Verify Pure Classic omits Vein chime while still returning maxLandingMs
   const ctxClassic = makeMockAudioContext({ currentTime: 1.0 });

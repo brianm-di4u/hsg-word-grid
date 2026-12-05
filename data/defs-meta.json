@@ -1,0 +1,22 @@
+{
+  "format": "front-coded-oewn-deflate-raw-b64-v1",
+  "source": "Open English WordNet 2025 (CC BY 4.0)",
+  "entries": 53673,
+  "curatedSpecimenOverrides": 3,
+  "missingSpecimenLemmas": [
+    "STRATA",
+    "SPRINGS",
+    "FAULTS",
+    "JUGS",
+    "BATHS",
+    "TUBS",
+    "OAKS",
+    "LOGS"
+  ],
+  "rawTextBytes": 3881126,
+  "deflatedBytes": 1394441,
+  "jsBytes": 1859454,
+  "jsKB": 1815.9,
+  "gzipKB": 1367.6,
+  "sha256": "39ed862f88373be66db78a35a98ef4198cd2a9751bef0b55b9283e2df35db55d"
+}

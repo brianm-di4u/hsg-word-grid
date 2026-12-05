@@ -302,6 +302,7 @@ export const AUDIO = deepFreeze({
   defaultSfxVolume: 0.85,
   defaultMusicVolume: 0.55, // OQ-WF6-07
   defaultAmbienceVolume: 0.55,
+  defaultLowTimeAlert: true,
   swipeDuckDb: -3.5,
   swipeDuckAttackMs: 15,
   swipeDuckReleaseMs: 220,

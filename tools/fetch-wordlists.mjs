@@ -38,15 +38,29 @@ for (const f of FILES) {
 }
 
 const scowlDir = path.join(raw, 'scowl');
-if (!fs.existsSync(path.join(scowlDir, 'english-words.50'))) {
+const needWords = !fs.existsSync(path.join(scowlDir, 'english-words.50'));
+const needProper =
+  !fs.existsSync(path.join(scowlDir, 'english-proper-names.50')) ||
+  !fs.existsSync(path.join(scowlDir, 'english-upper.50'));
+if (needWords || needProper) {
   const tgz = path.join(scowlDir, 'scowl.tar.gz');
   const res = await fetch('https://downloads.sourceforge.net/wordlist/scowl-2020.12.07.tar.gz');
   if (!res.ok) throw new Error(`SCOWL: HTTP ${res.status}`);
   fs.writeFileSync(tgz, Buffer.from(await res.arrayBuffer()));
-  const want = ['Copyright', ...[10, 20, 35, 40, 50].flatMap((s) => [`final/english-words.${s}`, `final/american-words.${s}`])];
+  const listing = execFileSync('tar', ['tzf', 'scowl.tar.gz'], { cwd: scowlDir, encoding: 'utf8' })
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const avail = new Set(listing);
+  const want = [
+    'Copyright',
+    ...[10, 20, 35, 40, 50].flatMap((s) => [`final/english-words.${s}`, `final/american-words.${s}`]),
+    ...[10, 20, 35, 40, 50, 55, 60, 70, 80].flatMap((s) => [`final/english-proper-names.${s}`, `final/american-proper-names.${s}`]),
+    ...[10, 20, 35, 40, 50].flatMap((s) => [`final/english-upper.${s}`, `final/american-upper.${s}`]),
+  ].filter((w) => avail.has(`scowl-2020.12.07/${w}`));
   execFileSync('tar', ['xzf', 'scowl.tar.gz', ...want.map((w) => `scowl-2020.12.07/${w}`)], { cwd: scowlDir });
   for (const w of want) fs.renameSync(path.join(scowlDir, 'scowl-2020.12.07', w), path.join(scowlDir, path.basename(w)));
   fs.rmSync(path.join(scowlDir, 'scowl-2020.12.07'), { recursive: true });
   fs.rmSync(tgz);
 }
-console.log('ok scowl (english/american-words.10–50)');
+console.log('ok scowl (english/american-words.10–50 + proper-names + upper.10–50)');

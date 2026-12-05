@@ -411,6 +411,13 @@ function loadRawCorpusWords(root) {
     if (line.startsWith('stem:')) stems.push(line.slice(5));
     else exact.add(line);
   }
+  const properBlockPath = path.join(root, 'data/proper-names-blocklist.txt');
+  if (fs.existsSync(properBlockPath)) {
+    for (const line of readLines(properBlockPath)) {
+      if (line.startsWith('#')) continue;
+      exact.add(line.toLowerCase());
+    }
+  }
 
   const scowl35 = new Set();
   for (const tier of [10, 20, 35]) {

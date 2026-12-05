@@ -80,12 +80,18 @@ test('W5-S1-01: src/index.html mounts all 12 canonical screens, root switches, A
     assert.ok(HTML.includes(`id="${sym}"`), `missing KIT-04 symbol ${sym}`);
   }
 
-  // Zero hidden text inputs or contenteditable soft-keyboard traps (CD-WF5-12)
+  // Zero hidden text inputs or contenteditable soft-keyboard traps during active gameplay (CD-WF5-12);
+  // only styled range sliders and the modal #wc-input search field inside #sheet-wordcheck are allowed
   assert.equal(/contenteditable/i.test(HTML), false, 'must not contain contenteditable');
   const inputTags = HTML.match(/<input\b[^>]*>/gi) || [];
   for (const tag of inputTags) {
-    assert.match(tag, /type="range"/i, `only styled range sliders allowed, found ${tag}`);
+    const isRange = /type="range"/i.test(tag);
+    const isWordCheck = /id="wc-input"/i.test(tag) && /type="search"/i.test(tag);
+    assert.ok(isRange || isWordCheck, `only styled range sliders or #wc-input allowed, found ${tag}`);
   }
+  const wcSheetIdx = HTML.indexOf('id="sheet-wordcheck"');
+  const wcInputIdx = HTML.indexOf('id="wc-input"');
+  assert.ok(wcSheetIdx > 0 && wcInputIdx > wcSheetIdx, '#wc-input resides inside modal #sheet-wordcheck, outside gameplay HUD');
 
   // Zero banned pipeline jargon outside S12_ABOUT_PROVENANCE (CD-WF5-02)
   const aboutStart = HTML.indexOf('id="sheet-about"');
@@ -283,7 +289,7 @@ test('W6-P-N01: Non-Oracle Trace Preview (CD-WF5-02), Slot 2/4 fit (ERR-03) & S1
   assert.equal(formatRankDeltaLabel({ pointsToNext: 12, nextRank: { label: 'Quartz Seam', shortLabel: 'Seam' } }, { useShortLabels: true }), '+12 to Seam');
   assert.equal(formatRankDeltaLabel(null, { mode: 'relaxed', harvestPct: 42 }), '42% Harvest');
   assert.equal(formatAssayHeaderLabel({ label: 'Quartz Seam', shortLabel: 'Seam' }, 84, true), 'ASSAY REVIEW · Seam · 84');
-  assert.equal(Object.keys(SCREENS).length, 12);
+  assert.equal(Object.keys(SCREENS).length, 13);
 
   // W6-P-N01 & W5-OD-01D hotfix: Trace Preview reserves non-overlapping badge lanes (tracing/claim & Specimen flash at CLS 0) & #assay-next-dig sits inside #assay-word-list
   assert.match(CSS, /\.trace-pill\.has-badges\s+\.trace-pill__text\{[^}]*margin-right:\s*12\dpx/);
@@ -1051,11 +1057,12 @@ test('W6-S5-03: Pause consolidates to single rail #btn-pause-resume-rail CTA, sl
   ui.destroy();
 });
 
-test('W6-S1-09: Active Timer numeral centers symmetrically in Acts 1-2 with 0.000 CLS Last-Light offset & blends mobile 3D stage edges', () => {
+test('W6-S1-09: Active Timer mounts always-visible draining hourglasses (mobile compact + desktop rail) with 0.000 CLS & blends mobile 3D stage edges', () => {
   assert.equal(/\.hud-timer__ico\[hidden\]\{[^}]*visibility:hidden/.test(CSS), false, 'Removed invisible left-gap reservation from .hud-timer__ico[hidden]');
-  assert.match(CSS, /\.hud-timer\{[^}]*position:relative;justify-content:center/, '.hud-timer centers numeral symmetrically in Acts 1-2');
-  assert.match(CSS, /\.hud-timer__ico\{[^}]*position:absolute;left:8px/, 'Last-Light hourglass icon is out-of-flow so capsule width stays fixed (CLS 0.000)');
-  assert.match(CSS, /\.hud-timer\.is-last-light \.hud-num--timer\{transform:translate3d\(/, 'Last-Light shifts numeral smoothly via GPU translate3d');
+  assert.match(CSS, /\.hud-timer\{[^}]*position:relative;justify-content:center/, '.hud-timer centers timer capsule cleanly');
+  assert.ok(HTML.includes('id="hud-hourglass-compact"'), 'Compact animated SVG hourglass mounts inside #hud-timer-box');
+  assert.ok(HTML.includes('id="hud-hourglass-desktop"') && HTML.includes('id="hud-hourglass-card"'), 'Dedicated Desktop rail animated SVG hourglass mounts in #workbench-rail');
+  assert.match(CSS, /\.hud-hourglass-card\{/, 'Desktop hourglass rail card is styled cleanly with zero @keyframes');
   assert.match(CSS, /\.tray-wrap\[data-renderer="webgl3d"\]\{[^}]*background:var\(--bg\)/, 'Mobile 3D .tray-wrap blends smoothly with dark pine --bg');
 });
 

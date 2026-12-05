@@ -35,6 +35,7 @@
 <symbol id="ico-tray-history" viewBox="0 0 24 24"><path d="M3 19H21M5 19V11A7 7 0 0 1 19 11V19M9 19V13A3 3 0 0 1 15 13V19"/></symbol>
 <symbol id="ico-seal-assayed" viewBox="0 0 24 24"><polygon points="8,3 16,3 21,8 21,16 16,21 8,21 3,16 3,8"/><path d="M8 12.5L11 15.5L16.5 9.5"/></symbol>
 <symbol id="ico-seal-relaxed" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></symbol>
+<symbol id="ico-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12V20H6.5A2.5 2.5 0 0 0 4 21.5Z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12V20H17.5A2.5 2.5 0 0 1 20 21.5Z"/></symbol>
 </defs></svg>
 <div id="sr-live-polite" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 <div id="sr-live-assertive" class="sr-only" aria-live="assertive" aria-atomic="true"></div>
@@ -69,6 +70,7 @@
 <p class="title-lockup__sub">Ouachita Clear-Quartz Word Sluice</p>
 </header>
 <div class="title-ctas">
+<button id="btn-continue-game" type="button" class="btn btn--primary btn--continue" hidden><span class="btn__surface"><span id="continue-cta-main" class="btn__main">Continue Game</span><span id="continue-cta-meta" class="btn__pill"></span></span></button>
 <div class="title-quick-row">
 <button id="btn-quick-dig" type="button" class="btn btn--primary btn--hero btn--quick"><span class="btn__surface"><span class="btn__main">Quick Dig 4×4</span><span class="btn__meta">3+ letters · 3m</span></span></button>
 <button id="btn-quick-dig-5" type="button" class="btn btn--primary btn--hero btn--quick"><span class="btn__surface"><span class="btn__main">Quick Dig 5×5</span><span class="btn__meta">4+ letters · 3m</span></span></button>
@@ -78,6 +80,7 @@
 </div>
 <nav class="title-footer" aria-label="Workbench utilities">
 <button id="btn-nav-specimens" type="button" class="btn btn--ghost btn--footer"><span class="btn__surface">Specimens</span></button>
+<button id="btn-nav-wordcheck" type="button" class="btn btn--ghost btn--footer"><span class="btn__surface">Words</span></button>
 <button id="btn-nav-settings" type="button" class="btn btn--ghost btn--footer"><span class="btn__surface">Settings</span></button>
 <button id="btn-nav-about" type="button" class="btn btn--ghost btn--footer"><span class="btn__surface">About</span></button>
 <button id="btn-nav-howto" type="button" class="btn btn--ghost btn--footer-help" aria-label="How to Play"><span class="btn__surface" aria-hidden="true">?</span></button>
@@ -94,7 +97,7 @@
 </header>
 <header id="hud-top" class="hud-top" aria-label="Round status">
 <div id="slot-1" class="hud-slot hud-slot--left">
-<div id="hud-timer-box" class="hud-capsule hud-timer" aria-label="Time remaining"><svg id="hud-lastlight-ico" class="ico ico--sm hud-timer__ico" aria-hidden="true" hidden><use href="#ico-hourglass"/></svg><span id="hud-timer-val" class="hud-num hud-num--timer">3:00</span></div>
+<div id="hud-timer-box" class="hud-capsule hud-timer" aria-label="Time remaining"><svg id="hud-hourglass-compact" class="hg-svg hg-svg--compact" viewBox="0 0 64 100" width="22" height="34" aria-hidden="true" data-pct="100"><defs><clipPath id="hg-top-clip-mob"><path d="M17 13 H47 C47 31 39 42 33.5 48.5 H30.5 C25 42 17 31 17 13 Z"/></clipPath><clipPath id="hg-bot-clip-mob"><path d="M30.5 51.5 H33.5 C39 58 47 69 47 87 H17 C17 69 25 58 30.5 51.5 Z"/></clipPath></defs><rect class="hg-cap" x="9" y="3" width="46" height="7" rx="2"/><rect class="hg-cap" x="9" y="90" width="46" height="7" rx="2"/><line class="hg-pillar" x1="13" y1="10" x2="13" y2="90"/><line class="hg-pillar" x1="51" y1="10" x2="51" y2="90"/><path class="hg-glass" d="M16 11 H48 C48 31 40 43 34 49.5 V50.5 C40 57 48 69 48 89 H16 C16 69 24 57 30 50.5 V49.5 C24 43 16 31 16 11 Z"/><rect class="hg-top-sand" x="15" y="13" width="34" height="35.5" clip-path="url(#hg-top-clip-mob)"/><polygon class="hg-bot-sand" points="15,88 49,88 49,88 15,88" clip-path="url(#hg-bot-clip-mob)"/><line class="hg-stream" x1="32" y1="49" x2="32" y2="87" stroke-dasharray="2.4 2.4" stroke-dashoffset="0" opacity="0"/><path class="hg-glint" d="M21 17 C21 28 24 37 28 43 M21 83 C21 72 24 63 28 57"/></svg><svg id="hud-lastlight-ico" class="ico ico--sm hud-timer__ico sr-only" aria-hidden="true" hidden><use href="#ico-hourglass"/></svg><span id="hud-timer-val" class="hud-num hud-num--timer">3:00</span></div>
 <button id="btn-finish-assay" type="button" class="btn btn--secondary btn--assay-cta" hidden disabled><span class="btn__surface"><span id="btn-finish-assay-label">Finish &amp; Assay</span></span></button>
 </div>
 <div id="slot-2" class="hud-slot hud-slot--right">
@@ -157,6 +160,14 @@
 </div>
 </footer>
 <aside id="workbench-rail" class="workbench-rail" aria-label="Assay Workbench Rail">
+<div id="hud-hourglass-card" class="hud-hourglass-card" aria-label="Visual sand timer" hidden>
+<svg id="hud-hourglass-desktop" class="hg-svg hg-svg--desktop" viewBox="0 0 64 100" width="54" height="84" aria-hidden="true" data-pct="100"><defs><clipPath id="hg-top-clip-desk"><path d="M17 13 H47 C47 31 39 42 33.5 48.5 H30.5 C25 42 17 31 17 13 Z"/></clipPath><clipPath id="hg-bot-clip-desk"><path d="M30.5 51.5 H33.5 C39 58 47 69 47 87 H17 C17 69 25 58 30.5 51.5 Z"/></clipPath></defs><rect class="hg-cap" x="9" y="3" width="46" height="7" rx="2"/><rect class="hg-cap" x="9" y="90" width="46" height="7" rx="2"/><line class="hg-pillar" x1="13" y1="10" x2="13" y2="90"/><line class="hg-pillar" x1="51" y1="10" x2="51" y2="90"/><path class="hg-glass" d="M16 11 H48 C48 31 40 43 34 49.5 V50.5 C40 57 48 69 48 89 H16 C16 69 24 57 30 50.5 V49.5 C24 43 16 31 16 11 Z"/><rect class="hg-top-sand" x="15" y="13" width="34" height="35.5" clip-path="url(#hg-top-clip-desk)"/><polygon class="hg-bot-sand" points="15,88 49,88 49,88 15,88" clip-path="url(#hg-bot-clip-desk)"/><line class="hg-stream" x1="32" y1="49" x2="32" y2="87" stroke-dasharray="2.4 2.4" stroke-dashoffset="0" opacity="0"/><path class="hg-glint" d="M21 17 C21 28 24 37 28 43 M21 83 C21 72 24 63 28 57"/></svg>
+<div class="hud-hourglass-card__info">
+<span id="hud-hourglass-label" class="hud-hourglass-card__lbl">Sand Remaining</span>
+<span id="hud-hourglass-time" class="hud-hourglass-card__time">3:00</span>
+<span id="hud-hourglass-pct" class="hud-hourglass-card__pct">100% left</span>
+</div>
+</div>
 <div id="desktop-ledger" class="desktop-ledger" hidden>
 <div class="desktop-ledger__head"><span class="desktop-ledger__title">Claimed Words</span><span id="desktop-ledger-count" class="hud-num--mini">0</span></div>
 <ul id="desktop-ledger-list" class="desktop-ledger__list" aria-label="Claimed words this round"></ul>
@@ -179,6 +190,8 @@
 <div class="pause-actions">
 <button id="btn-pause-daily-save" type="button" class="btn btn--secondary btn--compact" hidden><span class="btn__surface" id="btn-pause-daily-save-label">Save &amp; Exit to Title</span></button>
 <button id="btn-pause-daily-finish" type="button" class="btn btn--caution btn--compact" hidden><span class="btn__surface">Finish Daily Early &amp; Assay</span></button>
+<button id="btn-pause-save-exit" type="button" class="btn btn--secondary btn--compact" hidden><span class="btn__surface">Save &amp; Exit to Title</span></button>
+<button id="btn-pause-wordcheck" type="button" class="btn btn--secondary btn--compact"><span class="btn__surface"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-book"/></svg><span id="btn-pause-wordcheck-label">Check a Word</span></span></button>
 <button id="btn-pause-restart" type="button" class="btn btn--secondary btn--compact"><span class="btn__surface" id="btn-pause-restart-label">Restart Tray</span></button>
 <button id="btn-pause-quit" type="button" class="btn btn--caution btn--compact"><span class="btn__surface">Exit to Title</span></button>
 </div>
@@ -192,7 +205,9 @@
 </div>
 <div id="ppanel-options" class="tab-panel pause-panel" role="tabpanel" aria-labelledby="ptab-options" hidden>
 <div class="slider-field"><div class="slider-field__head"><label for="pause-sfx-range">Sound Effects</label><span id="pause-sfx-val" class="hud-num--mini">85%</span></div><input id="pause-sfx-range" class="cedar-range" type="range" min="0" max="100" step="5" value="85" style="--pct:85%" aria-valuetext="85%"></div>
-<div class="slider-field"><div class="slider-field__head"><label for="pause-music-range">Porch Music &amp; Ambience</label><span id="pause-music-val" class="hud-num--mini">55%</span></div><input id="pause-music-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" style="--pct:55%" aria-valuetext="55%"></div>
+<div class="slider-field"><div class="slider-field__head"><label for="pause-music-range">Porch Music</label><span id="pause-music-val" class="hud-num--mini">55%</span></div><input id="pause-music-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" style="--pct:55%" aria-valuetext="55%"></div>
+<div class="slider-field"><div class="slider-field__head"><label for="pause-ambience-range">Ambience</label><span id="pause-ambience-val" class="hud-num--mini">55%</span></div><input id="pause-ambience-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" style="--pct:55%" aria-valuetext="55%"></div>
+<button id="btn-pause-lowtime-alert" type="button" role="switch" aria-checked="true" class="switch-row"><span class="switch-row__label">Low-Time Countdown Sound</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
 <button id="btn-pause-taponly" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">Tap-Only Tray Input</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
 <button id="btn-pause-contrast" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">High-Contrast Chrome</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
 <div class="setup-block"><span class="setup-label">Visual Quality</span><div id="pause-quality-group" class="seg-group seg-group--4" role="radiogroup" aria-label="Visual quality tier"><button id="pause-quality-auto" type="button" role="radio" aria-checked="true" data-quality-val="auto" class="seg-btn">Auto</button><button id="pause-quality-ultra" type="button" role="radio" aria-checked="false" data-quality-val="ultra" class="seg-btn" tabindex="-1">Ultra</button><button id="pause-quality-high" type="button" role="radio" aria-checked="false" data-quality-val="high" class="seg-btn" tabindex="-1">High</button><button id="pause-quality-25d" type="button" role="radio" aria-checked="false" data-quality-val="25d" class="seg-btn" tabindex="-1">2.5D</button></div><p id="pause-quality-status" class="setup-hint" role="status">Active: Ultra 3D Workbench</p></div>
@@ -235,12 +250,21 @@
 <button id="ftab-veins" type="button" role="tab" aria-selected="false" aria-controls="assay-word-list" data-tab="veins" class="tab-btn" tabindex="-1">Veins</button>
 <button id="ftab-all" type="button" role="tab" aria-selected="false" aria-controls="assay-word-list" data-tab="all" class="tab-btn" tabindex="-1">All</button>
 </div>
-<p id="assay-hint-line" class="assay-hint-line">Tap any word to trace on the tray</p>
+<p id="assay-hint-line" class="assay-hint-line">Tap any word to trace on the tray &amp; view its meaning</p>
+<div id="assay-def-card" class="assay-def-card" role="region" aria-label="Selected word definition" hidden>
+<div class="assay-def-card__head">
+<span id="assay-def-word" class="assay-def-card__word"></span>
+<span id="assay-def-badge" class="assay-def-card__badge"></span>
+<button id="btn-assay-wordcheck" type="button" class="assay-def-card__btn" aria-label="Check another word"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-book"/></svg><span>Lookup</span></button>
+</div>
+<p id="assay-def-body" class="assay-def-card__body"></p>
+</div>
 <div id="assay-word-list" class="assay-word-list" role="tabpanel" aria-label="Tray word list"></div>
 </div>
 <div id="assay-next-dig" class="next-dig-card" hidden><span id="next-dig-text" class="next-dig-card__text"></span><button id="btn-next-dig" type="button" class="btn btn--secondary btn--mini"><span class="btn__surface" id="btn-next-dig-label">Try Next</span></button></div>
 <div id="assay-replay-bar" class="assay-replay-bar" hidden>
 <button id="btn-assay-replay" type="button" class="btn btn--primary btn--replay"><span class="btn__surface"><span id="btn-assay-replay-label">Tumble Again</span></span></button>
+<button id="btn-assay-wordcheck-mini" type="button" class="btn btn--icon btn--secondary assay-def-mini-btn" aria-label="Word meaning and lookup"><span class="btn__surface"><svg class="ico" aria-hidden="true"><use href="#ico-book"/></svg></span></button>
 <button id="btn-assay-title" type="button" class="btn btn--secondary btn--replay-sub"><span class="btn__surface">Title</span></button>
 </div>
 </aside>
@@ -337,11 +361,16 @@
 <div class="howto-card"><h3>AI Rivals &amp; Daily Dig</h3><p>Against Ouachita rivals, words you both claim cancel to 0 pts — unique long veins win clear claims. Specimens you claim still unlock permanently. Daily Dig offers one official ranked shot per day.</p></div>
 <div class="howto-card"><h3>Keyboard Shortcuts</h3><p>Type A–Z directly (Q matches Qu), Tab cycles alternate paths, Enter claims, Backspace peels, Esc clears or pauses, [ / ] or Alt+Arrows rotate, and Alt+M mutes.</p></div>
 </div>
+<div class="howto-actions">
+<button id="btn-s05-wordcheck" type="button" class="btn btn--secondary btn--compact"><span class="btn__surface"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-book"/></svg><span>Check a Word &amp; Read Definitions</span></span></button>
+</div>
 </div>
 <div id="rpanel-settings" class="tab-panel" role="tabpanel" aria-labelledby="rtab-settings">
 <div id="s05-od1-badge" class="od1-footer-note" hidden><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-warn"/></svg><span>Read-only session — newer save left untouched.</span></div>
 <div class="slider-field"><div class="slider-field__head"><label for="set-sfx-range">Sound Effects</label><span id="set-sfx-val" class="hud-num--mini">85%</span></div><input id="set-sfx-range" class="cedar-range" type="range" min="0" max="100" step="5" value="85" style="--pct:85%" aria-valuetext="85%"></div>
-<div class="slider-field"><div class="slider-field__head"><label for="set-music-range">Porch Music &amp; Ambience</label><span id="set-music-val" class="hud-num--mini">55%</span></div><input id="set-music-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" style="--pct:55%" aria-valuetext="55%"></div>
+<div class="slider-field"><div class="slider-field__head"><label for="set-music-range">Porch Music</label><span id="set-music-val" class="hud-num--mini">55%</span></div><input id="set-music-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" style="--pct:55%" aria-valuetext="55%"></div>
+<div class="slider-field"><div class="slider-field__head"><label for="set-ambience-range">Ambience</label><span id="set-ambience-val" class="hud-num--mini">55%</span></div><input id="set-ambience-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" style="--pct:55%" aria-valuetext="55%"></div>
+<button id="btn-set-lowtime-alert" type="button" role="switch" aria-checked="true" class="switch-row"><span class="switch-row__label">Low-Time Countdown Sound</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
 <div class="setup-block"><span class="setup-label">Motion</span><div id="set-motion-group" class="seg-group seg-group--3" role="radiogroup" aria-label="Motion preference"><button type="button" role="radio" aria-checked="true" data-motion-val="auto" class="seg-btn">System</button><button type="button" role="radio" aria-checked="false" data-motion-val="reduced" class="seg-btn" tabindex="-1">Reduced</button><button type="button" role="radio" aria-checked="false" data-motion-val="full" class="seg-btn" tabindex="-1">Full</button></div></div>
 <button id="btn-set-contrast" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">High-Contrast Chrome</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
 <div class="setup-block"><span class="setup-label">UI Text Scale</span><div id="set-scale-group" class="seg-group seg-group--3" role="radiogroup" aria-label="UI text scale"><button type="button" role="radio" aria-checked="true" data-scale-val="1" class="seg-btn">100%</button><button type="button" role="radio" aria-checked="false" data-scale-val="1.15" class="seg-btn" tabindex="-1">115%</button><button type="button" role="radio" aria-checked="false" data-scale-val="1.3" class="seg-btn" tabindex="-1">130%</button></div></div>
@@ -376,12 +405,37 @@
 </div>
 </div>
 <dl class="provenance-list">
-<dt>Word List &amp; Commonality</dt><dd>ENABLE (Public Domain) paired with SCOWL 2020.12.07 by Kevin Atkinson (MIT-like license) for board-normalized Assay Ranks and AI Rivals.</dd>
+<dt>Word List &amp; Commonality</dt><dd>ENABLE (Public Domain, filtered to exclude profanity and proper names) paired with SCOWL 2020.12.07 by Kevin Atkinson (MIT-like license) for board-normalized Assay Ranks and AI Rivals.</dd>
+<dt>Word Definitions</dt><dd>Open English WordNet 2025 (Creative Commons Attribution 4.0 International, CC BY 4.0), adapted and bundled offline for post-round study and word lookup.</dd>
 <dt>Heading Typeface</dt><dd>Arvo Bold 700 by Anton Koovit (SIL Open Font License 1.1), bundled offline for headings only.</dd>
 <dt>3D Tabletop Graphics</dt><dd id="about-three-credit">Three.js r186 by the three.js authors (MIT License), tree-shaken and bundled offline with an angled 2.5D Canvas fallback.</dd>
 <dt>Painted Art</dt><dd id="about-art-credit">Painted art generated for the Hot Springs Games collection with AI image tools from prompts kept in the repository.</dd>
 <dt>Audio &amp; Privacy</dt><dd>100% synthesized in-browser via WebAudio with zero network requests, zero tracking, and offline device-only progress.</dd>
 </dl>
+</div>
+</section>
+<section id="sheet-wordcheck" class="sheet sheet--folio" data-view="S13_WORD_CHECK" role="dialog" aria-modal="true" aria-labelledby="s13-title" hidden>
+<header class="sheet__head">
+<h2 id="s13-title" class="sheet__title">Check a Word</h2>
+<button id="btn-s13-close" type="button" class="btn btn--icon btn--secondary" aria-label="Close Check a Word"><span class="btn__surface"><svg class="ico" aria-hidden="true"><use href="#ico-cancel"/></svg></span></button>
+</header>
+<div class="sheet__body wc-body">
+<p class="wc-lead">Check whether a word counts on 4×4 (3+ letters) or 5×5 (4+ letters) trays and read its offline meaning. Proper names are excluded.</p>
+<form id="wc-form" class="wc-form" novalidate>
+<label for="wc-input" class="sr-only">Word to look up</label>
+<input id="wc-input" class="wc-input" type="search" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="25" placeholder="Type a word (e.g. QUARTZ)">
+<button id="btn-wc-submit" type="submit" class="btn btn--primary wc-submit"><span class="btn__surface">Check</span></button>
+</form>
+<div id="wc-result" class="wc-result" role="status" aria-live="polite">
+<div class="wc-result__head">
+<span id="wc-result-word" class="wc-result__word">Ready</span>
+<span id="wc-result-badge" class="wc-badge" data-status="empty">Enter a word</span>
+<span id="wc-result-spec" class="wc-badge wc-badge--spec" hidden>✦ Hot Springs Specimen</span>
+</div>
+<p id="wc-result-detail" class="wc-result__detail">Type any word above to see if it is valid and learn what it means.</p>
+<p id="wc-result-inflect" class="wc-result__inflect" hidden></p>
+<ul id="wc-result-senses" class="wc-senses" hidden></ul>
+</div>
 </div>
 </section>
 </div>

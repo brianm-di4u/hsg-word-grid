@@ -264,7 +264,9 @@ export function createAudioGraph(ctx, opts = {}) {
   const seed = opts.seed ?? 1;
   let sfxVol = clamp01(opts.sfxVolume, AUDIO.defaultSfxVolume);
   let musicVol = clamp01(opts.musicVolume, AUDIO.defaultMusicVolume);
-  let ambVol = clamp01(opts.ambienceVolume ?? opts.musicVolume, AUDIO.defaultAmbienceVolume);
+  let ambVol = opts.ambienceVolume !== undefined
+    ? clamp01(opts.ambienceVolume, AUDIO.defaultAmbienceVolume)
+    : clamp01(AUDIO.defaultAmbienceVolume, 0.55);
   let masterVol = clamp01(opts.masterVolume, 1.0);
   let muted = Boolean(opts.muted);
 
@@ -351,7 +353,6 @@ export function createAudioGraph(ctx, opts = {}) {
     if (next.sfxVolume !== undefined) sfxVol = clamp01(next.sfxVolume, sfxVol);
     if (next.musicVolume !== undefined) musicVol = clamp01(next.musicVolume, musicVol);
     if (next.ambienceVolume !== undefined) ambVol = clamp01(next.ambienceVolume, ambVol);
-    else if (next.musicVolume !== undefined) ambVol = musicVol;
     if (next.masterVolume !== undefined) masterVol = clamp01(next.masterVolume, masterVol);
 
     const tc = next.immediate ? 0.002 : 0.006;
@@ -1267,32 +1268,109 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.16, pan: 0 };
   }
 
-  // 17. tray_tumble (<= 8 pooled micro-panned quartz-on-cedar clatters locked to landing timestamps; W6-S5-04)
+  // 17. tray_tumble (3-phase physical wooden-tray letter-cube shaker rattle, cascade touchdowns,
+  //     secondary pocket bounces & optional Quartz Vein shimmer; 0 B samples, deterministic, cancelTumble-safe)
   if (id === 'tray_tumble') {
     const j = jitter(rng, 12);
     if (reduced) {
-      [74, 78, 81].forEach((m, i) => quartzPing(m, t + i * 0.025, 4, 90, 90, 0.14, { bus: 'gameplay', pan: (i - 1) * 0.2, wetSend: 0.16 }));
-      return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.18, pan: 0, maxLandingMs: 50, veinChimeDelayMs: 0 };
+      // Reduced motion: brief gentle wooden tray settle click + soft cube seat (no vigorous rattle)
+      tone(235 * j.f, t, 1.5, 22, 16, 0.14 * j.g, 'triangle', { bus: 'gameplay', pan: -0.1, wetSend: 0.08 }, 155, 850);
+      noiseHit(t + 0.012, 1, 16, 12, 0.14 * j.g, 'bandpass', 1850 * j.flt, 2.8, { bus: 'gameplay', pan: 0.08, wetSend: 0.08 }, null, j.off);
+      noiseHit(t + 0.042, 1, 14, 10, 0.10 * j.g, 'bandpass', 2600 * j.flt, 3.4, { bus: 'gameplay', pan: -0.05, wetSend: 0.06 }, null, j.off + 0.2);
+      return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.16, pan: 0, maxLandingMs: 50, veinChimeDelayMs: 0 };
     }
+
     const rawTs = (Array.isArray(opts.landingTimestampsMs) && opts.landingTimestampsMs.length
       ? opts.landingTimestampsMs.slice(0, AUDIO.maxTumbleClatterVoices)
-      : [42, 66, 92, 118, 145, 172, 198, 224]
-    ).map((v) => Math.max(0, Number(v) || 0));
-    let maxLandingMs = 0;
-    for (let i = 0; i < rawTs.length; i++) {
-      if (rawTs[i] > maxLandingMs) maxLandingMs = rawTs[i];
-      const at = t + rawTs[i] / 1000;
-      const cj = jitter(rng, 18);
-      const cp = ((i / Math.max(1, rawTs.length - 1)) * 2 - 1) * 0.30;
-      const m = TRACE_PENTATONIC_MIDI[i % 5];
-      tone(midiToHz(m) * cj.f, at, 1, 24 * cj.dec, 18, 0.11 * cj.g, 'sine', { bus: 'gameplay', pan: cp, wetSend: 0.12 });
-      noiseHit(at, 1, 16 * cj.dec, 12, 0.13 * cj.g, 'bandpass', 1100 * cj.flt, 2.0, { bus: 'gameplay', pan: cp, wetSend: 0.10 }, null, cj.off);
+      : [332, 358, 384, 410, 436, 462, 488, 512]
+    ).map((v) => Math.max(0, Number(v) || 0)).sort((a, b) => a - b);
+
+    const firstLandingMs = rawTs[0] || 0;
+    const maxLandingMs = rawTs[rawTs.length - 1] || 0;
+    const tumbleRng = createRng(deriveSeed(opts.seed ?? 20261204, 'tray_shaker', rawTs.length, Math.round(maxLandingMs)));
+
+    const cubeClack = (atSec, energy, panVal) => {
+      const cj = jitter(tumbleRng, 22, 0.12, 0.16, 0.14);
+      const hiFreq = (2400 + tumbleRng.next() * 2400) * cj.flt; // hard acrylic/quartz click 2.4–4.8 kHz
+      const bodyFreq = (1150 + tumbleRng.next() * 1150) * cj.flt; // dense cube body mode 1.15–2.3 kHz
+      noiseHit(atSec, 0.8, (4.2 + tumbleRng.next() * 4.5) * cj.dec, 5.5, 0.56 * energy * cj.g, 'bandpass', hiFreq, 2.4 + tumbleRng.next() * 1.4, { bus: 'gameplay', pan: panVal, wetSend: 0.08 }, null, cj.off);
+      noiseHit(atSec, 0.8, (8.0 + tumbleRng.next() * 8.5) * cj.dec, 9.0, 0.44 * energy * cj.g, 'bandpass', bodyFreq, 4.2 + tumbleRng.next() * 2.2, { bus: 'gameplay', pan: panVal, wetSend: 0.09 }, null, (cj.off + 0.37) % 1.4);
+    };
+
+    const cedarKnock = (atSec, energy, panVal) => {
+      const wj = jitter(tumbleRng, 18, 0.10, 0.15, 0.12);
+      const cavityHz = (195 + tumbleRng.next() * 58) * wj.f;
+      const slapHz = (480 + tumbleRng.next() * 340) * wj.flt;
+      tone(cavityHz, atSec, 1.2, (24 + tumbleRng.next() * 14) * wj.dec, 20, 0.24 * energy * wj.g, 'triangle', { bus: 'gameplay', pan: panVal, wetSend: 0.10 }, cavityHz * 0.68, 860);
+      noiseHit(atSec, 1.0, (16 + tumbleRng.next() * 12) * wj.dec, 16, 0.52 * energy * wj.g, 'bandpass', slapHz, 2.8 + tumbleRng.next() * 1.1, { bus: 'gameplay', pan: panVal, wetSend: 0.11 }, null, wj.off);
+    };
+
+    // Phase 1: Covered wooden tray double-shake rattle (0 .. firstLandingMs - 30 ms)
+    const shakeSpanMs = Math.max(0, firstLandingMs - 28);
+    if (shakeSpanMs >= 90) {
+      // Two rhythmic back-and-forth shake surges (left wall -> right wall)
+      const stroke1End = shakeSpanMs * 0.46;
+      const stroke2Start = shakeSpanMs * 0.52;
+      const stroke2End = shakeSpanMs * 0.94;
+      const strokeDefs = [
+        { startMs: 8, endMs: stroke1End, panStart: -0.46, panEnd: 0.32, count: 7, energy: 0.88 },
+        { startMs: stroke2Start, endMs: stroke2End, panStart: 0.48, panEnd: -0.34, count: 8, energy: 0.96 },
+      ];
+      for (let sIdx = 0; sIdx < strokeDefs.length; sIdx++) {
+        const st = strokeDefs[sIdx];
+        // Mitered cedar tray wall knock near each reversal peak
+        const knockMs = st.startMs + (st.endMs - st.startMs) * 0.34;
+        cedarKnock(t + knockMs / 1000, st.energy * 0.92, st.panStart * 0.85);
+        if (st.endMs - st.startMs > 85) {
+          cedarKnock(t + (st.endMs - 14) / 1000, st.energy * 0.72, st.panEnd * 0.8);
+        }
+        // Clustered hard cube-on-cube collisions across the shake sweep
+        for (let k = 0; k < st.count; k++) {
+          const frac = k / Math.max(1, st.count - 1);
+          const jitterMs = (tumbleRng.next() - 0.5) * 14;
+          const hitMs = Math.max(st.startMs, Math.min(st.endMs, st.startMs + frac * (st.endMs - st.startMs) + jitterMs));
+          const envShape = 0.58 + 0.42 * Math.sin(frac * Math.PI);
+          const hitPan = st.panStart + (st.panEnd - st.panStart) * frac;
+          cubeClack(t + hitMs / 1000, st.energy * envShape, hitPan);
+        }
+      }
+      // Subtle wood-on-wood tray slide whisper as lid lifts into cascade
+      noiseHit(t + (shakeSpanMs * 0.82) / 1000, 10, 48, 28, 0.08, 'bandpass', 620, 1.8, { bus: 'gameplay', pan: 0, wetSend: 0.08 }, 980, tumbleRng.next());
     }
+
+    // Phase 2: Primary cascade touchdowns locked to visual cube landingTimestampsMs
+    for (let i = 0; i < rawTs.length; i++) {
+      const at = t + rawTs[i] / 1000;
+      const cp = ((i / Math.max(1, rawTs.length - 1)) * 2 - 1) * 0.38;
+      const landEnergy = 0.82 + 0.18 * (1 - i / Math.max(1, rawTs.length));
+      cedarKnock(at, landEnergy * 0.86, cp);
+      cubeClack(at + 0.002, landEnergy * 0.95, cp);
+      // Staggered neighbor-cube jostle clack
+      if (i % 2 === 0) {
+        cubeClack(at + (0.011 + tumbleRng.next() * 0.012), landEnergy * 0.52, cp * 0.75);
+      }
+    }
+
+    // Phase 3: Secondary micro-bounces & wooden pocket settle taps (+55..135 ms after landings)
+    const settleSteps = Math.min(6, rawTs.length);
+    for (let i = 0; i < settleSteps; i++) {
+      const baseIdx = Math.min(rawTs.length - 1, Math.round((i * (rawTs.length - 1)) / Math.max(1, settleSteps - 1)));
+      const bounceDelayMs = 56 + i * 13 + tumbleRng.next() * 14;
+      const at = t + (rawTs[baseIdx] + bounceDelayMs) / 1000;
+      const fade = Math.max(0.20, 0.52 - i * 0.065);
+      const cp = ((baseIdx / Math.max(1, rawTs.length - 1)) * 2 - 1) * 0.30;
+      cubeClack(at, fade, cp);
+      if (i >= settleSteps - 2) {
+        // Final wooden pocket seating tap
+        noiseHit(at + 0.004, 1, 11, 9, 0.09 * fade, 'bandpass', 680 + i * 45, 3.4, { bus: 'gameplay', pan: cp, wetSend: 0.06 }, null, tumbleRng.next());
+      }
+    }
+
     const veinChimeDelayMs = maxLandingMs + 60;
     if (opts.ruleset !== 'classic') {
       quartzPing(98, t + veinChimeDelayMs / 1000, 4, 95, 90, 0.09, { bus: 'gameplay', wetSend: 0.20 });
     }
-    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.22, pan: 0, maxLandingMs, veinChimeDelayMs };
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.24, pan: 0, maxLandingMs, veinChimeDelayMs };
   }
 
   // W6-S5-04: Crisp 30ms cedar-settle click played when skipping an active tumble
@@ -1470,6 +1548,14 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
       playMusicVoice(ctx, graph, 'dulcimer', t + i * 0.025, m, 0.22, 0.20 * j.g, (i - 1) * 0.18);
     });
     return { bus: 'musicBus', pitchRatio: j.f, gain: 0.20, pan: 0 };
+  }
+
+  if (id === 'audition_ambience_slider') {
+    // <= 260ms soft Ouachita pine-breeze & creek shimmer audition on ambienceBus (works while paused)
+    const j = jitter(rng, 8);
+    noiseHit(t, 28, 120, 100, 0.92 * j.g, 'bandpass', 420 * j.flt, 1.3, { bus: 'ambience', pan: -0.18 }, 540 * j.flt, j.off);
+    noiseHit(t + 0.02, 24, 110, 90, 0.65 * j.g, 'bandpass', 620 * j.flt, 1.6, { bus: 'ambience', pan: 0.18 }, 480 * j.flt, (j.off + 0.4) % 1.4);
+    return { bus: 'ambienceBus', pitchRatio: j.f, gain: 0.22, pan: 0 };
   }
 
   if (id === 'ui_focus_brush') {
@@ -1742,7 +1828,9 @@ export function createAudioEngine(options = {}) {
   let muted = Boolean(options.muted ?? AUDIO.defaultMuted);
   let sfxVolume = clamp01(options.sfxVolume, AUDIO.defaultSfxVolume);
   let musicVolume = clamp01(options.musicVolume, AUDIO.defaultMusicVolume);
-  let ambienceVolume = clamp01(options.ambienceVolume ?? musicVolume, AUDIO.defaultAmbienceVolume);
+  let ambienceVolume = options.ambienceVolume !== undefined
+    ? clamp01(options.ambienceVolume, AUDIO.defaultAmbienceVolume)
+    : clamp01(AUDIO.defaultAmbienceVolume, 0.55);
   let motionProfile = options.motionProfile === 'reduced' ? 'reduced' : 'full';
   let paused = false;
   let hidden = Boolean(doc && doc.hidden);
@@ -1818,28 +1906,36 @@ export function createAudioEngine(options = {}) {
     activeAmbNodes = [];
   }
 
-  function haltContinuousLoop() {
+  function haltMusicLoop() {
     if (schedulerTimer !== null) {
       clearIntervalFn(schedulerTimer);
       schedulerTimer = null;
     }
+  }
+
+  function haltContinuousLoop() {
+    haltMusicLoop();
     stopAmbienceSources();
   }
 
-  function shouldRunContinuous() {
+  function shouldRunMusic() {
     return !destroyed && unlocked && !muted && !paused && !hidden && musicVolume > 0;
+  }
+
+  function shouldRunAmbience() {
+    return !destroyed && unlocked && !muted && !paused && !hidden && ambienceVolume > 0;
   }
 
   function startAmbienceIfEligible() {
     stopAmbienceSources();
-    if (!shouldRunContinuous() || !ctx || !graph) return;
+    if (!shouldRunAmbience() || !ctx || !graph) return;
     // Fade active_sluice to silence in Act 3 Last-Light (WF-4 §4B)
     if (musicState === 'STATE_LAST_LIGHT' && ambienceState === 'active_sluice') return;
     activeAmbNodes = createAmbienceNodes(ctx, graph, ambienceState, ctx.currentTime + 0.02, null, cosmeticRng);
   }
 
   function pumpMusic() {
-    if (!shouldRunContinuous() || !ctx || !graph || ctx.state !== 'running') return;
+    if (!shouldRunMusic() || !ctx || !graph || ctx.state !== 'running') return;
     const now = ctx.currentTime;
     // Clamp nextBarTime on resume so throttled/suspended intervals NEVER bunch notes (CD-WF4-10)
     if (nextBarTime < now + 0.02) nextBarTime = now + 0.02;
@@ -1859,7 +1955,9 @@ export function createAudioEngine(options = {}) {
   }
 
   function syncContinuousLoop() {
-    if (!shouldRunContinuous()) {
+    const runMusic = shouldRunMusic();
+    const runAmb = shouldRunAmbience();
+    if (!runMusic && !runAmb) {
       haltContinuousLoop();
       return;
     }
@@ -1867,13 +1965,21 @@ export function createAudioEngine(options = {}) {
     if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
       try { ctx.resume?.().catch?.(() => {}); } catch {}
     }
-    nextBarTime = Math.max(nextBarTime, ctx.currentTime + 0.02);
-    if (schedulerTimer === null) {
-      schedulerTimer = setIntervalFn(pumpMusic, 25);
-      if (schedulerTimer && typeof schedulerTimer.unref === 'function') schedulerTimer.unref();
+    if (runMusic) {
+      nextBarTime = Math.max(nextBarTime, ctx.currentTime + 0.02);
+      if (schedulerTimer === null) {
+        schedulerTimer = setIntervalFn(pumpMusic, 25);
+        if (schedulerTimer && typeof schedulerTimer.unref === 'function') schedulerTimer.unref();
+      }
+      pumpMusic();
+    } else {
+      haltMusicLoop();
     }
-    if (activeAmbNodes.length === 0) startAmbienceIfEligible();
-    pumpMusic();
+    if (runAmb) {
+      if (activeAmbNodes.length === 0) startAmbienceIfEligible();
+    } else {
+      stopAmbienceSources();
+    }
   }
 
   function recoverContext() {
@@ -1957,7 +2063,7 @@ export function createAudioEngine(options = {}) {
     const target = resolveAudioTarget(rawName);
     const id = target.id;
     const nowMs = clock.now();
-    const isAudition = id === 'audition_sfx_slider' || id === 'audition_music_slider';
+    const isAudition = id === 'audition_sfx_slider' || id === 'audition_music_slider' || id === 'audition_ambience_slider';
 
     // Beat 1B >= 48ms & <= 16 ticks guard (ERR-01)
     if (id === 'beat1b_strike_tick') {
@@ -2067,7 +2173,7 @@ export function createAudioEngine(options = {}) {
     if (changed) {
       motifCache = Object.create(null);
       if (musicState === 'STATE_LAST_LIGHT' && ambienceState === 'active_sluice') stopAmbienceSources();
-      if (shouldRunContinuous()) syncContinuousLoop();
+      if (shouldRunMusic() || shouldRunAmbience()) syncContinuousLoop();
     }
     return musicState;
   }
@@ -2075,19 +2181,15 @@ export function createAudioEngine(options = {}) {
   function setAmbience(nextAmb) {
     const resolved = resolveAudioTarget(nextAmb).id;
     ambienceState = AMBIENCE_SET.has(resolved) ? resolved : 'title_bench';
-    if (shouldRunContinuous()) startAmbienceIfEligible();
+    if (shouldRunAmbience()) startAmbienceIfEligible();
     else stopAmbienceSources();
     return ambienceState;
   }
 
   function setVolumes(next = {}) {
     if (next.sfxVolume !== undefined) sfxVolume = clamp01(next.sfxVolume, sfxVolume);
-    if (next.musicVolume !== undefined) {
-      musicVolume = clamp01(next.musicVolume, musicVolume);
-      ambienceVolume = next.ambienceVolume !== undefined ? clamp01(next.ambienceVolume, musicVolume) : musicVolume;
-    } else if (next.ambienceVolume !== undefined) {
-      ambienceVolume = clamp01(next.ambienceVolume, ambienceVolume);
-    }
+    if (next.musicVolume !== undefined) musicVolume = clamp01(next.musicVolume, musicVolume);
+    if (next.ambienceVolume !== undefined) ambienceVolume = clamp01(next.ambienceVolume, ambienceVolume);
     if (graph && ctx) graph.setVolumes({ sfxVolume, musicVolume, ambienceVolume, immediate: Boolean(next.immediate) }, ctx.currentTime);
     syncContinuousLoop();
   }
@@ -2162,7 +2264,10 @@ export function createAudioEngine(options = {}) {
   function clearPauseState(opts = {}) {
     const wasPaused = paused;
     paused = false;
-    if (opts.sync !== false && (wasPaused || (shouldRunContinuous() && schedulerTimer === null))) {
+    if (
+      opts.sync !== false &&
+      (wasPaused || (shouldRunMusic() && schedulerTimer === null) || (shouldRunAmbience() && activeAmbNodes.length === 0))
+    ) {
       syncContinuousLoop();
     }
     return wasPaused;
@@ -2204,7 +2309,12 @@ export function createAudioEngine(options = {}) {
   }
 
   function playSliderAudition(channel = 'sfx') {
-    return playCue(channel === 'music' ? 'audition_music_slider' : 'audition_sfx_slider', {});
+    const cue = channel === 'music'
+      ? 'audition_music_slider'
+      : channel === 'ambience'
+        ? 'audition_ambience_slider'
+        : 'audition_sfx_slider';
+    return playCue(cue, {});
   }
 
   // Attach persistent gesture & iOS 'interrupted' recovery listeners (CD-WF4-10)
