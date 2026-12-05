@@ -50,6 +50,7 @@ import {
   findTraySpecimens,
   rollRawCubes,
   rollRawFaces,
+  computeBoardFingerprints,
   generateBoard,
   generateDailyBoard,
   createBoardFromFaces,
@@ -1357,4 +1358,37 @@ test('W6-S3-03: AI Rival maxBound scales proportionally with duration, keeps sat
   driftCopy.rivalDurations[5].byDuration[300].tiers.mercer.humanWinRate =
     Math.min(1, driftCopy.rivalDurations[5].byDuration[180].tiers.mercer.humanWinRate + 0.35);
   assert.ok(evaluateM4Gates(driftCopy, { checkPerCardFloor: false, checkNaturalEnvelope: false }).some((m) => /win-rate parity drift/.test(m)));
+});
+
+test('board fingerprinting: computeBoardFingerprints is rotation-invariant and detects identical letter multisets on 4x4 and 5x5', () => {
+  for (const [gridSize, faces] of [
+    [4, ['Qu', 'A', 'R', 'T', 'S', 'E', 'Z', 'O', 'P', 'I', 'N', 'E', 'C', 'L', 'A', 'Y']],
+    [5, ['Qu', 'A', 'R', 'T', 'S', 'S', 'E', 'Z', 'O', 'P', 'P', 'I', 'N', 'E', 'R', 'C', 'L', 'A', 'S', 'I', 'M', 'O', 'U', 'N', 'T']],
+  ]) {
+    const baseFp = computeBoardFingerprints(faces, gridSize);
+    assert.ok(Number.isInteger(baseFp.layoutHash) && baseFp.layoutHash >= 0);
+    assert.ok(Number.isInteger(baseFp.letterSetHash) && baseFp.letterSetHash >= 0);
+
+    // Every 90-degree tray rotation yields the exact same canonical layoutHash & letterSetHash
+    for (let rot = 1; rot < 4; rot++) {
+      const rotated = Array.from({ length: faces.length }, (_, vIdx) => faces[visualToLogicalIndex(vIdx, gridSize, rot)]);
+      const rotFp = computeBoardFingerprints(rotated, gridSize);
+      assert.equal(rotFp.layoutHash, baseFp.layoutHash, `${gridSize}x${gridSize} rot=${rot * 90}deg preserves layoutHash`);
+      assert.equal(rotFp.letterSetHash, baseFp.letterSetHash, `${gridSize}x${gridSize} rot=${rot * 90}deg preserves letterSetHash`);
+    }
+
+    // Swapping two different cells changes layoutHash while keeping letterSetHash identical
+    const swapped = [...faces];
+    [swapped[0], swapped[1]] = [swapped[1], swapped[0]];
+    const swapFp = computeBoardFingerprints(swapped, gridSize);
+    assert.notEqual(swapFp.layoutHash, baseFp.layoutHash, `${gridSize}x${gridSize} swap changes layoutHash`);
+    assert.equal(swapFp.letterSetHash, baseFp.letterSetHash, `${gridSize}x${gridSize} swap preserves identical letterSetHash`);
+
+    // Changing one face letter changes both layoutHash and letterSetHash
+    const mutated = [...faces];
+    mutated[0] = mutated[0] === 'X' ? 'B' : 'X';
+    const mutFp = computeBoardFingerprints(mutated, gridSize);
+    assert.notEqual(mutFp.layoutHash, baseFp.layoutHash);
+    assert.notEqual(mutFp.letterSetHash, baseFp.letterSetHash);
+  }
 });

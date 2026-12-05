@@ -9,6 +9,7 @@ import {
 
 export const SAVE_STORAGE_KEY = STORAGE_CONFIG.key; // 'hsg_word_grid_save_v1'
 export const SAVE_SCHEMA_VERSION = STORAGE_CONFIG.schemaVersion; // 1
+export const RECENT_BOARDS_LIMIT = 128;
 export const STALE_DAILY_NOTICE = "Yesterday's unfinished Daily Dig closed — today's tray is ready!";
 export const PRACTICE_UNRANKED_LABEL = 'Practice (Unranked)';
 
@@ -108,6 +109,31 @@ function mergeClaimedPaths(primary, secondary, maxCells = DAILY_DIG_CONFIG.gridS
   ], maxCells);
 }
 
+function sanitizeHashList(arr, limit = RECENT_BOARDS_LIMIT) {
+  if (!Array.isArray(arr)) return [];
+  const cap = Math.max(1, Math.floor(Number(limit) || RECENT_BOARDS_LIMIT));
+  const out = [];
+  const seen = new Set();
+  for (let i = arr.length - 1; i >= 0 && out.length < cap; i--) {
+    const raw = arr[i];
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0 || raw > 0xffffffff) continue;
+    const h = raw >>> 0;
+    if (seen.has(h)) continue;
+    seen.add(h);
+    out.push(h);
+  }
+  out.reverse();
+  return out;
+}
+
+function sanitizeRecentBoards(raw) {
+  if (!isObj(raw)) return { layouts: [], letterSets: [] };
+  return {
+    layouts: sanitizeHashList(raw.layouts, RECENT_BOARDS_LIMIT),
+    letterSets: sanitizeHashList(raw.letterSets, RECENT_BOARDS_LIMIT),
+  };
+}
+
 export function isNewerSchemaVersion(rawObj) {
   if (!isObj(rawObj)) return false;
   const v = rawObj.schemaVersion;
@@ -128,6 +154,7 @@ export function createDefaultSave() {
     dailyStreak: { current: 0, best: 0, lastOfficialDate: null },
     dailyInProgress: null,
     activeRun: null,
+    recentBoards: { layouts: [], letterSets: [] },
     rivals,
     relaxed: { completedTrays: 0, bestHarvestPct: 0 },
     specimens: {},
@@ -446,6 +473,7 @@ export function sanitizeSave(raw) {
     dailyStreak,
     dailyInProgress: sanitizeDailyCp(raw.dailyInProgress),
     activeRun: sanitizeActiveRun(raw.activeRun),
+    recentBoards: sanitizeRecentBoards(raw.recentBoards),
     rivals,
     relaxed,
     specimens,
@@ -610,6 +638,10 @@ export function mergeSaves(localRaw, remoteRaw) {
     dailyStreak,
     dailyInProgress,
     activeRun,
+    recentBoards: {
+      layouts: sanitizeHashList([...local.recentBoards.layouts, ...remote.recentBoards.layouts], RECENT_BOARDS_LIMIT),
+      letterSets: sanitizeHashList([...local.recentBoards.letterSets, ...remote.recentBoards.letterSets], RECENT_BOARDS_LIMIT),
+    },
     rivals,
     relaxed: {
       completedTrays: Math.max(local.relaxed.completedTrays, remote.relaxed.completedTrays),
@@ -1034,6 +1066,22 @@ export function createStorageManager(options = {}) {
     return persist();
   }
 
+  function recordRecentBoard({ layoutHash, letterSetHash } = {}) {
+    if (!isObj(state.recentBoards)) state.recentBoards = { layouts: [], letterSets: [] };
+    let changed = false;
+    if (typeof layoutHash === 'number' && Number.isInteger(layoutHash) && layoutHash >= 0 && layoutHash <= 0xffffffff) {
+      state.recentBoards.layouts = sanitizeHashList([...state.recentBoards.layouts, layoutHash >>> 0], RECENT_BOARDS_LIMIT);
+      changed = true;
+    }
+    if (typeof letterSetHash === 'number' && Number.isInteger(letterSetHash) && letterSetHash >= 0 && letterSetHash <= 0xffffffff) {
+      state.recentBoards.letterSets = sanitizeHashList([...state.recentBoards.letterSets, letterSetHash >>> 0], RECENT_BOARDS_LIMIT);
+      changed = true;
+    }
+    if (!changed) return { ok: false, persisted: false, recentBoards: cloneJson(state.recentBoards) };
+    const res = persist();
+    return { ok: true, persisted: res.persisted, recentBoards: cloneJson(state.recentBoards) };
+  }
+
   function getResumableRun(today = getLocalDateString(nowEpoch()), nowEpochMs = nowEpoch()) {
     const candidates = [];
     const dailyRes = resolveDailyCheckpointOnLoad(today, nowEpochMs);
@@ -1228,6 +1276,8 @@ export function createStorageManager(options = {}) {
     clearActiveRun,
     getActiveRun: () => (state.activeRun ? cloneJson(state.activeRun) : null),
     getResumableRun,
+    recordRecentBoard,
+    getRecentBoards: () => cloneJson(state.recentBoards),
     recordSoloRound,
     recordRivalMatch,
     recordRelaxedTray,

@@ -10,9 +10,9 @@ import {
 import { RoundClockScheduler, gameClock } from './clock.js';
 import { createStorageManager, getLocalDateString } from './storage.js';
 import { has as dictHas, loadDict, normalizeWord } from './dict.js';
-import { normalizeSeed } from './rng.js';
+import { deriveSeed, normalizeSeed } from './rng.js';
 import {
-  buildSpecimenWordMap, countVeinHits, createBoardFromFaces, expandedPathLength,
+  buildSpecimenWordMap, computeBoardFingerprints, countVeinHits, createBoardFromFaces, expandedPathLength,
   findBestPathForWord, generateBoard, generateDailyBoard, getEffectiveCubeAngles,
   isValidPath, needsOrientationUnderline, pathToWord, resolveCubeOrientationMode, shouldRequireSpecimen,
 } from './board.js';
@@ -163,10 +163,62 @@ export function createGameController(opts = {}) {
     },
   });
   const artOff = art.isArtDisabled();
+  const MAX_UNIQUE_BOARD_ATTEMPTS = 24;
+  let entropyCounter = 0;
+  let fallbackEntropyState = normalizeSeed(Date.now() ^ 0x9e3779b9);
+
+  function drawRandomUint32() {
+    entropyCounter = (entropyCounter + 1) >>> 0;
+    if (typeof opts.randomUint32 === 'function') {
+      return normalizeSeed(opts.randomUint32(entropyCounter));
+    }
+    const wallMs = Date.now();
+    const perfUs =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? Math.round(performance.now() * 1000)
+        : Math.round(clk.now() * 1000);
+    const cryptoObj = win?.crypto || (typeof globalThis !== 'undefined' ? globalThis.crypto : null);
+    if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+      try {
+        const buf = new Uint32Array(2);
+        cryptoObj.getRandomValues(buf);
+        const mix = deriveSeed(buf[1] >>> 0, entropyCounter, wallMs, perfUs);
+        return ((buf[0] >>> 0) ^ mix) >>> 0;
+      } catch {}
+    }
+    fallbackEntropyState = deriveSeed(fallbackEntropyState, wallMs, perfUs, entropyCounter, clk.epochNow());
+    return fallbackEntropyState;
+  }
+
   let lastMountedPipRivalId = null;
   let queuedStart = null;
-  let seedSeq = normalizeSeed(opts.initialSeed ?? 20261202);
-  let explicitSeed = opts.initialSeed !== undefined ? normalizeSeed(opts.initialSeed) : null;
+  let explicitSeed = opts.initialSeed !== undefined && opts.initialSeed !== null ? normalizeSeed(opts.initialSeed) : null;
+  let seedSeq = explicitSeed !== null ? explicitSeed : drawRandomUint32();
+  const seenLayoutHashes = new Set();
+  const seenLetterSetHashes = new Set();
+  const syncSeenBoardsFromStorage = () => {
+    const rec = storage.getRecentBoards();
+    for (const h of rec.layouts) seenLayoutHashes.add(h);
+    for (const h of rec.letterSets) seenLetterSetHashes.add(h);
+  };
+  syncSeenBoardsFromStorage();
+  const isBoardRepeated = (fp) =>
+    seenLayoutHashes.has(fp.layoutHash) || seenLetterSetHashes.has(fp.letterSetHash);
+  const rememberBoard = (board, { persist = true } = {}) => {
+    if (!board || !Array.isArray(board.faces)) return;
+    const fp = computeBoardFingerprints(board.faces, board.gridSize);
+    seenLayoutHashes.add(fp.layoutHash);
+    seenLetterSetHashes.add(fp.letterSetHash);
+    if (persist) storage.recordRecentBoard(fp);
+  };
+  const setExplicitSeed = (n) => {
+    if (n === null || n === undefined) {
+      explicitSeed = null;
+      return null;
+    }
+    explicitSeed = normalizeSeed(n);
+    return explicitSeed;
+  };
   let zeroSpecStreak = 0;
   let expiryTimerId = null;
   let hgTimerId = null;
@@ -201,7 +253,8 @@ export function createGameController(opts = {}) {
   const nextSeed = (ov) => {
     if (ov !== undefined && ov !== null) return normalizeSeed(ov);
     if (explicitSeed !== null) { const s = explicitSeed; explicitSeed = normalizeSeed(explicitSeed + 1); return s; }
-    const s = seedSeq; seedSeq = normalizeSeed(seedSeq + 1); return s;
+    seedSeq = drawRandomUint32();
+    return seedSeq;
   };
   const cancelExpTimer = () => { if (expiryTimerId !== null) { clk.clearTimeout(expiryTimerId); expiryTimerId = null; } };
   const stopHourglassTicker = () => { if (hgTimerId !== null) { clk.clearTimeout(hgTimerId); hgTimerId = null; } };
@@ -1373,13 +1426,38 @@ export function createGameController(opts = {}) {
     if (cfg.forcedBoard) return { mode, gridSize, ruleset, durationSec, board: cfg.forcedBoard, dailyDate: cfg.dailyDate || null };
     if (mode === 'daily') {
       const dailyDate = cfg.dailyDate || getLocalDateString(clk.epochNow());
-      return { mode, gridSize, ruleset, durationSec, dailyDate, board: generateDailyBoard(dict, cubesData, dailyDate, { ruleset, specimens: specData }) };
+      const board = generateDailyBoard(dict, cubesData, dailyDate, { ruleset, specimens: specData });
+      rememberBoard(board, { persist: false });
+      return { mode, gridSize, ruleset, durationSec, dailyDate, board };
     }
-    const board = generateBoard(dict, cubesData, {
-      gridSize, ruleset, seed: nextSeed(cfg.seed), mode, specimens: specData,
-      requireSpecimen: shouldRequireSpecimen({ mode, completedRounds: storage.getState().onboarding.roundsCompleted, consecutiveZeroSpecimenRounds: zeroSpecStreak }),
+    const requireSpecimen = shouldRequireSpecimen({
+      mode,
+      completedRounds: storage.getState().onboarding.roundsCompleted,
+      consecutiveZeroSpecimenRounds: zeroSpecStreak,
     });
-    return { mode, gridSize, ruleset, durationSec, board, dailyDate: null };
+    const isExplicit = (cfg.seed !== undefined && cfg.seed !== null) || explicitSeed !== null;
+    if (isExplicit) {
+      const board = generateBoard(dict, cubesData, {
+        gridSize, ruleset, seed: nextSeed(cfg.seed), mode, specimens: specData, requireSpecimen,
+      });
+      return { mode, gridSize, ruleset, durationSec, board, dailyDate: null };
+    }
+    const prevFp = R.board ? computeBoardFingerprints(R.board.faces, R.board.gridSize) : null;
+    let chosenBoard = null;
+    for (let attempt = 0; attempt < MAX_UNIQUE_BOARD_ATTEMPTS; attempt++) {
+      const candidate = generateBoard(dict, cubesData, {
+        gridSize, ruleset, seed: nextSeed(), mode, specimens: specData, requireSpecimen,
+      });
+      const fp = computeBoardFingerprints(candidate.faces, gridSize);
+      if (!chosenBoard) chosenBoard = candidate;
+      const matchesPrev = prevFp && (fp.layoutHash === prevFp.layoutHash || fp.letterSetHash === prevFp.letterSetHash);
+      if (!matchesPrev && !isBoardRepeated(fp)) {
+        chosenBoard = candidate;
+        break;
+      }
+    }
+    rememberBoard(chosenBoard, { persist: true });
+    return { mode, gridSize, ruleset, durationSec, board: chosenBoard, dailyDate: null };
   }
 
   function mountRound(prep, opt = {}) {
@@ -1591,6 +1669,7 @@ export function createGameController(opts = {}) {
       seed: ar.boardSeed, specimens: specData,
       cubeOrientations: ar.cubeOrientations, cubeFaces: ar.cubeFaces || undefined,
     });
+    rememberBoard(board, { persist: false });
     mountRound(
       { mode: ar.mode, gridSize: ar.gridSize, ruleset: ar.ruleset, durationSec: ar.mode === 'relaxed' ? 0 : ar.durationSec, board, dailyDate: ar.dailyDate || null },
       { rivalId: ar.rivalId || 'boone', isPracticeDaily: Boolean(ar.isPracticeDaily), resumeClaims: ar.claimedPaths, resumeWords: ar.foundWords },
@@ -2449,7 +2528,10 @@ export function createGameController(opts = {}) {
         ariaGrid.getAnnouncer().announceAssertive(ev.notice);
       }
       else {
-        if (ev.type === 'external_merge') applyGraphicsQualityLive({ fromUser: false });
+        if (ev.type === 'external_merge') {
+          syncSeenBoardsFromStorage();
+          applyGraphicsQualityLive({ fromUser: false });
+        }
         refreshTitle(); syncSettingsUi(); if (ui.getScreen() === S.S04_SPECIMEN_CASE) specimenUi.render();
       }
     }));
@@ -2606,7 +2688,7 @@ export function createGameController(opts = {}) {
       case 'clearAssayFilter': return clearCubeFilter();
       case 'selectAssayTab': return selectAssayTab(typeof payload === 'string' ? payload : p.tab);
       case 'toggleAssayView': return ui.toggleAssayView(typeof payload === 'string' ? payload : (p.screen || null));
-      case 'setSeed': explicitSeed = normalizeSeed(typeof payload === 'number' || typeof payload === 'string' ? payload : p.seed); return explicitSeed;
+      case 'setSeed': return setExplicitSeed(typeof payload === 'number' || typeof payload === 'string' || payload === null ? payload : p.seed);
       case 'setForcedBoard': return setForcedBoard(p);
       case 'animAt': { ensureRendererReady({ renderInitial: false }); const f = rig.animAt(p.sequence || 'VEIL_OPEN_AND_TUMBLE', Number(p.tMs) || 0, p); renderer.setState({ veiled: Boolean(f.veiled) }); renderer.renderFrame(); return f; }
       case 'freezeFx': {
@@ -2673,7 +2755,7 @@ export function createGameController(opts = {}) {
 
   const api = {
     clock: clk, storage, ui, specimenUi, rig, renderer, particles, ariaGrid, input, scheduler, audio, art,
-    isReady: () => true, isIdle, setSeed: (n) => { explicitSeed = normalizeSeed(n); return explicitSeed; },
+    isReady: () => true, isIdle, setSeed: setExplicitSeed,
     getState, getLayoutMetrics, getRenderStats: () => renderer.getRenderStats(), step, act,
     waitForDict: () => dictPromise,
     destroy: () => {

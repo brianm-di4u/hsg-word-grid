@@ -16,7 +16,7 @@ import {
   expandedLetterLength,
   normalizeWord,
 } from './dict.js';
-import { createRng, deriveSeed, getDailySeed, normalizeSeed } from './rng.js';
+import { createRng, deriveSeed, fnv1a32, getDailySeed, normalizeSeed } from './rng.js';
 
 export const VOWEL_SET = new Set(['A', 'E', 'I', 'O', 'U']);
 export const RARE_SET = new Set(['Qu', 'QU', 'J', 'X', 'Z']);
@@ -111,6 +111,35 @@ export function normalizeFace(raw) {
   const t = raw.trim();
   if (t === 'Qu' || t === 'QU' || t === 'qu' || t === 'qU') return 'Qu';
   return t.toUpperCase();
+}
+
+// Canonical rotation-invariant layout hash (0/90/180/270 deg) + sorted letter-multiset hash
+// used by main.js to ensure unseeded rounds never repeat a layout or identical letter set.
+export function computeBoardFingerprints(faces, gridSize) {
+  const n = gridSize === 5 ? 5 : (Array.isArray(faces) && faces.length === 25 ? 5 : 4);
+  const expected = n * n;
+  if (!Array.isArray(faces) || faces.length !== expected) {
+    return { layoutHash: 0, letterSetHash: 0, canonicalLayout: '', letterSetKey: '' };
+  }
+  const norm = faces.map(normalizeFace);
+  let canonicalLayout = null;
+  for (let rot = 0; rot < 4; rot++) {
+    const rotated = new Array(expected);
+    for (let vIdx = 0; vIdx < expected; vIdx++) {
+      rotated[vIdx] = norm[visualToLogicalIndex(vIdx, n, rot)];
+    }
+    const key = `${n}:${rotated.join(',')}`;
+    if (canonicalLayout === null || key < canonicalLayout) {
+      canonicalLayout = key;
+    }
+  }
+  const letterSetKey = `${n}:${[...norm].sort().join(',')}`;
+  return {
+    layoutHash: fnv1a32(canonicalLayout),
+    letterSetHash: fnv1a32(letterSetKey),
+    canonicalLayout,
+    letterSetKey,
+  };
 }
 
 // ── Difficulty-Linked Cube Letter Orientation Helpers (OD-W4-03, Reopened CD-WF1-11) ──

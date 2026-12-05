@@ -2496,3 +2496,173 @@ test('W6-S2-11: #rpanel-howto names real ASSAY_RANKS endpoints (Pebble to Crown)
   assert.match(howtoHtml, /Assay Ranks \(Pebble to Crown\)/, '#rpanel-howto cites actual Assay Rank endpoints (Pebble to Crown)');
   assert.equal(/\bGeode\b/i.test(howtoHtml), false, '#rpanel-howto must never cite non-existent Geode rank');
 });
+
+test('random round seeding: fresh sessions & all unseeded modes never start from 20261202 and deduplicate repeated layouts/letter sets', async () => {
+  const dict = await getDict();
+  const { computeBoardFingerprints } = await import('../src/js/board.js');
+
+  // 1. Fresh unseeded controller boots across identical setups (4x4 Solo, 5x5 Solo, Rival, Relaxed)
+  //    never start at hardcoded 20261202 and produce distinct layouts & sorted letter multisets.
+  const bootLayouts4 = new Set();
+  const bootMultisets4 = new Set();
+  const bootSeeds4 = new Set();
+  for (let i = 0; i < 6; i++) {
+    const c = createGameController({
+      document: makeWorkbenchMockDoc(),
+      window: makeMockWindow(1280, 800),
+      clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: Date.UTC(2026, 11, 5, 14, 0, 0) }),
+      dict,
+      cubesData: CUBES_JSON,
+      specimensData: SPECIMENS_JSON,
+      storageBackend: makeMemoryStorage(),
+      canvas: makeMockCanvas(),
+      createCanvas: makeMockCanvas,
+    });
+    c.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+    const st = c.hooks.getState();
+    assert.notEqual(st.seed, 20261202, 'Unseeded fresh session must not default to hardcoded 20261202');
+    const fp = computeBoardFingerprints(st.faces, 4);
+    bootSeeds4.add(st.seed);
+    bootLayouts4.add(fp.layoutHash);
+    bootMultisets4.add(fp.letterSetHash);
+    c.destroy();
+  }
+  assert.equal(bootSeeds4.size, 6, '6 fresh sessions produce 6 distinct random seeds');
+  assert.equal(bootLayouts4.size, 6, '6 fresh sessions produce 6 distinct 4x4 layouts');
+  assert.equal(bootMultisets4.size, 6, '6 fresh sessions produce 6 distinct 4x4 letter multisets');
+
+  // 2. All unseeded modes & replay/restart flows within a single session stay distinct (Solo 4x4, Solo 5x5, Rival, Relaxed, Replay)
+  const sharedStore = makeMemoryStorage();
+  const ctrl = createGameController({
+    document: makeWorkbenchMockDoc(),
+    window: makeMockWindow(1280, 800),
+    clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: Date.UTC(2026, 11, 5, 14, 0, 0) }),
+    dict,
+    cubesData: CUBES_JSON,
+    specimensData: SPECIMENS_JSON,
+    storageBackend: sharedStore,
+    canvas: makeMockCanvas(),
+    createCanvas: makeMockCanvas,
+  });
+  const modeLaunches = [
+    () => ctrl.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true }),
+    () => ctrl.hooks.act('replay'),
+    () => ctrl.hooks.act('startSolo', { gridSize: 4, durationSec: 120, ruleset: 'classic', skipVeil: true }),
+    () => ctrl.hooks.act('startRival', { rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true }),
+    () => ctrl.hooks.act('startRival', { rivalId: 'mercer', gridSize: 4, durationSec: 300, ruleset: 'classic', skipVeil: true }),
+    () => ctrl.hooks.act('startRelaxed', { gridSize: 4, ruleset: 'quartz', skipVeil: true }),
+    () => ctrl.hooks.act('startSolo', { gridSize: 5, durationSec: 180, ruleset: 'quartz', skipVeil: true }),
+    () => ctrl.hooks.act('startRival', { rivalId: 'holloway', gridSize: 5, durationSec: 180, ruleset: 'quartz', skipVeil: true }),
+    () => ctrl.hooks.act('startRelaxed', { gridSize: 5, ruleset: 'classic', skipVeil: true }),
+  ];
+  const sessionLayouts = new Set();
+  const sessionMultisets = new Set();
+  for (const launch of modeLaunches) {
+    launch();
+    const st = ctrl.hooks.getState();
+    const fp = computeBoardFingerprints(st.faces, st.gridSize);
+    assert.equal(sessionLayouts.has(fp.layoutHash), false, `Mode ${st.mode} ${st.gridSize}x${st.gridSize} produced distinct layout`);
+    assert.equal(sessionMultisets.has(fp.letterSetHash), false, `Mode ${st.mode} ${st.gridSize}x${st.gridSize} produced distinct letter multiset`);
+    sessionLayouts.add(fp.layoutHash);
+    sessionMultisets.add(fp.letterSetHash);
+  }
+  assert.equal(ctrl.storage.getRecentBoards().layouts.length, modeLaunches.length, 'All unseeded rounds recorded in persisted recentBoards');
+  ctrl.destroy();
+
+  // 3. Forced RNG collision test proves same-session AND cross-reload anti-repeat retry loop
+  const dedupStore = makeMemoryStorage();
+  const seq1 = [10, 1001, 1001, 1002]; // boot=10, round1=1001, round2 collides on 1001 -> retries -> 1002
+  let idx1 = 0;
+  const d1 = createGameController({
+    document: makeWorkbenchMockDoc(),
+    window: makeMockWindow(1280, 800),
+    clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: Date.UTC(2026, 11, 5, 14, 0, 0) }),
+    dict,
+    cubesData: CUBES_JSON,
+    specimensData: SPECIMENS_JSON,
+    storageBackend: dedupStore,
+    canvas: makeMockCanvas(),
+    createCanvas: makeMockCanvas,
+    randomUint32: () => seq1[Math.min(idx1++, seq1.length - 1)],
+  });
+  d1.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+  const r1 = d1.hooks.getState();
+  assert.equal(r1.seed, 1001);
+  d1.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+  const r2 = d1.hooks.getState();
+  assert.equal(r2.seed, 1002, 'Same-session colliding seed 1001 rejected and retried to 1002');
+  assert.notEqual(r2.faces.join(','), r1.faces.join(','));
+  d1.destroy();
+
+  // Reload with same storageBackend: colliding seeds 1001 & 1002 MUST be rejected via persisted recentBoards -> lands on 1003!
+  const seq2 = [20, 1001, 1002, 1003];
+  let idx2 = 0;
+  const d2 = createGameController({
+    document: makeWorkbenchMockDoc(),
+    window: makeMockWindow(1280, 800),
+    clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: Date.UTC(2026, 11, 5, 14, 5, 0) }),
+    dict,
+    cubesData: CUBES_JSON,
+    specimensData: SPECIMENS_JSON,
+    storageBackend: dedupStore,
+    canvas: makeMockCanvas(),
+    createCanvas: makeMockCanvas,
+    randomUint32: () => seq2[Math.min(idx2++, seq2.length - 1)],
+  });
+  d2.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+  const r3 = d2.hooks.getState();
+  assert.equal(r3.seed, 1003, 'Cross-reload persisted recentBoards rejected previously dealt seeds 1001 & 1002');
+  assert.notEqual(r3.faces.join(','), r1.faces.join(','));
+  assert.notEqual(r3.faces.join(','), r2.faces.join(','));
+  d2.destroy();
+
+  // 4. Stateless SecurityError storage still deduplicates in-memory within the session
+  const secErr = Object.assign(new Error('Blocked'), { name: 'SecurityError' });
+  const seq3 = [30, 2001, 2001, 2002];
+  let idx3 = 0;
+  const dStateless = createGameController({
+    document: makeWorkbenchMockDoc(),
+    window: makeMockWindow(1280, 800),
+    clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC }),
+    dict,
+    cubesData: CUBES_JSON,
+    specimensData: SPECIMENS_JSON,
+    storageBackend: { getItem() { throw secErr; }, setItem() { throw secErr; } },
+    canvas: makeMockCanvas(),
+    createCanvas: makeMockCanvas,
+    randomUint32: () => seq3[Math.min(idx3++, seq3.length - 1)],
+  });
+  dStateless.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+  assert.equal(dStateless.hooks.getState().seed, 2001);
+  dStateless.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+  assert.equal(dStateless.hooks.getState().seed, 2002, 'Stateless session deduplicates in-memory without localStorage');
+  dStateless.destroy();
+
+  // 5. Explicit deterministic seed hooks (opts.initialSeed, window.__game.seed(n), seed(null)) preserve test determinism
+  const detA = createGameController({
+    document: makeWorkbenchMockDoc(), window: makeMockWindow(1280, 800),
+    clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC }),
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    initialSeed: 4242,
+  });
+  const detB = createGameController({
+    document: makeWorkbenchMockDoc(), window: makeMockWindow(1280, 800),
+    clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC }),
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  detB.hooks.seed(4242);
+  detA.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+  detB.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+  assert.equal(detA.hooks.getState().seed, 4242);
+  assert.deepEqual(detA.hooks.getState().faces, detB.hooks.getState().faces, 'Explicit seed hook stays 100% deterministic');
+
+  // Clearing seed(null) returns cleanly to unseeded random mode and avoids repeating the 4242 board
+  assert.equal(detB.hooks.seed(null), null);
+  detB.hooks.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+  assert.notEqual(detB.hooks.getState().seed, 4242);
+  assert.notEqual(detB.hooks.getState().seed, 4243);
+  detA.destroy();
+  detB.destroy();
+});
