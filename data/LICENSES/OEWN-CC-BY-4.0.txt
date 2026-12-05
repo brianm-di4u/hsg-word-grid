@@ -1,0 +1,21 @@
+Open English WordNet (2025 Edition)
+https://en-word.net/
+https://github.com/globalwordnet/english-wordnet
+
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+Open English WordNet is derived from Princeton WordNet 3.1 (Copyright 2006–2011
+by Princeton University) and maintained by the Open English WordNet contributors.
+
+Under CC BY 4.0 you are free to share (copy and redistribute) and adapt (remix,
+transform, and build upon) the material for any purpose, even commercially, under
+the following terms:
+  - Attribution: You must give appropriate credit, provide a link to the license,
+    and indicate if changes were made.
+
+Changes made for Quartz Scramble (hsg-word-grid):
+  - Filtered to single-word lowercase lemmas intersecting the playable word list,
+    trimmed to concise primary glosses (1-2 senses per lemma), paired with curated
+    concise definitions for regional Arkansas geology/history Specimen words, and
+    compressed offline into assets/defs-data.js by tools/build-defs.mjs.

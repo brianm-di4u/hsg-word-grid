@@ -31,6 +31,8 @@ import { SCREENS, createUiController, formatRivalShortName } from './ui.js';
 import { computeSpecimenCounts, createSpecimenCaseController } from './specimen-ui.js';
 import { createAudioEngine } from './audio.js';
 import { createArtLoader } from './art.js';
+import { createDefsController } from './defs.js';
+import { updateHourglassSvg } from './hourglass.js';
 import { createGameHooks } from './hooks.js';
 
 const S = SCREENS;
@@ -167,6 +169,7 @@ export function createGameController(opts = {}) {
   let explicitSeed = opts.initialSeed !== undefined ? normalizeSeed(opts.initialSeed) : null;
   let zeroSpecStreak = 0;
   let expiryTimerId = null;
+  let hgTimerId = null;
   let gFoc = false;
   let supFoc = false;
   let destroyed = false;
@@ -201,6 +204,29 @@ export function createGameController(opts = {}) {
     const s = seedSeq; seedSeq = normalizeSeed(seedSeq + 1); return s;
   };
   const cancelExpTimer = () => { if (expiryTimerId !== null) { clk.clearTimeout(expiryTimerId); expiryTimerId = null; } };
+  const stopHourglassTicker = () => { if (hgTimerId !== null) { clk.clearTimeout(hgTimerId); hgTimerId = null; } };
+  const startHourglassTicker = () => {
+    stopHourglassTicker();
+    if (destroyed || !R.active || R.mode === 'relaxed' || R.manualPaused || ui.getScreen() !== S.S07_ACTIVE_PLAY || getMotion() === 'reduced') return;
+    const tickHg = () => {
+      hgTimerId = null;
+      if (destroyed || !R.active || R.mode === 'relaxed' || R.manualPaused || ui.getScreen() !== S.S07_ACTIVE_PLAY || getMotion() === 'reduced') return;
+      const isDesk = ui.getLayout().vpClass === 'D';
+      const svg = $(isDesk ? 'hud-hourglass-desktop' : 'hud-hourglass-compact');
+      if (svg) {
+        updateHourglassSvg(svg, {
+          remainingMs: scheduler.getRemainingMs(),
+          totalMs: (R.durationSec || SCORING.defaultDurationSec) * 1000,
+          isLastLight: R.isLastLight,
+          running: true,
+          reducedMotion: false,
+          nowMs: clk.now(),
+        });
+      }
+      hgTimerId = clk.setTimeout(tickHg, 160);
+    };
+    hgTimerId = clk.setTimeout(tickHg, 160);
+  };
   const clrFoc = () => { gFoc = false; renderer.setState({ focusedVisualIndex: -1 }); };
   const untVeins = () => {
     if (R.ruleset === 'classic' || !R.board) return [];
@@ -218,10 +244,11 @@ export function createGameController(opts = {}) {
   const currentMusicMeta = () => ({ rivalId: R.mode === 'rival' ? R.rivalId : null, ruleset: R.ruleset });
   const openSet = (p = {}) => { ensureRendererReady({ renderInitial: true }); syncSettingsUi(); const st = storage.getStatus(); ui.openSettings({ ...p, newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable }); };
   const setRotateNudge = (on) => { $('btn-rotate-cw')?.classList?.toggle('is-rotate-nudge', Boolean(on)); };
-  const cancelAll = () => { cancelExpTimer(); setRotateNudge(false); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
+  const cancelAll = () => { cancelExpTimer(); stopHourglassTicker(); setRotateNudge(false); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
 
   const scheduler = new RoundClockScheduler(clk);
   const particles = createParticlePool({ clock: clk, seed: seedSeq });
+  const defs = createDefsController({ document: doc, window: win });
   const initSt = storage.getState().settings;
   let hooks = null;
   const audio = createAudioEngine({
@@ -229,6 +256,7 @@ export function createGameController(opts = {}) {
     muted: Boolean(initSt.audio.muted),
     sfxVolume: initSt.audio.sfxVolume,
     musicVolume: initSt.audio.musicVolume,
+    ambienceVolume: initSt.audio.ambienceVolume,
     motionProfile: getMotion(),
     seed: seedSeq,
     createAudioContext: opts.createAudioContext,
@@ -928,7 +956,12 @@ export function createGameController(opts = {}) {
     const st = storage.getState().settings;
     const sfx = Math.round((st.audio.sfxVolume ?? AUDIO.defaultSfxVolume) * 100);
     const mus = Math.round((st.audio.musicVolume ?? AUDIO.defaultMusicVolume) * 100);
-    for (const [rId, vId, pct] of [['set-sfx-range', 'set-sfx-val', sfx], ['pause-sfx-range', 'pause-sfx-val', sfx], ['set-music-range', 'set-music-val', mus], ['pause-music-range', 'pause-music-val', mus]]) {
+    const amb = Math.round((st.audio.ambienceVolume ?? AUDIO.defaultAmbienceVolume) * 100);
+    for (const [rId, vId, pct] of [
+      ['set-sfx-range', 'set-sfx-val', sfx], ['pause-sfx-range', 'pause-sfx-val', sfx],
+      ['set-music-range', 'set-music-val', mus], ['pause-music-range', 'pause-music-val', mus],
+      ['set-ambience-range', 'set-ambience-val', amb], ['pause-ambience-range', 'pause-ambience-val', amb],
+    ]) {
       const rEl = $(rId), vEl = $(vId);
       if (rEl) { rEl.value = String(pct); rEl.setAttribute('aria-valuetext', `${pct}%`); rEl.style?.setProperty?.('--pct', `${pct}%`); }
       if (vEl) vEl.textContent = `${pct}%`;
@@ -947,7 +980,12 @@ export function createGameController(opts = {}) {
         b.setAttribute('tabindex', on ? '0' : '-1');
       }
     }
-    for (const [id, on] of [['btn-set-contrast', st.contrast === 'high'], ['btn-pause-contrast', st.contrast === 'high'], ['btn-set-taponly', Boolean(st.tapOnly)], ['btn-pause-taponly', Boolean(st.tapOnly)]]) {
+    const lowTimeOn = st.audio.lowTimeAlert !== false;
+    for (const [id, on] of [
+      ['btn-set-lowtime-alert', lowTimeOn], ['btn-pause-lowtime-alert', lowTimeOn],
+      ['btn-set-contrast', st.contrast === 'high'], ['btn-pause-contrast', st.contrast === 'high'],
+      ['btn-set-taponly', Boolean(st.tapOnly)], ['btn-pause-taponly', Boolean(st.tapOnly)],
+    ]) {
       $(id)?.setAttribute('aria-checked', on ? 'true' : 'false');
     }
     const rb = $('btn-reset-save');
@@ -964,8 +1002,9 @@ export function createGameController(opts = {}) {
       const cur = audio.getDebugState();
       const sfx = st.audio.sfxVolume ?? AUDIO.defaultSfxVolume;
       const mus = st.audio.musicVolume ?? AUDIO.defaultMusicVolume;
+      const amb = st.audio.ambienceVolume ?? AUDIO.defaultAmbienceVolume;
       const muted = Boolean(st.audio.muted);
-      audio.setVolumes({ sfxVolume: sfx, musicVolume: mus, immediate: true });
+      audio.setVolumes({ sfxVolume: sfx, musicVolume: mus, ambienceVolume: amb, immediate: true });
       if (cur.muted !== muted) audio.setMuted(muted);
     }
     input.setTapOnly(Boolean(st.tapOnly));
@@ -974,6 +1013,10 @@ export function createGameController(opts = {}) {
       applyGraphicsQualityLive({ fromUser: true });
     }
     renderer.setState({ highContrast: st.contrast === 'high', orientationMode: R.orientationMode, motionProfile: getMotion() });
+    if (R.active && R.mode !== 'relaxed' && ui.getScreen() === S.S07_ACTIVE_PLAY) {
+      if (getMotion() === 'reduced') stopHourglassTicker();
+      else startHourglassTicker();
+    }
     syncLayoutAll({ immediate: true });
     syncSettingsUi();
   }
@@ -998,10 +1041,12 @@ export function createGameController(opts = {}) {
       dailyStatus = 'in_progress';
       dailyRemainingMs = res.checkpoint ? res.checkpoint.remainingMs : d.checkpoint.remainingMs;
     }
+    const resumableRun = storage.getResumableRun(today, clk.epochNow());
     return ui.applyTitleState({
       roundsCompleted: sv.onboarding.roundsCompleted, dailyStatus, dailyRemainingMs,
       specimenCollected: sp.collected, specimenTotal: sp.total,
       newerVersionBlocked: st.newerVersionBlocked, storageAvailable: st.storageAvailable,
+      resumableRun,
     });
   }
 
@@ -1073,7 +1118,12 @@ export function createGameController(opts = {}) {
       if (pulse) audio.playCue('relaxed_milestone', { harvestPct: R.harvestInfo.pct });
     }
     ui.updateHudSlots({
-      mode: R.mode, ruleset: R.ruleset, remainingMs: rel ? Infinity : scheduler.getRemainingMs(),
+      mode: R.mode, ruleset: R.ruleset,
+      remainingMs: rel ? Infinity : scheduler.getRemainingMs(),
+      totalDurationMs: rel ? 180000 : (R.durationSec || SCORING.defaultDurationSec) * 1000,
+      hourglassRunning: R.active && !rel && !R.manualPaused && ui.getScreen() === S.S07_ACTIVE_PLAY,
+      reducedMotion: getMotion() === 'reduced',
+      nowMs: clk.now(),
       isLastLight: R.isLastLight, wordCount: R.claims.length, score: R.score, specimenCount: R.awardedSpec.size,
       rankInfo: R.rankInfo ? {
         isCrown: R.rankInfo.isCrown, rank: R.rankInfo.currentRank, nextRank: R.rankInfo.nextRank,
@@ -1148,11 +1198,49 @@ export function createGameController(opts = {}) {
     R.prevChainVeinHits = vh;
   }
 
+  function saveCurrentActiveRun(pausedOverride) {
+    if (!R.active || !R.board) return false;
+    // Official Daily Dig persists via its own anti-cheat dailyInProgress checkpoint
+    if (R.mode === 'daily' && !R.isPracticeDaily) return false;
+    const rel = R.mode === 'relaxed';
+    const remMs = rel ? null : scheduler.getRemainingMs();
+    if (!rel && (!Number.isFinite(remMs) || remMs <= 0)) return false;
+    storage.saveActiveRun({
+      mode: R.mode,
+      ruleset: R.ruleset,
+      gridSize: R.gridSize,
+      durationSec: rel ? 180 : R.durationSec,
+      rivalId: R.mode === 'rival' ? R.rivalId : null,
+      dailyDate: R.mode === 'daily' ? R.dailyDate : null,
+      isPracticeDaily: Boolean(R.isPracticeDaily),
+      boardSeed: R.board.baseSeed,
+      orientationMode: R.orientationMode,
+      faces: [...R.board.faces],
+      cubeFaces: R.board.cubeFaces ? R.board.cubeFaces.map((f) => [...f]) : null,
+      cubeOrientations: R.board.cubeOrientations ? [...R.board.cubeOrientations] : [],
+      veinIndices: [...R.board.veinIndices],
+      rotation: R.rotation,
+      claimedPaths: R.claims.map((c) => ({ word: c.word, path: [...c.path] })),
+      foundWords: R.claims.map((c) => c.word),
+      remainingMs: remMs,
+      elapsedMs: scheduler.getElapsedMs(),
+      glintsLeft: R.glintsLeft,
+      glintCube: R.glintCube,
+      glintLen: R.glintLen,
+      midwayFired: Boolean(R.midwayFired),
+      isLastLight: Boolean(R.isLastLight),
+      paused: pausedOverride !== undefined ? Boolean(pausedOverride) : Boolean(R.manualPaused),
+    }, { nowEpochMs: clk.epochNow() });
+    return true;
+  }
+
   function rotateBoard(dir) {
     const scr = ui.getScreen();
     if ((scr !== S.S07_ACTIVE_PLAY && !inAssayScreen(scr)) || rig.isVeiled()) return null;
     clearGhost();
-    return input.rotateTray(dir < 0 ? -1 : 1);
+    const res = input.rotateTray(dir < 0 ? -1 : 1);
+    if (R.active && scr === S.S07_ACTIVE_PLAY) saveCurrentActiveRun(false);
+    return res;
   }
 
   function centersForPath(path) {
@@ -1238,6 +1326,8 @@ export function createGameController(opts = {}) {
         remainingMs: scheduler.getRemainingMs(),
         paused: false,
       });
+    } else if (!isRes && R.active) {
+      saveCurrentActiveRun(false);
     }
     if (!opt.skipVisuals) {
       rig.triggerWordClaim({
@@ -1408,10 +1498,13 @@ export function createGameController(opts = {}) {
           const sec = Math.ceil(remainingMs / 1000);
           if (sec >= 1 && sec <= AUDIO.lastLightEscapementExclusiveSec && sec !== R.lastEscapementSec) {
             R.lastEscapementSec = sec;
-            audio.playCue('last_light_escapement', { sec, finalFive: sec <= 5 });
+            if (storage.getState().settings.audio.lowTimeAlert !== false) {
+              audio.playCue('last_light_escapement', { sec, finalFive: sec <= 5 });
+            }
           }
         }
         if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ remainingMs, paused: false });
+        else saveCurrentActiveRun(false);
       },
       onRivalPip: ({ index }) => {
         if (!R.active || !R.rivalPlan) return;
@@ -1427,13 +1520,17 @@ export function createGameController(opts = {}) {
         } else if (id === 'last_light') {
           const lastLightSec = getLastLightSec(R.durationSec);
           R.isLastLight = true; rig.triggerLastLightEntry(untVeins()); renderer.requestRender(); syncHud();
-          audio.playCue('last_light_entry', { sec: lastLightSec });
+          if (storage.getState().settings.audio.lowTimeAlert !== false) {
+            audio.playCue('last_light_entry', { sec: lastLightSec });
+          }
           audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());
           ariaGrid.getAnnouncer().announceTimerMilestone(lastLightSec, { isLastLight: true });
         } else if (id === 'final_15s') {
           if (R.lastEscapementSec !== 15) {
             R.lastEscapementSec = 15;
-            audio.playCue('last_light_escapement', { sec: 15, finalFive: false });
+            if (storage.getState().settings.audio.lowTimeAlert !== false) {
+              audio.playCue('last_light_escapement', { sec: 15, finalFive: false });
+            }
           }
           ariaGrid.getAnnouncer().announceTimerMilestone(15);
         } else if (id === 'final_5s') ariaGrid.getAnnouncer().announceTimerMilestone(5);
@@ -1465,17 +1562,59 @@ export function createGameController(opts = {}) {
       });
       if (tRes.durationMs > 0) {
         scheduler.pause();
-        audio.playCue('tray_tumble', { landingTimestampsMs: tRes.landingTimestampsMs, ruleset: R.ruleset });
+        audio.playCue('tray_tumble', { landingTimestampsMs: tRes.landingTimestampsMs, ruleset: R.ruleset, durationMs: tRes.durationMs, seed: R.board.baseSeed });
       }
     }
     if (R.mode === 'daily' && !R.isPracticeDaily && Number.isFinite(opt.remainingMs)) {
       storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: false });
+    } else if (!(R.mode === 'daily' && !R.isPracticeDaily)) {
+      saveCurrentActiveRun(false);
     }
     if (!rel && scheduler.getRemainingMs() <= getLastLightSec(R.durationSec) * 1000) {
       R.isLastLight = true; rig.triggerLastLightEntry(untVeins());
       audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());
     }
     syncHud(); showEmptyPreview(); syncAria(); renderer.requestRender();
+    startHourglassTicker();
+  }
+
+  function continueSavedRun() {
+    if (!dictReady) { queuedStart = () => continueSavedRun(); ui.setScreen(S.S01_BOOT_LOADING); return dictPromise.then(() => getState()); }
+    const today = getLocalDateString(clk.epochNow());
+    const res = storage.getResumableRun(today, clk.epochNow());
+    if (!res) return getState();
+    if (res.kind === 'daily_official') return openDailyFlow({});
+    const ar = res.activeRun;
+    if (!ar) return getState();
+    const board = createBoardFromFaces(ar.faces, dict, {
+      gridSize: ar.gridSize, ruleset: ar.ruleset, veinIndices: ar.veinIndices, allowAdjacentVeins: true,
+      seed: ar.boardSeed, specimens: specData,
+      cubeOrientations: ar.cubeOrientations, cubeFaces: ar.cubeFaces || undefined,
+    });
+    mountRound(
+      { mode: ar.mode, gridSize: ar.gridSize, ruleset: ar.ruleset, durationSec: ar.mode === 'relaxed' ? 0 : ar.durationSec, board, dailyDate: ar.dailyDate || null },
+      { rivalId: ar.rivalId || 'boone', isPracticeDaily: Boolean(ar.isPracticeDaily), resumeClaims: ar.claimedPaths, resumeWords: ar.foundWords },
+    );
+    R.rotation = ar.rotation || 0;
+    R.orientationMode = ar.orientationMode || R.orientationMode;
+    R.glintsLeft = ar.glintsLeft;
+    R.glintCube = ar.glintCube;
+    R.glintLen = ar.glintLen;
+    R.midwayFired = Boolean(ar.midwayFired);
+    R.isLastLight = Boolean(ar.isLastLight);
+    if (R.mode === 'rival' && R.rivalPlan) {
+      R.rivalClaims = getRivalClaimsUpTo(R.rivalPlan, ar.elapsedMs || 0).claimsFiled;
+    }
+    renderer.setBoard({
+      faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset,
+      dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed, rotation: R.rotation,
+      cubeOrientations: R.board.cubeOrientations, cubeFaces: R.board.cubeFaces, orientationMode: R.orientationMode,
+    });
+    renderer.setState({ glintCellIndex: R.mode === 'relaxed' ? R.glintCube : -1, orientationMode: R.orientationMode });
+    rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: R.rotation });
+    input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: R.rotation });
+    beginActivePlay({ skipVeil: true, remainingMs: ar.mode === 'relaxed' ? undefined : ar.remainingMs });
+    return getState();
   }
 
   function startMode(cfg = {}) {
@@ -1551,10 +1690,13 @@ export function createGameController(opts = {}) {
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return false;
     const isManualPause = reason !== 'visibilitychange' && reason !== 'window_blur';
     R.manualPaused = isManualPause;
+    stopHourglassTicker();
     clearGhost(); setRotateNudge(false); clrFoc(); input.abortActiveDrag('pause'); input.setVeiled(true);
     rig.snapVeilClosed(); renderer.snapVeilClosed(); ariaGrid.stripForVeil(); scheduler.pause();
     if (R.mode === 'daily' && !R.isPracticeDaily) {
       storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: isManualPause });
+    } else {
+      saveCurrentActiveRun(isManualPause);
     }
     ui.openPauseVeil({ mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), remainingMs: R.mode === 'relaxed' ? 0 : scheduler.getRemainingMs() });
     syncLayoutAll({ immediate: true }); renderer.renderFrame();
@@ -1569,6 +1711,8 @@ export function createGameController(opts = {}) {
     ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); renderer.openFromPause(); input.setVeiled(false); scheduler.resume();
     syncLayoutAll({ immediate: true }); syncHud(); syncAria(); renderer.renderFrame();
     if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: false });
+    else saveCurrentActiveRun(false);
+    startHourglassTicker();
     audio.resumeFromPause(reason);
     return true;
   }
@@ -1586,9 +1730,13 @@ export function createGameController(opts = {}) {
       R.manualPaused = true;
       if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: true });
       returnToTitle();
+    } else if (act === 'save_exit') {
+      R.manualPaused = true;
+      saveCurrentActiveRun(true);
+      returnToTitle();
     } else if (act === 'daily_finish_early') { R.active = true; expireRound({ skipAutoCommit: true, immediateAssay: true }); }
-    else if (act === 'restart') replayCurrent();
-    else if (act === 'quit') returnToTitle();
+    else if (act === 'restart') { storage.clearActiveRun(); replayCurrent(); }
+    else if (act === 'quit') { storage.clearActiveRun(); returnToTitle(); }
   }
 
   function triggerGlint() {
@@ -1608,6 +1756,7 @@ export function createGameController(opts = {}) {
     if (res.consumeCharge) R.glintsLeft = Math.max(0, R.glintsLeft - 1);
     R.glintCube = res.targetCube; R.glintLen = res.length;
     renderer.setState({ glintCellIndex: R.glintCube }); syncHud(); syncAria();
+    saveCurrentActiveRun(false);
     ui.updateTracePreview({ phase: 'empty', gridSize: R.gridSize, ruleset: R.ruleset, glintActive: true, glintWordLen: res.length });
     audio.playCue('relaxed_glint', { cube: res.targetCube, remaining: R.glintsLeft });
     ariaGrid.getAnnouncer().announcePolite(res.message);
@@ -1616,7 +1765,7 @@ export function createGameController(opts = {}) {
 
   function expireRound(opt = {}) {
     if (!R.board) return;
-    R.active = false; scheduler.stop(); clearGhost(); setRotateNudge(false); hideRelaxedConfirm();
+    R.active = false; stopHourglassTicker(); scheduler.stop(); clearGhost(); setRotateNudge(false); hideRelaxedConfirm();
     if (R.glintCube >= 0) { R.glintCube = -1; renderer.setState({ glintCellIndex: -1 }); }
     const exp = input.onRoundExpire();
     R.autoBanked = 0;
@@ -1665,6 +1814,7 @@ export function createGameController(opts = {}) {
   }
 
   function enterAssay(expAt) {
+    storage.clearActiveRun();
     if (R.mode === 'solo' || R.mode === 'relaxed') zeroSpecStreak = R.board.specimenHits === 0 ? zeroSpecStreak + 1 : 0;
     let bestNote = '';
     const st = storage.getStatus();
@@ -1805,6 +1955,155 @@ export function createGameController(opts = {}) {
       if ($('btn-next-dig-label')) $('btn-next-dig-label').textContent = R.nextDig.label;
     }
     syncLayoutAll({ immediate: true }); renderAssayList(); syncAria(); renderer.requestRender();
+    defs.ensureLoaded().then(() => { if (inAssayScreen() && R.assayWord) renderAssayDefinition(R.assayWord); }).catch(() => {});
+    renderAssayDefinition(R.assayWord);
+  }
+
+  function renderAssayDefinition(word) {
+    const card = $('assay-def-card');
+    const hint = $('assay-hint-line');
+    if (!card) return;
+    const w = normalizeWord(word);
+    if (!w) {
+      card.setAttribute('hidden', '');
+      if (hint) hint.removeAttribute('hidden');
+      return;
+    }
+    card.removeAttribute('hidden');
+    if (hint) hint.setAttribute('hidden', '');
+    if ($('assay-def-word')) $('assay-def-word').textContent = w;
+    const badgeEl = $('assay-def-badge');
+    const bodyEl = $('assay-def-body');
+    const isSpec = Boolean(specMap && specMap.has(w));
+    if (badgeEl) {
+      badgeEl.setAttribute('data-spec', isSpec ? '1' : '0');
+      badgeEl.textContent = isSpec ? '✦ Specimen' : w.length >= 4 ? 'Valid · 4×4 & 5×5' : 'Valid · 4×4 only';
+    }
+    if (!bodyEl) return;
+    if (!defs.isReady()) {
+      bodyEl.textContent = 'Loading offline meaning…';
+      defs.ensureLoaded().then(() => {
+        if (inAssayScreen() && R.assayWord === w) renderAssayDefinition(w);
+      }).catch(() => {
+        if (inAssayScreen() && R.assayWord === w && bodyEl) {
+          bodyEl.textContent = 'Valid word in Quartz Scramble.';
+        }
+      });
+      return;
+    }
+    const def = defs.lookup(w);
+    if (def && def.senses && def.senses.length > 0) {
+      if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
+      if (doc?.createElement) {
+        const s0 = def.senses[0];
+        const pos = doc.createElement('span');
+        pos.className = 'assay-def-card__pos';
+        pos.textContent = s0.pos;
+        bodyEl.appendChild(pos);
+        const prefix = def.inflectionNote ? `(${def.inflectionNote}) ` : '';
+        bodyEl.appendChild(doc.createTextNode(`${prefix}${s0.gloss}`));
+      } else {
+        bodyEl.textContent = `${def.senses[0].pos}. ${def.senses[0].gloss}`;
+      }
+    } else {
+      bodyEl.textContent = 'Valid word in Quartz Scramble’s word list.';
+    }
+  }
+
+  function renderWordCheckResult(res, loadingDefs = false) {
+    if ($('wc-result-word')) $('wc-result-word').textContent = res.word || 'Ready';
+    const badge = $('wc-result-badge');
+    if (badge) {
+      badge.setAttribute('data-status', res.status || 'empty');
+      badge.textContent = res.verdictLabel || '';
+    }
+    const specBadge = $('wc-result-spec');
+    if (specBadge) {
+      if (res.isSpecimen) specBadge.removeAttribute('hidden');
+      else specBadge.setAttribute('hidden', '');
+    }
+    if ($('wc-result-detail')) $('wc-result-detail').textContent = res.verdictDetail || '';
+    const infEl = $('wc-result-inflect');
+    if (infEl) {
+      if (res.inflectionNote) {
+        infEl.textContent = `Form note: ${res.inflectionNote}`;
+        infEl.removeAttribute('hidden');
+      } else {
+        infEl.textContent = '';
+        infEl.setAttribute('hidden', '');
+      }
+    }
+    const ul = $('wc-result-senses');
+    if (!ul) return;
+    if (ul.replaceChildren) ul.replaceChildren(); else ul.textContent = '';
+    if (!res.viable) {
+      ul.setAttribute('hidden', '');
+      return;
+    }
+    if (loadingDefs && (!res.senses || !res.senses.length)) {
+      if (doc?.createElement) {
+        const li = doc.createElement('li');
+        li.className = 'wc-sense';
+        li.textContent = 'Loading offline definition…';
+        ul.appendChild(li);
+      }
+      ul.removeAttribute('hidden');
+      return;
+    }
+    if (res.senses && res.senses.length > 0 && doc?.createElement) {
+      for (const s of res.senses) {
+        const li = doc.createElement('li');
+        li.className = 'wc-sense';
+        const pos = doc.createElement('span');
+        pos.className = 'wc-sense__pos';
+        pos.textContent = s.pos;
+        const txtNode = doc.createElement('span');
+        txtNode.textContent = s.gloss;
+        li.appendChild(pos);
+        li.appendChild(txtNode);
+        ul.appendChild(li);
+      }
+      ul.removeAttribute('hidden');
+    } else if (doc?.createElement) {
+      const li = doc.createElement('li');
+      li.className = 'wc-sense';
+      li.textContent = 'Counts as a valid word (no short offline definition available for this entry).';
+      ul.appendChild(li);
+      ul.removeAttribute('hidden');
+    }
+  }
+
+  function runWordCheck(rawQuery) {
+    const res = defs.checkWord(rawQuery, { dict, specimenMap: specMap });
+    const needDefs = res.viable && !defs.isReady();
+    renderWordCheckResult(res, needDefs);
+    if (needDefs) {
+      defs.ensureLoaded().then(() => {
+        if (ui.getScreen() === S.S13_WORD_CHECK) {
+          const curVal = $('wc-input') ? $('wc-input').value : rawQuery;
+          renderWordCheckResult(defs.checkWord(curVal, { dict, specimenMap: specMap }), false);
+        }
+      }).catch(() => {
+        if (ui.getScreen() === S.S13_WORD_CHECK) {
+          renderWordCheckResult(defs.checkWord(rawQuery, { dict, specimenMap: specMap }), false);
+        }
+      });
+    }
+    return res;
+  }
+
+  function openWordCheckSheet(prefillWord = '', opt = {}) {
+    const scr = ui.getScreen();
+    if ((scr === S.S07_ACTIVE_PLAY || scr === S.S08_PAUSED_VEILED) && R.mode !== 'relaxed') {
+      return { opened: false, reason: 'locked_during_timed_round' };
+    }
+    ui.openWordCheck(opt);
+    defs.ensureLoaded().catch(() => {});
+    const inp = $('wc-input');
+    const initial = normalizeWord(prefillWord);
+    if (inp) inp.value = initial;
+    const res = runWordCheck(initial);
+    return { opened: true, result: res };
   }
 
   function filteredAssay() {
@@ -1930,7 +2229,7 @@ export function createGameController(opts = {}) {
     rig.startAssayPathCascade(path, { isSpecimen: entry.isSpecimen });
     renderer.setState({ assayPath: path, assayPathIsSpecimen: entry.isSpecimen }); renderer.requestRender();
     audio.playCue('assay_path_ripple', { word: entry.word, isSpecimen: entry.isSpecimen });
-    syncAria(); renderAssayList();
+    syncAria(); renderAssayList(); renderAssayDefinition(entry.word);
     return { word: entry.word, path, isSpecimen: entry.isSpecimen };
   }
 
@@ -1971,7 +2270,7 @@ export function createGameController(opts = {}) {
     if (snap.selectedWord) R.assayWord = snap.selectedWord;
     input.setAssayMode(true);
     input.setVeiled(!(snap.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A'));
-    renderAssayList(); syncAria(); renderer.requestRender();
+    renderAssayList(); renderAssayDefinition(R.assayWord); syncAria(); renderer.requestRender();
   }
 
   function replayCurrent() {
@@ -2020,16 +2319,24 @@ export function createGameController(opts = {}) {
     const on = (el, t, fn) => { if (!el?.addEventListener) return; el.addEventListener(t, fn); unbinds.push(() => el.removeEventListener(t, fn)); };
     const click = (id, fn) => on($(id), 'click', fn);
 
-    click('btn-quick-dig', () => startMode({ mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz' }));
-    click('btn-quick-dig-5', () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: 'quartz' }));
+    click('btn-continue-game', () => continueSavedRun());
+    click('btn-quick-dig', () => { storage.clearActiveRun(); startMode({ mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz' }); });
+    click('btn-quick-dig-5', () => { storage.clearActiveRun(); startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: 'quartz' }); });
     click('btn-daily-dig', () => openDailyFlow({}));
     click('btn-more-modes', () => ui.openModeDrawer({ defaultTab: 'rival', rivalRecords: storage.getState().rivals, cubeOrientation: storage.getState().settings.cubeOrientation }));
     for (const id of ['btn-nav-specimens', 'title-specimen-peek', 'btn-assay-open-case']) {
       click(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id }); art.prefetchSpecimenVignettes(); });
     }
+    click('btn-nav-wordcheck', () => openWordCheckSheet('', { returnFocusId: 'btn-nav-wordcheck' }));
+    click('btn-s05-wordcheck', () => openWordCheckSheet('', { returnFocusId: 'btn-nav-settings' }));
+    click('btn-assay-wordcheck', () => openWordCheckSheet(R.assayWord || '', { returnFocusId: 'btn-assay-wordcheck' }));
+    click('btn-assay-wordcheck-mini', () => openWordCheckSheet(R.assayWord || '', { returnFocusId: 'btn-assay-wordcheck-mini' }));
+    click('btn-pause-wordcheck', () => { if (R.mode === 'relaxed') openWordCheckSheet('', { returnFocusId: 'btn-pause-wordcheck' }); });
     click('btn-nav-settings', () => openSet({ tab: 'settings' }));
     click('btn-nav-howto', () => openSet({ tab: 'howto', returnFocusId: 'btn-nav-howto' }));
     click('btn-nav-about', () => ui.openAbout({}));
+    on($('wc-form'), 'submit', (ev) => { ev.preventDefault?.(); runWordCheck($('wc-input')?.value || ''); });
+    on($('wc-input'), 'input', () => { const v = $('wc-input')?.value || ''; if (!v.trim()) runWordCheck(''); });
     click('btn-s06-latch', () => openSluiceFromS06());
     click('btn-s06-back', () => returnToTitle());
     click('btn-trace-preview', () => { if (ui.getScreen() === S.S07_ACTIVE_PLAY) input.claimFromTracePreview(); });
@@ -2039,6 +2346,7 @@ export function createGameController(opts = {}) {
     click('btn-pause-resume-rail', () => resumeRound('rail_button'));
     click('btn-pause-daily-save', () => { if (R.mode === 'daily' && !R.isPracticeDaily) ui.requestPauseAction('daily_save_exit', { mode: 'daily', isPracticeDaily: false }); });
     click('btn-pause-daily-finish', () => { if (R.mode === 'daily' && !R.isPracticeDaily) ui.requestPauseAction('daily_finish_early', { mode: 'daily', isPracticeDaily: false }); });
+    click('btn-pause-save-exit', () => { if (!(R.mode === 'daily' && !R.isPracticeDaily)) ui.requestPauseAction('save_exit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily) }); });
     click('btn-pause-restart', () => ui.requestPauseAction('restart', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
     click('btn-pause-quit', () => ui.requestPauseAction('quit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
     click('btn-assay-title', () => returnToTitle());
@@ -2065,14 +2373,19 @@ export function createGameController(opts = {}) {
       on(doc, 'keydown', () => { supFoc = false; });
     }
     let lastSliderAudMs = -Infinity;
-    for (const [id, ch] of [['set-sfx-range', 'sfx'], ['pause-sfx-range', 'sfx'], ['set-music-range', 'music'], ['pause-music-range', 'music']]) {
+    for (const [id, ch] of [
+      ['set-sfx-range', 'sfx'], ['pause-sfx-range', 'sfx'],
+      ['set-music-range', 'music'], ['pause-music-range', 'music'],
+      ['set-ambience-range', 'ambience'], ['pause-ambience-range', 'ambience'],
+    ]) {
       const el = $(id);
       if (!el) continue;
       const applyVol = (audition) => {
         const v = Math.max(0, Math.min(1, Number(el.value) / 100));
-        storage.updateSettings({ audio: ch === 'sfx' ? { sfxVolume: v } : { musicVolume: v } });
+        const audioPatch = ch === 'sfx' ? { sfxVolume: v } : ch === 'music' ? { musicVolume: v } : { ambienceVolume: v };
+        storage.updateSettings({ audio: audioPatch });
         syncSettingsUi();
-        audio.setVolumes(ch === 'sfx' ? { sfxVolume: v, immediate: true } : { musicVolume: v, immediate: true });
+        audio.setVolumes({ ...audioPatch, immediate: true });
         const now = clk.now();
         if (audition || now - lastSliderAudMs >= 140) {
           lastSliderAudMs = now;
@@ -2095,6 +2408,7 @@ export function createGameController(opts = {}) {
         });
       }
     }
+    for (const id of ['btn-set-lowtime-alert', 'btn-pause-lowtime-alert']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ audio: { lowTimeAlert: storage.getState().settings.audio.lowTimeAlert === false } }); });
     for (const id of ['btn-set-contrast', 'btn-pause-contrast']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ contrast: storage.getState().settings.contrast === 'high' ? 'standard' : 'high' }); });
     for (const id of ['btn-set-taponly', 'btn-pause-taponly']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ tapOnly: !storage.getState().settings.tapOnly }); });
 
@@ -2113,6 +2427,8 @@ export function createGameController(opts = {}) {
         audio.suspendForHidden('pagehide'); input.abortActiveDrag('pagehide');
         if (R.active && R.mode === 'daily' && !R.isPracticeDaily) {
           storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: Boolean(R.manualPaused) });
+        } else if (R.active) {
+          saveCurrentActiveRun(Boolean(R.manualPaused));
         }
       });
       on(win, 'blur', () => {
@@ -2194,6 +2510,10 @@ export function createGameController(opts = {}) {
       contrast: sv.settings.contrast, uiScale: sv.settings.uiScale, handedness: sv.settings.handedness,
       tapOnly: Boolean(sv.settings.tapOnly), muted: Boolean(sv.settings.audio.muted),
       sfxVolume: sv.settings.audio.sfxVolume, musicVolume: sv.settings.audio.musicVolume,
+      ambienceVolume: sv.settings.audio.ambienceVolume,
+      lowTimeAlert: sv.settings.audio.lowTimeAlert !== false,
+      hasResumableRun: Boolean(storage.getResumableRun(getLocalDateString(clk.epochNow()), clk.epochNow())),
+      defsReady: defs.isReady(),
       audioState: audio.getDebugState(),
       newerVersionBlocked: st.newerVersionBlocked, storageAvailable: st.storageAvailable,
       roundsCompleted: sv.onboarding.roundsCompleted, specimensCollected: sp.collected, specimensFieldAssayed: sp.fieldAssayed,
@@ -2235,10 +2555,11 @@ export function createGameController(opts = {}) {
   function act(verb, payload = {}) {
     const p = payload && typeof payload === 'object' ? payload : {};
     switch (verb) {
-      case 'startSolo': return startMode({ mode: 'solo', gridSize: p.gridSize ?? 4, durationSec: p.durationSec ?? 180, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil, openPreStartVeil: p.openPreStartVeil });
+      case 'startSolo': storage.clearActiveRun(); return startMode({ mode: 'solo', gridSize: p.gridSize ?? 4, durationSec: p.durationSec ?? 180, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil, openPreStartVeil: p.openPreStartVeil });
       case 'startDaily': return openDailyFlow({ ruleset: p.ruleset ?? 'quartz', dateStr: p.dateStr, openSluice: p.openSluice, skipVeil: p.skipVeil });
-      case 'startRival': return startMode({ mode: 'rival', rivalId: p.rivalId ?? 'boone', gridSize: p.gridSize ?? 4, durationSec: p.durationSec ?? 180, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil, openPreStartVeil: p.openPreStartVeil });
-      case 'startRelaxed': return startMode({ mode: 'relaxed', gridSize: p.gridSize ?? 4, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil });
+      case 'startRival': storage.clearActiveRun(); return startMode({ mode: 'rival', rivalId: p.rivalId ?? 'boone', gridSize: p.gridSize ?? 4, durationSec: p.durationSec ?? 180, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil, openPreStartVeil: p.openPreStartVeil });
+      case 'startRelaxed': storage.clearActiveRun(); return startMode({ mode: 'relaxed', gridSize: p.gridSize ?? 4, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil });
+      case 'continueGame': return continueSavedRun();
       case 'openSluice': return openSluiceFromS06(p);
       case 'rotate': return rotateBoard(typeof payload === 'number' ? payload : (p.dir ?? 1));
       case 'skipTumble': return skipActiveTumble();
@@ -2321,6 +2642,18 @@ export function createGameController(opts = {}) {
       case 'setTapOnly': applySettings({ tapOnly: typeof payload === 'boolean' ? payload : Boolean(p.tapOnly) }); return getState();
       case 'setCubeOrientation': applySettings({ cubeOrientation: typeof payload === 'string' ? payload : p.cubeOrientation }); return getState();
       case 'setMute': return toggleMute(typeof payload === 'boolean' ? payload : p.muted);
+      case 'setAmbienceVolume': {
+        const v = Math.max(0, Math.min(1, Number(typeof payload === 'number' ? payload : p.ambienceVolume)));
+        applySettings({ audio: { ambienceVolume: v } });
+        return getState();
+      }
+      case 'setLowTimeAlert': {
+        const on = typeof payload === 'boolean' ? payload : Boolean(p.lowTimeAlert);
+        applySettings({ audio: { lowTimeAlert: on } });
+        return getState();
+      }
+      case 'openWordCheck': return openWordCheckSheet(typeof payload === 'string' ? payload : (p.word || ''), p);
+      case 'checkWord': return runWordCheck(typeof payload === 'string' ? payload : (p.word || ''));
       case 'cancelAllCeremonies': cancelAll(); return true;
       case 'openModeDrawer': return ui.openModeDrawer({ defaultTab: p.tab || 'rival', rivalRecords: storage.getState().rivals, cubeOrientation: storage.getState().settings.cubeOrientation });
       case 'openSpecimenCase': specimenUi.render({ trayId: p.trayId }); art.prefetchSpecimenVignettes(); return ui.openSpecimenCase({});

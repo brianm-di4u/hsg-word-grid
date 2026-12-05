@@ -3,11 +3,11 @@
   "provenance": "100% original role-stratified sets derived mathematically from 4..7L SCOWL-35 intersect ENABLE stem-weighted letter and bigram frequencies via Hamilton apportionment, Poisson-Binomial variance minimization, and bigram anti-clustering. Zero commercial dice tables.",
   "corpus": {
     "source": "4..7L SCOWL-35 intersect ENABLE minus data/blocklist.txt",
-    "words": 17277,
-    "tokens": 102977,
-    "bigrams": 85700,
+    "words": 17268,
+    "tokens": 102931,
+    "bigrams": 85663,
     "quDigraphs": 192,
-    "corpusSha256": "cd1761ce75456c3da29268e20f94b6ce87346cb43bb80c8e305bc46fef048972"
+    "corpusSha256": "9dd08ccfa1f44d15bf15aea5266d46b57eef49ece375b66bb5d160c1a535df4a"
   },
   "parameters": {
     "vowelExponent": 1.3,

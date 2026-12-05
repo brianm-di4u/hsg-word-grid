@@ -580,6 +580,7 @@ test('W6-S6-01: canonical schema uses hsg_word_grid_save_v1, all Section 3B fiel
   const def = createDefaultSave();
   assert.equal(def.schemaVersion, 1);
   assert.deepEqual(Object.keys(def).sort(), [
+    'activeRun',
     'career',
     'dailyInProgress',
     'dailyStreak',
@@ -597,11 +598,49 @@ test('W6-S6-01: canonical schema uses hsg_word_grid_save_v1, all Section 3B fiel
   assert.equal(Object.prototype.hasOwnProperty.call(def, 'daily_quartz'), false);
   assert.equal(def.settings.audio.sfxVolume, 0.85);
   assert.equal(def.settings.audio.musicVolume, 0.55);
+  assert.equal(def.settings.audio.ambienceVolume, 0.55);
+  assert.equal(def.settings.audio.lowTimeAlert, true);
+  assert.equal(def.activeRun, null);
   assert.deepEqual(Object.keys(def.rivals).sort(), ['boone', 'holloway', 'mercer', 'vance']);
 
-  // Sanitizer drops deprecated daily_quartz alias cleanly
-  const cleaned = sanitizeSave({ schemaVersion: 1, daily_quartz: { '2026-12-02': { score: 99 } } });
+  // Sanitizer drops deprecated daily_quartz alias cleanly & migrates legacy v1 audio settings losslessly
+  const cleaned = sanitizeSave({
+    schemaVersion: 1,
+    daily_quartz: { '2026-12-02': { score: 99 } },
+    settings: { audio: { sfxVolume: 0.7, musicVolume: 0.35, muted: false } },
+  });
   assert.equal(Object.prototype.hasOwnProperty.call(cleaned, 'daily_quartz'), false);
+  assert.equal(cleaned.settings.audio.ambienceVolume, 0.35, 'legacy v1 save without ambienceVolume inherits saved musicVolume');
+  assert.equal(cleaned.settings.audio.lowTimeAlert, true, 'legacy v1 save defaults lowTimeAlert to true');
+
+  // Cross-mode activeRun persistence, sanitization, resumable resolution & clearing
+  const runBackend = makeMockStorage();
+  const runMgr = createStorageManager({ backend: runBackend, eventTarget: null, nowEpoch: () => 1764700000000 });
+  runMgr.load();
+  const faces16 = ['Q', 'U', 'A', 'R', 'T', 'Z', 'S', 'P', 'R', 'I', 'N', 'G', 'V', 'E', 'I', 'N'];
+  const saved = runMgr.saveActiveRun({
+    mode: 'solo',
+    ruleset: 'quartz',
+    gridSize: 4,
+    durationSec: 180,
+    boardSeed: 42,
+    faces: faces16,
+    veinIndices: [1, 10],
+    rotation: 2,
+    claimedPaths: [{ word: 'QUARTZ', path: [0, 1, 2, 3, 4, 5] }],
+    foundWords: ['QUARTZ'],
+    remainingMs: 95000,
+    elapsedMs: 85000,
+  });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.persisted, true);
+  const resRun = runMgr.getResumableRun('2026-12-04', 1764700050000);
+  assert.equal(resRun.kind, 'active_run');
+  assert.equal(resRun.mode, 'solo');
+  assert.equal(resRun.remainingMs, 95000, 'Solo refresh preserves remaining clock');
+  assert.equal(resRun.wordCount, 1);
+  runMgr.clearActiveRun();
+  assert.equal(runMgr.getResumableRun('2026-12-04', 1764700050000), null);
 });
 
 test('W6-S6-01: Owner Decision 1 blocks writes at boot and mid-session pre-write when schemaVersion > 1', () => {

@@ -11,6 +11,7 @@ import { computeTrayLayout } from './render.js';
 import { RIVAL_META, SHARED_CLAIM_TIE_LABEL } from './rivals.js';
 import { bindTouchDedupButton } from './input.js';
 import { bindRovingGroup, createFocusManager, safeFocus } from './focus.js';
+import { updateHourglassSvg } from './hourglass.js';
 
 export const SCREENS = Object.freeze({
   S01_BOOT_LOADING: 'S01_BOOT_LOADING', S02_TITLE_BENCH: 'S02_TITLE_BENCH',
@@ -19,9 +20,10 @@ export const SCREENS = Object.freeze({
   S07_ACTIVE_PLAY: 'S07_ACTIVE_PLAY', S08_PAUSED_VEILED: 'S08_PAUSED_VEILED',
   S09_EXPIRY_AUTO_COMMIT: 'S09_EXPIRY_AUTO_COMMIT', S10_ASSAY_BEAT1_2_SUMMARY: 'S10_ASSAY_BEAT1_2_SUMMARY',
   S11_ASSAY_BEAT3_FORENSICS: 'S11_ASSAY_BEAT3_FORENSICS', S12_ABOUT_PROVENANCE: 'S12_ABOUT_PROVENANCE',
+  S13_WORD_CHECK: 'S13_WORD_CHECK',
 });
 const S = SCREENS;
-export const SHEET_SCREENS = Object.freeze([S.S03_MODE_RIVAL_DRAWER, S.S04_SPECIMEN_CASE, S.S05_RULES_AND_SETTINGS, S.S12_ABOUT_PROVENANCE]);
+export const SHEET_SCREENS = Object.freeze([S.S03_MODE_RIVAL_DRAWER, S.S04_SPECIMEN_CASE, S.S05_RULES_AND_SETTINGS, S.S12_ABOUT_PROVENANCE, S.S13_WORD_CHECK]);
 export const WORKBENCH_SCREENS = Object.freeze([S.S06_PRE_START_VEILED, S.S07_ACTIVE_PLAY, S.S08_PAUSED_VEILED, S.S09_EXPIRY_AUTO_COMMIT, S.S10_ASSAY_BEAT1_2_SUMMARY, S.S11_ASSAY_BEAT3_FORENSICS]);
 // Owner Decisions 4, 51 & 136: one plain vendor-neutral AI-art credit matching README.md & SAMPLES.md.
 export const AI_ART_CREDIT_LINE = 'Painted art generated for the Hot Springs Games collection with AI image tools from prompts kept in the repository.';
@@ -189,6 +191,20 @@ export function formatSlot4Telemetry(o = {}) {
 export function formatNk08FilterLabel(l, n) { return `Via ${String(l || '').trim() || '?'} (${Math.max(0, Math.floor(Number(n) || 0))}) · Clear`; }
 export function formatAssayHeaderLabel(rk, sc, sh = false) { return `ASSAY REVIEW · ${rk ? (sh ? rk.shortLabel || rk.label : rk.label || 'Assay') : 'Assay'} · ${Math.max(0, Math.floor(Number(sc) || 0))}`; }
 
+export function formatContinueRunMeta(run) {
+  if (!run || typeof run !== 'object') return '';
+  const words = Math.max(0, Math.floor(Number(run.wordCount) || 0));
+  const wTxt = `${words} ${words === 1 ? 'word' : 'words'}`;
+  const gTxt = `${run.gridSize === 5 ? 5 : 4}×${run.gridSize === 5 ? 5 : 4}`;
+  if (run.mode === 'daily') {
+    const tag = run.isPracticeDaily ? 'Practice Daily' : 'Daily Dig';
+    return `${tag} · ${formatClockMMSS(run.remainingMs ?? 0)} left`;
+  }
+  if (run.mode === 'relaxed') return `${gTxt} Relaxed · ${wTxt}`;
+  if (run.mode === 'rival') return `${gTxt} vs ${formatRivalShortName(run.rivalId)} · ${formatClockMMSS(run.remainingMs ?? 0)} left`;
+  return `${gTxt} Solo · ${formatClockMMSS(run.remainingMs ?? 0)} left`;
+}
+
 export function computeTitleModel(o = {}) {
   const rd = Math.max(0, Math.floor(Number(o.roundsCompleted) || 0)), v1 = rd === 0;
   const ds = o.dailyStatus === 'in_progress' || o.dailyStatus === 'completed' ? o.dailyStatus : 'unplayed';
@@ -197,6 +213,8 @@ export function computeTitleModel(o = {}) {
   const dailyMainLabel = ds === 'in_progress' ? `Resume Daily — ${formatClockMMSS(o.dailyRemainingMs ?? 0)}` : ds === 'completed' ? 'Daily Complete · Practice' : 'Daily Dig';
   const dailyCueText = ds === 'unplayed' ? '1 Shot Today' : '';
   const od1Message = nw ? 'Newer save detected — won’t overwrite it.' : !av ? 'Browser storage blocked — playing unsaved.' : '';
+  const resRun = o.resumableRun && typeof o.resumableRun === 'object' ? o.resumableRun : null;
+  const continueMetaText = resRun ? formatContinueRunMeta(resRun) : '';
   return Object.freeze({
     isVisit1: v1, visitAttr: v1 ? '1' : '2', dailyStatus: ds, dailyCoHero: !v1 && ds !== 'completed',
     quickDig4: Object.freeze({ gridSize: 4, label: 'Quick Dig 4×4', meta: '3+ letters · 3m' }),
@@ -204,6 +222,7 @@ export function computeTitleModel(o = {}) {
     dailyMainLabel, dailyCueText, showDailyCue: dailyCueText.length > 0, showSpecimenPeek: !v1,
     specimenPeekText: `${col}/${tot} Specimens`, isReadOnly: ro, od1Message,
     showOd1Banner: ro && !dis, showOd1Chip: ro && dis,
+    showContinueGame: Boolean(resRun), continueMetaText,
   });
 }
 
@@ -246,7 +265,7 @@ export function resolveInitialAssayScreen(o = {}) {
 
 export function requiresPauseConfirm(o = {}) {
   const a = o.action || 'quit';
-  if (a === 'daily_save_exit') return false;
+  if (a === 'daily_save_exit' || a === 'save_exit') return false;
   if (a === 'daily_finish_early' || a === 'relaxed_finish') return true;
   if (a === 'quit' || a === 'restart') return Math.floor(Number(o.claimedWords) || 0) >= 1 || (Number(o.elapsedMs) || 0) >= INPUT_GUARDS.soloQuitConfirmElapsedMs;
   return false;
@@ -322,9 +341,10 @@ export function createLayoutHudController(o = {}) {
       ['assay-s11-bar', n === S.S11_ASSAY_BEAT3_FORENSICS || (n === S.S10_ASSAY_BEAT1_2_SUMMARY && (lay.vpClass === 'B' || lay.vpClass === 'D'))],
       ['assay-replay-bar', n === S.S10_ASSAY_BEAT1_2_SUMMARY || n === S.S11_ASSAY_BEAT3_FORENSICS],
       ['desktop-ledger', n === S.S07_ACTIVE_PLAY && lay.vpClass === 'D'],
+      ['hud-hourglass-card', n === S.S07_ACTIVE_PLAY && lay.vpClass === 'D' && $('app')?.getAttribute?.('data-mode') !== 'relaxed'],
       ['sheet-backdrop', sh], ['sheet-modes', n === S.S03_MODE_RIVAL_DRAWER],
       ['sheet-specimens', n === S.S04_SPECIMEN_CASE], ['sheet-settings', n === S.S05_RULES_AND_SETTINGS],
-      ['sheet-about', n === S.S12_ABOUT_PROVENANCE],
+      ['sheet-about', n === S.S12_ABOUT_PROVENANCE], ['sheet-wordcheck', n === S.S13_WORD_CHECK],
     ];
     for (const [id, show] of vis) hide(id, !show);
     if (n !== S.S10_ASSAY_BEAT1_2_SUMMARY && n !== S.S11_ASSAY_BEAT3_FORENSICS) hide('assay-next-dig', true);
@@ -356,9 +376,29 @@ export function createLayoutHudController(o = {}) {
     const m = st.mode || 'solo', rs = st.ruleset === 'classic' ? 'classic' : 'quartz', rel = m === 'relaxed';
     atr('app', 'data-mode', m); atr('app', 'data-ruleset', rs);
     hide('hud-timer-box', rel); hide('btn-finish-assay', !rel);
+    hide('hud-hourglass-card', rel || cur !== S.S07_ACTIVE_PLAY || lay.vpClass !== 'D');
     if (!rel) {
-      txt('hud-timer-val', formatClockMMSS(st.remainingMs ?? 180000));
-      cls('hud-timer-box', 'is-last-light', Boolean(st.isLastLight)); hide('hud-lastlight-ico', !st.isLastLight);
+      const remMs = st.remainingMs ?? 180000;
+      const totMs = Math.max(1000, Number(st.totalDurationMs) || 180000);
+      const clockText = formatClockMMSS(remMs);
+      const isLL = Boolean(st.isLastLight);
+      const hgRunning = Boolean(st.hourglassRunning) && cur === S.S07_ACTIVE_PLAY;
+      const hgParams = {
+        remainingMs: remMs,
+        totalMs: totMs,
+        isLastLight: isLL,
+        running: hgRunning,
+        reducedMotion: Boolean(st.reducedMotion),
+        nowMs: Number.isFinite(st.nowMs) ? st.nowMs : clk.now(),
+      };
+      txt('hud-timer-val', clockText);
+      cls('hud-timer-box', 'is-last-light', isLL); hide('hud-lastlight-ico', !isLL);
+      const gMob = updateHourglassSvg($('hud-hourglass-compact'), hgParams);
+      updateHourglassSvg($('hud-hourglass-desktop'), hgParams);
+      cls('hud-hourglass-card', 'is-last-light', isLL);
+      txt('hud-hourglass-time', clockText);
+      txt('hud-hourglass-label', isLL ? 'Last Light' : 'Sand Remaining');
+      txt('hud-hourglass-pct', `${gMob.pctRemaining}% left`);
     } else {
       const fb = $('btn-finish-assay'); if (fb) fb.disabled = (Number(st.wordCount) || 0) < RELAXED_CONFIG.minWordsToAssay;
       txt('btn-finish-assay-label', formatSlot1RelaxedLabel(lay.uiScale)); cls('btn-finish-assay', 'is-milestone-pulse', Boolean(st.relaxedMilestonePulse));
@@ -563,7 +603,7 @@ export function createUiController(o = {}) {
   const layoutHud = createLayoutHudController({ document: doc, window: win, clock: clk });
   const focus = createFocusManager({ document: doc, clock: clk });
 
-  let moPref = 'auto', gId = null, od1Dis = false, od1Blk = false, statRo = false, pendP = null, spRet = null;
+  let moPref = 'auto', gId = null, od1Dis = false, od1Blk = false, statRo = false, pendP = null, spRet = null, wcRet = null;
   const isRed = () => moPref === 'reduced' || (moPref === 'auto' && Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches));
   const ceremony = createAssayCeremonyController({
     clock: clk, document: doc, isReducedMotion: isRed,
@@ -599,9 +639,14 @@ export function createUiController(o = {}) {
     if (st.newerVersionBlocked !== undefined) od1Blk = Boolean(st.newerVersionBlocked);
     if (st.storageAvailable !== undefined) statRo = st.storageAvailable === false;
     const m = computeTitleModel({ ...st, od1Dismissed: od1Dis });
-    atr('app', 'data-visit', m.visitAttr); cls('screen-title', 'has-od1-banner', m.showOd1Banner);
+    atr('app', 'data-visit', m.visitAttr);
+    cls('screen-title', 'has-od1-banner', m.showOd1Banner);
+    cls('screen-title', 'has-continue-btn', m.showContinueGame);
     hide('od1-title-banner', !m.showOd1Banner); if (m.od1Message) txt('od1-title-text', m.od1Message);
-    hide('btn-od1-chip', !m.showOd1Chip); cls('btn-daily-dig', 'is-co-hero', m.dailyCoHero);
+    hide('btn-od1-chip', !m.showOd1Chip);
+    hide('btn-continue-game', !m.showContinueGame);
+    txt('continue-cta-meta', m.continueMetaText);
+    cls('btn-daily-dig', 'is-co-hero', m.dailyCoHero);
     txt('daily-cta-main', m.dailyMainLabel); txt('daily-cta-cue', m.dailyCueText); hide('daily-cta-cue', !m.showDailyCue);
     hide('title-specimen-peek', !m.showSpecimenPeek); txt('title-specimen-peek-text', m.specimenPeekText);
     return m;
@@ -696,12 +741,20 @@ export function createUiController(o = {}) {
   }
 
   function openPauseVeil(p = {}) {
-    const isOfficialDaily = (p.mode || 'solo') === 'daily' && !p.isPracticeDaily;
-    const isPracticeDaily = (p.mode || 'solo') === 'daily' && Boolean(p.isPracticeDaily);
+    const mode = p.mode || 'solo';
+    const isOfficialDaily = mode === 'daily' && !p.isPracticeDaily;
+    const isPracticeDaily = mode === 'daily' && Boolean(p.isPracticeDaily);
+    const isRelaxed = mode === 'relaxed';
     layoutHud.setScreen(S.S08_PAUSED_VEILED);
     hide('btn-pause-daily-save', !isOfficialDaily); hide('btn-pause-daily-finish', !isOfficialDaily);
+    hide('btn-pause-save-exit', isOfficialDaily);
     hide('btn-pause-restart', isOfficialDaily); hide('btn-pause-quit', isOfficialDaily);
     hide('pause-inline-confirm', true); pendP = null;
+    const wcBtn = $('btn-pause-wordcheck');
+    if (wcBtn) {
+      wcBtn.disabled = !isRelaxed;
+      txt('btn-pause-wordcheck-label', isRelaxed ? 'Check a Word' : 'Check a Word (Locked in Timed Dig)');
+    }
     if (isOfficialDaily) {
       txt('btn-pause-daily-save-label', `Save & Exit to Title (Resume Today — ${formatClockMMSS(p.remainingMs ?? 0)} left)`);
     } else {
@@ -818,6 +871,29 @@ export function createUiController(o = {}) {
     openSheet(S.S12_ABOUT_PROVENANCE, 'sheet-about', p.returnFocusEl, p.returnFocusId || 'btn-nav-about', $('btn-s12-close'));
   }
 
+  function openWordCheck(p = {}) {
+    const prev = layoutHud.getScreen();
+    const fromAssay = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS;
+    const fromPause = prev === S.S08_PAUSED_VEILED;
+    const ls = $('assay-word-list');
+    wcRet = fromAssay
+      ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, rotation: snap.rotation }
+      : fromPause
+        ? { returnScreen: S.S08_PAUSED_VEILED }
+        : { returnScreen: S.S02_TITLE_BENCH };
+    const retId = p.returnFocusId || (fromAssay ? 'btn-assay-wordcheck' : fromPause ? 'btn-pause-wordcheck' : 'btn-nav-wordcheck');
+    openSheet(S.S13_WORD_CHECK, 'sheet-wordcheck', p.returnFocusEl, retId, $('wc-input') || $('btn-s13-close'), (r) => {
+      if (r === 'replaced') return;
+      const s = wcRet; wcRet = null;
+      if (s?.returnScreen) {
+        layoutHud.setScreen(s.returnScreen);
+        if (s.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = s.scrollTop || 0;
+        if (fromAssay) cb.onRestoreAssaySnapshot?.(s);
+      }
+    });
+    return wcRet;
+  }
+
   function triggerNk07SealGleam() {
     cls('btn-nk07-seal', 'is-gleam', true);
     if (gId !== null) clk.clearTimeout(gId);
@@ -860,7 +936,7 @@ export function createUiController(o = {}) {
     onId('btn-od1-chip', () => { cb.onUiClick?.('btn-od1-chip'); od1Dis = false; hide('od1-title-banner', false); hide('btn-od1-chip', true); cls('screen-title', 'has-od1-banner', true); });
     onId('btn-mode-settings', () => { cb.onUiClick?.('btn-mode-settings'); return (cb.onOpenSettingsFromDrawer ? cb.onOpenSettingsFromDrawer({ tab: 'settings', returnFocusId: 'btn-more-modes' }) : openSettings({ tab: 'settings', returnFocusId: 'btn-more-modes', newerVersionBlocked: od1Blk, statelessReadOnly: statRo })); });
     onId('btn-s03-launch', () => { const cfg = { ...setup }; focus.closeLayer('replaced'); cb.onLaunchMode?.(cfg); });
-    for (const id of ['btn-s03-close', 'btn-s04-back', 'btn-s05-close', 'btn-s12-close']) onId(id, () => { cb.onUiClick?.(id); focus.closeLayer('button'); });
+    for (const id of ['btn-s03-close', 'btn-s04-back', 'btn-s05-close', 'btn-s12-close', 'btn-s13-close']) onId(id, () => { cb.onUiClick?.(id); focus.closeLayer('button'); });
     onId('btn-s06-classic', toggleS06Classic); onId('btn-nk07-seal', triggerNk07SealGleam);
     onId('rtab-howto', () => { cb.onUiClick?.('rtab-howto'); setSTab('howto'); }); onId('rtab-settings', () => { cb.onUiClick?.('rtab-settings'); setSTab('settings'); });
     onId('btn-reset-save', () => {
@@ -917,7 +993,7 @@ export function createUiController(o = {}) {
     pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, pulseRankPromotion: layoutHud.pulseRankPromotion,
     pulseRivalPip: layoutHud.pulseRivalPip, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
     applyTitleState, openModeDrawer, setCubeOrientationSetting, setGraphicsQualityStatus, openPreStartVeil, toggleS06Classic, openPauseVeil, requestPauseAction,
-    openExpiryTransition, openAssay, toggleAssayView, openSpecimenCase, openSettings, openAbout,
+    openExpiryTransition, openAssay, toggleAssayView, openSpecimenCase, openSettings, openAbout, openWordCheck,
     triggerNk07SealGleam, cancelAllCeremonies,
     isIdle: () => layoutHud.getActiveDomAnims() === 0 && ceremony.isIdle() && gId === null,
     bindDomControls, destroy,

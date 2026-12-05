@@ -62,11 +62,13 @@ export const tests = [
       await waitDictReady(t);
       await t.game('act', 'freezeFx', true);
 
-      // 1. Verify zero forbidden soft-keyboard inputs (<input type="text">, <textarea>, [contenteditable]) anywhere in DOM
+      // 1. Verify zero forbidden soft-keyboard inputs (<input type="text">, <textarea>, [contenteditable]) in gameplay DOM
+      //    (only styled range sliders and the modal #wc-input search input inside #sheet-wordcheck are permitted)
       const badInputs = await t.page.evaluate(() => {
         const list = [];
         for (const el of document.querySelectorAll('input, textarea, [contenteditable]')) {
           if (el.tagName === 'INPUT' && el.type === 'range') continue;
+          if (el.tagName === 'INPUT' && el.id === 'wc-input' && el.type === 'search' && el.closest('#sheet-wordcheck')) continue;
           if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.getAttribute('contenteditable') === 'false') continue;
           list.push(`${el.tagName}#${el.id || ''}[type=${el.type || ''}]`);
         }

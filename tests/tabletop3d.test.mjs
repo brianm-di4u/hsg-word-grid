@@ -1074,11 +1074,18 @@ export const tests = [
       const timerSym = await t.page.evaluate(() => {
         const box = document.getElementById('hud-timer-box').getBoundingClientRect();
         const val = document.getElementById('hud-timer-val').getBoundingClientRect();
-        return { leftGap: +(val.left - box.left).toFixed(1), rightGap: +(box.right - val.right).toFixed(1) };
+        const hg = document.getElementById('hud-hourglass-compact');
+        const hgRect = hg && getComputedStyle(hg).display !== 'none' ? hg.getBoundingClientRect() : null;
+        const contentLeft = hgRect ? hgRect.left : val.left;
+        return {
+          leftGap: +(contentLeft - box.left).toFixed(1),
+          rightGap: +(box.right - val.right).toFixed(1),
+          hasCompactHg: Boolean(hgRect && hgRect.width > 12),
+        };
       });
       t.expect(
-        Math.abs(timerSym.leftGap - timerSym.rightGap) <= 3,
-        `[${t.viewport}] W6-S1-09: Acts 1-2 timer numeral centered symmetrically (L=${timerSym.leftGap}px, R=${timerSym.rightGap}px)`,
+        Math.abs(timerSym.leftGap - timerSym.rightGap) <= 4,
+        `[${t.viewport}] W6-S1-09: Acts 1-2 timer capsule balanced (L=${timerSym.leftGap}px, R=${timerSym.rightGap}px, compactHg=${timerSym.hasCompactHg})`,
       );
       if (t.viewport === 'mobile') {
         const deckPos = await t.page.evaluate(() => {

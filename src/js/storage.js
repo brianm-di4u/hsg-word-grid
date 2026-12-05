@@ -4,7 +4,7 @@
 
 import {
   AUDIO, ASSAY_RANKS, CUBE_ORIENTATION, DAILY_DIG_CONFIG, GRAPHICS_QUALITY, INPUT_GUARDS,
-  LAYOUT, RIVAL_IDS, SPECIMEN_CONFIG, STORAGE_CONFIG,
+  LAYOUT, RELAXED_CONFIG, RIVAL_IDS, SPECIMEN_CONFIG, STORAGE_CONFIG,
 } from './config.js';
 
 export const SAVE_STORAGE_KEY = STORAGE_CONFIG.key; // 'hsg_word_grid_save_v1'
@@ -19,6 +19,10 @@ const VALID_HANDEDNESS = new Set(['right', 'left']);
 const VALID_CUBE_ORIENTATION = new Set(CUBE_ORIENTATION.modes);
 const VALID_GRAPHICS_QUALITY = new Set(GRAPHICS_QUALITY.modes);
 const VALID_RULESETS = new Set(['quartz', 'classic']);
+const VALID_RUN_MODES = new Set(['solo', 'rival', 'relaxed', 'daily']);
+const VALID_RIVAL_IDS = new Set(RIVAL_IDS);
+const VALID_DURATIONS = new Set([120, 180, 300]);
+const VALID_FACE_RE = /^(?:[A-Z]|Qu)$/;
 const VALID_SEALS = new Set([SPECIMEN_CONFIG.seals.fieldAssayed, SPECIMEN_CONFIG.seals.relaxedStudy]);
 const VALID_UI_SCALES = new Set(LAYOUT.uiScaleOptions);
 const RANK_ORDER = Object.freeze(ASSAY_RANKS.reduce((a, r, i) => ((a[r.id] = i), a), {}));
@@ -67,23 +71,23 @@ function normalizeWordList(arr) {
   return out;
 }
 
-// W6-S3-02: Sanitize exact traced cell-index paths for Daily Dig checkpoints.
-function normalizeClaimedPaths(arr) {
+// W6-S3-02: Sanitize exact traced cell-index paths for Daily Dig & cross-mode activeRun checkpoints.
+function normalizeClaimedPaths(arr, maxCells = DAILY_DIG_CONFIG.gridSize * DAILY_DIG_CONFIG.gridSize) {
   if (!Array.isArray(arr)) return [];
-  const maxCells = DAILY_DIG_CONFIG.gridSize * DAILY_DIG_CONFIG.gridSize;
+  const cap = Math.max(16, Math.min(25, Math.floor(Number(maxCells) || 16)));
   const seenWords = new Set();
   const out = [];
   for (const item of arr) {
     if (!isObj(item) || typeof item.word !== 'string' || !Array.isArray(item.path)) continue;
     const word = item.word.trim().toUpperCase();
     if (!word || !/^[A-Z]{2,25}$/.test(word) || seenWords.has(word)) continue;
-    if (item.path.length < 2 || item.path.length > maxCells) continue;
+    if (item.path.length < 2 || item.path.length > cap) continue;
     const seenCells = new Set();
     const cleanPath = [];
     let valid = true;
     for (let i = 0; i < item.path.length; i++) {
       const idx = item.path[i];
-      if (!Number.isInteger(idx) || idx < 0 || idx >= maxCells || seenCells.has(idx)) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cap || seenCells.has(idx)) {
         valid = false;
         break;
       }
@@ -97,11 +101,11 @@ function normalizeClaimedPaths(arr) {
   return out;
 }
 
-function mergeClaimedPaths(primary, secondary) {
+function mergeClaimedPaths(primary, secondary, maxCells = DAILY_DIG_CONFIG.gridSize * DAILY_DIG_CONFIG.gridSize) {
   return normalizeClaimedPaths([
     ...(Array.isArray(primary) ? primary : []),
     ...(Array.isArray(secondary) ? secondary : []),
-  ]);
+  ], maxCells);
 }
 
 export function isNewerSchemaVersion(rawObj) {
@@ -123,6 +127,7 @@ export function createDefaultSave() {
     daily_classic: {},
     dailyStreak: { current: 0, best: 0, lastOfficialDate: null },
     dailyInProgress: null,
+    activeRun: null,
     rivals,
     relaxed: { completedTrays: 0, bestHarvestPct: 0 },
     specimens: {},
@@ -135,7 +140,13 @@ export function createDefaultSave() {
       hasUnlockedSpecimen: false,
     },
     settings: {
-      audio: { muted: AUDIO.defaultMuted, sfxVolume: AUDIO.defaultSfxVolume, musicVolume: AUDIO.defaultMusicVolume },
+      audio: {
+        muted: AUDIO.defaultMuted,
+        sfxVolume: AUDIO.defaultSfxVolume,
+        musicVolume: AUDIO.defaultMusicVolume,
+        ambienceVolume: AUDIO.defaultAmbienceVolume,
+        lowTimeAlert: AUDIO.defaultLowTimeAlert,
+      },
       motion: 'auto',
       contrast: 'standard',
       uiScale: 1.0,
@@ -210,17 +221,126 @@ function sanitizeDailyCp(raw) {
   };
 }
 
+function sanitizeActiveRun(raw) {
+  if (!isObj(raw) || !VALID_RUN_MODES.has(raw.mode)) return null;
+  const mode = raw.mode;
+  const gridSize = raw.gridSize === 5 ? 5 : 4;
+  const cellCount = gridSize * gridSize;
+  if (!Array.isArray(raw.faces) || raw.faces.length !== cellCount) return null;
+  const faces = [];
+  for (let i = 0; i < cellCount; i++) {
+    const f = typeof raw.faces[i] === 'string' ? raw.faces[i].trim() : '';
+    const norm = f.toUpperCase() === 'QU' ? 'Qu' : f.toUpperCase();
+    if (!VALID_FACE_RE.test(norm)) return null;
+    faces.push(norm);
+  }
+  const durationSec = mode === 'relaxed'
+    ? 180
+    : mode === 'daily'
+      ? DAILY_DIG_CONFIG.durationSec
+      : VALID_DURATIONS.has(Number(raw.durationSec))
+        ? Number(raw.durationSec)
+        : 180;
+  const maxMs = durationSec * 1000;
+  const remainingMs = mode === 'relaxed'
+    ? null
+    : Math.max(0, Math.min(maxMs, finiteNum(raw.remainingMs, 0)));
+  if (mode !== 'relaxed' && remainingMs <= 0) return null;
+
+  const ruleset = VALID_RULESETS.has(raw.ruleset) ? raw.ruleset : 'quartz';
+  const rivalId = mode === 'rival' ? (VALID_RIVAL_IDS.has(raw.rivalId) ? raw.rivalId : RIVAL_IDS[0]) : null;
+  const dailyDate = mode === 'daily' ? (isValidDateString(raw.dailyDate) ? raw.dailyDate : null) : null;
+  if (mode === 'daily' && !dailyDate) return null;
+
+  const cubeOrientations = Array.isArray(raw.cubeOrientations) && raw.cubeOrientations.length === cellCount
+    ? raw.cubeOrientations.map((v) => ((Math.floor(Number(v) || 0) % 4) + 4) % 4)
+    : new Array(cellCount).fill(0);
+
+  let cubeFaces = null;
+  if (Array.isArray(raw.cubeFaces) && raw.cubeFaces.length === cellCount) {
+    let okCf = true;
+    const cleanedCf = [];
+    for (let i = 0; i < cellCount; i++) {
+      const arr = raw.cubeFaces[i];
+      if (!Array.isArray(arr) || arr.length !== 6) { okCf = false; break; }
+      const six = [];
+      for (let j = 0; j < 6; j++) {
+        const t = typeof arr[j] === 'string' ? arr[j].trim() : '';
+        const norm = t.toUpperCase() === 'QU' ? 'Qu' : t.toUpperCase();
+        if (!VALID_FACE_RE.test(norm)) { okCf = false; break; }
+        six.push(norm);
+      }
+      if (!okCf) break;
+      cleanedCf.push(six);
+    }
+    if (okCf) cubeFaces = cleanedCf;
+  }
+
+  const veinIndices = [];
+  if (Array.isArray(raw.veinIndices)) {
+    const seenV = new Set();
+    for (const v of raw.veinIndices) {
+      if (Number.isInteger(v) && v >= 0 && v < cellCount && !seenV.has(v)) {
+        seenV.add(v);
+        veinIndices.push(v);
+      }
+    }
+  }
+
+  const claimedPaths = normalizeClaimedPaths(raw.claimedPaths, cellCount);
+  const foundWords = normalizeWordList([
+    ...(Array.isArray(raw.foundWords) ? raw.foundWords : []),
+    ...claimedPaths.map((c) => c.word),
+  ]);
+
+  return {
+    mode,
+    ruleset,
+    gridSize,
+    durationSec,
+    rivalId,
+    dailyDate,
+    isPracticeDaily: mode === 'daily' ? Boolean(raw.isPracticeDaily) : false,
+    boardSeed: nonNegInt(raw.boardSeed, 1),
+    orientationMode: raw.orientationMode === 'random' ? 'random' : 'aligned',
+    faces,
+    cubeFaces,
+    cubeOrientations,
+    veinIndices,
+    rotation: ((Math.floor(Number(raw.rotation) || 0) % 4) + 4) % 4,
+    claimedPaths,
+    foundWords,
+    remainingMs,
+    elapsedMs: Math.max(0, finiteNum(raw.elapsedMs, 0)),
+    glintsLeft: Math.max(0, Math.min(RELAXED_CONFIG.glintsPerTray, nonNegInt(raw.glintsLeft, RELAXED_CONFIG.glintsPerTray))),
+    glintCube: Number.isInteger(raw.glintCube) && raw.glintCube >= 0 && raw.glintCube < cellCount ? raw.glintCube : -1,
+    glintLen: nonNegInt(raw.glintLen, 0),
+    midwayFired: Boolean(raw.midwayFired),
+    isLastLight: Boolean(raw.isLastLight),
+    paused: Boolean(raw.paused),
+    lastSavedEpochMs: nonNegInt(raw.lastSavedEpochMs),
+  };
+}
+
 function sanitizeSettings(raw, def) {
   if (!isObj(raw)) return cloneJson(def);
   const a = isObj(raw.audio) ? raw.audio : {};
   const c = isObj(raw.controls) ? raw.controls : {};
   const scale = Number(raw.uiScale);
   const key = (v, fb) => (typeof v === 'string' && v.trim().length > 0 && v.trim().length <= 24 ? v.trim() : fb);
+  const musicVolume = clampUnit(a.musicVolume, def.audio.musicVolume);
+  // Lossless v1 migration: older saves without ambienceVolume inherit their saved musicVolume
+  const ambienceVolume = hasOwn(a, 'ambienceVolume')
+    ? clampUnit(a.ambienceVolume, def.audio.ambienceVolume)
+    : musicVolume;
+  const lowTimeAlert = hasOwn(a, 'lowTimeAlert') ? Boolean(a.lowTimeAlert) : def.audio.lowTimeAlert;
   return {
     audio: {
       muted: Boolean(a.muted),
       sfxVolume: clampUnit(a.sfxVolume, def.audio.sfxVolume),
-      musicVolume: clampUnit(a.musicVolume, def.audio.musicVolume),
+      musicVolume,
+      ambienceVolume,
+      lowTimeAlert,
     },
     motion: VALID_MOTION.has(raw.motion) ? raw.motion : def.motion,
     contrast: VALID_CONTRAST.has(raw.contrast) ? raw.contrast : def.contrast,
@@ -325,6 +445,7 @@ export function sanitizeSave(raw) {
     daily_classic,
     dailyStreak,
     dailyInProgress: sanitizeDailyCp(raw.dailyInProgress),
+    activeRun: sanitizeActiveRun(raw.activeRun),
     rivals,
     relaxed,
     specimens,
@@ -458,6 +579,28 @@ export function mergeSaves(localRaw, remoteRaw) {
     }
   }
 
+  let activeRun = null;
+  const lar = local.activeRun;
+  const rar = remote.activeRun;
+  if (lar && rar) {
+    const newer = rar.lastSavedEpochMs >= lar.lastSavedEpochMs ? rar : lar;
+    const older = newer === rar ? lar : rar;
+    if (lar.mode === rar.mode && lar.gridSize === rar.gridSize && lar.boardSeed === rar.boardSeed && lar.faces.join(',') === rar.faces.join(',')) {
+      const mergedPaths = mergeClaimedPaths(older.claimedPaths, newer.claimedPaths, lar.gridSize * lar.gridSize);
+      activeRun = {
+        ...cloneJson(newer),
+        claimedPaths: mergedPaths,
+        foundWords: normalizeWordList([...lar.foundWords, ...rar.foundWords, ...mergedPaths.map((c) => c.word)]),
+        remainingMs: lar.mode === 'relaxed' ? null : Math.min(lar.remainingMs, rar.remainingMs),
+        elapsedMs: Math.max(lar.elapsedMs, rar.elapsedMs),
+      };
+    } else {
+      activeRun = cloneJson(newer);
+    }
+  } else if (lar || rar) {
+    activeRun = cloneJson(lar || rar);
+  }
+
   return {
     schemaVersion: SAVE_SCHEMA_VERSION,
     solo_quartz: mergeSoloMaps(local.solo_quartz, remote.solo_quartz),
@@ -466,6 +609,7 @@ export function mergeSaves(localRaw, remoteRaw) {
     daily_classic,
     dailyStreak,
     dailyInProgress,
+    activeRun,
     rivals,
     relaxed: {
       completedTrays: Math.max(local.relaxed.completedTrays, remote.relaxed.completedTrays),
@@ -875,6 +1019,61 @@ export function createStorageManager(options = {}) {
     return persist();
   }
 
+  function saveActiveRun(runSnapshot, { nowEpochMs = nowEpoch() } = {}) {
+    if (!runSnapshot) return clearActiveRun();
+    const clean = sanitizeActiveRun({ ...runSnapshot, lastSavedEpochMs: nonNegInt(runSnapshot.lastSavedEpochMs, nowEpochMs) });
+    if (!clean) return { ok: false, persisted: false, reason: 'invalid_run' };
+    state.activeRun = clean;
+    const res = persist();
+    return { ok: true, activeRun: cloneJson(clean), persisted: res.persisted };
+  }
+
+  function clearActiveRun() {
+    if (state.activeRun === null) return { ok: true, persisted: false, unchanged: true };
+    state.activeRun = null;
+    return persist();
+  }
+
+  function getResumableRun(today = getLocalDateString(nowEpoch()), nowEpochMs = nowEpoch()) {
+    const candidates = [];
+    const dailyRes = resolveDailyCheckpointOnLoad(today, nowEpochMs);
+    if (dailyRes.action === 'resume' && dailyRes.checkpoint && dailyRes.checkpoint.startDate === today) {
+      candidates.push({
+        kind: 'daily_official',
+        mode: 'daily',
+        ruleset: dailyRes.checkpoint.ruleset,
+        gridSize: DAILY_DIG_CONFIG.gridSize,
+        durationSec: DAILY_DIG_CONFIG.durationSec,
+        rivalId: null,
+        dailyDate: dailyRes.checkpoint.startDate,
+        isPracticeDaily: false,
+        remainingMs: dailyRes.checkpoint.remainingMs,
+        wordCount: dailyRes.checkpoint.foundWords.length,
+        lastSavedEpochMs: dailyRes.checkpoint.lastSavedEpochMs,
+      });
+    }
+    const ar = state.activeRun ? sanitizeActiveRun(state.activeRun) : null;
+    if (ar && (ar.mode !== 'daily' || ar.dailyDate === today)) {
+      candidates.push({
+        kind: 'active_run',
+        mode: ar.mode,
+        ruleset: ar.ruleset,
+        gridSize: ar.gridSize,
+        durationSec: ar.durationSec,
+        rivalId: ar.rivalId,
+        dailyDate: ar.dailyDate,
+        isPracticeDaily: ar.isPracticeDaily,
+        remainingMs: ar.remainingMs,
+        wordCount: ar.foundWords.length,
+        lastSavedEpochMs: ar.lastSavedEpochMs,
+        activeRun: cloneJson(ar),
+      });
+    }
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => (b.lastSavedEpochMs || 0) - (a.lastSavedEpochMs || 0));
+    return candidates[0];
+  }
+
   function recordSoloRound({ gridSize = 4, durationSec = 180, ruleset = 'quartz', score = 0, rank = null, wordCount = 0 } = {}) {
     const bucket = ruleset === 'classic' ? STORAGE_CONFIG.buckets.soloClassic : STORAGE_CONFIG.buckets.soloQuartz;
     const keyName = `${gridSize}x${gridSize}_${durationSec}s`;
@@ -1025,6 +1224,10 @@ export function createStorageManager(options = {}) {
     resolveDailyCheckpointOnLoad,
     completeDailyRun,
     clearDailyCheckpoint,
+    saveActiveRun,
+    clearActiveRun,
+    getActiveRun: () => (state.activeRun ? cloneJson(state.activeRun) : null),
+    getResumableRun,
     recordSoloRound,
     recordRivalMatch,
     recordRelaxedTray,
