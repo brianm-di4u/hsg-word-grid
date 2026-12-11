@@ -31,8 +31,11 @@ const controls = (t) => t.page.evaluate(() => {
 });
 // The letter cubes: the canvas box and every projected cell rect.
 const cubes = (t) => t.page.evaluate(() => {
-  const g = document.querySelector('[role="grid"]'), cv = document.getElementById('sluice-canvas');
-  const gr = g.getBoundingClientRect(), cr = cv.getBoundingClientRect();
+  // The canvas can be a few px wider than the tray's border box, which clips it (overflow:hidden), so the visible tray
+  // surface is the tray-wrap's padding box.
+  const g = document.querySelector('[role="grid"]'), tw = document.getElementById('tray-wrap');
+  const gr = g.getBoundingClientRect(), tr = tw.getBoundingClientRect();
+  const cr = { left: tr.left + tw.clientLeft, right: tr.left + tw.clientLeft + tw.clientWidth };
   let l = 1e9, r = 1e9;
   for (const c of window.__game.getLayoutMetrics().cellRects) { l = Math.min(l, gr.left + c.x); r = Math.min(r, innerWidth - (gr.left + c.x + c.width)); }
   return { cellL: l, cellR: r, canvasL: cr.left, canvasR: innerWidth - cr.right, n: window.__game.getLayoutMetrics().cellRects.length };
@@ -81,7 +84,7 @@ export const tests = [
             const k = await cubes(t);
             t.expect(k.n === grid * grid, `${tag} ${grid}x${grid}: ${k.n} cells`);
             t.expect(k.cellL >= GUARD - 0.5 && k.cellR >= GUARD - 0.5, `${tag} ${grid}x${grid}: cubes clear the strips (left ${k.cellL.toFixed(1)}, right ${k.cellR.toFixed(1)})`);
-            t.expect(k.canvasL >= GUARD - 0.5 && k.canvasR >= GUARD - 0.5, `${tag} ${grid}x${grid}: the tray canvas clears the strips (left ${k.canvasL.toFixed(1)}, right ${k.canvasR.toFixed(1)})`);
+            t.expect(k.canvasL >= GUARD - 0.5 && k.canvasR >= GUARD - 0.5, `${tag} ${grid}x${grid}: the visible tray clears the strips (left ${k.canvasL.toFixed(1)}, right ${k.canvasR.toFixed(1)})`);
             expectClear(t, `${tag} ${grid}x${grid} play`, await controls(t));
             if (grid === 5 && hand === 'right') await t.shot(`android-play5-${w}x${h}`);
           }
