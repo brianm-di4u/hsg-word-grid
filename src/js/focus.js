@@ -68,6 +68,9 @@ export function createFocusManager(o = {}) {
   const clk = o.clock || gameClock;
   const expMs = Number.isFinite(o.expiryGuardMs) && o.expiryGuardMs >= 0 ? o.expiryGuardMs : INPUT_GUARDS.expiryGuardMs;
   let layer = null, cfm = null, inerts = [], expAt = -Infinity;
+  // Wall-clock time a layer or inline confirm last closed (Android Back guard: a Back swipe's first touch can land on the sheet first).
+  let closedAt = -Infinity;
+  const wallNow = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
   const held = new Set();
 
   const clrInert = () => { for (const e of inerts) setInert(e, false); inerts = []; };
@@ -101,7 +104,7 @@ export function createFocusManager(o = {}) {
 
   function closeLayer(r = 'close') {
     if (!layer) return false;
-    const c = layer; layer = null; cfm = null; clrInert();
+    const c = layer; layer = null; cfm = null; clrInert(); closedAt = wallNow();
     c.onClose?.(r);
     if (r !== 'replaced') restore({ el: c.el, id: c.retId });
     return true;
@@ -121,7 +124,7 @@ export function createFocusManager(o = {}) {
 
   function dismissInlineConfirm(r = 'cancel') {
     if (!cfm) return false;
-    const c = cfm; cfm = null;
+    const c = cfm; cfm = null; closedAt = wallNow();
     c.onDismiss?.(r);
     if (r !== 'confirmed') restore({ el: c.el, id: c.retId });
     return true;
@@ -173,6 +176,7 @@ export function createFocusManager(o = {}) {
   return {
     getActiveLayer: () => (layer ? { id: layer.id, containerEl: layer.containerEl } : null),
     hasActiveLayer: () => Boolean(layer), hasInlineConfirm: () => Boolean(cfm),
+    msSinceClose: () => wallNow() - closedAt,
     getInertCount: () => inerts.length,
     openLayer, closeLayer, openInlineConfirm, dismissInlineConfirm,
     handleTabTrap, handleEscape, armExpiryGuard, recordKeyUp, shouldBlockExpiryKey, clearExpiryGuard, reset,

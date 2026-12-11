@@ -347,6 +347,12 @@ export function createGameController(opts = {}) {
     },
   });
 
+  // Android turns a swipe in from either side edge into Back. html.android keeps cubes and buttons out of that strip
+  // (main.css --edge-guard, ui.js applyViewportLayout) and the Back guard below catches one stray Back during a round.
+  const IS_ANDROID = /Android/i.test(win?.navigator?.userAgent || '');
+  const BG = { android: IS_ANDROID, armed: false, skip: 0, arms: 0, caught: 0 };
+  doc?.documentElement?.classList?.toggle?.('android', IS_ANDROID);
+
   ui.applyPreferences(initSt);
   ui.applyViewportLayout({ gridSize: 4, uiScale: initSt.uiScale, handedness: initSt.handedness });
   const initLay = ui.getLayout();
@@ -1844,6 +1850,7 @@ export function createGameController(opts = {}) {
 
   function expireRound(opt = {}) {
     if (!R.board) return;
+    disarmBackGuard(); hideBackNote(); // a finished round has nothing left to lose, so Back leaves at once
     R.active = false; stopHourglassTicker(); scheduler.stop(); clearGhost(); setRotateNudge(false); hideRelaxedConfirm();
     if (R.glintCube >= 0) { R.glintCube = -1; renderer.setState({ glintCellIndex: -1 }); }
     const exp = input.onRoundExpire();
@@ -2360,6 +2367,7 @@ export function createGameController(opts = {}) {
   }
 
   function returnToTitle() {
+    disarmBackGuard(); hideBackNote();
     cancelAll(); scheduler.stop(); R.active = false; hideRelaxedConfirm(); clrFoc();
     input.abortActiveDrag('return_title'); input.setAssayMode(false); input.setVeiled(true);
     rig.snapVeilClosed(); if (rendererInitialized) renderer.snapVeilClosed(); ariaGrid.stripForVeil(); ui.focus.closeLayer('replaced');
@@ -2368,6 +2376,54 @@ export function createGameController(opts = {}) {
     audio.setAmbience('title_bench');
     audio.clearPauseState();
     return getState();
+  }
+
+  // ── Android Back guard ──
+  // Android's Back (an edge swipe or the Back key) leaves the page, and on a tab's first page it closes the tab, so a stray
+  // swipe (a trace started on an edge cube, a sloppy tap on Pause or Rotate) ended the dig. While a round is live the page
+  // keeps one extra history entry: the first Back lands on it and closes an open sheet or confirm, or pauses a timed round
+  // (relaxed has no clock: it is saved) and says how to leave; the next Back leaves as usual. The entry is pushed from a
+  // press (Chrome skips entries pushed without a user activation) and is never put back on its own.
+  const onGuardEntry = () => { try { return Boolean(win?.history?.state?.hsgGuard); } catch { return false; } };
+  const backGuardLive = () => BG.android && Boolean(R.active && R.board);
+  function armBackGuard() {
+    if (BG.armed || !backGuardLive() || typeof win?.history?.pushState !== 'function') return;
+    try { win.history.pushState({ hsgGuard: 1 }, ''); BG.armed = true; BG.arms++; } catch { /* history locked (sandboxed frame) */ }
+  }
+  function disarmBackGuard() {
+    if (!BG.armed) return;
+    BG.armed = false;
+    // Step off the entry so the next Back leaves at once instead of landing on a guard that no longer guards anything.
+    if (onGuardEntry()) { BG.skip++; try { win.history.back(); } catch { BG.skip--; } }
+  }
+  let backNoteTimer = null;
+  function hideBackNote() {
+    if (backNoteTimer !== null) { win?.clearTimeout?.(backNoteTimer); backNoteTimer = null; }
+    $('back-note')?.setAttribute?.('hidden', '');
+  }
+  function showBackNote() {
+    const el = $('back-note'); if (!el) return;
+    hideBackNote(); el.removeAttribute('hidden');
+    if (typeof win?.setTimeout === 'function') backNoteTimer = win.setTimeout(() => { backNoteTimer = null; el.setAttribute('hidden', ''); }, 3500);
+    ariaGrid.getAnnouncer().announcePolite(el.textContent || 'Go back again to leave the dig.');
+  }
+  function onBackPopState() {
+    const was = BG.armed;
+    BG.armed = onGuardEntry();
+    if (BG.skip) { BG.skip--; return; }
+    if (!was || BG.armed) return;
+    BG.caught++;
+    input.abortActiveDrag('back');
+    // The Android convention: Back closes what is open first.
+    if (ui.focus.hasInlineConfirm()) { ui.focus.dismissInlineConfirm('escape'); return; }
+    if (ui.focus.hasActiveLayer()) { ui.focus.closeLayer('escape'); return; }
+    if (ui.focus.msSinceClose() < 700) return; // the swipe's first touch already closed a sheet or confirm
+    if (!backGuardLive()) return;
+    if (ui.getScreen() === S.S07_ACTIVE_PLAY) {
+      if (R.mode === 'relaxed') saveCurrentActiveRun(false);
+      else pauseRound('back'); // the normal pause: veils the tray, stops the clock and saves
+    }
+    showBackNote();
   }
 
   function handleResetSave() {
@@ -2490,6 +2546,17 @@ export function createGameController(opts = {}) {
     for (const id of ['btn-set-lowtime-alert', 'btn-pause-lowtime-alert']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ audio: { lowTimeAlert: storage.getState().settings.audio.lowTimeAlert === false } }); });
     for (const id of ['btn-set-contrast', 'btn-pause-contrast']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ contrast: storage.getState().settings.contrast === 'high' ? 'standard' : 'high' }); });
     for (const id of ['btn-set-taponly', 'btn-pause-taponly']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ tapOnly: !storage.getState().settings.tapOnly }); });
+
+    // Android Back guard: arm from a press, after the press's own handler (so the press that starts a round arms it).
+    for (const ev of ['pointerup', 'click', 'keydown']) {
+      const f = () => { if (BG.android && !BG.armed && typeof win?.setTimeout === 'function') win.setTimeout(armBackGuard, 0); };
+      if (!doc.addEventListener) continue;
+      doc.addEventListener(ev, f, { capture: true, passive: true }); unbinds.push(() => doc.removeEventListener(ev, f, { capture: true }));
+    }
+    if (win) {
+      on(win, 'popstate', onBackPopState);
+      on(win, 'pageshow', () => { BG.armed = onGuardEntry(); BG.skip = 0; });
+    }
 
     // Lifecycle & Zero-Leak Veil Guards (CD-WF6-08, CD-WF4-05)
     on(doc, 'visibilitychange', () => {
@@ -2765,6 +2832,18 @@ export function createGameController(opts = {}) {
     },
   };
   hooks = createGameHooks(api, { clock: clk, audioEngine: audio });
+  // Android Back guard (see armBackGuard). {android:true|false} turns the Android behaviour (the guard and the html.android
+  // edge insets) on or off for tests; {arm:true} arms it now if a round is live.
+  hooks.backGuard = (o) => {
+    if (o && typeof o.android === 'boolean') {
+      BG.android = o.android;
+      doc?.documentElement?.classList?.toggle?.('android', o.android);
+      if (!o.android) disarmBackGuard();
+      syncLayoutAll({ immediate: true });
+    }
+    if (o && o.arm) armBackGuard();
+    return { android: BG.android, armed: BG.armed, onEntry: onGuardEntry(), live: backGuardLive(), arms: BG.arms, caught: BG.caught };
+  };
   api.hooks = hooks;
 
   // Immediate S02_TITLE_BENCH first paint (OQ-WF6-06, CD-WF6-08), then post-paint heading font & boot WebP load (CD-WF3-11, W6-S6-03, W6-S6-05)

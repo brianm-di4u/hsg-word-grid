@@ -69,6 +69,10 @@ export function formatGraphicsQualityStatus(info = {}) {
   return `Active: Classic 2.5D Tabletop${suffix}`;
 }
 
+// Kept clear at each side edge on Android (its Back gesture is a swipe in from the outer 24 dp, ~32 dp at high
+// sensitivity). Matches html.android { --edge-guard } in main.css.
+export const ANDROID_EDGE_GUARD_PX = 32;
+
 export function classifyViewport(vw, dvh) {
   const w = Math.max(1, Number(vw) || 360), h = Math.max(1, Number(dvh) || 560);
   if (h <= LAYOUT.landscapeCompactMaxDvh && w / h >= 1.15) return 'B';
@@ -313,11 +317,14 @@ export function createLayoutHudController(o = {}) {
   }
 
   function applyViewportLayout(p = {}) {
+    // Android: html.android pads the workbench to --edge-guard (32px) instead of 12px so no cube or button starts in the
+    // system Back-gesture strip at either side edge; the tray shrinks by the same amount so it still fits.
+    const edge = doc?.documentElement?.classList?.contains?.('android') ? ANDROID_EDGE_GUARD_PX - LAYOUT.portraitTrayMarginSumPx / 2 : 0;
     lay = computeViewportLayout({
       vw: p.vw ?? (win ? win.innerWidth : 360), dvh: p.dvh ?? (win ? win.innerHeight : 560),
       gridSize: p.gridSize ?? lay.gridSize, uiScale: p.uiScale ?? lay.uiScale,
       dpr: p.dpr ?? (win ? win.devicePixelRatio : 1), handedness: p.handedness ?? lay.handedness,
-      safeLeft: p.safeLeft, safeRight: p.safeRight, safeBottom: p.safeBottom,
+      safeLeft: Math.max(Number(p.safeLeft) || 0, edge), safeRight: Math.max(Number(p.safeRight) || 0, edge), safeBottom: p.safeBottom,
     });
     const a = $('app');
     if (a) { a.setAttribute('data-vp-class', lay.vpClass); a.style?.setProperty?.('--tray-size', `${lay.activeTrayPx}px`); a.style?.setProperty?.('--assay-tray-size', `${lay.assayTrayPx}px`); a.style?.setProperty?.('--pause-tray-size', `${lay.pauseTrayPx}px`); }

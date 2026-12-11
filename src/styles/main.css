@@ -465,6 +465,25 @@ html[data-hand="left"] .bench-root:is([data-screen^="S10"],[data-screen^="S11"])
 .howto-grid,.specimen-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 .field-record__kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
 }
+/* Android Back gesture (2026-12-10): a touch that starts in the outer ~24 dp of either side edge (~32 dp at high sensitivity;
+   1 CSS px = 1 dp in Android Chrome) and moves inward is Back, so a trace started on an edge cube or a sloppy tap on an edge
+   button left the game. On Android nothing interactive starts inside --edge-guard; iOS and desktop keep their layout.
+   The tray shrinks to match in ui.js applyViewportLayout (ANDROID_EDGE_GUARD_PX). */
+html.android{--edge-guard:32px}
+html.android .view--title{padding-left:max(12px,var(--sl-i),calc(var(--edge-guard) - 10px));padding-right:max(12px,var(--sr),calc(var(--edge-guard) - 10px))}
+html.android .od1-banner__btn{margin-right:4px}
+html.android .sheet{padding-left:max(var(--edge-guard),var(--sl-i));padding-right:max(var(--edge-guard),var(--sr))}
+@media not all and (min-width: 960px) and (min-height: 600px){
+html.android .view--workbench{padding-left:max(var(--edge-guard),var(--sl-i));padding-right:max(var(--edge-guard),var(--sr))}
+}
+@media (min-width: 960px) and (min-height: 600px){
+/* The full-bleed desktop/tablet bench: the side column's outer edge gets a strip in the column colour. */
+html.android .view--workbench{border-right:var(--edge-guard) solid #18271C}
+html.android[data-hand="left"] .view--workbench{border-right:0;border-left:var(--edge-guard) solid #18271C}
+html.android #sheet-modes{padding-right:var(--edge-guard)}
+}
+.back-note{position:fixed;z-index:40;left:50%;top:max(10px,var(--st));transform:translate3d(-50%,0,0);max-width:calc(100% - 2 * var(--edge-guard,16px));margin:0;padding:6px 12px;border-radius:6px;background:var(--scrim);color:var(--ink0);border:1.5px solid var(--br2);box-shadow:0 6px 16px rgba(7,11,8,.68);font-size:13px;font-weight:700;text-align:center;pointer-events:none}
+.back-note[hidden]{display:none}
 html[data-motion="reduced"] *,html[data-motion="reduced"] *::before,html[data-motion="reduced"] *::after{transition-duration:0ms!important;animation-duration:0ms!important}
 html[data-motion="reduced"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__surface,.hud-specimen-pip.is-flash,.rival-pip.is-pip-pulse,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card.is-flipping){transform:none!important}
 html[data-motion="reduced"] .btn.is-pressed::before{background:var(--fo)}

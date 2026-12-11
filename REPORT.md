@@ -252,3 +252,38 @@ All 28 cards below are transcribed verbatim from [`data/specimens.json`](data/sp
 | `AR-VH-05`<br>`sluice-box` | **Diamond Jo's Narrow-Gauge Rail** | Chicago trader Joseph 'Diamond Jo' Reynolds built a narrow-gauge railroad from Malvern in 1875–76, trimming the rough stagecoach ride to one hour and ushering in Hot Springs' gilded-spa boom. *(29w)* | *Iron tracks cutting the dusty Malvern stage* *(7w)* | `RAILROAD`, `TRAIN`, `STAGE`, `DEPOT`, `WAGON`, `GAUGE`, `AXLE` | [Encyclopedia of Arkansas: Hot Springs Railroad](https://encyclopediaofarkansas.net/entries/hot-springs-railroad-14157) |
 | `AR-VH-06`<br>`stone-arch` | **Mountain Towers & Valley Fires** | After valley fires in 1878, 1905, and 1913 drove brick construction downtown, Hot Springs Mountain rose from an 1877 wooden lookout and 1906 steel Rix Tower to today's 1983 tower. *(30w)* | *High iron lookouts overlooking brick downtown blocks* *(7w)* | `TOWER`, `FIRE`, `HOTEL`, `BRICK`, `BELL`, `SMOKE` | [NPS: Hot Springs Mountain Tower (`hs-0071`, `hs-0099`); EOA: Fires](https://www.nps.gov/places/hot-springs-mountain-tower.htm) |
 | `AR-VH-07`<br>`sluice-box` | **Dunbar-Hunter & Valley Legends** | President Jefferson sent William Dunbar and George Hunter up the Ouachita in 1804 to study the 'boiling springs,' while tales of Hernando de Soto's 1541 visit remain unproven local legend. *(30w)* *(legend labeled)* | *River journals and campfire tales of early explorers* *(8w)* | `GARLAND`, `FRONTIER`, `LEGEND`, `BOAT`, `DIARY`, `COIN`, `SCOUT` | [Encyclopedia of Arkansas: Hunter-Dunbar (`hs-0003`, `hs-0004`); Garland County (`hs-0471`)](https://encyclopediaofarkansas.net/entries/hunter-dunbar-expedition-2205/) |
+
+---
+
+## Fix: Android Back gesture could leave the game (2026-12-10)
+
+**Cause.** Android gesture navigation treats a touch that starts in the outer ~24 dp of either side edge (~32 dp at high sensitivity; 1 CSS px = 1 dp in Android Chrome) and moves inward as **Back**. Pause (`#btn-pause`) sat 12 px from the left edge, Rotate (`#btn-rotate-cw`) 12 px from the right, and the letter tray started 14 px from both edges. Words are traced by dragging, so a rightward trace started on the left column, or a sloppy tap on an edge button, left the page mid-round. If the game was the tab's first page, the tab closed. iOS has no side-edge Back gesture.
+
+**What changed (Android only, `html.android`; iOS and desktop pixels are unchanged):**
+- **Android flag.** `src/js/main.js` sets `IS_ANDROID` from the user agent and toggles `html.android` at startup.
+- **Edge insets.** `src/styles/main.css` sets `--edge-guard: 32px`.
+  - The workbench (play, pause, assay; portrait and landscape, both handednesses) and all sheets are padded to 32 px. The title is padded to 22 px, which puts its buttons and chips at 32 px or more.
+  - On the full-bleed ≥ 960×600 bench, the side column gets a 32 px strip in its own colour.
+  - `src/js/ui.js applyViewportLayout` shrinks the tray by the same amount (`ANDROID_EDGE_GUARD_PX`), so nothing overflows.
+- **Measured edge distances** (Quick Dig, 2.5D renderer; left / right, before → after):
+
+  | Viewport | Controls | Letter cubes (4×4 / 5×5) | Tray |
+  |---|---|---|---|
+  | 412×915 | Pause 12 → 32, Rotate 12 → 32, title buttons 27 → 37.5 | 39.5/35.5 → 59.1/55.1 and 30.8/26.8 → 50.5/46.5 | 388 px at 14 → 348 px at 34 |
+  | 915×412 | Rotate 12 → 32 (left-handed: Pause 12 → 32) | nearest edge 39.0 → 59.0 and 30.4 → 50.4 | — |
+  | 863×256 | Rotate 12 → 32 (left-handed: Pause 12 → 32) | nearest edge 26.2 → 46.2 and 25.8 → 45.8 | — |
+- **Back guard** (`src/js/main.js`, Android only, only while a round is live, i.e. `R.active`):
+  - **Arming.** A press (`pointerup` / `click` / `keydown`, capture) pushes one `{hsgGuard:1}` history entry.
+  - **First Back.** It drops any trace in progress. If a sheet or inline confirm is open, Back closes it and stops there (also when one closed less than 700 ms before). Otherwise it pauses a timed round with the normal pause (veil, clock stopped, saved), or saves an untimed relaxed tray. It then shows `#back-note`: "Go back again to leave the dig."
+  - **Second Back.** The entry is not re-pushed, so the next Back leaves. The next press re-arms.
+  - **Disarming.** On return to the title and at round end (`expireRound`), the guard steps off its entry. `pageshow` re-reads the state.
+  - **Supporting changes.** `src/js/focus.js` records when a layer or confirm last closed (`msSinceClose()`). The new test hook is `window.__game.backGuard(opts)`.
+- **Context loss.** The existing WebGL `webglcontextlost` fallback to 2.5D is unchanged. This fix adds no new canvas context-loss handling.
+
+**Tests.** `tests/android-edge.test.mjs`:
+- `android-01`: cubes, the visible tray and every control are ≥ 32 px from both edges at 412×915, 915×412 and 863×256, right- and left-handed. Covered states: title (with the specimen and save chips forced on), Settings and Modes sheets, 4×4 and 5×5 play, pause and assay. There is no sideways overflow.
+- `android-02`: off Android the 12 px margins are unchanged and nothing is clipped.
+- `android-03`: a Back mid-trace is caught. The dig pauses, the trace is dropped, score and words are intact, the notice shows, and the clock is frozen. Back then closes the Exit confirm without the notice, and the next Back leaves the page.
+- `android-04`: no arming on the title; disarmed after return to the title and at round end; a relaxed tray stays open and is saved.
+
+The new file, `smoke`, `accessibility` and `lifecycle` were run through the machine-wide queue: all passed.
