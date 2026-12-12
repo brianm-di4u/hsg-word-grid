@@ -3,6 +3,6 @@
   "private": true,
   "description": "Build-time only: tree-shakes vendored MIT three.js r186 into src/js/three-lib.js",
   "devDependencies": {
-    "esbuild": "0.25.10"
+    "esbuild": "0.28.2"
   }
 }
