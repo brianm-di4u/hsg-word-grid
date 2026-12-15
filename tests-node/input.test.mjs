@@ -1393,3 +1393,61 @@ test('W6-S5-12: bare A-Z skips active tumble and immediately types letter; late-
   ctrl.destroy();
   overlay.destroy();
 });
+
+for (const action of ['pointercancel','lostpointercapture','second stop','release outside','cover','reduce','replace','terminal drag']) {
+  test('Owned turn contact: ' + action, () => {
+    const { doc } = createMockDom();
+    const gridElement = doc.createElement('div');
+    const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+    const layout = computeTrayLayout({ outerPx: 336, gridSize: 4, dpr: 2 });
+    const rects = getCellRects(layout);
+    const rig = createTrayRig({ clock, gridSize: 4, cubeSize: layout.cubeSize });
+    rig.openFromPause();
+    const claims = [];
+    const ctrl = createInputController({ clock, layout, rig, gridElement,
+      faces: Array.from('ABCDEFGHIJKLMNOP'), callbacks: { onClaim: p => claims.push(p.path) } });
+    const tick = ms => { clock.advance(ms); rig.step(ms); };
+    const send = (type, pointerId, i = 0) => gridElement.dispatchEvent(makePointerEvt(type,
+      { pointerId, clientX: rects[i]?.cx ?? -5, clientY: rects[i]?.cy ?? -5, timeStamp: clock.now() }));
+    if (action === 'terminal drag') {
+      send('pointerdown',11);
+      send('pointermove',11,1);
+      send('pointerup',11,2);
+      assert.deepEqual(claims, [[0,1,2]]);
+    } else {
+      ctrl.rotateTray(1);
+      if (action === 'second stop' || action === 'reduce') {
+        tick(45); ctrl.rotateTray(1); tick(115);
+      }
+      tick(110);
+      send('pointerdown',11);
+      if (action === 'pointercancel' || action === 'lostpointercapture') {
+        assert.equal(gridElement.hasPointerCapture(11), true);
+        send('pointerdown',22,1);
+        assert.equal(ctrl.getState().activePointerId, 11);
+        send(action,11);
+        tick(50);
+        assert.deepEqual(ctrl.getState().chain, []);
+        send('pointerdown',22,1);
+        send('pointerup',22,1);
+        assert.deepEqual(ctrl.getState().chain,[8]);
+      } else if (action === 'cover') {
+        ctrl.setVeiled(true);
+        tick(50); ctrl.setVeiled(false);
+        send('pointerup',11);
+        assert.deepEqual(ctrl.getState().chain,[]);
+      } else {
+        send('pointerup',11,action === 'release outside' ? -1 : 0);
+        if (action === 'reduce') rig.setMotionProfile('reduced');
+        if (action === 'replace') ctrl.rotateTray(-1);
+        tick(50);
+        const expected = ['reduce','second stop'].includes(action) ? [15] : [12];
+        assert.deepEqual(ctrl.getState().chain, expected);
+        tick(160); ctrl.rotateTray(1); tick(160);
+        assert.deepEqual(ctrl.getState().chain, expected);
+      }
+    }
+    assert.equal(ctrl.getState().activePointerId, null);
+    ctrl.destroy();
+  });
+}

@@ -2656,6 +2656,7 @@ export function createGameController(opts = {}) {
       ghostTracePath: [...(rig.getFrameState().ghostTracePath || [])],
       dailyDate: R.dailyDate, isPracticeDaily: R.isPracticeDaily,
       assayTab: R.assayTab, assaySelectedWord: R.assayWord, assaySelectedPath: Array.isArray(R.assayPath) ? [...R.assayPath] : [], assayFilterLetter: R.filterLetter, assayFilterCount: R.filterCount,
+      activePointerId: ins.activePointerId, presentedRotation: rf.rotation, rotating: rf.rotating, thetaRad: rf.thetaRad,
       activeChain: [...ins.chain], activeWord: ins.word, inputState: ins.fsmState,
       ceremony: { phase: ui.ceremony.getPhase(), pending: ui.ceremony.getPendingTimerCount(), idle: ui.ceremony.isIdle() },
       seed: R.board ? R.board.baseSeed : seedSeq, motionProfile: getMotion(),

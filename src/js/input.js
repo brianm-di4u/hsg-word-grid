@@ -432,6 +432,9 @@ export function createInputController(options = {}) {
   // Rotation & Tumble buffers (WF-4 §2C P1 & P4)
   let rotationStartedAtMs = -Infinity;
   let pendingRotatePointer = null;
+  let turnContact = false;
+  let deferTap = false;
+  let beforeDrag = null;
   let pendingOpeningInput = null;
 
   // Symmetrical 0:00.0 Expiry Guard — Pointer & Keyboard (ERR-10, CD-WF5-10, CD-WF6-07)
@@ -535,11 +538,15 @@ export function createInputController(options = {}) {
     activePointerId = null;
     activePointerType = '';
     downLogicalIdx = -1;
+    if (turnContact) setHoverLogical(-1);
+    turnContact = deferTap = false;
+    beforeDrag = null;
     pointerDownPos = null;
     lastDragPos = null;
   }
 
   function clearChain(reason = 'clear') {
+    pendingRotatePointer = null;
     const hadChain = chain.length > 0 || typedTokens.length > 0;
     chain = [];
     resetTypingBuffer();
@@ -716,8 +723,18 @@ export function createInputController(options = {}) {
   function beginPointerAt(localPos, pointerId, pointerType, evtTs) {
     const rotTransform = getActiveRotTransform();
     const hitRot = getHitTestRotation(rotTransform);
-    const hit = resolveHitTest(localPos.x, localPos.y, hitRot, rotTransform);
+    const late = !isAssay && rotTransform && getRotationElapsedMs(rotTransform) >= INPUT_GUARDS.rotatePointerBufferStartMs;
+    let hit = resolveHitTest(localPos.x, localPos.y, hitRot, rotTransform);
+    // A standalone layout without a renderer can also supply an external turn
+    // whose landing rotation is unknown until onRotationComplete.
+    if (!hit && late && !geometry.hitTestCell) {
+      hit = hitTestPhase1Cell(localPos.x, localPos.y, layout);
+      if (hit) hit.logicalIdx = -1;
+    }
     if (!hit) return false;
+    turnContact = Boolean(rotTransform && !isAssay);
+    deferTap = Boolean(late);
+    if (turnContact) setHoverLogical(hit.logicalIdx);
 
     activePointerId = pointerId;
     activePointerType = pointerType || 'mouse';
@@ -777,28 +794,14 @@ export function createInputController(options = {}) {
     }
 
     // Only single-owner pointer at a time
-    if (activePointerId !== null && activePointerId !== e.pointerId) return;
+    if (activePointerId !== null) return;
+    flushTurnTap();
 
     if (typeof callbacks.onAnyUserInput === 'function') {
       callbacks.onAnyUserInput({ type: 'pointerdown', pointerType: e.pointerType });
     }
 
-    // Mid-rotation [0..160ms] arbitration (CD-WF4-04):
-    // [0..100ms] resolves via inverse-GridPivot immediately; [100..160ms] buffers 1 tap to snap on completion.
-    const rotTransform = getActiveRotTransform();
-    if (rotTransform && !isAssay) {
-      const rotElapsed = getRotationElapsedMs(rotTransform);
-      if (rotElapsed >= INPUT_GUARDS.rotatePointerBufferStartMs) {
-        pendingRotatePointer = {
-          localPos,
-          pointerId: e.pointerId,
-          pointerType: e.pointerType,
-          evtTs,
-        };
-        return;
-      }
-    }
-
+    // Capture at down, including the final 60 ms. Only a released tap waits.
     beginPointerAt(localPos, e.pointerId, e.pointerType, evtTs);
   }
 
@@ -814,7 +817,7 @@ export function createInputController(options = {}) {
       return;
     }
     // Tap-Only tremor assist disables pointermove drag extension completely (WF-5 §5A.3)
-    if (tapOnly) return;
+    if (tapOnly || downLogicalIdx < 0) return;
 
     const samples = getCoalescedPointerEvents(e);
     const rotTransform = getActiveRotTransform();
@@ -834,6 +837,7 @@ export function createInputController(options = {}) {
           hoverHit && hoverHit.logicalIdx !== downLogicalIdx && areAdjacent(downLogicalIdx, hoverHit.logicalIdx, layout.gridSize);
 
         if (distFromDown >= deadzone || enteredAdjacent) {
+          if (chain.length) beforeDrag = { chain, typedTokens, matchedPaths, pathCycleIndex, swallowNextU };
           resetTypingBuffer();
           fsmState = L3_INPUT_STATES.DRAG_TRACE_ACTIVE;
           chain = [downLogicalIdx];
@@ -919,10 +923,6 @@ export function createInputController(options = {}) {
     lastWrapperPointerUpMs = clock.now();
 
     if (activePointerId === null || e.pointerId !== activePointerId) {
-      // Handle tap buffered at end of rotation or opening if released immediately
-      if (pendingRotatePointer && pendingRotatePointer.pointerId === e.pointerId) {
-        pendingRotatePointer.released = true;
-      }
       if (pendingOpeningInput && pendingOpeningInput.pointerId === e.pointerId) {
         pendingOpeningInput.released = true;
       }
@@ -933,6 +933,11 @@ export function createInputController(options = {}) {
     const evtTs = eventTimestamp(e);
     const prevDownIdx = downLogicalIdx;
     const wasDrag = fsmState === L3_INPUT_STATES.DRAG_TRACE_ACTIVE;
+    const pinned = turnContact, waitForStop = deferTap;
+    if (wasDrag && lastDragPos && (localPos.x !== lastDragPos.x || localPos.y !== lastDragPos.y)) {
+      // The browser can deliver the last segment only on pointerup.
+      handlePointerMove(e);
+    }
 
     releaseCaptureSafe(activePointerId);
     resetPointerTracking();
@@ -957,11 +962,16 @@ export function createInputController(options = {}) {
       return;
     }
 
+    fsmState = prePointerDownFsmState;
+    if (waitForStop) {
+      pendingRotatePointer = { logicalIdx: prevDownIdx, evtTs, localPos };
+      return;
+    }
     // Discrete tap (mouse click, touch tap, or Tap-Only)
     const rotTransform = getActiveRotTransform();
     const hitRot = getHitTestRotation(rotTransform);
     const upHit = resolveHitTest(localPos.x, localPos.y, hitRot, rotTransform);
-    const chosenIdx = upHit ? upHit.logicalIdx : prevDownIdx;
+    const chosenIdx = !pinned && upHit ? upHit.logicalIdx : prevDownIdx;
     if (chosenIdx >= 0) {
       tapCube(chosenIdx, { ts: evtTs, source: 'tap' });
     }
@@ -969,11 +979,12 @@ export function createInputController(options = {}) {
 
   function handlePointerCancel(e) {
     if (destroyed) return;
-    if (e && e.pointerId != null && expiryHeldPointerIds.has(e.pointerId)) {
+    if (e && e.type !== 'lostpointercapture' && e.pointerId != null && expiryHeldPointerIds.has(e.pointerId)) {
       expiryHeldPointerIds.delete(e.pointerId);
     }
     if (activePointerId === null || (e && e.pointerId !== activePointerId)) return;
-    abortActiveDrag('pointercancel');
+    if (e?.type === 'lostpointercapture' && e.target && e.target !== gridElement) return;
+    abortActiveDrag(e?.type || 'pointercancel');
   }
 
   // ERR-04: Bind click on gridcell buttons calling tapCube strictly when NOT preceded by wrapper pointerup within 350ms
@@ -1006,13 +1017,19 @@ export function createInputController(options = {}) {
   function abortActiveDrag(reason = 'abort') {
     const wasDragActive = fsmState === L3_INPUT_STATES.DRAG_TRACE_ACTIVE;
     const wasPending = fsmState === L3_INPUT_STATES.POINTER_DOWN_PENDING;
+    const previous = beforeDrag;
     releaseCaptureSafe(activePointerId);
     resetPointerTracking();
     pendingRotatePointer = null;
     if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
     if (wasDragActive) {
-      chain = [];
-      if (!isAssay) fsmState = L3_INPUT_STATES.INPUT_IDLE;
+      if (previous && !isAssay) {
+        ({ chain, typedTokens, matchedPaths, pathCycleIndex, swallowNextU } = previous);
+        fsmState = prePointerDownFsmState;
+      } else {
+        chain = [];
+        if (!isAssay) fsmState = L3_INPUT_STATES.INPUT_IDLE;
+      }
       emitChainChange({ action: 'drag_abort', reason });
     } else if (wasPending && !isAssay) {
       fsmState = chain.length > 0 ? prePointerDownFsmState : L3_INPUT_STATES.INPUT_IDLE;
@@ -1023,6 +1040,7 @@ export function createInputController(options = {}) {
   // ── W6-S3-03: Conflict-Free Keyboard Live Typing, Atomic Qu, Tab Cycle, WCAG Cursor & HA-3 Rotation ──
   function handleTypeLetter(rawLetter) {
     if (veiled || isAssay) return { action: 'ignored' };
+    flushTurnTap();
     const letter = String(rawLetter || '').toUpperCase();
     if (!/^[A-Z]$/.test(letter)) return { action: 'ignored' };
 
@@ -1255,6 +1273,7 @@ export function createInputController(options = {}) {
   // - Moves roving CellSocket cursor to rotated visual coords when chain.length > 0; keeps visual (r,c) when chain empty
   function rotateTray(dir) {
     if (veiled) return null;
+    flushTurnTap();
     const stepDir = dir < 0 ? -1 : 1;
     const n = layout.gridSize;
     const prevRotation = rotation;
@@ -1264,7 +1283,7 @@ export function createInputController(options = {}) {
     let chainPreserved = false;
     if (fsmState === L3_INPUT_STATES.DRAG_TRACE_ACTIVE || fsmState === L3_INPUT_STATES.POINTER_DOWN_PENDING) {
       abortActiveDrag('rotate');
-      chainPreserved = false;
+      chainPreserved = chain.length > 0;
     } else if (chain.length > 0) {
       chainPreserved = true;
     }
@@ -1591,18 +1610,17 @@ export function createInputController(options = {}) {
       rotation = normalizeRotation(nextRotation);
     }
     rotationStartedAtMs = -Infinity;
-    if (pendingRotatePointer) {
-      const buf = pendingRotatePointer;
-      pendingRotatePointer = null;
-      if (!veiled && !isAssay) {
-        if (buf.released) {
-          const hit = resolveHitTest(buf.localPos.x, buf.localPos.y, rotation, null);
-          if (hit) tapCube(hit.logicalIdx, { ts: buf.evtTs, source: 'tap' });
-        } else {
-          beginPointerAt(buf.localPos, buf.pointerId, buf.pointerType, buf.evtTs);
-        }
-      }
-    }
+    deferTap = false;
+    flushTurnTap();
+  }
+
+  function flushTurnTap() {
+    const tap = pendingRotatePointer;
+    pendingRotatePointer = null;
+    if (!tap || veiled || isAssay || destroyed) return;
+    const idx = tap.logicalIdx >= 0 ? tap.logicalIdx :
+      hitTestPhase1Cell(tap.localPos.x, tap.localPos.y, layout, rotation)?.logicalIdx;
+    if (idx != null) tapCube(idx, { ts: tap.evtTs, source: 'tap' });
   }
 
   function onTumbleComplete() {
@@ -1622,7 +1640,11 @@ export function createInputController(options = {}) {
   }
 
   function setBoardState(next = {}) {
-    if (Array.isArray(next.faces)) faces = next.faces.map(normalizeFace);
+    if (Array.isArray(next.faces)) {
+      abortActiveDrag('board_change');
+      pendingOpeningInput = null;
+      faces = next.faces.map(normalizeFace);
+    }
     if (Array.isArray(next.veinIndices)) veinIndices = [...next.veinIndices];
     if (next.ruleset === 'classic' || next.ruleset === 'quartz') ruleset = next.ruleset;
     if (next.rotation !== undefined) rotation = normalizeRotation(next.rotation);
@@ -1692,6 +1714,7 @@ export function createInputController(options = {}) {
     gridElement.addEventListener('pointermove', handlePointerMove);
     gridElement.addEventListener('pointerup', handlePointerUp);
     gridElement.addEventListener('pointercancel', handlePointerCancel);
+    gridElement.addEventListener('lostpointercapture', handlePointerCancel);
     gridElement.addEventListener('pointerleave', handlePointerLeave);
     gridElement.addEventListener('click', handleWrapperClick);
     gridElement.addEventListener('contextmenu', handleContextMenu);
@@ -1711,6 +1734,7 @@ export function createInputController(options = {}) {
       gridElement.removeEventListener('pointermove', handlePointerMove);
       gridElement.removeEventListener('pointerup', handlePointerUp);
       gridElement.removeEventListener('pointercancel', handlePointerCancel);
+      gridElement.removeEventListener('lostpointercapture', handlePointerCancel);
       gridElement.removeEventListener('pointerleave', handlePointerLeave);
       gridElement.removeEventListener('click', handleWrapperClick);
       gridElement.removeEventListener('contextmenu', handleContextMenu);

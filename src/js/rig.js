@@ -348,6 +348,7 @@ export function createTrayRig(options = {}) {
     targetTheta: 0,
     currentTheta: 0,
     queuedDir: 0,
+    queuedOptions: null,
     compassDetentFired: false,
     onDetent: null,
     onComplete: null,
@@ -487,12 +488,16 @@ export function createTrayRig(options = {}) {
     if (motionProfile === 'reduced') {
       // Snap in-flight motion cleanly to settled endpoints
       if (rotAnim.active) {
-        rotation = normalizeRotation(rotation + rotAnim.dir);
+        const done = rotAnim.onComplete, queued = rotAnim.queuedDir, options = rotAnim.queuedOptions;
+        rotAnim.onComplete = rotAnim.onDetent = null;
+        if (rotAnim.targetTheta !== 0) rotation = normalizeRotation(rotation + rotAnim.dir);
         compassOrientation = rotation;
         rotAnim.active = false;
         rotAnim.currentTheta = 0;
-        rotAnim.queuedDir = 0;
+        rotAnim.queuedDir = 0; rotAnim.queuedOptions = null;
         l2State = L2_STATES.RESTING_ALIGNED;
+        done?.(rotation);
+        if (queued) rotate(queued, options);
       }
       if (veilAnim.active) {
         veilAnim.active = false;
@@ -619,7 +624,8 @@ export function createTrayRig(options = {}) {
     veilAnim.inputBufferOpen = false;
     rotAnim.active = false;
     rotAnim.currentTheta = 0;
-    rotAnim.queuedDir = 0;
+    rotAnim.queuedDir = 0; rotAnim.queuedOptions = null;
+    rotAnim.onComplete = rotAnim.onDetent = null;
     trace.leadStub = null;
     frame1VeinGleam.active = false;
     brassGleam.active = false;
@@ -653,7 +659,7 @@ export function createTrayRig(options = {}) {
       compassOrientation = rotation;
       rotAnim.active = false;
       rotAnim.currentTheta = 0;
-      rotAnim.queuedDir = 0;
+      rotAnim.queuedDir = 0; rotAnim.queuedOptions = null;
       l2State = L2_STATES.RESTING_ALIGNED;
       if (typeof opts.onDetent === 'function') opts.onDetent(compassOrientation);
       if (typeof opts.onComplete === 'function') opts.onComplete(rotation);
@@ -665,17 +671,20 @@ export function createTrayRig(options = {}) {
         // Opposite direction reverses cleanly from current angle (WF-4 §2C P1)
         const prevCurrent = rotAnim.currentTheta;
         rotAnim.dir = stepDir;
+        rotAnim.onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
+        rotAnim.onDetent = typeof opts.onDetent === 'function' ? opts.onDetent : null;
         rotAnim.startTheta = prevCurrent;
         rotAnim.targetTheta = 0;
         rotAnim.elapsedMs = 0;
         rotAnim.durationMs = Math.max(40, Math.round(KINEMATICS.TRAY_ROTATE_90_MS * (Math.abs(prevCurrent) / (Math.PI * 0.5))));
-        rotAnim.queuedDir = 0;
+        rotAnim.queuedDir = 0; rotAnim.queuedOptions = null;
         rotAnim.compassDetentFired = false;
         l2State = stepDir > 0 ? L2_STATES.ROTATING_CW : L2_STATES.ROTATING_CCW;
         return true;
       }
       // Queue depth 1 for seamless +180° double-tap spin
       rotAnim.queuedDir = stepDir;
+      rotAnim.queuedOptions = opts;
       return true;
     }
 
@@ -686,7 +695,7 @@ export function createTrayRig(options = {}) {
     rotAnim.startTheta = 0;
     rotAnim.targetTheta = stepDir * Math.PI * 0.5;
     rotAnim.currentTheta = 0;
-    rotAnim.queuedDir = 0;
+    rotAnim.queuedDir = 0; rotAnim.queuedOptions = null;
     rotAnim.compassDetentFired = false;
     rotAnim.onDetent = typeof opts.onDetent === 'function' ? opts.onDetent : null;
     rotAnim.onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
@@ -1069,17 +1078,17 @@ export function createTrayRig(options = {}) {
           rotation = normalizeRotation(rotation + rotAnim.dir);
         }
         compassOrientation = rotation;
-        const queued = rotAnim.queuedDir;
+        const queued = rotAnim.queuedDir, options = rotAnim.queuedOptions;
         const cb = rotAnim.onComplete;
         rotAnim.active = false;
         rotAnim.currentTheta = 0;
-        rotAnim.queuedDir = 0;
+        rotAnim.queuedDir = 0; rotAnim.queuedOptions = null;
         rotAnim.onDetent = null;
         rotAnim.onComplete = null;
         l2State = L2_STATES.RESTING_ALIGNED;
         if (cb) cb(rotation);
         if (queued !== 0) {
-          rotate(queued);
+          rotate(queued, options);
         }
       }
     }
