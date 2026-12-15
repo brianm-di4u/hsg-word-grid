@@ -1211,3 +1211,56 @@ test('W6-S2-05: Title footer mounts compact #btn-nav-howto (?) button & CSS diff
   assert.match(CSS, /\.assay-word-row--specimen-buried\{[^}]*border-style:dashed;[^}]*border-color:var\(--spec2\)/, 'Buried Specimen row uses dashed Novaculite Rose border');
   assert.match(CSS, /\.assay-empty-state\{/, '0-row empty-state container styled cleanly');
 });
+
+test('Rival receipts stay visible through skip boundaries, ties, reduction and replay', () => {
+  const doc = makeFakeDom();
+  const box = doc.makeNode('div', 'assay-specimen-box');
+  const seal = doc.makeNode('span', 'rival-outcome-seal');
+  const skip = doc.makeNode('button', 'btn-beat1-skip');
+  const clock = createVirtualClock({ mode: 'frozen_deterministic', initialNowMs: 5000 });
+  let reduced = false, start;
+  const flips = [], outcomes = [];
+  const ceremony = createAssayCeremonyController({
+    clock, document: doc, isReducedMotion: () => reduced,
+    onBeat1Settled: s => outcomes.push(s.outcome),
+    onSpecimenFlip: e => flips.push([e.index, clock.now() - start]),
+  });
+  for (const [outcome, playerNetScore, rivalNetScore] of [['loss',9,470], ['win',9,0], ['tie',0,0], ['tie',9,9]]) {
+    for (const count of [2,0,1,5]) for (const delay of [0,40,219,220,250,301,309,310,610,'auto','reduced','normal']) {
+      start = clock.now();
+      reduced = delay === 'reduced';
+      const settled = outcomes.length;
+      flips.length = 0;
+      ceremony.startShowdown({ outcome, outcomeLabel: outcome, playerNetScore, rivalNetScore,
+        contestedWords: [{ word: 'QUARTZ', isSpecimen: true }] }, { expiryAtMs: start - 650 });
+      ceremony.startSpecimenReveal(Array.from({ length: count }, (_, i) => ({ title: 'Card ' + i })));
+      if (!reduced) assert.equal(seal.getAttribute('data-outcome'), 'pending');
+      if (typeof delay === 'number') {
+        clock.advance(delay);
+        skip.focus();
+        assert.ok(ceremony.skipBeat1().skipped);
+        assert.equal(ceremony.skipBeat1().skipped, false);
+        clock.advance(219);
+        assert.equal(ceremony.canTriggerReplay().allowed, false);
+        clock.advance(1);
+        assert.equal(ceremony.canTriggerReplay().allowed, true);
+      } else if (delay === 'auto') {
+        clock.advance(40);
+        ceremony.finishPresentation();
+      } else clock.advance(2200);
+      assert.equal(ceremony.getPendingTimerCount(), 0);
+      assert.equal(ceremony.isIdle(), true);
+      assert.equal(box.children.length, count);
+      for (const card of box.children) assert.doesNotMatch(card.className, /is-flipping/);
+      assert.equal(seal.textContent, outcome);
+      const heard = flips.length;
+      if (delay === 'normal') assert.deepEqual(flips, Array.from({ length: count }, (_, i) => [i,90*i]));
+      if (reduced) assert.ok(heard <= 1);
+      ceremony.cancelAllCeremonies();
+      clock.advance(2500);
+      assert.equal(flips.length, heard);
+      assert.equal(outcomes.length, settled + 1);
+      assert.equal(outcomes.at(-1), outcome);
+    }
+  }
+});

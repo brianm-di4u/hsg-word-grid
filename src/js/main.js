@@ -338,7 +338,7 @@ export function createGameController(opts = {}) {
       onBeat1BAudioTick: (ev) => audio.playCue('beat1b_strike_tick', ev),
       onCancelAudio: (fadeMs) => audio.cancelBeat1B(fadeMs),
       onExternalCancel: () => { rig.cancelAllCeremonies(); particles.purgeAll(); },
-      onBeat1Settled: (st) => audio.playCue(st.outcome === 'loss' ? 'assay_outcome_loss' : 'assay_outcome_win', { outcome: st.outcome, margin: st.netMargin }),
+      onBeat1Settled: (st) => !doc.hidden && st.outcome !== 'tie' && audio.playCue(st.outcome === 'loss' ? 'assay_outcome_loss' : 'assay_outcome_win', { outcome: st.outcome, margin: st.netMargin }),
       onSpecimenFlip: (ev) => audio.playCue('specimen_card_flip', ev),
       onModeDrawerRivalsReady: (listEl) => art.mountRivalDrawerPortraits(listEl),
       onRivalShowdownMounted: (rid, imgEl) => art.mountRivalImg(imgEl, rid),
@@ -1055,6 +1055,7 @@ export function createGameController(opts = {}) {
     storage.updateSettings(partial);
     const st = storage.getState().settings;
     ui.applyPreferences(st);
+    if (getMotion() === 'reduced') ui.ceremony.finishPresentation();
     rig.setMotionProfile(getMotion());
     audio.setMotionProfile(getMotion());
     if (partial && partial.audio) {
@@ -2561,6 +2562,7 @@ export function createGameController(opts = {}) {
     // Lifecycle & Zero-Leak Veil Guards (CD-WF6-08, CD-WF4-05)
     on(doc, 'visibilitychange', () => {
       if (doc.hidden) {
+        ui.ceremony.finishPresentation();
         audio.suspendForHidden('hidden');
         if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && R.mode !== 'relaxed') pauseRound('visibilitychange');
         else input.abortActiveDrag('visibilitychange');
@@ -2584,7 +2586,7 @@ export function createGameController(opts = {}) {
       const onRes = () => { input.abortActiveDrag('resize'); syncLayoutAll(); };
       on(win, 'resize', onRes); on(win, 'orientationchange', onRes);
       const mq = win.matchMedia?.('(prefers-reduced-motion: reduce)');
-      if (mq?.addEventListener) { const f = () => { const m = getMotion(); rig.setMotionProfile(m); audio.setMotionProfile(m); renderer.setState({ motionProfile: m }); }; mq.addEventListener('change', f); unbinds.push(() => mq.removeEventListener('change', f)); }
+      if (mq?.addEventListener) { const f = () => { const m = getMotion(); if (m === 'reduced') ui.ceremony.finishPresentation(); rig.setMotionProfile(m); audio.setMotionProfile(m); renderer.setState({ motionProfile: m }); }; mq.addEventListener('change', f); unbinds.push(() => mq.removeEventListener('change', f)); }
     }
     storage.attachStorageSync(win || null);
     unbinds.push(storage.subscribe((ev) => {
@@ -2655,6 +2657,7 @@ export function createGameController(opts = {}) {
       dailyDate: R.dailyDate, isPracticeDaily: R.isPracticeDaily,
       assayTab: R.assayTab, assaySelectedWord: R.assayWord, assaySelectedPath: Array.isArray(R.assayPath) ? [...R.assayPath] : [], assayFilterLetter: R.filterLetter, assayFilterCount: R.filterCount,
       activeChain: [...ins.chain], activeWord: ins.word, inputState: ins.fsmState,
+      ceremony: { phase: ui.ceremony.getPhase(), pending: ui.ceremony.getPendingTimerCount(), idle: ui.ceremony.isIdle() },
       seed: R.board ? R.board.baseSeed : seedSeq, motionProfile: getMotion(),
       contrast: sv.settings.contrast, uiScale: sv.settings.uiScale, handedness: sv.settings.handedness,
       tapOnly: Boolean(sv.settings.tapOnly), muted: Boolean(sv.settings.audio.muted),

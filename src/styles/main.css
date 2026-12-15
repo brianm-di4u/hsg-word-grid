@@ -227,7 +227,7 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .rival-showdown__name{font-weight:700;color:var(--ink0)}
 .outcome-seal{padding:2px 8px;border-radius:4px;background:var(--cta);color:var(--ink0);font-size:12px;font-weight:700}
 .outcome-seal[data-outcome="loss"]{background:var(--caut);color:var(--ink);border:1px solid var(--bd)}
-.outcome-seal[data-outcome="tie"]{background:var(--ced);color:var(--ink);border:1px solid var(--br2)}
+.outcome-seal[data-outcome="pending"],.outcome-seal[data-outcome="tie"]{background:var(--ced);color:var(--ink);border:1px solid var(--br2)}
 .rival-showdown__tally{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;text-align:center}
 .tally-col{padding:6px 4px;border-radius:4px;background:var(--scrim);display:flex;flex-direction:column;gap:2px}
 .tally-col__lbl,.tally-col__sub{font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums}
@@ -238,8 +238,9 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .contested-chip__txt{text-decoration:line-through;text-decoration-thickness:1.5px}
 .contested-chip__spec{text-decoration:none;display:inline-block;padding:0 4px;border-radius:3px;background:var(--spec);color:var(--ink0)}
 .heartbreaker-chip{width:100%;min-height:44px;padding:6px 10px;display:flex;align-items:center;gap:6px;background:var(--scrim);color:var(--canc);border:1.5px dashed var(--canc);border-radius:6px;font-size:13px;font-weight:600;cursor:pointer}
-.specimen-unlock-card{padding:10px 12px;border-radius:6px;background:var(--folio);border:1.5px solid var(--spec2);transform:scaleX(1);transition:transform 220ms var(--e-out)}
-.specimen-unlock-card.is-flipping{transform:scaleX(0)}.specimen-unlock-card--buried{border-style:dashed}
+.specimen-unlock-card{padding:10px 12px;border-radius:6px;background:var(--folio);border:1.5px solid var(--spec2);transform:scaleX(1)}
+.specimen-unlock-card.is-revealing{transition:transform 220ms var(--e-out)}
+.specimen-unlock-card.is-flipping{transform:scaleX(0)}.specimen-unlock-card.is-settled{transition:none;transform:none}.specimen-unlock-card--buried{border-style:dashed}
 .specimen-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:4px;background:var(--spec);color:var(--ink0);font-size:12px;font-weight:700}
 .assay-forensics{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:4px}
 .assay-hint-line{margin:0;font-size:12px;color:var(--ink2);text-align:center}

@@ -1851,7 +1851,7 @@ export function createAudioEngine(options = {}) {
   // Partitioned voice & throttle state (<= 4 music + <= 8 SFX = <= 12 total)
   const sfxVoiceEnds = [];
   const traceVoiceEnds = [];
-  const activeTumbleVoices = [];
+  const activeTumbleVoices = [], assayVoices = [];
   let lastTraceStepMs = -Infinity;
   let lastTraceVeinMs = -Infinity;
   let lastRivalPipMs = -Infinity;
@@ -2031,9 +2031,9 @@ export function createAudioEngine(options = {}) {
     }
   }
 
-  function silenceTumbleVoices(nowSec, fadeSec = 0.025) {
+  function silenceVoices(voices, nowSec, fadeSec = 0.025) {
     let cancelledEnvs = 0;
-    for (const entry of activeTumbleVoices) {
+    for (const entry of voices) {
       if (!entry || !entry.envs) continue;
       for (const env of entry.envs) {
         const g = env && env.gain;
@@ -2055,7 +2055,7 @@ export function createAudioEngine(options = {}) {
         cancelledEnvs++;
       }
     }
-    activeTumbleVoices.length = 0;
+    voices.length = 0;
     return cancelledEnvs;
   }
 
@@ -2125,7 +2125,7 @@ export function createAudioEngine(options = {}) {
     const voiceEnvs = [];
 
     if (id === 'tray_tumble' && activeTumbleVoices.length > 0) {
-      silenceTumbleVoices(nowSec, 0.012);
+      silenceVoices(activeTumbleVoices, nowSec, 0.012);
     }
 
     if (id === 'trace_step' || id === 'trace_step_vein') {
@@ -2138,6 +2138,10 @@ export function createAudioEngine(options = {}) {
     }
     const voiceEntry = { end: nowSec + 0.30, envs: voiceEnvs };
     sfxVoiceEnds.push(voiceEntry);
+    if (id === 'specimen_card_flip' || id.startsWith('assay_outcome_')) {
+      pruneVoices(assayVoices, nowSec);
+      assayVoices.push({ end: nowSec + 0.65, envs: voiceEnvs });
+    }
 
     // Dynamic -3.5 dB music duck during active trace / claim / rank-up
     if (id.startsWith('trace_step') || id === 'trace_bridge_lock' || id.startsWith('claim_') || id === 'assay_rank_up') {
@@ -2214,6 +2218,7 @@ export function createAudioEngine(options = {}) {
 
   function cancelBeat1B(fadeMs = AUDIO.beat1BCancelFadeMs) {
     beat1BTicksThisWave = 0;
+    if (ctx) silenceVoices(assayVoices, ctx.currentTime, fadeMs / 1000);
     if (graph && ctx) graph.fadeBeat1B(ctx.currentTime, fadeMs);
     emitLog('beat1b_cancel_fade', 'beat1b_cancel_fade', { fadeMs });
   }
@@ -2222,7 +2227,7 @@ export function createAudioEngine(options = {}) {
   function cancelTumble(fadeMs = 25, cancelOpts = {}) {
     const clampedMs = Math.max(5, Number(fadeMs) || 25);
     const fadeSec = clampedMs / 1000;
-    const cancelledEnvs = ctx ? silenceTumbleVoices(ctx.currentTime, fadeSec) : (activeTumbleVoices.length = 0, 0);
+    const cancelledEnvs = ctx ? silenceVoices(activeTumbleVoices, ctx.currentTime, fadeSec) : (activeTumbleVoices.length = 0, 0);
     const emitClick = cancelOpts.silent !== true && cancelOpts.settleClick !== false;
     emitLog('tumble_cancel', 'tumble_cancel', {
       bus: 'sfxGameplayBus',
@@ -2239,7 +2244,7 @@ export function createAudioEngine(options = {}) {
 
   function cancelAllCeremonies() {
     cancelBeat1B(AUDIO.beat1BCancelFadeMs);
-    if (activeTumbleVoices.length > 0 && ctx) silenceTumbleVoices(ctx.currentTime, 0.015);
+    if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
     else activeTumbleVoices.length = 0;
   }
 
@@ -2247,7 +2252,7 @@ export function createAudioEngine(options = {}) {
   function suspendForPause(reason = 'manual') {
     paused = true;
     haltContinuousLoop();
-    if (activeTumbleVoices.length > 0 && ctx) silenceTumbleVoices(ctx.currentTime, 0.015);
+    if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
     else activeTumbleVoices.length = 0;
     playCue('sluice_veil_pause_shut', { reason });
     return true;
@@ -2277,7 +2282,7 @@ export function createAudioEngine(options = {}) {
   function suspendForHidden(reason = 'hidden') {
     hidden = true;
     haltContinuousLoop();
-    if (activeTumbleVoices.length > 0 && ctx) silenceTumbleVoices(ctx.currentTime, 0.015);
+    if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
     else activeTumbleVoices.length = 0;
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
     if (graph && ctx) {
@@ -2376,7 +2381,7 @@ export function createAudioEngine(options = {}) {
     destroyed = true;
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
     haltContinuousLoop();
-    if (activeTumbleVoices.length > 0 && ctx) silenceTumbleVoices(ctx.currentTime, 0.01);
+    if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.01);
     else activeTumbleVoices.length = 0;
     while (unbinds.length) { try { unbinds.pop()(); } catch {} }
     if (ctx) {

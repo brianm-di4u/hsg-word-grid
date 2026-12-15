@@ -476,10 +476,24 @@ export function createAssayCeremonyController(o = {}) {
   const onFlip = typeof o.onSpecimenFlip === 'function' ? o.onSpecimenFlip : null;
   const onShowdownArt = typeof o.onRivalShowdownMounted === 'function' ? o.onRivalShowdownMounted : null;
 
-  const timers = new Set();
-  let ph = 'idle', anims = 0, expAt = -Infinity, skipAt = -Infinity, lastAu = -Infinity, ticks = 0, rev = 0, cur = null;
-  const sch = (fn, ms) => { const id = clk.setTimeout(() => { timers.delete(id); fn(); }, Math.max(0, ms)); timers.add(id); return id; };
-  const clrT = () => { for (const id of timers) clk.clearTimeout(id); timers.clear(); };
+  const tallyTimers = new Set(), revealTimers = new Set(), turningCards = new Set();
+  let ph = 'idle', expAt = -Infinity, skipAt = -Infinity, lastAu = -Infinity, ticks = 0, rev = 0, cur = null;
+  function schedule(timers, fn, delay) {
+    const id = clk.setTimeout(() => { timers.delete(id); fn(); }, delay);
+    timers.add(id);
+  }
+  function cancel(timers) {
+    for (const id of timers) clk.clearTimeout(id);
+    timers.clear();
+  }
+  const tallyActive = () => ph === 'beat1a' || ph === 'beat1b';
+  const timerCount = () => tallyTimers.size + revealTimers.size;
+  const activeCount = () => Number(tallyActive()) + turningCards.size;
+  function settleCards() {
+    cancel(revealTimers);
+    for (const card of turningCards) card.className = 'specimen-unlock-card is-settled';
+    turningCards.clear();
+  }
   const clrK = (e) => { if (!e) return; if (e.replaceChildren) e.replaceChildren(); else e.textContent = ''; };
 
   function addChip(ls, cw) {
@@ -498,12 +512,13 @@ export function createAssayCeremonyController(o = {}) {
     txt('tally-player-net', `Clear ${s.playerNetScore ?? 0}`); txt('tally-rival-net', `Clear ${s.rivalNetScore ?? 0}`);
     txt('tally-contested-count', `✕ ${s.contestedCount ?? 0} (${s.playerContestedScore ?? 0} pts)`);
     txt('rival-outcome-seal', s.outcomeLabel || SHARED_CLAIM_TIE_LABEL); atr('rival-outcome-seal', 'data-outcome', s.outcome || 'tie');
+    if (doc?.activeElement === $('btn-beat1-skip')) safeFocus($('assay-heading'));
     hide('btn-beat1-skip', true);
     if (s.heartbreaker) {
       txt('heartbreaker-text', `Heartbreaker: ${s.heartbreaker.word} (${s.heartbreaker.playerPoints} pts contested · Tap to trace)`);
       atr('btn-heartbreaker', 'data-word', s.heartbreaker.word); hide('btn-heartbreaker', false);
     } else hide('btn-heartbreaker', true);
-    ph = 'settled'; anims = 0; onSet?.(s);
+    ph = 'settled'; onSet?.(s);
   }
 
   function startShowdown(s, p = {}) {
@@ -511,6 +526,8 @@ export function createAssayCeremonyController(o = {}) {
     cur = s || null; expAt = Number.isFinite(p.expiryAtMs) ? p.expiryAtMs : clk.now();
     skipAt = -Infinity; lastAu = -Infinity; ticks = 0; rev = 0;
     if (!s) { hide('assay-rival-box', true); return { strideMs: 0, totalBeat1BMs: 0, immediate: true }; }
+    txt('rival-outcome-seal', 'Counting…'); atr('rival-outcome-seal', 'data-outcome', 'pending');
+    hide('btn-heartbreaker', true); atr('btn-heartbreaker', 'data-word', ''); txt('heartbreaker-text', '');
     hide('assay-rival-box', false);
     txt('rival-showdown-name', s.rivalName || 'AI Rival');
     txt('rival-showdown-monogram', MONO[s.rivalId] || 'QS');
@@ -520,15 +537,15 @@ export function createAssayCeremonyController(o = {}) {
     const strideMs = list.length ? computeBeat1BStrideMs(list.length) : 0, totalBeat1BMs = list.length * strideMs;
     if (isRed()) { renderSettled(s); return { strideMs, totalBeat1BMs: 0, immediate: true }; }
 
-    ph = 'beat1a'; anims = 1;
+    ph = 'beat1a';
     txt('tally-player-net', 'Clear …'); txt('tally-rival-net', 'Clear …'); txt('tally-contested-count', '✕ 0');
     clrK($('beat1b-list')); hide('btn-beat1-skip', false);
-    sch(() => {
+    schedule(tallyTimers, () => {
       if (!cur) return;
       ph = 'beat1b';
       if (!list.length) { renderSettled(s); return; }
       const ls = $('beat1b-list');
-      list.forEach((it, i) => sch(() => {
+      list.forEach((it, i) => schedule(tallyTimers, () => {
         if (!cur || ph !== 'beat1b') return;
         rev = i + 1; addChip(ls, it); txt('tally-contested-count', `✕ ${rev}`);
         const now = clk.now();
@@ -536,12 +553,13 @@ export function createAssayCeremonyController(o = {}) {
           lastAu = now; ticks++; onTick({ index: i, word: it.word, isSpecimen: Boolean(it.isSpecimen) });
         }
       }, i * strideMs));
-      sch(() => { if (cur && ph !== 'settled') renderSettled(s); }, Math.min(KINEMATICS.ASSAY_BEAT1B_MAX_MS, totalBeat1BMs + Math.max(40, strideMs)));
+      schedule(tallyTimers, () => { if (cur && ph !== 'settled') renderSettled(s); }, Math.min(KINEMATICS.ASSAY_BEAT1B_MAX_MS, totalBeat1BMs + Math.max(40, strideMs)));
     }, KINEMATICS.ASSAY_BEAT1A_GROSS_MS);
     return { strideMs, totalBeat1BMs, immediate: false };
   }
 
   function startSpecimenReveal(specs = [], buried = null) {
+    settleCards();
     const box = $('assay-specimen-box'); if (!box) return;
     clrK(box);
     const hasU = Array.isArray(specs) && specs.length > 0;
@@ -558,9 +576,19 @@ export function createAssayCeremonyController(o = {}) {
         if (sp.blurb || sp.habitatWhisper) c.appendChild(mk('p', 'assay-note', sp.blurb || sp.habitatWhisper));
         box.appendChild(c);
         if (!red) {
-          anims++;
-          sch(() => { onFlip?.({ cardId: sp.cardId, word: sp.word, index: i }); }, i * KINEMATICS.SPECIMEN_CARD_STAGGER_MS);
-          sch(() => { c.classList?.remove('is-flipping'); anims = Math.max(0, anims - 1); }, i * KINEMATICS.SPECIMEN_CARD_STAGGER_MS + KINEMATICS.SPECIMEN_CARD_FLIP_MS);
+          turningCards.add(c);
+          const reveal = () => {
+            // Commit the folded pose even when the first face starts in its mount task.
+            void c.offsetWidth;
+            c.className = 'specimen-unlock-card is-revealing';
+            onFlip?.({ cardId: sp.cardId, word: sp.word, index: i });
+            schedule(revealTimers, () => {
+              c.className = 'specimen-unlock-card is-settled';
+              turningCards.delete(c);
+            }, KINEMATICS.SPECIMEN_CARD_FLIP_MS);
+          };
+          if (!i) reveal();
+          else schedule(revealTimers, reveal, i * KINEMATICS.SPECIMEN_CARD_STAGGER_MS);
         } else if (i === 0) {
           onFlip?.({ cardId: sp.cardId, word: sp.word, index: 0 });
         }
@@ -573,10 +601,18 @@ export function createAssayCeremonyController(o = {}) {
     }
   }
 
+  function finishPresentation() {
+    if (!tallyActive() && !turningCards.size) return;
+    cancel(tallyTimers);
+    settleCards();
+    onCA?.(AUDIO.beat1BCancelFadeMs);
+    if (tallyActive()) renderSettled(cur);
+  }
+
   function skipBeat1() {
     if (Number.isFinite(expAt) && clk.now() - expAt < INPUT_GUARDS.expiryGuardMs) return { skipped: false, reason: 'expiry_guard' };
     if (!cur || (ph !== 'beat1a' && ph !== 'beat1b')) return { skipped: false, reason: 'not_running' };
-    clrT(); onCA?.(AUDIO.beat1BCancelFadeMs); skipAt = clk.now(); renderSettled(cur);
+    skipAt = clk.now(); finishPresentation();
     return { skipped: true, replayArmedAtMs: skipAt + INPUT_GUARDS.skipReplayArmGuardMs };
   }
 
@@ -588,17 +624,17 @@ export function createAssayCeremonyController(o = {}) {
   }
 
   function cancelAllCeremonies(p = {}) {
-    const had = timers.size > 0 || anims > 0 || ph === 'beat1a' || ph === 'beat1b';
-    clrT(); anims = 0; ph = 'idle'; skipAt = -Infinity; cur = null;
+    const had = timerCount() > 0 || activeCount() > 0;
+    cancel(tallyTimers); settleCards(); ph = 'idle'; skipAt = -Infinity; cur = null;
     if (!p.silent) { if (had) onCA?.(AUDIO.beat1BCancelFadeMs); onExt?.(); }
     return had;
   }
 
   return {
-    getPhase: () => ph, getActiveDomAnims: () => anims, getPendingTimerCount: () => timers.size,
-    getAudioTicksFired: () => ticks, getRevealedContested: () => rev, isIdle: () => anims === 0 && timers.size === 0,
+    getPhase: () => ph, getActiveDomAnims: activeCount, getPendingTimerCount: timerCount,
+    getAudioTicksFired: () => ticks, getRevealedContested: () => rev, isIdle: () => !activeCount() && !timerCount(),
     setExpiryTime: (ms) => { expAt = Number.isFinite(ms) ? ms : clk.now(); },
-    startShowdown, startSpecimenReveal, skipBeat1, canTriggerReplay, cancelAllCeremonies,
+    startShowdown, startSpecimenReveal, finishPresentation, skipBeat1, canTriggerReplay, cancelAllCeremonies,
   };
 }
 
@@ -845,6 +881,7 @@ export function createUiController(o = {}) {
     const cur = layoutHud.getScreen(), ls = $('assay-word-list');
     if (cur === S.S11_ASSAY_BEAT3_FORENSICS && ls) snap.scrollTop = ls.scrollTop || 0;
     const nxt = target || (cur === S.S10_ASSAY_BEAT1_2_SUMMARY ? S.S11_ASSAY_BEAT3_FORENSICS : S.S10_ASSAY_BEAT1_2_SUMMARY);
+    if (nxt === S.S11_ASSAY_BEAT3_FORENSICS) ceremony.finishPresentation();
     layoutHud.setScreen(nxt); syncS11(nxt === S.S10_ASSAY_BEAT1_2_SUMMARY);
     if (nxt === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = snap.scrollTop || 0;
     const out = { screen: nxt, snapshot: { ...snap } };
@@ -854,6 +891,7 @@ export function createUiController(o = {}) {
 
   function openSpecimenCase(p = {}) {
     const prev = layoutHud.getScreen(), fromA = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS, ls = $('assay-word-list');
+    if (fromA) ceremony.finishPresentation();
     spRet = fromA ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, rotation: snap.rotation } : { returnScreen: S.S02_TITLE_BENCH };
     txt('btn-s04-back-label', fromA ? 'Back to Assay' : 'Back');
     openSheet(S.S04_SPECIMEN_CASE, 'sheet-specimens', p.returnFocusEl, p.returnFocusId || (fromA ? 'btn-assay-open-case' : 'btn-nav-specimens'), $('btn-s04-back'), (r) => {
@@ -888,6 +926,7 @@ export function createUiController(o = {}) {
       : fromPause
         ? { returnScreen: S.S08_PAUSED_VEILED }
         : { returnScreen: S.S02_TITLE_BENCH };
+    if (fromAssay) ceremony.finishPresentation();
     const retId = p.returnFocusId || (fromAssay ? 'btn-assay-wordcheck' : fromPause ? 'btn-pause-wordcheck' : 'btn-nav-wordcheck');
     openSheet(S.S13_WORD_CHECK, 'sheet-wordcheck', p.returnFocusEl, retId, $('wc-input') || $('btn-s13-close'), (r) => {
       if (r === 'replaced') return;
