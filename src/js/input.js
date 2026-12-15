@@ -1352,7 +1352,8 @@ export function createInputController(options = {}) {
   }
 
   function handleKeyDown(e) {
-    if (destroyed || !e) return;
+    // The summary and grid share a document listener. Skip owns its key.
+    if (destroyed || !e || (isAssay && e.defaultPrevented)) return;
     if (isEditableFormTarget(e.target)) return;
 
     const key = typeof e.key === 'string' ? e.key : '';

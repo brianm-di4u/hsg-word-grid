@@ -1451,3 +1451,18 @@ for (const action of ['pointercancel','lostpointercapture','second stop','releas
     ctrl.destroy();
   });
 }
+
+test('Space used to skip a Rival tally cannot also activate the assay grid', () => {
+  const { doc } = createMockDom();
+  const gridElement = doc.createElement('div');
+  const layout = computeTrayLayout({ outerPx: 336, gridSize: 4, dpr: 2 });
+  const picked = [];
+  const ctrl = createInputController({ gridElement, layout, isAssay: true,
+    faces: Array.from('ABCDEFGHIJKLMNOP'), callbacks: { onAssayCubeFilter: i => picked.push(i) } });
+  const event = { type:'keydown', key:' ', code:'Space', target: doc.createElement('h2'), defaultPrevented:true };
+  ctrl.handleKeyDown(event);
+  assert.deepEqual(picked, []);
+  ctrl.handleKeyDown({ ...event, defaultPrevented:false, target:gridElement });
+  assert.deepEqual(picked,[0]);
+  ctrl.destroy();
+});
