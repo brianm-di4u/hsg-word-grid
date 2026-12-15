@@ -499,3 +499,15 @@ html[data-motion="auto"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__sur
 :is(button,a,input,[tabindex]):focus-visible,[aria-selected="true"],[aria-pressed="true"]{outline:3px solid Highlight;outline-offset:2px}
 .rank-meter__track{border:2px solid CanvasText}.rank-meter__fill{background:Highlight}
 }
+
+/* Preserve the offline title and share the existing Modes row on the portal. */
+#title-modes{display:contents}
+#title-modes.with-scores{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:6px}
+#title-modes.with-scores .btn__surface{padding:2px 5px;text-align:center}
+#link-high-scores{text-decoration:none}
+#btn-share-score{flex:none}
+#btn-share-score .btn__surface{flex-wrap:wrap;padding:4px 8px}
+#share-score-value{font-variant-numeric:tabular-nums;color:var(--och)}
+
+#practice-mark{font-size:12px;color:var(--och);font-weight:700}
+#btn-drawer-scores{flex:none}

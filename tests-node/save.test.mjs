@@ -1512,3 +1512,65 @@ test('W1-P-N02: checkpoint identity outranks face, rule, storage events and time
   a.updateSettings({ tapOnly: true });
   assert.equal(tab().getActiveRun(), null, 'late event cannot revive a retired tray');
 });
+
+test('W1-S2-01: first Daily admission owns both rules and stale writers cannot reopen Reset', () => {
+  const nowEpoch = () => +new Date(2026,11,12,12);
+  const day = '2026-12-12';
+  for (const ruleset of ['classic','quartz']) for (const second of ['classic','quartz']) {
+    const backend = makeMockStorage();
+    const tab = () => {
+      const m = createStorageManager({backend, interactive:true, nowEpoch, eventTarget:null});
+      m.load(); return m;
+    };
+    const a = tab(), b = tab();
+    assert.ok(a.startDailyCheckpoint({startDate:day,ruleset}).official);
+    const cp = a.flushDailyCheckpoint({remainingMs:130000,rotation:3,paused:true}).checkpoint;
+    assert.equal(b.startDailyCheckpoint({startDate:day,ruleset:second}).official,false);
+    assert.equal(b.completeDailyRun({startDate:day,ruleset:second,score:28}).savedAsOfficial,false);
+    b.updateSettings({handedness:'left'});
+    a.handleStorageEvent({key:a.key,newValue:backend.getItem(a.key)});
+    assert.ok(!a.isConcurrentDailyPractice());
+    const c = tab();
+    const transfer = c.startDailyCheckpoint({startDate:day,ruleset,resume:cp});
+    assert.ok(transfer.official && transfer.checkpoint.owner !== cp.owner);
+    assert.equal(transfer.checkpoint.rotation,3);
+    assert.equal(a.completeDailyRun({startDate:day,ruleset,score:28}).savedAsOfficial,false);
+    const result = c.completeDailyRun({startDate:day,ruleset,score:19});
+    assert.ok(result.savedAsOfficial && c.ownsDailyResult(day,result.entry));
+    b.recordCareerWord({word:'PINE'});
+    assert.equal(tab().getDailyStatus(day).entry.score,19);
+    assert.equal(tab().getState().dailyStreak.current,1);
+    assert.ok(c.resetSave().persisted);
+    b.save();
+    assert.equal(tab().getState().career.totalWords,0);
+    assert.equal(tab().startDailyCheckpoint({startDate:day,ruleset:second}).official,false);
+    assert.equal(tab().startDailyCheckpoint({startDate:'2026-12-13',ruleset:second}).official,true);
+  }
+});
+
+test('W1-S2-01: public scores match completed modes, exact dimensions and public-only bounds', async () => {
+  const { finalScore } = await import('../src/js/scores.js');
+  for (const gridSize of [4,5]) for (const durationSec of [120,180,300]) for (const ruleset of ['classic','quartz']) {
+    const solo = {mode:'solo',ruleset,gridSize,durationSec,score:212540};
+    const dimensions = {grid:gridSize+'x'+gridSize,seconds:String(durationSec),ruleset};
+    assert.deepEqual(finalScore(solo),{board:'solo',dimensions,value:212540});
+    for (const rivalId of RIVAL_IDS) {
+      const rival = {...solo,mode:'rival',rivalId,rivalSettlement:{playerNetScore:0}};
+      assert.deepEqual(finalScore(rival),{board:'rival',dimensions:{...dimensions,rival:rivalId},value:0});
+    }
+    for (const score of [-1,1.5,212541,Infinity]) assert.equal(finalScore({...solo,score}),null);
+    for (const change of [{mode:'relaxed'},{active:true},{synthetic:true},{gridSize:6},{ruleset:'unknown'},{durationSec:420}]) {
+      assert.equal(finalScore({...solo,...change}),null);
+    }
+    assert.equal(solo.score,212540);
+  }
+  const daily = {mode:'daily',gridSize:4,durationSec:180,dailyDate:'2026-12-12',ruleset:'classic',score:66020};
+  const receipt = {savedAsOfficial:true,persisted:true,entry:{ruleset:'classic',score:66020}};
+  assert.deepEqual(finalScore(daily,receipt),{board:'daily',dimensions:{date:'2026-12-12',ruleset:'classic'},value:66020});
+  for (const change of [{dailyDate:'2026-02-29'},{isPracticeDaily:true},{score:66021},{ruleset:'quartz'}]) {
+    assert.equal(finalScore({...daily,...change},receipt),null);
+  }
+  assert.equal(finalScore({...daily,score:66021},{...receipt,entry:{...receipt.entry,score:66021}}),null);
+  assert.equal(finalScore(daily,{...receipt,persisted:false}),null);
+  assert.equal(finalScore(daily,{...receipt,practiceUnranked:true}),null);
+});

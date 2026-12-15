@@ -211,6 +211,7 @@ function sanitizeDailyMap(raw, ruleset) {
   for (const [d, v] of Object.entries(raw)) {
     if (!isValidDateString(d) || !isObj(v)) continue;
     out[d] = {
+      ...(typeof v.receipt === 'string' ? {receipt:v.receipt} : {}),
       score: nonNegInt(v.score),
       rank: rankIdx(v.rank) >= 0 ? v.rank : null,
       words: nonNegInt(v.words),
@@ -237,6 +238,9 @@ function sanitizeDailyCp(raw) {
     ...claimedPaths.map((c) => c.word),
   ]);
   return {
+    owner: typeof raw.owner === 'string' ? raw.owner : '',
+    rotation: nonNegInt(raw.rotation) % 4,
+    orientationMode: raw.orientationMode === 'aligned' ? 'aligned' : 'random',
     startDate: raw.startDate,
     ruleset: VALID_RULESETS.has(raw.ruleset) ? raw.ruleset : 'quartz',
     boardSeed: seed,
@@ -326,6 +330,7 @@ function sanitizeActiveRun(raw) {
   ]);
 
   return {
+    synthetic: !!raw.synthetic,
     attemptId: typeof raw.attemptId === 'string' ? raw.attemptId : '',
     mode,
     ruleset,
@@ -473,6 +478,8 @@ export function sanitizeSave(raw) {
 
   return {
     schemaVersion: SAVE_SCHEMA_VERSION,
+    ...(typeof raw.resetId === 'string' ? { resetId: raw.resetId } : {}),
+    ...(isValidDateString(raw.spentDate) ? { spentDate: raw.spentDate } : {}),
     solo_quartz,
     solo_classic,
     daily_official,
@@ -746,8 +753,123 @@ export function createStorageManager(options = {}) {
     }
   }
 
+  // One short writer lock for the whole v1 record, including non-gameplay
+  // writes. Never hold it across a frame, user choice, or another lock request.
+  const browser = !hasBackend && typeof window !== 'undefined';
+  let locks;
+  try { if (browser) locks = globalThis.navigator?.locks; } catch { /* sandbox */ }
+  let inside = false, preview = false, denied = false, resetSeen = false;
+  let releaseDate = null;
+  const operations = [];
+  function refresh() {
+    const disk = readRawSafe();
+    if (!disk.ok || newerVersionBlocked) return false;
+    let record;
+    try { record = JSON.parse(disk.raw || '{}'); } catch { return false; }
+    if (isNewerSchemaVersion(record)) { flagNewerVersion(record.schemaVersion); return false; }
+    if (!isObj(record)) return false;
+    const fresh = sanitizeSave(record);
+    if (fresh.resetId !== state.resetId) {
+      // A page loaded before Reset must not copy an old tray, setting or
+      // award into the new profile. A reload selects the new generation.
+      resetSeen = true;
+      state = fresh;
+      emit({ type:'reset_elsewhere' });
+      flagConflict('reset');
+      return false;
+    }
+    if (!resetSeen) state = fresh;
+    return !resetSeen;
+  }
+
+  function transaction(work) {
+    if (inside) return work();
+    const perform = (allowed, run = work) => {
+      inside = true;
+      denied = !allowed;
+      try {
+        if (allowed && !refresh()) denied = true;
+        return run();
+      } finally {
+        denied = inside = false;
+      }
+    };
+    if (!locks) return perform(!browser);
+    return new Promise((resolve, reject) => {
+      operations.push({work,resolve,reject});
+      if (operations.length > 1) return;
+      const drain = (lock) => {
+        const batch = operations.splice(0);
+        for (const op of batch) {
+          try { op.resolve(perform(!!lock,op.work)); } catch (err) { op.reject(err); }
+        }
+      };
+      try { locks.request(key, drain).catch(() => drain(null)); }
+      catch { drain(null); }
+    });
+  }
+
+  // Optimistic local effects keep controls and word feedback synchronous.
+  // Replay operations, never a stale full snapshot, under the writer lock.
+  const mutation = fn => (...args) => {
+    if (inside || !browser) return transaction(() => fn(...args));
+    let result;
+    preview = true;
+    try { result = fn(...args); } finally { preview = false; }
+    transaction(() => { if (!denied) fn(...args); });
+    return result;
+  };
+
+  function leaveDaily() {
+    releaseDate?.();
+    releaseDate = activeDailyRun = null;
+    concurrentDailyPractice = false;
+  }
+
+  // The date lease outlives individual writes. A second page cannot steal a
+  // live attempt even if it opened the exact same paused checkpoint.
+  function reserveDate(date, work) {
+    if (!locks) return transaction(() => work(!browser));
+    if (releaseDate) return transaction(() => work(false));
+    return queueReservation(date,work);
+  }
+
+  // A midnight cleanup can overlap the first request for the new day.
+  // Finish admission (never the whole game) before asking for the next lease.
+  let admitting = Promise.resolve();
+  function queueReservation(date,work) {
+    const enter = () => releaseDate ? transaction(() => work(false)) : acquire(date,work);
+    return admitting = admitting.then(enter,enter);
+  }
+
+  function acquire(date,work) {
+    return new Promise((resolve, reject) => {
+      const enter = lock => {
+        let release;
+        const held = lock && new Promise(done => { release = done; });
+        if (lock) releaseDate = release;
+        transaction(() => work(!!lock)).then(resolve,reject).finally(() => {
+          if (lock && !activeDailyRun && releaseDate === release) leaveDaily();
+        });
+        return held;
+      };
+      try { locks.request(key + ':' + date, { ifAvailable: true }, enter).catch(() => enter(null)); }
+      catch { enter(null); }
+    });
+  }
+
+  function flagConflict(reason) {
+    if (!activeDailyRun || concurrentDailyPractice) return;
+    concurrentDailyPractice = true;
+    emit({ type: 'concurrent_daily_flagged', startDate: activeDailyRun.startDate, reason,
+      label: PRACTICE_UNRANKED_LABEL, notice: 'Daily changed in another tab. This tray is Practice (Unranked).' });
+  }
+
   // Owner Decision 1 & CD-WF6-08: Pre-write re-read of schemaVersion before EVERY setItem
   function persist(trayChange = null) {
+    if (preview || resetSeen || (browser && (!inside || denied))) {
+      return { ok:false, persisted:false, reason: resetSeen ? 'reset_elsewhere' : 'unconfirmed' };
+    }
     if (newerVersionBlocked) {
       return { ok: false, persisted: false, reason: 'newer_version_blocked', detectedSchemaVersion };
     }
@@ -816,21 +938,20 @@ export function createStorageManager(options = {}) {
       return loadSnapshot(false);
     }
     let parsed;
-    try {
-      parsed = JSON.parse(readRes.raw);
-    } catch {
-      state = createDefaultSave();
-      repairedFromCorruption = true;
-      const w = persist();
-      emit({ type: 'repaired_from_corruption' });
-      return loadSnapshot(w.persisted);
-    }
+    try { parsed = JSON.parse(readRes.raw); } catch { /* unusable */ }
     if (!isObj(parsed)) {
+      // A corrupt save cannot prove that today's shot was unused.
       state = createDefaultSave();
+      state.spentDate = getLocalDateString(nowEpoch());
       repairedFromCorruption = true;
-      const w = persist();
-      emit({ type: 'repaired_from_corruption' });
-      return loadSnapshot(w.persisted);
+      const repair = () => {
+        if (readRawSafe().raw !== readRes.raw) return {persisted:false};
+        denied = false;
+        return persist();
+      };
+      const w = browser ? transaction(repair) : repair();
+      emit({ type:'repaired_from_corruption' });
+      return loadSnapshot(Boolean(w.persisted));
     }
     if (isNewerSchemaVersion(parsed)) {
       state = createDefaultSave();
@@ -853,11 +974,18 @@ export function createStorageManager(options = {}) {
     }
 
     const remote = sanitizeSave(parsed);
+    if (browser) {
+      // A delayed storage event is only a notification. Disk is authoritative.
+      if (!refresh()) return { handled:true, merged:false };
+      if (activeDailyRun && state.dailyInProgress?.owner !== activeDailyRun.owner) flagConflict('changed');
+      emit({ type:'external_merge' });
+      return { handled:true, merged:true, concurrentDailyPractice };
+    }
     let flagReason = null;
     if (activeDailyRun) {
       const d = activeDailyRun.startDate;
       if (remote.daily_official[d] || remote.daily_classic[d]) flagReason = 'completed_in_other_tab';
-      else if (remote.dailyInProgress && remote.dailyInProgress.startDate === d) flagReason = 'active_in_other_tab';
+      else if (remote.dailyInProgress && remote.dailyInProgress.startDate === d && remote.dailyInProgress.owner !== activeDailyRun.owner) flagReason = 'active_in_other_tab';
       if (flagReason) concurrentDailyPractice = true;
     }
 
@@ -900,7 +1028,7 @@ export function createStorageManager(options = {}) {
   function getDailyStatus(dateStr = getLocalDateString(nowEpoch())) {
     const off = state.daily_official[dateStr] || null;
     const cls = state.daily_classic[dateStr] || null;
-    const completed = Boolean(off || cls);
+    const completed = Boolean(off || cls || state.spentDate === dateStr);
     const cp = !completed && state.dailyInProgress && state.dailyInProgress.startDate === dateStr
       ? state.dailyInProgress
       : null;
@@ -908,7 +1036,7 @@ export function createStorageManager(options = {}) {
       date: dateStr,
       completed,
       officialRuleset: off ? 'quartz' : cls ? 'classic' : null,
-      entry: completed ? cloneJson(off || cls) : null,
+      entry: off || cls ? cloneJson(off || cls) : null,
       inProgress: Boolean(cp),
       checkpoint: cp ? cloneJson(cp) : null,
       isPracticeOnly: completed || concurrentDailyPractice,
@@ -920,48 +1048,46 @@ export function createStorageManager(options = {}) {
     ruleset = 'quartz',
     boardSeed,
     durationMs = DAILY_DIG_CONFIG.durationSec * 1000,
+    resume, orientationMode,
     nowEpochMs = nowEpoch(),
   } = {}) {
     if (!isValidDateString(startDate)) throw new Error(`Invalid Daily Dig startDate: ${startDate}`);
-    if (hasOfficialDaily(startDate)) {
-      return { official: false, practiceUnranked: true, label: PRACTICE_UNRANKED_LABEL, checkpoint: null, persisted: false };
+    const cp = state.dailyInProgress;
+    const practice = { official:false, practiceUnranked:true, label:PRACTICE_UNRANKED_LABEL, checkpoint:null, persisted:false };
+    const eligible = !denied && !newerVersionBlocked && !resetSeen && !hasOfficialDaily(startDate)
+      && state.spentDate !== startDate && (!browser || (inside && releaseDate))
+      && (cp ? resume && cp.startDate === startDate && cp.ruleset === ruleset && cp.owner === resume.owner
+        && cp.lastSavedEpochMs === resume.lastSavedEpochMs : !resume);
+    if (!eligible) {
+      concurrentDailyPractice = !hasOfficialDaily(startDate);
+      return practice;
     }
-    const safeRuleset = VALID_RULESETS.has(ruleset) ? ruleset : 'quartz';
-    const maxMs = DAILY_DIG_CONFIG.durationSec * 1000;
-    const savedAt = nonNegInt(nowEpochMs);
-    if (state.dailyInProgress && state.dailyInProgress.startDate === startDate) {
-      state.dailyInProgress.remainingMs = Math.max(0, Math.min(maxMs, finiteNum(durationMs, state.dailyInProgress.remainingMs)));
-      state.dailyInProgress.lastSavedEpochMs = savedAt;
-      state.dailyInProgress.paused = false;
-      if (!Array.isArray(state.dailyInProgress.claimedPaths)) state.dailyInProgress.claimedPaths = [];
-      activeDailyRun = {
-        startDate,
-        ruleset: state.dailyInProgress.ruleset,
-        boardSeed: state.dailyInProgress.boardSeed,
-      };
-    } else {
-      const seed = boardSeed ?? `${DAILY_DIG_CONFIG.seedPrefix}${startDate}${DAILY_DIG_CONFIG.seedSuffix}`;
-      state.dailyInProgress = {
-        startDate,
-        ruleset: safeRuleset,
-        boardSeed: seed,
-        foundWords: [],
-        claimedPaths: [],
-        remainingMs: Math.max(0, Math.min(maxMs, finiteNum(durationMs, maxMs))),
-        lastSavedEpochMs: savedAt,
-        paused: false,
-      };
-      activeDailyRun = { startDate, ruleset: safeRuleset, boardSeed: seed };
+    const ttl = cp ? resolveDailyCheckpointOnLoad(startDate,nowEpochMs).checkpoint.remainingMs : DAILY_DIG_CONFIG.durationSec*1000;
+    const owner = attemptToken();
+    state.dailyInProgress = {
+      ...(cp || {startDate, ruleset, boardSeed, foundWords:[], claimedPaths:[], orientationMode}),
+      owner, remainingMs: Math.max(0, Math.min(ttl, durationMs)), lastSavedEpochMs: nonNegInt(nowEpochMs), paused:false,
+    };
+    if (!persist().persisted) {
+      state.dailyInProgress = cp;
+      concurrentDailyPractice = true;
+      return practice;
     }
+    activeDailyRun = {startDate, ruleset, owner};
     concurrentDailyPractice = false;
-    const res = persist();
-    return { official: true, practiceUnranked: false, checkpoint: cloneJson(state.dailyInProgress), persisted: res.persisted };
+    return {official:true, practiceUnranked:false, checkpoint:cloneJson(state.dailyInProgress), persisted:true};
   }
 
-  function flushDailyCheckpoint({ foundWords, claimedPaths, remainingMs, paused, nowEpochMs = nowEpoch() } = {}) {
+  function flushDailyCheckpoint({ foundWords, claimedPaths, remainingMs, rotation, paused, nowEpochMs = nowEpoch() } = {}) {
     if (!state.dailyInProgress) return { ok: false, reason: 'no_active_checkpoint', persisted: false };
     if (concurrentDailyPractice) return { ok: false, reason: 'concurrent_daily_practice', persisted: false };
     const cp = state.dailyInProgress;
+    if (denied || !activeDailyRun || cp.owner !== activeDailyRun.owner) {
+      if (!denied) flagConflict('changed');
+      return { ok:false, persisted:false, reason:'not_owner' };
+    }
+    const previous = cloneJson(cp);
+    if (rotation !== undefined) cp.rotation = rotation;
     if (!Array.isArray(cp.claimedPaths)) cp.claimedPaths = [];
     if (Array.isArray(claimedPaths)) {
       cp.claimedPaths = mergeClaimedPaths(cp.claimedPaths, claimedPaths);
@@ -974,15 +1100,14 @@ export function createStorageManager(options = {}) {
     if (paused !== undefined) cp.paused = Boolean(paused);
     cp.lastSavedEpochMs = nonNegInt(nowEpochMs, cp.lastSavedEpochMs);
     const res = persist();
-    return { ok: true, checkpoint: cloneJson(cp), persisted: res.persisted };
+    if (!res.persisted) state.dailyInProgress = previous;
+    return { ok: res.persisted, checkpoint: cloneJson(cp), persisted: res.persisted };
   }
 
   function resolveDailyCheckpointOnLoad(today = getLocalDateString(nowEpoch()), nowEpochMs = nowEpoch()) {
     const cp = state.dailyInProgress;
     if (!cp) return { action: 'none', checkpoint: null };
-    if (hasOfficialDaily(cp.startDate)) {
-      state.dailyInProgress = null;
-      persist();
+    if (hasOfficialDaily(cp.startDate) || state.spentDate === cp.startDate) {
       return { action: 'already_completed', checkpoint: null };
     }
     if (cp.startDate !== today) {
@@ -1011,13 +1136,19 @@ export function createStorageManager(options = {}) {
     words = 0,
     specimensFound = 0,
     nowEpochMs = nowEpoch(),
-    isPractice = false,
+    isPractice = false, stale = null,
   } = {}) {
     if (!isValidDateString(startDate)) throw new Error(`Invalid Daily Dig completion date: ${startDate}`);
     const safeRuleset = VALID_RULESETS.has(ruleset) ? ruleset : 'quartz';
-    const wasPractice = Boolean(isPractice) || concurrentDailyPractice || hasOfficialDaily(startDate);
-    if (activeDailyRun && activeDailyRun.startDate === startDate) activeDailyRun = null;
-    concurrentDailyPractice = false;
+    const cp = state.dailyInProgress;
+    const accepted = cp && cp.startDate === startDate && cp.ruleset === safeRuleset &&
+      (stale ? JSON.stringify(cp) === JSON.stringify(stale) : cp.owner && cp.owner === activeDailyRun?.owner);
+    // Injected legacy ledger callers may import an already finished historical
+    // entry. Interactive play always needs a live lease and an exact checkpoint.
+    const imported = hasBackend && !options.interactive && !cp && !activeDailyRun && !concurrentDailyPractice;
+    const wasPractice = denied || newerVersionBlocked || resetSeen || isPractice || (concurrentDailyPractice && !imported) ||
+      (!accepted && !imported) || hasOfficialDaily(startDate) || state.spentDate === startDate || (browser && !releaseDate);
+    leaveDaily();
     if (wasPractice) {
       return {
         savedAsOfficial: false,
@@ -1030,7 +1161,9 @@ export function createStorageManager(options = {}) {
     }
 
     const bucket = safeRuleset === 'classic' ? STORAGE_CONFIG.buckets.dailyClassic : STORAGE_CONFIG.buckets.dailyOfficial;
+    const before = cloneJson(state);
     state[bucket][startDate] = {
+      receipt: attemptToken(),
       score: nonNegInt(score),
       rank: rankIdx(rank) >= 0 ? rank : null,
       words: nonNegInt(words),
@@ -1051,6 +1184,10 @@ export function createStorageManager(options = {}) {
     if (state.dailyInProgress && state.dailyInProgress.startDate === startDate) state.dailyInProgress = null;
 
     const res = persist();
+    if (!res.persisted) {
+      state = before;
+      return {savedAsOfficial:false, practiceUnranked:true, persisted:false, streak:cloneJson(state.dailyStreak)};
+    }
     return {
       savedAsOfficial: true,
       practiceUnranked: false,
@@ -1062,10 +1199,24 @@ export function createStorageManager(options = {}) {
   }
 
   function clearDailyCheckpoint() {
+    if (!activeDailyRun || state.dailyInProgress?.owner !== activeDailyRun.owner) return { persisted:false };
+    state.spentDate = state.dailyInProgress.startDate;
     state.dailyInProgress = null;
-    activeDailyRun = null;
-    concurrentDailyPractice = false;
+    leaveDaily();
     return persist();
+  }
+
+  function ownsDailyResult(date, entry) {
+    if (!entry?.receipt || resetSeen || newerVersionBlocked) return false;
+    const disk = readRawSafe();
+    if (!disk.ok) return false;
+    try {
+      const raw = JSON.parse(disk.raw);
+      if (!isObj(raw) || isNewerSchemaVersion(raw)) return false;
+      const saved = sanitizeSave(raw);
+      return saved.resetId === state.resetId &&
+        JSON.stringify(saved.daily_official[date] || saved.daily_classic[date]) === JSON.stringify(entry);
+    } catch { return false; }
   }
 
   function refreshActiveRun() {
@@ -1263,17 +1414,24 @@ export function createStorageManager(options = {}) {
         }
       } catch { /* corrupt save can be reset */ }
     }
+    const today = getLocalDateString(nowEpoch());
+    const spent = hasOfficialDaily(today) || state.dailyInProgress?.startDate === today || state.spentDate === today;
+    const previous = state;
     state = createDefaultSave();
-    activeDailyRun = null;
-    concurrentDailyPractice = false;
-    return persist({ reset: true, next: null });
+    state.resetId = attemptToken();
+    if (spent) state.spentDate = today;
+    leaveDaily();
+    const res = persist({ reset:true, next:null });
+    if (!res.persisted) state = previous;
+    return res;
   }
 
   return {
     key,
     schemaVersion: SAVE_SCHEMA_VERSION,
     load,
-    save: persist,
+    save: () => transaction(() => persist()),
+    transaction, reserveDate, leaveDaily, ownsDailyResult,
     getState: () => cloneJson(state),
     getStatus: () => ({
       storageAvailable,
@@ -1295,25 +1453,38 @@ export function createStorageManager(options = {}) {
     detachStorageSync,
     handleStorageEvent,
     getDailyStatus,
-    startDailyCheckpoint,
-    flushDailyCheckpoint,
+    startDailyCheckpoint: args => {
+      const resume = hasBackend && !options.interactive ? state.dailyInProgress : null;
+      return transaction(() => startDailyCheckpoint({ resume, ...args }));
+    },
+    flushDailyCheckpoint: args => {
+      const loaded = state.dailyInProgress, attempt = activeDailyRun;
+      return transaction(() => {
+        if (browser && attempt !== activeDailyRun) return {persisted:false, reason:'stale_attempt'};
+        if (hasBackend && !options.interactive && !activeDailyRun && loaded && loaded.owner === state.dailyInProgress?.owner) {
+          activeDailyRun = {startDate:loaded.startDate,owner:loaded.owner};
+        }
+        return flushDailyCheckpoint(args);
+      });
+    },
     resolveDailyCheckpointOnLoad,
-    completeDailyRun,
-    clearDailyCheckpoint,
-    saveActiveRun,
+    completeDailyRun: args => hasBackend && concurrentDailyPractice && activeDailyRun
+      ? completeDailyRun(args) : transaction(() => completeDailyRun(args)),
+    clearDailyCheckpoint: () => transaction(clearDailyCheckpoint),
+    saveActiveRun: (...args) => transaction(() => saveActiveRun(...args)),
     refreshActiveRun,
-    clearActiveRun,
+    clearActiveRun: (expected = state.activeRun) => transaction(() => clearActiveRun(expected)),
     getActiveRun: () => (state.activeRun ? cloneJson(state.activeRun) : null),
     getResumableRun,
-    recordRecentBoard,
+    recordRecentBoard: mutation(recordRecentBoard),
     getRecentBoards: () => cloneJson(state.recentBoards),
-    recordSoloRound,
-    recordRivalMatch,
-    recordRelaxedTray,
-    recordSpecimenDiscovery,
-    recordCareerWord,
-    updateSettings,
-    updateOnboarding,
-    resetSave,
+    recordSoloRound: mutation(recordSoloRound),
+    recordRivalMatch: mutation(recordRivalMatch),
+    recordRelaxedTray: mutation(recordRelaxedTray),
+    recordSpecimenDiscovery: mutation(recordSpecimenDiscovery),
+    recordCareerWord: mutation(recordCareerWord),
+    updateSettings: mutation(updateSettings),
+    updateOnboarding: mutation(updateOnboarding),
+    resetSave: () => transaction(resetSave),
   };
 }

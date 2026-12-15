@@ -451,7 +451,8 @@ export function createLayoutHudController(o = {}) {
 
   function updateAssayS11Bar(p = {}) {
     const hf = Boolean(p.filterLetter);
-    txt('assay-s11-label', formatAssayHeaderLabel(p.rank, p.score, lay.useShortLabels));
+    txt('assay-s11-label', p.isPracticeDaily ? `Practice · ${p.rank?.shortLabel || 'Prospector'} · ${p.score}` :
+      formatAssayHeaderLabel(p.rank, p.score, lay.useShortLabels));
     atr('btn-assay-toggle', 'aria-expanded', p.summaryExpanded ? 'true' : 'false'); hide('btn-assay-toggle', hf);
     txt('nk08-filter-text', hf ? formatNk08FilterLabel(p.filterLetter, p.filterCount) : ''); hide('btn-nk08-clear', !hf);
     const ro = Boolean(p.newerVersionBlocked || p.statelessReadOnly), fold = ro && lay.compactOd1Assay;
@@ -667,7 +668,7 @@ export function createUiController(o = {}) {
       onClose: onClose || ((r) => { if (r !== 'replaced') layoutHud.setScreen(S.S02_TITLE_BENCH); }),
     });
   };
-  const syncS11 = (exp) => layoutHud.updateAssayS11Bar({ rank: snap.rank, score: snap.score, summaryExpanded: exp, filterLetter: snap.filterLetter, filterCount: snap.filterCount, newerVersionBlocked: snap.newerVersionBlocked, statelessReadOnly: snap.statelessReadOnly });
+  const syncS11 = (exp) => layoutHud.updateAssayS11Bar({ rank: snap.rank, score: snap.score, isPracticeDaily:snap.isPracticeDaily, summaryExpanded: exp, filterLetter: snap.filterLetter, filterCount: snap.filterCount, newerVersionBlocked: snap.newerVersionBlocked, statelessReadOnly: snap.statelessReadOnly });
 
   function setGrp(cid, k, val) {
     const e = $(cid); if (!e?.querySelectorAll) return;
@@ -844,7 +845,7 @@ export function createUiController(o = {}) {
     snap = {
       mode: p.mode || 'solo', rank: p.rank || null, score: Math.max(0, Math.floor(Number(p.score) || 0)),
       forensicsTab: p.forensicsTab || 'finds', selectedWord: p.selectedWord || null, scrollTop: 0,
-      rotation: p.rotation || 0, filterLetter: null, filterCount: 0,
+      rotation: p.rotation || 0, filterLetter: null, filterCount: 0, isPracticeDaily: !!p.isPracticeDaily,
       newerVersionBlocked: Boolean(p.newerVersionBlocked), statelessReadOnly: Boolean(p.statelessReadOnly),
     };
     txt('assay-total-score', String(snap.score)); txt('assay-rank-crest', p.rank ? p.rank.label : 'Prospector');
