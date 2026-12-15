@@ -248,6 +248,11 @@ function sanitizeDailyCp(raw) {
   };
 }
 
+// New attempts are independent even for identical faces, seeds and rules.
+function attemptToken() {
+  return Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4))).join('-');
+}
+
 function sanitizeActiveRun(raw) {
   if (!isObj(raw) || !VALID_RUN_MODES.has(raw.mode)) return null;
   const mode = raw.mode;
@@ -321,6 +326,7 @@ function sanitizeActiveRun(raw) {
   ]);
 
   return {
+    attemptId: typeof raw.attemptId === 'string' ? raw.attemptId : '',
     mode,
     ruleset,
     gridSize,
@@ -339,7 +345,8 @@ function sanitizeActiveRun(raw) {
     foundWords,
     remainingMs,
     elapsedMs: Math.max(0, finiteNum(raw.elapsedMs, 0)),
-    glintsLeft: Math.max(0, Math.min(RELAXED_CONFIG.glintsPerTray, nonNegInt(raw.glintsLeft, RELAXED_CONFIG.glintsPerTray))),
+    // Older v1 wrote null for an unknown charge count. Numeric zero is exhaustion.
+    glintsLeft: Math.min(RELAXED_CONFIG.maxGlints, nonNegInt(raw.glintsLeft ?? RELAXED_CONFIG.maxGlints, RELAXED_CONFIG.maxGlints)),
     glintCube: Number.isInteger(raw.glintCube) && raw.glintCube >= 0 && raw.glintCube < cellCount ? raw.glintCube : -1,
     glintLen: nonNegInt(raw.glintLen, 0),
     midwayFired: Boolean(raw.midwayFired),
@@ -613,7 +620,7 @@ export function mergeSaves(localRaw, remoteRaw) {
   if (lar && rar) {
     const newer = rar.lastSavedEpochMs >= lar.lastSavedEpochMs ? rar : lar;
     const older = newer === rar ? lar : rar;
-    if (lar.mode === rar.mode && lar.gridSize === rar.gridSize && lar.boardSeed === rar.boardSeed && lar.faces.join(',') === rar.faces.join(',')) {
+    if (lar.attemptId && lar.attemptId === rar.attemptId && lar.ruleset === rar.ruleset && lar.mode === rar.mode && lar.gridSize === rar.gridSize && lar.boardSeed === rar.boardSeed && lar.faces.join(',') === rar.faces.join(',')) {
       const mergedPaths = mergeClaimedPaths(older.claimedPaths, newer.claimedPaths, lar.gridSize * lar.gridSize);
       activeRun = {
         ...cloneJson(newer),
@@ -740,13 +747,11 @@ export function createStorageManager(options = {}) {
   }
 
   // Owner Decision 1 & CD-WF6-08: Pre-write re-read of schemaVersion before EVERY setItem
-  function persist() {
+  function persist(trayChange = null) {
     if (newerVersionBlocked) {
       return { ok: false, persisted: false, reason: 'newer_version_blocked', detectedSchemaVersion };
     }
-    if (!storageAvailable) {
-      return { ok: false, persisted: false, reason: statelessReason || 'storage_unavailable' };
-    }
+    let durableTray = null;
     const readRes = readRawSafe();
     if (!readRes.ok) {
       emit({ type: 'storage_unavailable', reason: statelessReason });
@@ -755,15 +760,26 @@ export function createStorageManager(options = {}) {
     if (typeof readRes.raw === 'string' && readRes.raw.length > 0) {
       try {
         const stored = JSON.parse(readRes.raw);
+        durableTray = sanitizeActiveRun(stored?.activeRun);
         if (isNewerSchemaVersion(stored)) {
           flagNewerVersion(stored.schemaVersion);
           return { ok: false, persisted: false, reason: 'newer_version_blocked', detectedSchemaVersion };
         }
       } catch { /* corrupt existing JSON is repaired on write per Owner Decision 1 */ }
     }
+    state.activeRun = durableTray;
+    if (trayChange && !trayChange.reset && JSON.stringify(trayChange.expected) !== JSON.stringify(durableTray)) {
+      return { ok: false, persisted: false, reason: 'tray_changed' };
+    }
     state = sanitizeSave(state);
+    const next = trayChange ? { ...state, activeRun: trayChange.next } : state;
     try {
-      readRes.backend.setItem(key, JSON.stringify(state));
+      const raw = JSON.stringify(next);
+      readRes.backend.setItem(key, raw);
+      if (readRes.backend.getItem(key) !== raw) throw new Error('Save unconfirmed');
+      state = next;
+      storageAvailable = true;
+      statelessReason = null;
       return { ok: true, persisted: true, reason: null };
     } catch (err) {
       storageAvailable = false;
@@ -846,6 +862,7 @@ export function createStorageManager(options = {}) {
     }
 
     state = mergeSaves(state, remote);
+    refreshActiveRun();
     if (flagReason) {
       emit({
         type: 'concurrent_daily_flagged',
@@ -1051,19 +1068,30 @@ export function createStorageManager(options = {}) {
     return persist();
   }
 
-  function saveActiveRun(runSnapshot, { nowEpochMs = nowEpoch() } = {}) {
-    if (!runSnapshot) return clearActiveRun();
-    const clean = sanitizeActiveRun({ ...runSnapshot, lastSavedEpochMs: nonNegInt(runSnapshot.lastSavedEpochMs, nowEpochMs) });
-    if (!clean) return { ok: false, persisted: false, reason: 'invalid_run' };
-    state.activeRun = clean;
-    const res = persist();
-    return { ok: true, activeRun: cloneJson(clean), persisted: res.persisted };
+  function refreshActiveRun() {
+    const read = readRawSafe();
+    if (!read.ok || newerVersionBlocked) return false;
+    let fresh;
+    try { fresh = JSON.parse(read.raw || '{}'); } catch { return false; }
+    if (isNewerSchemaVersion(fresh)) { flagNewerVersion(fresh.schemaVersion); return false; }
+    state.activeRun = sanitizeActiveRun(fresh?.activeRun);
+    return true;
   }
 
-  function clearActiveRun() {
-    if (state.activeRun === null) return { ok: true, persisted: false, unchanged: true };
-    state.activeRun = null;
-    return persist();
+  function saveActiveRun(runSnapshot, { nowEpochMs = nowEpoch(), expected = null } = {}) {
+    if (!runSnapshot) return clearActiveRun(expected);
+    const clean = sanitizeActiveRun({
+      ...runSnapshot, attemptId: runSnapshot.attemptId || attemptToken(),
+      lastSavedEpochMs: nonNegInt(runSnapshot.lastSavedEpochMs, nowEpochMs),
+    });
+    if (!clean) return { ok: false, persisted: false, reason: 'invalid_run' };
+    const res = persist({ expected, next: clean });
+    return { ...res, activeRun: res.persisted ? cloneJson(clean) : null };
+  }
+
+  function clearActiveRun(expected = state.activeRun) {
+    if (!expected) return { ok: true, persisted: false, unchanged: true };
+    return persist({ expected, next: null });
   }
 
   function recordRecentBoard({ layoutHash, letterSetHash } = {}) {
@@ -1118,8 +1146,8 @@ export function createStorageManager(options = {}) {
       });
     }
     if (!candidates.length) return null;
-    candidates.sort((a, b) => (b.lastSavedEpochMs || 0) - (a.lastSavedEpochMs || 0));
-    return candidates[0];
+    // Daily has its own dated return button. Keep Continue on the ordinary tray.
+    return candidates.find(c => c.kind === 'active_run') || candidates[0];
   }
 
   function recordSoloRound({ gridSize = 4, durationSec = 180, ruleset = 'quartz', score = 0, rank = null, wordCount = 0 } = {}) {
@@ -1238,7 +1266,7 @@ export function createStorageManager(options = {}) {
     state = createDefaultSave();
     activeDailyRun = null;
     concurrentDailyPractice = false;
-    return persist();
+    return persist({ reset: true, next: null });
   }
 
   return {
@@ -1273,6 +1301,7 @@ export function createStorageManager(options = {}) {
     completeDailyRun,
     clearDailyCheckpoint,
     saveActiveRun,
+    refreshActiveRun,
     clearActiveRun,
     getActiveRun: () => (state.activeRun ? cloneJson(state.activeRun) : null),
     getResumableRun,

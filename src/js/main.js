@@ -1258,14 +1258,15 @@ export function createGameController(opts = {}) {
     R.prevChainVeinHits = vh;
   }
 
-  function saveCurrentActiveRun(pausedOverride) {
+  function saveCurrentActiveRun(pausedOverride, expected = R.savedTray) {
     if (!R.active || !R.board) return false;
-    // Official Daily Dig persists via its own anti-cheat dailyInProgress checkpoint
-    if (R.mode === 'daily' && !R.isPracticeDaily) return false;
+    // Neither a dated checkpoint nor an unranked replay owns the ordinary slot.
+    if (R.mode === 'daily') return false;
     const rel = R.mode === 'relaxed';
     const remMs = rel ? null : scheduler.getRemainingMs();
     if (!rel && (!Number.isFinite(remMs) || remMs <= 0)) return false;
-    storage.saveActiveRun({
+    const written = storage.saveActiveRun({
+      attemptId: R.savedTray?.attemptId,
       mode: R.mode,
       ruleset: R.ruleset,
       gridSize: R.gridSize,
@@ -1290,8 +1291,13 @@ export function createGameController(opts = {}) {
       midwayFired: Boolean(R.midwayFired),
       isLastLight: Boolean(R.isLastLight),
       paused: pausedOverride !== undefined ? Boolean(pausedOverride) : Boolean(R.manualPaused),
-    }, { nowEpochMs: clk.epochNow() });
-    return true;
+    }, { nowEpochMs: clk.epochNow(), expected });
+    if (written.persisted) R.savedTray = written.activeRun;
+    if (!written.persisted && !R.unsaved && ui.getScreen() === S.S07_ACTIVE_PLAY) {
+      showBackNote(written.reason === 'tray_changed' ? 'This tab only. Your saved tray is safe.' : 'This tray is unsaved. Retry from Pause.');
+    }
+    R.unsaved = !written.persisted;
+    return written.persisted;
   }
 
   function rotateBoard(dir) {
@@ -1470,6 +1476,7 @@ export function createGameController(opts = {}) {
   function mountRound(prep, opt = {}) {
     cancelAll(); scheduler.stop();
     Object.assign(R, {
+      savedTray: opt.savedTray || null, replacement: null, unsaved: false,
       active: false, mode: prep.mode, ruleset: prep.ruleset, gridSize: prep.gridSize, durationSec: prep.durationSec,
       board: prep.board, cCommon: computeCCommon(prep.board.solved, { gridSize: prep.gridSize, ruleset: prep.ruleset }).cCommon,
       rotation: 0, claims: [], foundSet: new Set(), awardedSpec: new Set(), score: 0,
@@ -1666,6 +1673,11 @@ export function createGameController(opts = {}) {
   function continueSavedRun() {
     if (!dictReady) { queuedStart = () => continueSavedRun(); ui.setScreen(S.S01_BOOT_LOADING); return dictPromise.then(() => getState()); }
     const today = getLocalDateString(clk.epochNow());
+    const displayed = storage.getActiveRun();
+    if (!storage.refreshActiveRun() || JSON.stringify(displayed) !== JSON.stringify(storage.getActiveRun())) {
+      refreshTitle();
+      return getState();
+    }
     const res = storage.getResumableRun(today, clk.epochNow());
     if (!res) return getState();
     if (res.kind === 'daily_official') return openDailyFlow({});
@@ -1679,7 +1691,7 @@ export function createGameController(opts = {}) {
     rememberBoard(board, { persist: false });
     mountRound(
       { mode: ar.mode, gridSize: ar.gridSize, ruleset: ar.ruleset, durationSec: ar.mode === 'relaxed' ? 0 : ar.durationSec, board, dailyDate: ar.dailyDate || null },
-      { rivalId: ar.rivalId || 'boone', isPracticeDaily: Boolean(ar.isPracticeDaily), resumeClaims: ar.claimedPaths, resumeWords: ar.foundWords },
+      { savedTray: ar, rivalId: ar.rivalId || 'boone', isPracticeDaily: Boolean(ar.isPracticeDaily), resumeClaims: ar.claimedPaths, resumeWords: ar.foundWords },
     );
     R.rotation = ar.rotation || 0;
     R.orientationMode = ar.orientationMode || R.orientationMode;
@@ -1812,17 +1824,33 @@ export function createGameController(opts = {}) {
   }
 
   function handlePauseAction(act) {
-    if (act === 'daily_save_exit') {
+    if (!R.active || ui.getScreen() !== S.S08_PAUSED_VEILED) return;
+    if (act === 'leave_unsaved') return returnToTitle();
+    if (act === 'daily_save_exit' || act === 'save_exit' || act === 'replace_tray') {
       R.manualPaused = true;
-      if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ remainingMs: scheduler.getRemainingMs(), paused: true });
-      returnToTitle();
-    } else if (act === 'save_exit') {
-      R.manualPaused = true;
-      saveCurrentActiveRun(true);
-      returnToTitle();
-    } else if (act === 'daily_finish_early') { R.active = true; expireRound({ skipAutoCommit: true, immediateAssay: true }); }
-    else if (act === 'restart') { storage.clearActiveRun(); replayCurrent(); }
-    else if (act === 'quit') { storage.clearActiveRun(); returnToTitle(); }
+      let ok = false;
+      if (R.mode === 'daily') {
+        if (!R.isPracticeDaily) ok = storage.flushDailyCheckpoint({
+          remainingMs: scheduler.getRemainingMs(), paused: true,
+          claimedPaths: R.claims.map(c => ({ word: c.word, path: [...c.path] })),
+        }).persisted;
+      } else {
+        const parked = storage.getActiveRun();
+        if (!R.savedTray && parked && act !== 'replace_tray') {
+          R.replacement = parked;
+          return ui.requestPauseAction('replace_tray', { prompt: 'Replace your saved tray with this one? Cancel to keep your old save.' });
+        }
+        ok = saveCurrentActiveRun(true, act === 'replace_tray' ? R.replacement : R.savedTray);
+      }
+      if (ok) return returnToTitle();
+      return ui.requestPauseAction('leave_unsaved', { prompt: 'Changes unsaved. Cancel to resume or retry Save & Exit. Leave without saving?' });
+    }
+    if (act === 'daily_finish_early') expireRound({ skipAutoCommit: true, immediateAssay: true });
+    else if (act === 'restart' || act === 'quit') {
+      storage.clearActiveRun(R.savedTray);
+      if (act === 'restart') replayCurrent();
+      else returnToTitle();
+    }
   }
 
   function triggerGlint() {
@@ -1901,7 +1929,7 @@ export function createGameController(opts = {}) {
   }
 
   function enterAssay(expAt) {
-    storage.clearActiveRun();
+    if (R.mode !== 'daily') storage.clearActiveRun(R.savedTray);
     if (R.mode === 'solo' || R.mode === 'relaxed') zeroSpecStreak = R.board.specimenHits === 0 ? zeroSpecStreak + 1 : 0;
     let bestNote = '';
     const st = storage.getStatus();
@@ -2402,9 +2430,9 @@ export function createGameController(opts = {}) {
     if (backNoteTimer !== null) { win?.clearTimeout?.(backNoteTimer); backNoteTimer = null; }
     $('back-note')?.setAttribute?.('hidden', '');
   }
-  function showBackNote() {
+  function showBackNote(message = 'Go back again to leave the dig.') {
     const el = $('back-note'); if (!el) return;
-    hideBackNote(); el.removeAttribute('hidden');
+    hideBackNote(); el.textContent = message; el.removeAttribute('hidden');
     if (typeof win?.setTimeout === 'function') backNoteTimer = win.setTimeout(() => { backNoteTimer = null; el.setAttribute('hidden', ''); }, 3500);
     ariaGrid.getAnnouncer().announcePolite(el.textContent || 'Go back again to leave the dig.');
   }
@@ -2456,8 +2484,8 @@ export function createGameController(opts = {}) {
     const click = (id, fn) => on($(id), 'click', fn);
 
     click('btn-continue-game', () => continueSavedRun());
-    click('btn-quick-dig', () => { storage.clearActiveRun(); startMode({ mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz' }); });
-    click('btn-quick-dig-5', () => { storage.clearActiveRun(); startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: 'quartz' }); });
+    click('btn-quick-dig', () => { startMode({ mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz' }); });
+    click('btn-quick-dig-5', () => { startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: 'quartz' }); });
     click('btn-daily-dig', () => openDailyFlow({}));
     click('btn-more-modes', () => ui.openModeDrawer({ defaultTab: 'rival', rivalRecords: storage.getState().rivals, cubeOrientation: storage.getState().settings.cubeOrientation }));
     for (const id of ['btn-nav-specimens', 'title-specimen-peek', 'btn-assay-open-case']) {
@@ -2708,10 +2736,10 @@ export function createGameController(opts = {}) {
   function act(verb, payload = {}) {
     const p = payload && typeof payload === 'object' ? payload : {};
     switch (verb) {
-      case 'startSolo': storage.clearActiveRun(); return startMode({ mode: 'solo', gridSize: p.gridSize ?? 4, durationSec: p.durationSec ?? 180, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil, openPreStartVeil: p.openPreStartVeil });
+      case 'startSolo': return startMode({ mode: 'solo', gridSize: p.gridSize ?? 4, durationSec: p.durationSec ?? 180, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil, openPreStartVeil: p.openPreStartVeil });
       case 'startDaily': return openDailyFlow({ ruleset: p.ruleset ?? 'quartz', dateStr: p.dateStr, openSluice: p.openSluice, skipVeil: p.skipVeil });
-      case 'startRival': storage.clearActiveRun(); return startMode({ mode: 'rival', rivalId: p.rivalId ?? 'boone', gridSize: p.gridSize ?? 4, durationSec: p.durationSec ?? 180, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil, openPreStartVeil: p.openPreStartVeil });
-      case 'startRelaxed': storage.clearActiveRun(); return startMode({ mode: 'relaxed', gridSize: p.gridSize ?? 4, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil });
+      case 'startRival': return startMode({ mode: 'rival', rivalId: p.rivalId ?? 'boone', gridSize: p.gridSize ?? 4, durationSec: p.durationSec ?? 180, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil, openPreStartVeil: p.openPreStartVeil });
+      case 'startRelaxed': return startMode({ mode: 'relaxed', gridSize: p.gridSize ?? 4, ruleset: p.ruleset ?? 'quartz', seed: p.seed, skipVeil: p.skipVeil });
       case 'continueGame': return continueSavedRun();
       case 'openSluice': return openSluiceFromS06(p);
       case 'rotate': return rotateBoard(typeof payload === 'number' ? payload : (p.dir ?? 1));

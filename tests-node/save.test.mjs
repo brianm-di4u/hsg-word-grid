@@ -1484,3 +1484,31 @@ test('recentBoards ring buffer: lossless v1 migration, uint32 sanitization, 128 
   assert.equal(od1Backend.setCalls, 0);
   assert.equal(od1Backend.raw(SAVE_STORAGE_KEY), futureRaw);
 });
+
+test('W1-P-N02: checkpoint identity outranks face, rule, storage events and timestamps', () => {
+  const backend = makeMockStorage();
+  const tab = () => {
+    const m = createStorageManager({ backend, eventTarget: null });
+    m.load(); return m;
+  };
+  const a = tab(), initial = {
+    mode: 'relaxed', ruleset: 'quartz', faces: [...'ABCDEFGHIJKLMNOP'],
+    gridSize: 4, boardSeed: 3, glintsLeft: 0, rotation: 3, paused: true,
+  };
+  const parked = a.saveActiveRun(initial).activeRun;
+  assert.equal(parked.glintsLeft, 0);
+  for (const legacy of [null, undefined]) {
+    assert.equal(sanitizeSave({ activeRun: { ...initial, glintsLeft: legacy } }).activeRun.glintsLeft, 3);
+  }
+  const b = tab(), event = { key: SAVE_STORAGE_KEY, newValue: backend.getItem(SAVE_STORAGE_KEY) };
+  const next = b.saveActiveRun({ ...initial, ruleset: 'classic', glintsLeft: 2 }, { expected: parked }).activeRun;
+  assert.ok(next.attemptId && next.attemptId !== parked.attemptId);
+  a.clearActiveRun(parked);
+  a.updateSettings({ handedness: 'left' });
+  assert.deepEqual(tab().getActiveRun(), next, 'retirement and settings preserve another tray');
+  assert.equal(a.saveActiveRun(initial, {expected: parked}).persisted, false, 'cannot replace from stale dialog');
+  b.clearActiveRun(next);
+  a.handleStorageEvent(event);
+  a.updateSettings({ tapOnly: true });
+  assert.equal(tab().getActiveRun(), null, 'late event cannot revive a retired tray');
+});

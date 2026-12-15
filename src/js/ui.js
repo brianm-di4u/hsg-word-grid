@@ -790,7 +790,7 @@ export function createUiController(o = {}) {
     const isRelaxed = mode === 'relaxed';
     layoutHud.setScreen(S.S08_PAUSED_VEILED);
     hide('btn-pause-daily-save', !isOfficialDaily); hide('btn-pause-daily-finish', !isOfficialDaily);
-    hide('btn-pause-save-exit', isOfficialDaily);
+    hide('btn-pause-save-exit', mode === 'daily');
     hide('btn-pause-restart', isOfficialDaily); hide('btn-pause-quit', isOfficialDaily);
     hide('pause-inline-confirm', true); pendP = null;
     const wcBtn = $('btn-pause-wordcheck');
@@ -812,16 +812,16 @@ export function createUiController(o = {}) {
   }
 
   function requestPauseAction(act, ctx = {}) {
-    if (!requiresPauseConfirm({ mode: ctx.mode, action: act, claimedWords: ctx.claimedWords, elapsedMs: ctx.elapsedMs })) {
+    if (!ctx.prompt && !requiresPauseConfirm({ mode: ctx.mode, action: act, claimedWords: ctx.claimedWords, elapsedMs: ctx.elapsedMs })) {
       cb.onPauseAction?.(act); return { confirmed: true, prompted: false };
     }
     const isPracticeDaily = Boolean(ctx.isPracticeDaily);
     pendP = act;
-    txt('pause-confirm-text', act === 'daily_finish_early'
+    txt('pause-confirm-text', ctx.prompt || (act === 'daily_finish_early'
       ? (isPracticeDaily ? 'Finish this Practice Daily tray early and assay your words?' : 'Finish today’s official Daily Dig early and lock in your current words?')
       : act === 'restart'
         ? (isPracticeDaily ? 'Restart today’s Practice Daily tray and clear your current words?' : 'Restart with a fresh tray and clear your current words?')
-        : (isPracticeDaily ? 'Exit to Title and end this Practice Daily run?' : 'Exit to Title and abandon this tray?'));
+        : (isPracticeDaily ? 'Exit to Title and end this Practice Daily run?' : 'Exit to Title and abandon this tray?')));
     hide('pause-inline-confirm', false);
     focus.openInlineConfirm({ id: 'pause-confirm', containerEl: $('pause-inline-confirm'), initialFocusEl: $('btn-pause-confirm-no'), onDismiss: () => { hide('pause-inline-confirm', true); pendP = null; } });
     return { confirmed: false, prompted: true };
