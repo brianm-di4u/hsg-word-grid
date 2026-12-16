@@ -681,20 +681,36 @@ export const tests = [
       await t.shot('gb-5x5-active-rot45', { wait: false });
       await t.game('act', 'animAt', { sequence: 'TRAY_ROTATE_90', tMs: 160, dir: 1 });
 
-      // Enter Assay S11 on 360x560 -> docked 256px angled 5x5 tray: flat ref is 44.8px, projected DOM < 44px -> CD-WF2-08 strictly disables NK-08!
+      // S11 now fits its interactive faces even at 256. Retain the inert
+      // thumbnail refusal guard by narrowing the dock below that size.
       await t.game('act', 'finishRound', { immediateAssay: true });
       await stepMs(t, 400);
       await t.waitFrames(2);
-      const assayMetrics = await t.game('getLayoutMetrics');
-      const assayDomMin = await t.page.evaluate(() => Math.min(...Array.from(document.querySelectorAll('#aria-grid-mount [role="gridcell"]')).map((el) => { const r = el.getBoundingClientRect(); return Math.min(r.width, r.height); })));
-      t.equal(assayMetrics.trayLayout.outerPx, 256, '360x560 docked 5x5 Assay tray is 256px');
-      t.expect(Math.abs(assayMetrics.assayCubePx - 44.8) < 0.05, `Docked 5x5 Assay logical container cube ref is 44.8px (got ${assayMetrics.assayCubePx})`);
-      t.expect(assayMetrics.cubeSize < 44 && assayDomMin < 44, `Angled 256px 5x5 Assay projected DOM min ${assayDomMin.toFixed(1)}px (cubeSize=${assayMetrics.cubeSize}) < 44px`);
-      t.equal(assayMetrics.canAssayCubeFilter, false, 'CD-WF2-08: projected < 44px 256px 5x5 Assay strictly disables NK-08 dimmed-cube tap filter');
+      const working = await t.game('getLayoutMetrics');
+      const gridMin = () => t.page.evaluate(() => Math.min(...Array.from(document.querySelectorAll('#aria-grid-mount [role="gridcell"]')).map(el => {
+        const r = el.getBoundingClientRect(); return Math.min(r.width, r.height);
+      })));
+      t.equal(working.trayLayout.outerPx, 256, '360x560 review is 256px');
+      t.expect(Math.abs(working.assayCubePx - 44.8) < .05, 'S11 preserves the 44.8px nominal dock reference');
+      t.expect(working.cubeSize >= 44 && await gridMin() >= 44 && working.canAssayCubeFilter, 'working review clears 44px');
+      const dock = async px => {
+        await t.page.evaluate(value => {
+          for (const k of ['--sl-i','--sr']) document.documentElement.style.setProperty(k,value);
+          window.__game.backGuard({android:false});
+        },px);
+        await t.waitFrames(2);
+      };
+      await dock('56px');
+      const assayMetrics = await t.game('getLayoutMetrics'), assayDomMin = await gridMin();
+      t.equal(assayMetrics.trayLayout.outerPx, 248, 'safe areas constrain the dock to 248px');
+      t.expect(assayMetrics.cubeSize < 44 && assayDomMin < 44, 'docked miniature is below 44px on both surfaces');
+      t.equal(assayMetrics.canAssayCubeFilter, false, 'CD-WF2-08: projected < 44px disables NK-08 dimmed-cube tap filter');
       const refusedAssayTap = await t.game('act', 'tapAssayCube', 0);
       t.equal(refusedAssayTap.applied, false, 'CD-WF2-08: tapAssayCube refuses on projected < 44px 256px 5x5 Assay');
       t.equal(refusedAssayTap.reason, 'below_44px', 'CD-WF2-08: refusal reason is below_44px');
 
+      await dock('');
+      t.equal((await t.game('getLayoutMetrics')).canAssayCubeFilter, true, 'filter restores with working surface');
       // Switch to Veins tab and select DISQUALIFICATIONS (16 cubes, step 4 on Qu+◇2, step 15 on N+◇2, bridging both veins!)
       await t.game('act', 'selectAssayTab', 'veins');
       const sel = await t.game('act', 'selectAssayWord', 'DISQUALIFICATIONS');

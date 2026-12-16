@@ -82,22 +82,25 @@ export function classifyViewport(vw, dvh) {
 }
 
 export function computeViewportLayout(o = {}) {
-  const vw = Math.max(320, Math.round(Number(o.vw) || 360)), dvh = Math.max(280, Math.round(Number(o.dvh) || 560));
+  const vw = Math.max(320, Math.round(Number(o.vw) || 360)), dvh = Math.max(256, Math.round(Number(o.dvh) || 560));
   const gridSize = o.gridSize === 5 ? 5 : 4;
   const uiScale = Number(o.uiScale) >= 1.3 ? 1.3 : Number(o.uiScale) >= 1.15 ? 1.15 : 1.0;
   const dpr = getEffectiveDpr(o.dpr ?? 1);
   const sL = Math.max(0, Number(o.safeLeft) || 0), sR = Math.max(0, Number(o.safeRight) || 0), sB = Math.max(0, Number(o.safeBottom) || 0);
+  const availableW = vw - sL - sR - LAYOUT.portraitTrayMarginSumPx;
+  const availableH = dvh - sB - Math.max(0, Number(o.safeTop) || 0);
   const handedness = o.handedness === 'left' ? 'left' : 'right', vpClass = classifyViewport(vw, dvh);
   let activeTrayPx, assayTrayPx, pauseTrayPx, compactSlot4 = false, rivalPanSlot = 'portrait';
   if (vpClass === 'A') {
-    const raw = computePortraitTrayOuterPx(vw - sL - sR, dvh - sB, uiScale);
-    activeTrayPx = Math.max(240, Math.min(raw, gridSize === 5 && vw <= 370 ? 330 : 480));
-    assayTrayPx = Math.max(LAYOUT.dockedPortrait5x5AssayTrayMinPx, Math.min(Math.min(vw - 24, 320), Math.max(LAYOUT.dockedPortrait5x5AssayTrayMinPx, dvh - 304)));
+    const raw = computePortraitTrayOuterPx(vw - sL - sR, availableH, uiScale);
+    activeTrayPx = Math.min(availableW, Math.max(256, Math.min(raw, gridSize === 5 && vw <= 370 ? 330 : 480)));
+    assayTrayPx = Math.min(availableW, 320, Math.max(256, availableH - 304));
     pauseTrayPx = Math.max(176, Math.min(activeTrayPx, Math.round(dvh * 0.34), 272));
-    compactSlot4 = vw < LAYOUT.portraitSlot4CompactBreakpointPx;
+    compactSlot4 = activeTrayPx < LAYOUT.portraitSlot4CompactBreakpointPx - LAYOUT.portraitTrayMarginSumPx;
   } else if (vpClass === 'B') {
-    activeTrayPx = Math.max(240, Math.floor(Math.min(dvh - 16 - sB, vw - sL - sR - 240, LAYOUT.landscapeTrayMaxPx)));
-    assayTrayPx = Math.max(240, Math.floor(Math.min(dvh - 20 - sB, 284)));
+    // Reserve the actual gap and control column as well as both edge strips.
+    activeTrayPx = Math.max(256, Math.floor(Math.min(availableH - 16, availableW - 232, LAYOUT.landscapeTrayMaxPx)));
+    assayTrayPx = Math.max(256, Math.floor(Math.min(availableH - 20, availableW - 248, 284)));
     pauseTrayPx = activeTrayPx;
     rivalPanSlot = handedness === 'left' ? 'landscape_left' : 'landscape_right';
   } else if (vpClass === 'C') {
@@ -109,7 +112,7 @@ export function computeViewportLayout(o = {}) {
     pauseTrayPx = activeTrayPx;
     rivalPanSlot = handedness === 'left' ? 'landscape_left' : 'landscape_right';
   }
-  const activeTrayLayout = computeTrayLayout({ gridSize, outerPx: activeTrayPx, dpr });
+  const activeTrayLayout = computeTrayLayout({ gridSize, outerPx: activeTrayPx, dpr, playTray: true });
   const assayTrayLayout = computeTrayLayout({ gridSize, outerPx: assayTrayPx, dpr });
   return Object.freeze({
     vw, dvh, gridSize, uiScale, dpr, vpClass, handedness,
@@ -117,7 +120,7 @@ export function computeViewportLayout(o = {}) {
     activeTrayPx, assayTrayPx, pauseTrayPx, activeTrayLayout, assayTrayLayout,
     activeCubePx: activeTrayLayout.cubeSize, assayCubePx: assayTrayLayout.cubeSize,
     canAssayCubeFilter: assayTrayLayout.cubeSize >= LAYOUT.minAssayInteractiveCubePx,
-    compactSlot4, useShortLabels: uiScale >= 1.15 || (vpClass === 'A' && vw < 380),
+    compactSlot4, useShortLabels: uiScale >= 1.15 || (vpClass === 'A' && availableW < 356),
     compactOd1Assay: dvh <= LAYOUT.od1CompactAssayDvhMax,
     portraitAssaySplit: vpClass === 'A' && dvh <= LAYOUT.portraitAssayAutoCollapseMaxDvh,
     rivalPanSlot, rivalPanValue: getRivalPanForLayout(rivalPanSlot),
@@ -320,14 +323,24 @@ export function createLayoutHudController(o = {}) {
     // Android: html.android pads the workbench to --edge-guard (32px) instead of 12px so no cube or button starts in the
     // system Back-gesture strip at either side edge; the tray shrinks by the same amount so it still fits.
     const edge = doc?.documentElement?.classList?.contains?.('android') ? ANDROID_EDGE_GUARD_PX - LAYOUT.portraitTrayMarginSumPx / 2 : 0;
+    // The formula already includes the base padding. Count only inset excess,
+    // taking the larger of the safe area and Back gesture strip on each side.
+    const styles = doc?.documentElement && win?.getComputedStyle?.(doc.documentElement);
+    const inset = (key, base) => Math.ceil(parseFloat(styles?.getPropertyValue?.(key)) || 0) - base;
+    const previous = lay.vpClass;
     lay = computeViewportLayout({
       vw: p.vw ?? (win ? win.innerWidth : 360), dvh: p.dvh ?? (win ? win.innerHeight : 560),
       gridSize: p.gridSize ?? lay.gridSize, uiScale: p.uiScale ?? lay.uiScale,
       dpr: p.dpr ?? (win ? win.devicePixelRatio : 1), handedness: p.handedness ?? lay.handedness,
-      safeLeft: Math.max(Number(p.safeLeft) || 0, edge), safeRight: Math.max(Number(p.safeRight) || 0, edge), safeBottom: p.safeBottom,
+      safeLeft: Math.max(Number(p.safeLeft) || 0, edge, inset('--sl-i', 12)),
+      safeRight: Math.max(Number(p.safeRight) || 0, edge, inset('--sr', 12)),
+      safeTop: Math.max(Number(p.safeTop) || 0, inset('--st', 4)),
+      safeBottom: Math.max(Number(p.safeBottom) || 0, inset('--sb', 4)),
     });
     const a = $('app');
     if (a) { a.setAttribute('data-vp-class', lay.vpClass); a.style?.setProperty?.('--tray-size', `${lay.activeTrayPx}px`); a.style?.setProperty?.('--assay-tray-size', `${lay.assayTrayPx}px`); a.style?.setProperty?.('--pause-tray-size', `${lay.pauseTrayPx}px`); }
+    if (a) a.setAttribute('data-compact-slot', String(lay.compactSlot4));
+    if (previous !== lay.vpClass && WORKBENCH_SCREENS.includes(cur)) setScreen(cur);
     return lay;
   }
 

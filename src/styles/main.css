@@ -485,6 +485,8 @@ html.android[data-hand="left"] .view--workbench{border-right:0;border-left:var(-
 html.android #sheet-modes{padding-right:var(--edge-guard)}
 }
 .back-note{position:fixed;z-index:40;left:50%;top:max(10px,var(--st));transform:translate3d(-50%,0,0);max-width:calc(100% - 2 * var(--edge-guard,16px));margin:0;padding:6px 12px;border-radius:6px;background:var(--scrim);color:var(--ink0);border:1.5px solid var(--br2);box-shadow:0 6px 16px rgba(7,11,8,.68);font-size:13px;font-weight:700;text-align:center;pointer-events:none}
+.trace-pill[data-notice] .trace-pill__text{visibility:hidden}
+.trace-pill>.back-note{position:absolute;inset:0;transform:none;max-width:none;padding:0 3px;display:grid;place-content:center;line-height:1.14;white-space:normal;box-shadow:none;border:none}
 .back-note[hidden]{display:none}
 html[data-motion="reduced"] *,html[data-motion="reduced"] *::before,html[data-motion="reduced"] *::after{transition-duration:0ms!important;animation-duration:0ms!important}
 html[data-motion="reduced"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__surface,.hud-specimen-pip.is-flash,.rival-pip.is-pip-pulse,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card.is-flipping){transform:none!important}
@@ -511,3 +513,146 @@ html[data-motion="auto"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__sur
 
 #practice-mark{font-size:12px;color:var(--och);font-weight:700}
 #btn-drawer-scores{flex:none}
+
+/* Give the canvas and hit grid the same origin and extent. A border inside
+   a border-box used to clip the right and bottom edges of the full-size grid. */
+.bench-root:is([data-vp-class="A"],[data-vp-class="B"]) .tray-wrap{border:0;outline:2px solid var(--br2);outline-offset:-2px;border-radius:5px}
+.bench-root:is([data-vp-class="A"],[data-vp-class="B"]) .tray-wrap[data-renderer="webgl3d"]::after{box-shadow:inset 0 0 6px 1px rgba(20,33,23,.6)}
+.bench-root[data-vp-class="A"] .view--workbench{min-width:0}
+.bench-root[data-compact-slot="true"] :is(.rival-pip__prefix,.glint-label__word){display:none}
+.bench-root[data-compact-slot="true"] .btn--glint{max-width:64px}
+.bench-root:is([data-vp-class="A"],[data-vp-class="B"]) .workbench-rail.has-confirm{position:fixed;z-index:10;left:max(var(--sl-i),var(--edge-guard,12px));right:max(var(--sr),var(--edge-guard,12px));bottom:max(10px,var(--sb));width:auto;margin:auto;max-height:80dvh;overflow-y:auto}
+.bench-root:is([data-vp-class="A"],[data-vp-class="B"]) .workbench-rail.has-confirm .inline-confirm{flex:none}
+.bench-root[data-vp-class="A"][data-screen^="S07"] .view--workbench:has(.workbench-rail.has-confirm){grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-areas:"hudtop" "trace" "tray" "deck";align-content:stretch}
+.veil-panel--prestart{justify-content:flex-start}
+.veil-panel--prestart>*{flex:none}
+.veil-panel--prestart>:first-child{margin-top:auto}
+.veil-panel--prestart>:last-child{margin-bottom:auto}
+
+@media (max-width: 430px){
+/* Keep both starts on the same row, with the save and specimen chips
+   in their own line below the location badge. */
+.view--title{gap:5px}
+.title-layout{gap:6px;justify-content:safe center;overflow-y:auto}
+.title-hero{flex-shrink:1}
+.view--title .title-layout .title-hero:has(:is(.specimen-peek,.od1-chip):not([hidden])){min-height:104px}
+.title-hero__badges{position:static}
+.title-hero__badges .field-tag{position:relative;z-index:3;padding:2px 6px;line-height:1.25}
+.od1-chip{position:absolute;left:8px;bottom:7px;z-index:3}
+.specimen-peek{bottom:7px;padding-inline:6px}
+.od1-banner__text{line-height:1.15;white-space:normal}
+.title-panel,.view--title.has-continue-btn .title-panel{gap:5px;padding:8px 10px;flex:none}
+.title-quick-row,.title-ctas,.view--title.has-continue-btn .title-ctas{gap:5px}
+.title-ctas .btn__surface{padding:4px 3px}
+.btn--quick .btn__main{font-size:calc(14px * var(--ui-scale));white-space:normal}
+.btn--continue .btn__surface{flex-wrap:wrap;gap:2px 6px;justify-content:center}
+.btn--continue .btn__pill{white-space:normal}
+.title-footer{display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
+.title-footer .btn{grid-column:span 2;width:auto}
+.title-footer .btn:nth-last-child(-n+2){grid-column:span 3}
+.btn--footer .btn__surface{padding-inline:1px;white-space:normal}
+.view--title.has-continue-btn .title-lockup__sub{display:none}
+.view--title.has-continue-btn .title-ctas .btn{min-height:44px}
+.view--title.has-continue-btn .title-lockup{padding-bottom:2px}
+
+/* At 320px on Android the usable width is 256px. Reserve 92px for
+   each pair of buttons, leaving 64px plus two gaps for the middle. */
+.hud-top{gap:4px}
+.hud-slot--left{width:clamp(88px,32%,108px);flex:none}
+.hud-timer,.btn--assay-cta{min-width:0;width:100%}
+.hud-timer{gap:3px;padding:3px}
+.btn--assay-cta .btn__surface{padding:2px}
+.hud-score-box{min-width:0;padding:3px 5px}
+.hud-score-row{display:grid;grid-template-columns:minmax(3ch,1fr) auto auto;gap:2px;align-items:center}
+.hud-words{min-width:8ch;text-align:right}
+.hud-score-box .rank-meter__label{min-width:min(96px,85%);text-align:right}
+.hud-num--score{min-width:0;text-align:left}
+.hud-words,.hud-specimen-pip{padding-inline:2px}
+.hud-specimen-pip{gap:1px}
+.hud-score-box .rank-meter{gap:4px}
+.hud-score-box .rank-meter__track{min-width:12px}
+.hud-score-box .rank-meter__label{white-space:normal}
+.hud-deck,.hud-deck__group{gap:4px}
+.bench-root[data-compact-slot="true"] .rival-pip{gap:2px;padding:1px 2px;max-width:64px}
+.nk06-plate{padding:2px 4px;white-space:normal;text-align:center;letter-spacing:0}
+.trace-pill{padding-inline:4px}
+.trace-pill__badges{inset-inline:4px}
+.trace-pill[data-phase="empty"] .trace-pill__text{display:grid;align-content:center;line-height:1.14;white-space:normal}
+.veil-panel--prestart{gap:5px;padding:6px}
+.veil-panel--prestart .btn{min-height:44px}
+.veil-panel--prestart .veil-panel__latch{min-height:52px}
+.assay-s11-bar__label{white-space:normal;text-align:left;line-height:1.08}
+.veil-panel--prestart .btn__surface{padding:4px 6px}
+.veil-panel--prestart .switch-row{padding:4px 6px}
+
+/* Use the sheet body and pause rail as scroll containers. Let labels wrap
+   within each button, and keep all buttons at least 44px tall. */
+.sheet__body>*,.pause-rail>*,.assay-summary>*{flex-shrink:0}
+.tab-btn,.seg-btn{padding-inline:3px;white-space:normal;overflow-wrap:anywhere}
+.tablist--cabinet .tab-btn{flex-direction:column;gap:2px;font-size:calc(12px * var(--ui-scale))}
+#s03-mode-tabs .tab-btn{flex:auto;padding-inline:2px}
+.seg-group--4 .seg-btn{padding-inline:1px}
+.seg-group--3{gap:4px}
+.rival-card{padding:5px;gap:4px;flex-direction:column;align-items:center;text-align:center;overflow-wrap:anywhere}
+.switch-row,.accordion-btn{gap:6px;padding-inline:6px}
+.inline-confirm{padding:8px}
+.inline-confirm__actions{gap:5px}
+.inline-confirm__actions .btn__surface,.sheet__head .btn--compact .btn__surface{padding:4px}
+.cabinet-head-info,.sheet__head,.sheet__body,.setup-block,.pause-panel,.assay-summary,.assay-forensics,.workbench-rail{min-width:0;overflow-wrap:anywhere}
+.tray-banner__vignette{width:34%}
+.wc-form{gap:5px}
+.wc-submit{min-width:68px}
+.wc-submit .btn__surface{padding-inline:5px}
+.fr-best-row,.fr-rival-row,.assay-score-card__row,.rival-showdown__head{flex-wrap:wrap}
+.rival-showdown__id{flex-basis:140px}
+.assay-summary .rank-meter__label,.assay-def-card__word,.assay-s11-bar__filter{white-space:normal;overflow-wrap:anywhere}
+.assay-s11-bar{gap:4px}
+.assay-s11-bar__filter,.assay-s11-bar__toggle{padding-inline:5px;gap:3px}
+.assay-replay-bar{gap:4px;height:auto;min-height:44px}
+.assay-replay-bar .btn__surface,.next-dig-card .btn__surface{padding:2px 4px;line-height:1.1}
+.btn--replay-sub{min-width:54px}
+.assay-word-row{gap:4px;padding:4px 6px}
+.assay-word-row__word,.assay-word-row__meta{min-width:0}
+.assay-word-row__meta{flex-shrink:0;max-width:55%}
+.assay-def-card{max-height:138px;overflow-y:auto}
+.assay-def-card__btn{padding-inline:4px}
+.assay-def-card__head{flex-wrap:wrap}
+.next-dig-card{gap:4px;padding:1px 4px}
+.bench-root[data-screen^="S11"] .workbench-rail{overflow-y:auto;gap:3px}
+.assay-forensics{min-height:104px;overflow-y:auto}
+.assay-word-list{min-height:56px}
+}
+@media (max-width: 430px) and (max-height: 760px){
+.assay-def-card,.assay-hint-line{display:none}
+.assay-def-mini-btn{display:inline-flex}
+}
+@media (max-width: 430px) and (max-height: 600px){
+.bench-root[data-screen^="S11"] .view--workbench{padding-block:max(2px,var(--st)) max(2px,var(--sb));row-gap:2px}
+.view--title.has-od1-banner .title-lockup__sub{display:none}
+}
+@media (max-height: 500px) and (min-aspect-ratio: 115/100){
+.bench-root[data-vp-class="B"] .view--workbench{column-gap:8px;padding-block:max(var(--st),min(6px,50dvh - 128px)) max(var(--sb),min(6px,50dvh - 128px))}
+.title-layout .title-panel{min-width:0;overflow-y:auto;justify-content:safe center}
+.title-footer{flex-wrap:wrap}
+.btn--quick .btn__main,.btn--continue .btn__pill,.tab-btn{white-space:normal}
+.assay-replay-bar{gap:4px;min-height:44px;height:auto}
+.btn--replay-sub{min-width:54px}
+.assay-replay-bar .btn__surface{padding:2px 4px}
+.bench-root:is([data-screen^="S10"],[data-screen^="S11"]) .workbench-rail{overflow-y:auto}
+.assay-forensics{min-height:104px}
+.assay-word-list{min-height:56px}
+}
+@media (max-height: 500px) and (max-width: 690px) and (min-aspect-ratio: 115/100){
+.title-hero,.view--title.has-od1-banner .title-hero,.view--title.has-continue-btn .title-hero,.view--title.has-continue-btn.has-od1-banner .title-hero{flex-basis:35%}
+.title-panel .btn__surface{padding-inline:3px}
+.title-panel .btn--quick .btn__meta{white-space:normal}
+.title-panel .btn--continue .btn__surface{flex-wrap:wrap;gap:3px}
+.title-hero__badges{flex-direction:column}
+.title-hero__badges .field-tag{line-height:1.15}
+.hud-deck{gap:4px 16px}
+.hud-deck__group{gap:4px}
+.hud-slot--right{flex-basis:156px}
+.hud-score-box{min-width:0}
+.hud-score-row{flex-wrap:wrap}
+.hud-slot--left .btn__surface{padding-inline:4px}
+}

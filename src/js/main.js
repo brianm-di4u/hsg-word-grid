@@ -27,7 +27,7 @@ import { createTrayRenderer, getCellRects } from './render.js';
 import { createBoard3DRenderer, probe as probeWebGL3D } from './board3d.js';
 import { createAriaGridOverlay } from './aria-grid.js';
 import { createInputController } from './input.js';
-import { SCREENS, createUiController, formatRivalShortName } from './ui.js';
+import { SCREENS, SHEET_SCREENS, createUiController, formatRivalShortName } from './ui.js';
 import { computeSpecimenCounts, createSpecimenCaseController } from './specimen-ui.js';
 import { createAudioEngine } from './audio.js';
 import { createArtLoader } from './art.js';
@@ -380,11 +380,16 @@ export function createGameController(opts = {}) {
   rig.setArtFallback(artOff);
 
   function computeStageDimensions(lay, screen = ui.getScreen()) {
+    // Sheets keep the previous workbench mounted. Resizing behind a dictionary
+    // or specimen sheet must retain its pause or review geometry.
+    if (SHEET_SCREENS.includes(screen)) screen = $('app')?.getAttribute?.('data-screen') || screen;
     const assay = inAssayScreen(screen);
     const pausedPortrait = screen === S.S08_PAUSED_VEILED && (lay.vpClass === 'A' || lay.vpClass === 'C');
     const outerPx = assay ? lay.assayTrayPx : pausedPortrait ? (lay.pauseTrayPx || lay.activeTrayPx) : lay.activeTrayPx;
     if (lay.vpClass !== 'D') {
-      return { width: outerPx, height: outerPx, outerPx };
+      const playTray = screen === S.S07_ACTIVE_PLAY || screen === S.S09_EXPIRY_AUTO_COMMIT ||
+        (assay && outerPx >= 256 && (screen === S.S11_ASSAY_BEAT3_FORENSICS || lay.vpClass !== 'A'));
+      return { width: outerPx, height: outerPx, outerPx, playTray };
     }
     if (screen === S.S06_PRE_START_VEILED) {
       return { width: Math.max(outerPx, lay.vw), height: Math.max(outerPx, lay.dvh), outerPx };
@@ -530,9 +535,7 @@ export function createGameController(opts = {}) {
       rig,
       particles,
       clock: clk,
-      outerPx: stage.outerPx,
-      width: stage.width,
-      height: stage.height,
+      ...stage,
       gridSize: lastBoardSpec.gridSize,
       dpr: ui.getLayout().dpr,
       faces: lastBoardSpec.faces,
@@ -566,8 +569,7 @@ export function createGameController(opts = {}) {
       preserveDrawingBuffer: true,
       tableArtImage: tableArtImg,
       pbrImages,
-      width: stage.width,
-      height: stage.height,
+      ...stage,
       dpr: ui.getLayout().dpr,
       gridSize: lastBoardSpec.gridSize,
       seed: lastBoardSpec.seed,
@@ -1154,11 +1156,10 @@ export function createGameController(opts = {}) {
       }
     }
     const assay = inAssayScreen();
+    if (assay) input.setVeiled(ui.getScreen() === S.S10_ASSAY_BEAT1_2_SUMMARY && lay.vpClass === 'A');
     const stage = computeStageDimensions(lay, ui.getScreen());
     const tl = renderer.resize({
-      outerPx: stage.outerPx,
-      width: stage.width,
-      height: stage.height,
+      ...stage,
       gridSize: R.gridSize,
       dpr: lay.dpr,
       immediate: Boolean(opt.immediate),
@@ -1248,6 +1249,7 @@ export function createGameController(opts = {}) {
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return;
     if (ev.action === 'drag_start') clrFoc();
     const p = ev.path || [];
+    if (p.length) hideBackNote();
     renderer.setState({ tracePath: p });
     syncAria();
     if (!p.length) {
@@ -1549,7 +1551,7 @@ export function createGameController(opts = {}) {
     const lay = ui.applyViewportLayout({ gridSize: R.gridSize, uiScale: storage.getState().settings.uiScale, handedness: storage.getState().settings.handedness });
     ensureRendererReady({ renderInitial: false });
     const stage = computeStageDimensions(lay, S.S07_ACTIVE_PLAY);
-    renderer.resize({ outerPx: stage.outerPx, width: stage.width, height: stage.height, gridSize: R.gridSize, dpr: lay.dpr, immediate: true });
+    renderer.resize({ ...stage, gridSize: R.gridSize, dpr: lay.dpr, immediate: true });
     renderer.setBoard({
       faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset,
       dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed, rotation: 0,
@@ -1615,7 +1617,6 @@ export function createGameController(opts = {}) {
       return run.opening;
     }
     const initEl = !rel && Number.isFinite(opt.remainingMs) ? Math.max(0, fullMs - opt.remainingMs) : 0;
-    if (R.isPracticeDaily) showBackNote('Practice (Unranked) · No official score');
     if ($('practice-mark')) $('practice-mark').hidden = !R.isPracticeDaily;
     R.active = true;
     R.manualPaused = false;
@@ -1709,6 +1710,8 @@ export function createGameController(opts = {}) {
         audio.playCue('tray_tumble', { landingTimestampsMs: tRes.landingTimestampsMs, ruleset: R.ruleset, durationMs: tRes.durationMs, seed: R.board.baseSeed });
       }
     }
+    showEmptyPreview();
+    if (R.isPracticeDaily) showBackNote('Practice (Unranked) · No official score');
     if (R.mode === 'daily' && !R.isPracticeDaily && Number.isFinite(opt.remainingMs)) {
       storage.flushDailyCheckpoint({ rotation:R.rotation, remainingMs: scheduler.getRemainingMs(), paused: false });
     } else if (!(R.mode === 'daily' && !R.isPracticeDaily)) {
@@ -1718,7 +1721,7 @@ export function createGameController(opts = {}) {
       R.isLastLight = true; rig.triggerLastLightEntry(untVeins());
       audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());
     }
-    syncHud(); showEmptyPreview(); syncAria(); renderer.requestRender();
+    syncHud(); syncAria(); renderer.requestRender();
     startHourglassTicker();
   }
 
@@ -2523,12 +2526,30 @@ export function createGameController(opts = {}) {
   let backNoteTimer = null;
   function hideBackNote() {
     if (backNoteTimer !== null) { win?.clearTimeout?.(backNoteTimer); backNoteTimer = null; }
-    $('back-note')?.setAttribute?.('hidden', '');
+    const el = $('back-note');
+    if (!el || el.hasAttribute('hidden')) return;
+    el.setAttribute('hidden', '');
+    if (el.parentNode === $('trace-pill')) {
+      el.parentNode.removeAttribute('data-notice');
+      doc.body.appendChild(el);
+    }
   }
   function showBackNote(message = 'Go back again to leave the dig.') {
     const el = $('back-note'); if (!el) return;
-    hideBackNote(); el.textContent = message; el.removeAttribute('hidden');
-    if (typeof win?.setTimeout === 'function') backNoteTimer = win.setTimeout(() => { backNoteTimer = null; el.setAttribute('hidden', ''); }, 3500);
+    hideBackNote();
+    // Use the empty hint slot so neither a temporary save nor Study Back
+    // can obscure live time, score or Finish. Retain the hint for dismissal.
+    const pill = $('trace-pill');
+    if (ui.getScreen() === S.S07_ACTIVE_PLAY && pill) {
+      if (pill.getAttribute('data-phase') !== 'empty') {
+        ariaGrid.getAnnouncer().announcePolite(message);
+        return;
+      }
+      pill.appendChild(el);
+      pill.setAttribute('data-notice', '');
+    }
+    el.textContent = message; el.removeAttribute('hidden');
+    if (typeof win?.setTimeout === 'function') backNoteTimer = win.setTimeout(hideBackNote, 3500);
     ariaGrid.getAnnouncer().announcePolite(el.textContent || 'Go back again to leave the dig.');
   }
   function onBackPopState() {
@@ -2537,6 +2558,7 @@ export function createGameController(opts = {}) {
     if (BG.skip) { BG.skip--; return; }
     if (!was || BG.armed) return;
     BG.caught++;
+    BG.awaitPress = true;
     input.abortActiveDrag('back');
     // The Android convention: Back closes what is open first.
     if (ui.focus.hasInlineConfirm()) { ui.focus.dismissInlineConfirm('escape'); return; }
@@ -2544,7 +2566,7 @@ export function createGameController(opts = {}) {
     if (ui.focus.msSinceClose() < 700) return; // the swipe's first touch already closed a sheet or confirm
     if (!backGuardLive()) return;
     if (ui.getScreen() === S.S07_ACTIVE_PLAY) {
-      if (R.mode === 'relaxed') saveCurrentActiveRun(false);
+      if (R.mode === 'relaxed') { showEmptyPreview(); saveCurrentActiveRun(false); }
       else pauseRound('back'); // the normal pause: veils the tray, stops the clock and saves
     }
     showBackNote();
@@ -2672,9 +2694,34 @@ export function createGameController(opts = {}) {
     for (const id of ['btn-set-contrast', 'btn-pause-contrast']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ contrast: storage.getState().settings.contrast === 'high' ? 'standard' : 'high' }); });
     for (const id of ['btn-set-taponly', 'btn-pause-taponly']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ tapOnly: !storage.getState().settings.tapOnly }); });
 
+    // Back can interrupt a pointer before its release. That release is
+    // not a fresh activation. Also absorb a touch click retargeted to a
+    // newly visible pause action after the lid closed on pointerup.
+    let pauseRelease = false;
+    if (doc.addEventListener) {
+      const fresh = () => { BG.awaitPress = pauseRelease = false; hideBackNote(); };
+      const released = e => {
+        if (e.pointerType === 'touch' && $('btn-pause')?.contains?.(e.target)) pauseRelease = true;
+      };
+      const clicked = e => {
+        if (pauseRelease && e.detail > 0) {
+          pauseRelease = false;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      };
+      for (const [type,fn] of [['pointerdown',fresh],['keydown',fresh],['pointerup',released],['click',clicked]]) {
+        doc.addEventListener(type,fn,true);
+        unbinds.push(() => doc.removeEventListener(type,fn,true));
+      }
+    }
     // Android Back guard: arm from a press, after the press's own handler (so the press that starts a round arms it).
     for (const ev of ['pointerup', 'click', 'keydown']) {
-      const f = () => { if (BG.android && !BG.armed && typeof win?.setTimeout === 'function') win.setTimeout(armBackGuard, 0); };
+      const f = () => {
+        if (BG.android && !BG.armed && !BG.awaitPress && typeof win?.setTimeout === 'function') {
+          win.setTimeout(() => { if (!BG.awaitPress) armBackGuard(); }, 0);
+        }
+      };
       if (!doc.addEventListener) continue;
       doc.addEventListener(ev, f, { capture: true, passive: true }); unbinds.push(() => doc.removeEventListener(ev, f, { capture: true }));
     }
@@ -2707,7 +2754,11 @@ export function createGameController(opts = {}) {
         input.abortActiveDrag('window_blur');
         if (!win.__TEST__ && R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && R.mode !== 'relaxed') pauseRound('window_blur');
       });
-      const onRes = () => { input.abortActiveDrag('resize'); syncLayoutAll(); };
+      const onRes = () => {
+        input.abortActiveDrag('resize');
+        syncLayoutAll();
+        if (ui.getScreen() === S.S07_ACTIVE_PLAY) syncHud();
+      };
       on(win, 'resize', onRes); on(win, 'orientationchange', onRes);
       const mq = win.matchMedia?.('(prefers-reduced-motion: reduce)');
       if (mq?.addEventListener) { const f = () => { const m = getMotion(); if (m === 'reduced') ui.ceremony.finishPresentation(); rig.setMotionProfile(m); audio.setMotionProfile(m); renderer.setState({ motionProfile: m }); }; mq.addEventListener('change', f); unbinds.push(() => mq.removeEventListener('change', f)); }
@@ -2963,7 +3014,7 @@ export function createGameController(opts = {}) {
     getState, getLayoutMetrics, getRenderStats: () => renderer.getRenderStats(), step, act,
     waitForDict: () => dictPromise,
     destroy: () => {
-      destroyed = true; cancelAll(); art.destroy(); audio.destroy(); scheduler.destroy(); input.destroy(); specimenUi.destroy();
+      destroyed = true; hideBackNote(); cancelAll(); art.destroy(); audio.destroy(); scheduler.destroy(); input.destroy(); specimenUi.destroy();
       scores?.destroy();
       storage.leaveDaily();
       ui.destroy(); ariaGrid.destroy(); renderer.destroy(); storage.detachStorageSync();
@@ -2973,6 +3024,7 @@ export function createGameController(opts = {}) {
   hooks = createGameHooks(api, { clock: clk, audioEngine: audio });
   // Android Back guard (see armBackGuard). {android:true|false} turns the Android behaviour (the guard and the html.android
   // edge insets) on or off for tests; {arm:true} arms it now if a round is live.
+  hooks.pickCell = (x,y) => renderer.hitTestCell(x,y)?.logicalIdx ?? null;
   hooks.backGuard = (o) => {
     if (o && typeof o.android === 'boolean') {
       BG.android = o.android;

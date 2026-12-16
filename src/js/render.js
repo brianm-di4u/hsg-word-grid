@@ -81,22 +81,28 @@ export function computeTrayLayout(opts = {}) {
   const width = Math.max(outerPx, Math.round(Number(opts.width) || outerPx));
   const height = Math.max(outerPx, Math.round(Number(opts.height) || outerPx));
   const dpr = getEffectiveDpr(opts.dpr ?? 1);
+  // Spend a little of the rim and the perspective on the back row of a narrow
+  // live tray. A docked review at the same width keeps its normal projection.
+  const playTray = !!opts.playTray;
+  const tight = playTray && gridSize === 5 ? clamp((304 - outerPx) / 48, 0, 1) : 0;
+  const trim = playTray && gridSize === 5 ? clamp(outerPx <= 310 ? (304 - outerPx) / 20 : (324 - outerPx) / 13, 0, 1) : 0;
   const dividerPx = Number.isFinite(opts.dividerPx)
     ? opts.dividerPx
     : outerPx >= 400
       ? 6
-      : 4;
+      : 4 - 1.5 * tight - .5 * trim;
   let bezelPx;
   if (Number.isFinite(opts.bezelPx)) {
     bezelPx = opts.bezelPx;
   } else if (outerPx <= 310) {
-    bezelPx = 8; // yields 44.8px on 256px 5x5 Assay and 54.4px on 304px 667x320dvh 5x5
+    bezelPx = 8 - 4 * tight;
   } else if (outerPx <= 399) {
     bezelPx = gridSize === 5 ? 12 : 20; // yields 58px on 330px 5x5, 60px on 340px 5x5, 71px on 336px 4x4
   } else {
     bezelPx = 18; // yields 88px on 500px 5x5, 111.5px on 500px 4x4
   }
 
+  if (!Number.isFinite(opts.bezelPx)) bezelPx -= trim;
   const innerSize = Math.max(40, outerPx - 2 * bezelPx);
   const cubeSize = (innerSize - (gridSize - 1) * dividerPx) / gridSize;
   const cellStride = cubeSize + dividerPx;
@@ -105,6 +111,8 @@ export function computeTrayLayout(opts = {}) {
 
   const baseLayout = {
     renderer: 'canvas25d',
+    playTray,
+    tight,
     gridSize,
     outerPx,
     width,
@@ -128,11 +136,15 @@ export function computeTrayLayout(opts = {}) {
     if (sz < minProj) minProj = sz;
     sumProj += sz;
   }
-  const projectedMinCubePx = Number.isFinite(minProj) ? +minProj.toFixed(2) : cubeSize;
+  const projectedMinCubePx = Number.isFinite(minProj) ? minProj : cubeSize;
   const projectedAvgCubePx = projRects.length ? +(sumProj / projRects.length).toFixed(2) : projectedMinCubePx;
 
   return Object.freeze({
     ...baseLayout,
+    // The corner diagonal of a tapered crown must clear all four corners
+    // of a centered touch square. Leave subpixel room for rasterization.
+    outerCut: playTray ? Math.max(.01, Math.min(MICRO_ANATOMY.chamferRatio,
+      ...projRects.map(r => 1 - 22.35 * (1 / r.width + 1 / r.height)))) : MICRO_ANATOMY.chamferRatio,
     projectedMinCubePx,
     projectedAvgCubePx,
   });
@@ -169,7 +181,8 @@ export function compute25DStageMetrics(layout) {
   const stageW = Math.max(outerPx, Number(layout.width) || outerPx);
   const stageH = Math.max(outerPx, Number(layout.height) || outerPx);
   const isFullStage = stageW > outerPx + 1 || stageH > outerPx + 1;
-  const topTaper = PERSPECTIVE_25D.topTaper; // 0.88 (12% taper)
+  const tight = layout.tight || 0;
+  const topTaper = PERSPECTIVE_25D.topTaper + 0.092 * tight;
 
   let bottomW;
   let topY;
@@ -183,7 +196,9 @@ export function compute25DStageMetrics(layout) {
     bottomW = outerPx - 4;
     wallFrontH = Math.max(8, Math.round(outerPx * PERSPECTIVE_25D.wallFrontSquareRatio));
     shadowDrop = Math.max(3, Math.round(outerPx * PERSPECTIVE_25D.shadowDropSquareRatio));
-    const padTop = Math.max(2, Math.round(outerPx * 0.008));
+    wallFrontH -= 4 * tight;
+    shadowDrop -= 2 * tight;
+    const padTop = Math.max(2, Math.round(outerPx * 0.008)) - tight;
     topY = padTop;
     bottomY = outerPx - wallFrontH - shadowDrop;
     recessDropPx = Math.max(3.5, Math.round(outerPx * PERSPECTIVE_25D.recessDropRatio));
@@ -303,9 +318,10 @@ function projectSingleCell25D(vr, vc, layout, rotation, rotTransform, metrics) {
   const maxY = Math.max(cNW.y, cNE.y, cSE.y, cSW.y);
   const width = Math.max(1, (topSpanX + botSpanX) * 0.5);
   const rawHeight = Math.max(1, maxY - minY);
-  const height = Math.max(1, rawHeight * 0.97);
-  const x = center.x - width * 0.5;
-  const y = center.y - height * 0.5 - rawHeight * 0.012;
+  const height = Math.max(1, rawHeight * (0.97 + 0.015 * (layout.tight || 0)));
+  const cx = snapPx(center.x, layout.dpr);
+  const x = cx - width * 0.5;
+  const y = snapPx(center.y - rawHeight * 0.012, layout.dpr) - height * 0.5;
 
   return {
     vr,
@@ -317,7 +333,7 @@ function projectSingleCell25D(vr, vc, layout, rotation, rotTransform, metrics) {
     width,
     height,
     size: Math.min(width, height),
-    cx: center.x,
+    cx,
     cy: y + height * 0.5,
     rowScale: center.rowScale,
     corners: [
@@ -364,6 +380,17 @@ export function hitTestCell25D(localX, localY, layout, rotation = 0, rotTransfor
 
   const n = layout.gridSize;
   const rot = normalizeRotation(rotation);
+  // The painted center is snapped in CSS space. The unsnapped inverse
+  // locates its pocket, then the very same rectangle as the grid decides
+  // whether a settled touch is on the face or in the divider.
+  if (layout.playTray && !rotTransform) {
+    const c = Math.round((pt.x - layout.bezelPx - layout.cubeSize / 2) / layout.cellStride);
+    const r = Math.round((pt.y - layout.bezelPx - layout.cubeSize / 2) / layout.cellStride);
+    if (c < 0 || c >= n || r < 0 || r >= n) return null;
+    const face = projectSingleCell25D(r || 0,c || 0,layout,rot,null,m);
+    return Math.abs(localX - face.cx) <= face.width / 2 &&
+           Math.abs(localY - face.cy) <= face.height / 2 ? face : null;
+  }
   const relX = pt.x - layout.bezelPx;
   const relY = pt.y - layout.bezelPx;
   if (relX < -layout.dividerPx * 0.4 || relY < -layout.dividerPx * 0.4) return null;
@@ -2043,7 +2070,7 @@ export function bakeCubeAtlas(ctx, plan, layout) {
     const state = CUBE_STATES[i];
     const cx = i * tile + tile * 0.5;
     const cy = tile * 0.5;
-    drawOctagonBevel(ctx, cx, cy, tile, 0, state, MATERIAL_PARAMS);
+    drawOctagonBevel(ctx, cx, cy, tile, 0, state, { ...MATERIAL_PARAMS, outerCut:layout.outerCut });
   }
   ctx.restore();
   return { statesBaked: CUBE_STATES.length, tilePx: tile, cubeSize: layout.cubeSize };
@@ -2136,8 +2163,8 @@ export function bakeGlyphAtlases(activeCtx, assayCtx, plan, layout) {
 
 // Extruded 3D quartz cube side walls + grounded SE pocket cast shadow (zero shadowBlur!)
 function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, opts = {}) {
-  const chamferX = drawW * MICRO_ANATOMY.chamferRatio;
-  const chamferY = drawH * MICRO_ANATOMY.chamferRatio;
+  const chamferX = drawW * (opts.outerCut ?? MICRO_ANATOMY.chamferRatio);
+  const chamferY = drawH * (opts.outerCut ?? MICRO_ANATOMY.chamferRatio);
   const hw = drawW * 0.5;
   const hh = drawH * 0.5;
   const liftOffset = Number(opts.shadowShift) || 0;
@@ -2266,6 +2293,7 @@ export function createTrayRenderer(options = {}) {
   const mainCtx = mainCanvas.getContext('2d');
 
   let layout = computeTrayLayout({
+    playTray: options.playTray,
     outerPx: options.outerPx || 336,
     width: options.width,
     height: options.height,
@@ -2473,7 +2501,7 @@ export function createTrayRenderer(options = {}) {
 
     // 1. Extruded 3D beveled quartz front/side walls + grounded SE pocket cast shadow
     drawCubeExtrusionAndShadow(ctx, cubeDrawX, cubeDrawY, drawW, drawH, extrudeH, state, {
-      shadowShift,
+      outerCut:layout.outerCut, shadowShift,
       shadowAlpha,
     });
 
@@ -2485,8 +2513,8 @@ export function createTrayRenderer(options = {}) {
       ctx.drawImage(
         cubeAtlasCanvas,
         sx, 0, bakedPlan.cubeTilePx, bakedPlan.cubeTilePx,
-        snapPx(cubeDrawX - drawW * 0.5, layout.dpr),
-        snapPx(cubeDrawY - drawH * 0.5, layout.dpr),
+        cubeDrawX - drawW * 0.5,
+        cubeDrawY - drawH * 0.5,
         drawW,
         drawH,
       );
@@ -2496,7 +2524,7 @@ export function createTrayRenderer(options = {}) {
       const scaleX = (isCompressed ? pose.bevelScaleX : 1) * (drawW / Math.max(1, Math.min(drawW, drawH)));
       const scaleY = (isCompressed ? pose.bevelScaleY : 1) * (drawH / Math.max(1, Math.min(drawW, drawH)));
       ctx.scale(scaleX, scaleY);
-      drawOctagonBevel(ctx, 0, 0, Math.min(drawW, drawH), thetaRad, state, MATERIAL_PARAMS);
+      drawOctagonBevel(ctx, 0, 0, Math.min(drawW, drawH), thetaRad, state, { ...MATERIAL_PARAMS, outerCut:layout.outerCut });
       ctx.restore();
     }
 
@@ -3071,6 +3099,7 @@ export function createTrayRenderer(options = {}) {
     const nextHeight = next.height !== undefined ? next.height : (next.outerPx !== undefined ? next.outerPx : layout.height);
 
     layout = computeTrayLayout({
+      playTray: next.playTray ?? layout.playTray,
       outerPx: nextOuter,
       width: nextWidth,
       height: nextHeight,
@@ -3144,6 +3173,7 @@ export function createTrayRenderer(options = {}) {
 
     if (nextGrid !== prevGrid || board.ruleset !== prevRuleset || !bakedLayout || bakedLayout.gridSize !== nextGrid) {
       layout = computeTrayLayout({
+        playTray: layout.playTray,
         outerPx: layout.outerPx,
         width: layout.width,
         height: layout.height,

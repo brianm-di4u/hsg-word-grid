@@ -187,6 +187,8 @@ export const tests = [
       await t.page.mouse.up();
       await settle(t);
 
+      t.expect(!(await bg(t)).armed, 'releasing the interrupted drag does not rearm Back');
+
       // Back closes an open confirm before anything else, with no notice.
       await t.page.waitForFunction(() => document.getElementById('back-note').hidden, null, { timeout: 6000 });
       await t.page.click('#btn-pause-quit');

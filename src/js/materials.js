@@ -377,7 +377,7 @@ export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', p
   const safeRatio = params.glyphSafeZoneRatio != null ? params.glyphSafeZoneRatio : MICRO_ANATOMY.glyphSafeZoneRatio;
   const signals = params.ON_QUARTZ_SIGNALS || ON_QUARTZ_SIGNALS;
 
-  const outer = octagonVertices(cx, cy, size, theta, chamferRatio);
+  const outer = octagonVertices(cx, cy, size, theta, params.outerCut ?? chamferRatio);
   // Inner top-table spans >= 72% flat safe zone (outer 12% rim on each side -> 76% top table)
   const topScale = Math.max(safeRatio, 1 - 2 * chamferRatio);
   const inner = octagonVertices(cx, cy, size * topScale, theta, chamferRatio);

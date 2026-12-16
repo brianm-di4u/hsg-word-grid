@@ -237,6 +237,83 @@ export function computeTrayRotationScale(angleRad = 0, opts = {}) {
   return baseS * (1 - rotFrac * (1 - extraFit));
 }
 
+// Fit once per resize. One camera serves drawing, touch rays and the ARIA grid.
+export function fitTrayCamera(camera, viewW, viewH, spec, playTray = false) {
+  function applyCameraPose(dist, pitchDeg, tz) {
+    const tiltRad = ((90 - pitchDeg) * Math.PI) / 180;
+    camera.position.set(0, Math.cos(tiltRad) * dist, tz + Math.sin(tiltRad) * dist);
+    camera.lookAt(0, TRAY_3D_METRICS.floorY + 0.22, tz);
+    camera.updateMatrixWorld(true);
+  }
+
+  function fitCameraDistance(pitchDeg, margin, tz, pad = 0.08, fitHalfOverride = null, topYOverride = null) {
+    const half = fitHalfOverride !== null ? fitHalfOverride : TRAY_3D_METRICS.outerSpan * 0.5 + pad;
+    const minY = tight ? spec.cubeTopY : fitHalfOverride !== null ? TRAY_3D_METRICS.floorY : 0;
+    const topY = topYOverride !== null ? topYOverride : TRAY_3D_METRICS.wallHeight + Math.min(0.14, pad + 0.04);
+    const corners = [
+      [-half, minY, -half], [half, minY, -half], [-half, minY, half], [half, minY, half],
+      [-half, topY, -half], [half, topY, -half], [-half, topY, half], [half, topY, half],
+    ];
+    const v = new THREE.Vector3();
+    const fits = (dist) => {
+      applyCameraPose(dist, pitchDeg, tz);
+      for (let i = 0; i < corners.length; i++) {
+        const c = corners[i];
+        v.set(c[0], c[1], c[2]).project(camera);
+        if (Math.abs(v.x) > 1 - margin || Math.abs(v.y) > 1 - margin) return false;
+      }
+      return true;
+    };
+    let lo = 4;
+    let hi = tight ? 64 : 40;
+    for (let k = 0; k < 28; k++) {
+      const mid = (lo + hi) * 0.5;
+      if (fits(mid)) hi = mid;
+      else lo = mid;
+    }
+    return hi;
+  }
+
+  const framing = computeDesktopPropLayout(viewW, viewH);
+  const { aspect, isPortrait, isCompactSquare, isCompactLandscape, margin } = framing;
+  const side = Math.min(viewW, viewH);
+  // A longer lens and steeper view reduce foreshortening while retaining
+  // perspective. Fit the working surface instead of the lower walls.
+  const tight = isCompactSquare && playTray && spec.gridSize === 5 ? clamp01((304 - side) / 48) : 0;
+  let camDist;
+
+  camera.aspect = aspect;
+  camera.fov = isCompactSquare ? 18 - 12.5 * tight : isPortrait ? CAMERA_CONFIG.fovPortrait : CAMERA_CONFIG.fovDesktop;
+  camera.updateProjectionMatrix();
+
+  const camPitchDeg = isCompactSquare
+    ? 74 + 8 * tight
+    : isPortrait
+      ? CAMERA_CONFIG.pitchPortraitDeg
+      : isCompactLandscape
+        ? CAMERA_CONFIG.pitchLandscapeCompactDeg
+        : CAMERA_CONFIG.pitchDesktopDeg;
+  const camTargetZ = isPortrait || isCompactSquare ? 0.01 - 0.05 * tight : 0.14;
+
+  let activeFitHalf = TRAY_3D_METRICS.outerSpan * 0.5 + 0.08;
+  if (isCompactSquare) {
+    const lay2d = computeTrayLayout({
+      outerPx: Math.min(viewW, viewH),
+      width: viewW,
+      height: viewH,
+      gridSize: spec.gridSize,
+    });
+    const innerFrac = Math.max(0.86, 1 - 2 * (lay2d.bezelPx / Math.max(120, lay2d.outerPx)));
+    activeFitHalf = clamp((TRAY_3D_METRICS.innerSpan * 0.5) / innerFrac, 2.08, 2.22);
+    activeFitHalf += (2.007 - activeFitHalf) * tight;
+    camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, 0.0, activeFitHalf, spec.cubeTopY + 0.02);
+  } else {
+    camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, 0.08);
+  }
+  applyCameraPose(camDist, camPitchDeg, camTargetZ);
+  return { framing, camPitchDeg, camDist, fitHalf: activeFitHalf };
+}
+
 export const TRAY_3D_METRICS = Object.freeze({
   innerSpan: 4.0,
   wallThick: 0.36,
@@ -952,6 +1029,51 @@ export function createBlenderQuartzCubeSubGeometries(cubeSpan = 1, cubeHeight = 
     bevelGeo: scaleGroupGeo(byName.quartz_bevel),
     topGeo: scaleGroupGeo(byName.quartz_top),
   };
+}
+
+// In a tight pocket, move the upper shoulder outward continuously across
+// the three material seams. Always start from the sculpt, even after resize.
+const profileSource = new WeakMap();
+export function fitQuartzShoulder(geometry, spec, side, crown = false) {
+  const five = spec.gridSize === 5;
+  const amount = clamp01(((five ? 410 : 330) - side) / (five ? 82 : 65));
+  const { position, normal } = geometry.attributes;
+  let original = profileSource.get(geometry);
+  if (!original) {
+    if (!amount) return 0;
+    original = { xyz:position.array.slice(), normals:normal.array.slice(), amount:0,
+      uv:crown ? geometry.attributes.uv.array.slice() : null };
+    profileSource.set(geometry,original);
+  }
+  if (amount === original.amount) return amount;
+  const { xyz } = original;
+  for (let i=0; i<xyz.length; i++) {
+    if (i % 3 === 1) continue;
+    const v = xyz[i];
+    const distance = Math.max(0, 1 - 2 * Math.abs(v) / spec.cubeSpan);
+    const fitted = Math.sign(v) * .497 * spec.cellSpan * (1 - distance ** 2.4);
+    position.array[i] = v + amount * (fitted - v);
+  }
+  if (amount) geometry.computeVertexNormals();
+  else normal.array.set(original.normals);
+  // The sculpt uses a planar projection on its top. Its inner contour moves
+  // farther than its edge. Remap the atlas too or the rim crushes step numbers.
+  if (original.uv) {
+    const { uv } = geometry.attributes;
+    if (amount) {
+      let span = 0;
+      for (let i=0; i<position.count; i++) span = Math.max(span, 2 * Math.abs(position.getX(i)));
+      for (let i=0; i<position.count; i++) {
+        uv.setXY(i, .5 + position.getX(i)/span, .5 - position.getZ(i)/span);
+      }
+    } else uv.array.set(original.uv);
+    uv.needsUpdate = true;
+  }
+  original.amount = amount;
+  position.needsUpdate = normal.needsUpdate = true;
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  return amount;
 }
 
 function computeTopAtlasUvRect(slotIndex, topSpec) {
@@ -2772,7 +2894,7 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
   }
 
   // Paint the bold upright glyph (+ engraved orientation underline when Random mode + ambiguous letter)
-  paintGlyphAndUnderline(ctx, spec.face, cx, cy, cellPx, {
+  paintGlyphAndUnderline(ctx, spec.face, cx, cy, cellPx * (spec.mountScale || 1), {
     isAssay: Boolean(spec.isAssay),
     showUnderline: Boolean(spec.showUnderline),
   });
@@ -2802,9 +2924,9 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
       ctx.fillStyle = '#063B50';
       ctx.fillRect(vp.x, vp.y, vp.w, vp.h);
       ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
-      const fpx = Math.max(8, Math.round(vp.h * 0.64));
-      ctx.font = `700 ${fpx}px ${GLYPH_FONT_STACK}`;
-      ctx.fillText(spec.veinLabel, vp.x + vp.w * 0.49, vp.y + vp.h * 0.54);
+      const fpx = Math.max(8, Math.round(vp.h * (spec.veinLabel.length === 2 ? 1.02 : .94)));
+      ctx.font = `800 ${fpx}px ${GLYPH_FONT_STACK}`;
+      ctx.fillText(spec.veinLabel, vp.x + vp.w * 0.49, vp.y + vp.h * 0.54, vp.w * .94);
     }
 
     if (spec.stepLabel) {
@@ -3950,7 +4072,8 @@ export function createBoard3DRenderer(options = {}) {
   let viewDpr = initDpr;
   let camPitchDeg = CAMERA_CONFIG.pitchDesktopDeg;
   let camDist = 12;
-  let camTargetZ = 0.08;
+  let playTray = !!options.playTray;
+  let shoulder = 0;
   let lastFraming = { isCompactSquare: false, isPortrait: false, fitHalf: TRAY_3D_METRICS.outerSpan * 0.5 + 0.08 };
   let lastTrayRotScale = 1.0;
   let propsVisibility = { quartz: true, loupe: true, notebook: true };
@@ -4010,7 +4133,7 @@ export function createBoard3DRenderer(options = {}) {
   function rebuildTopAtlas(force = false) {
     if (destroyed) return false;
     const nextSpec = computeTopAtlasSpec(state.gridSize, estimateCubePx(state.gridSize, viewW, viewH), viewDpr, state.isAssay);
-    const sig = `${state.gridSize}|${viewW}x${viewH}|${viewDpr}|${state.isAssay ? 1 : 0}|${nextSpec.width}x${nextSpec.height}`;
+    const sig = `${shoulder}|${state.gridSize}|${viewW}x${viewH}|${viewDpr}|${state.isAssay ? 1 : 0}|${nextSpec.width}x${nextSpec.height}`;
     if (!force && sig === bakedAtlasSig) return false;
 
     const oldTex = topAtlasTex;
@@ -4278,41 +4401,6 @@ export function createBoard3DRenderer(options = {}) {
   }
 
   // ── Camera Framing & Responsive Viewport Fit ───────────────────────────────
-  function applyCameraPose(dist, pitchDeg, tz) {
-    const tiltRad = ((90 - pitchDeg) * Math.PI) / 180;
-    camera.position.set(0, Math.cos(tiltRad) * dist, tz + Math.sin(tiltRad) * dist);
-    camera.lookAt(0, TRAY_3D_METRICS.floorY + 0.22, tz);
-    camera.updateMatrixWorld(true);
-  }
-
-  function fitCameraDistance(pitchDeg, margin, tz, pad = 0.08, fitHalfOverride = null, topYOverride = null) {
-    const half = fitHalfOverride !== null ? fitHalfOverride : TRAY_3D_METRICS.outerSpan * 0.5 + pad;
-    const minY = fitHalfOverride !== null ? TRAY_3D_METRICS.floorY : 0;
-    const topY = topYOverride !== null ? topYOverride : TRAY_3D_METRICS.wallHeight + Math.min(0.14, pad + 0.04);
-    const corners = [
-      [-half, minY, -half], [half, minY, -half], [-half, minY, half], [half, minY, half],
-      [-half, topY, -half], [half, topY, -half], [-half, topY, half], [half, topY, half],
-    ];
-    const v = new THREE.Vector3();
-    const fits = (dist) => {
-      applyCameraPose(dist, pitchDeg, tz);
-      for (let i = 0; i < corners.length; i++) {
-        const c = corners[i];
-        v.set(c[0], c[1], c[2]).project(camera);
-        if (Math.abs(v.x) > 1 - margin || Math.abs(v.y) > 1 - margin) return false;
-      }
-      return true;
-    };
-    let lo = 4;
-    let hi = 40;
-    for (let k = 0; k < 28; k++) {
-      const mid = (lo + hi) * 0.5;
-      if (fits(mid)) hi = mid;
-      else lo = mid;
-    }
-    return hi;
-  }
-
   function propFitsInView(grp, halfW, halfD) {
     if (!grp) return false;
     const p = grp.position;
@@ -4331,42 +4419,24 @@ export function createBoard3DRenderer(options = {}) {
   }
 
   function updateCameraFraming() {
-    const framing = computeDesktopPropLayout(viewW, viewH);
-    const { aspect, isPortrait, isCompactSquare, isCompactLandscape, isSplitDesktop, allowProps, margin, props } = framing;
-
-    camera.aspect = aspect;
-    camera.fov = isCompactSquare ? 18 : isPortrait ? CAMERA_CONFIG.fovPortrait : CAMERA_CONFIG.fovDesktop;
-    camera.updateProjectionMatrix();
-
-    camPitchDeg = isCompactSquare
-      ? 74
-      : isPortrait
-        ? CAMERA_CONFIG.pitchPortraitDeg
-        : isCompactLandscape
-          ? CAMERA_CONFIG.pitchLandscapeCompactDeg
-          : CAMERA_CONFIG.pitchDesktopDeg;
-    camTargetZ = isPortrait || isCompactSquare ? 0.01 : 0.14;
-
-    let activeFitHalf = TRAY_3D_METRICS.outerSpan * 0.5 + 0.08;
-    if (isCompactSquare) {
-      const lay2d = computeTrayLayout({
-        outerPx: Math.min(viewW, viewH),
-        width: viewW,
-        height: viewH,
-        gridSize: state.gridSize,
-        dpr: viewDpr,
-      });
-      const innerFrac = Math.max(0.86, 1 - 2 * (lay2d.bezelPx / Math.max(120, lay2d.outerPx)));
-      activeFitHalf = clamp((TRAY_3D_METRICS.innerSpan * 0.5) / innerFrac, 2.08, 2.22);
-      camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, 0.0, activeFitHalf, state.spec.cubeTopY + 0.02);
-    } else {
-      camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, 0.08);
+    const fit = fitTrayCamera(camera, viewW, viewH, state.spec, playTray);
+    if (cubeSubGeos) {
+      const side = playTray && fit.framing.isCompactSquare ? Math.min(viewW,viewH) : Infinity;
+      // The mineral ring and studs share the same sculpt. Leaving them at
+      // the old radius cuts straight through the text on the enlarged crown.
+      for (const geometry of [cubeSubGeos.sidesGeo,cubeSubGeos.bevelGeo,cubeSubGeos.topGeo,
+        cubeTopActiveGeo,cubeTopDimGeo,cubeSidesTumbleGeo,veinCollarGeos.vein_mineral,veinCollarGeos.vein_pip]) {
+        const crown = geometry === cubeSubGeos.topGeo || geometry === cubeTopActiveGeo || geometry === cubeTopDimGeo;
+        shoulder = fitQuartzShoulder(geometry,state.spec,side,crown);
+      }
     }
-    lastFraming = { isCompactSquare, isPortrait, fitHalf: activeFitHalf };
+    const { isCompactSquare, isPortrait, allowProps, props } = fit.framing;
+    camPitchDeg = fit.camPitchDeg;
+    camDist = fit.camDist;
+    lastFraming = { isCompactSquare, isPortrait, fitHalf: fit.fitHalf };
     const usePortraitFeather = isCompactSquare || isPortrait;
     portraitFeatherMesh.visible = usePortraitFeather;
     scene.background.setHex(usePortraitFeather ? 0x1f3324 : 0x142117);
-    applyCameraPose(camDist, camPitchDeg, camTargetZ);
 
     // W6-S1-06: Position 3D ambient workbench props responsively across S07, S08 & S10/S11 (aspect >= 1.08)
     quartzGroup.position.set(props.quartz.x, 0, props.quartz.z);
@@ -4954,7 +5024,7 @@ export function createBoard3DRenderer(options = {}) {
       const rimKind = pose?.rimSignal?.kind || '';
       if (rimColor) recordOnQuartzColor(rimColor);
 
-      const slotKey = `${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}`;
+      const slotKey = `${shoulder}|${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}`;
       if (topSlotKeys[i] !== slotKey) {
         topSlotKeys[i] = slotKey;
         const col = i % topAtlasSpec.cols;
@@ -4963,7 +5033,7 @@ export function createBoard3DRenderer(options = {}) {
           face,
           state: cubeState,
           isAssay,
-          isTopCrown: true,
+          isTopCrown: true, mountScale:1 / (1 + .226 * shoulder),
           showUnderline,
           veinLabel,
           stepLabel,
@@ -5269,6 +5339,9 @@ export function createBoard3DRenderer(options = {}) {
     if (Math.abs(localU) > 0.56 || Math.abs(localV) > 0.56) return null;
 
     const rect = projectSingleCell(logicalIdx, rot);
+    // Keep a finger in the cedar channel neutral, even on the fitted lens.
+    if (playTray && (Math.abs(localX - rect.cx) > rect.width * .5 ||
+                     Math.abs(localY - rect.cy) > rect.height * .5)) return null;
 
     return {
       vr: rect.vr,
@@ -5498,6 +5571,7 @@ export function createBoard3DRenderer(options = {}) {
 
     viewW = w;
     viewH = h;
+    playTray = next.playTray ?? playTray;
     viewDpr = dpr;
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
@@ -5946,7 +6020,7 @@ export function createBoard3DRenderer(options = {}) {
       if (r.y < minY) minY = r.y;
       if (r.y + r.height > maxY) maxY = r.y + r.height;
     }
-    const projectedMinCubePx = Number.isFinite(minCubeSize) ? +minCubeSize.toFixed(2) : 52;
+    const projectedMinCubePx = Number.isFinite(minCubeSize) ? minCubeSize : 52;
     const projectedAvgCubePx = rects.length ? +(sumCubeSize / rects.length).toFixed(2) : projectedMinCubePx;
     const outerPx = Math.min(viewW, viewH);
     const isSquareTray = Math.abs(viewW - viewH) <= 2;

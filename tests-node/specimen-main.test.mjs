@@ -2666,3 +2666,46 @@ test('random round seeding: fresh sessions & all unseeded modes never start from
   detA.destroy();
   detB.destroy();
 });
+
+test('A temporary tray uses the empty hint, leaving the score, timer and first input clear', async () => {
+  const doc = makeWorkbenchMockDoc();
+  const note = doc.createElement('span');
+  note.id = 'back-note';
+  doc.body.appendChild(note);
+  const ctrl = createGameController({
+    document: doc, window: makeMockWindow(320, 568),
+    clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 }),
+    dict: await getDict(), cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  try {
+    const { act } = ctrl.hooks;
+    function checkNote(message) {
+      assert.equal(note.textContent, message);
+      assert.equal(note.hasAttribute('hidden'), false);
+      assert.equal(note.parentNode?.id, 'trace-pill');
+    }
+    const text = () => doc.getElementById('trace-text').textContent;
+    act('startSolo', { gridSize: 5, skipVeil: true });
+    const hint = text();
+    assert.match(hint, /4\+/);
+    act('returnToTitle');
+    for (const type of ['keydown', 'pointerdown']) {
+      act('startSolo', { gridSize: 5, skipVeil: true });
+      checkNote('This tab only. Your saved tray is safe.');
+      doc.dispatchEvent({ type, key: 'Shift', pointerType: 'touch' });
+      assert.equal(note.hasAttribute('hidden'), true);
+      assert.equal(text(), hint);
+      act('returnToTitle');
+    }
+    act('startDaily', { skipVeil: true });
+    act('finishRound', { immediateAssay: true });
+    act('returnToTitle');
+    act('startDaily', { skipVeil: true });
+    checkNote('Practice (Unranked) · No official score');
+    doc.dispatchEvent({ type: 'pointerdown', pointerType: 'touch' });
+    assert.equal(note.hasAttribute('hidden'), true);
+  } finally {
+    ctrl.destroy();
+  }
+});

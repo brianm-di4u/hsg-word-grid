@@ -1332,3 +1332,15 @@ test('W6-S2-01: every THREE.<Symbol> referenced in board3d.js exists in tree-sha
   const missing = [...refs].filter((name) => typeof THREE[name] === 'undefined');
   assert.deepEqual(missing, [], `missing tree-shaken THREE exports in three-lib.js: ${missing.join(', ')}`);
 });
+
+test('Vein text uses the upright space inside the fitted crown badge', () => {
+  for (const side of [96,128,256]) for (const veinLabel of ['◇2','◇3x','◇ 2x']) {
+    const ctx = createRecordingCanvasCtx();
+    const tile = { face:'Qu', veinLabel, state:'vein_2x', isTopCrown:true };
+    paintQuartzFaceSlot(ctx,0,0,side,tile);
+    const { veinPill } = compute3DTopCrownLayout(side,tile);
+    const label = ctx.ops.find(op=>op.op==='fillText' && op.text===veinLabel);
+    const size = Number(label.font.match(/(\d+)px/)[1]);
+    assert.ok(size >= Math.floor(veinPill.h * .9), `${veinLabel} only ${size}px on a ${veinPill.h}px plate`);
+  }
+});
