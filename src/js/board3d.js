@@ -2533,7 +2533,8 @@ export function compute3DTopCrownLayout(cellPx, opts = {}) {
   let veinPill = null;
   let veinPillGlyphLocal = null;
   if (veinLabel) {
-    const pw = cellPx * (veinLabel.length > 3 ? 0.36 : 0.34);
+    // The larger 5×5 diamond needs a solid teal margin clear of the cut corner.
+    const pw = cellPx * (veinLabel === '◇2' ? 0.42 : veinLabel.length > 3 ? 0.36 : 0.34);
     const ph = cellPx * (isTopCrown ? 0.162 : 0.160);
     const marginX = cellPx * (isTopCrown ? 0.026 : 0.016);
     const marginY = cellPx * (isTopCrown ? 0.016 : 0.014);
