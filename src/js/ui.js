@@ -1005,13 +1005,35 @@ export function createUiController(o = {}) {
     for (const id of ['btn-s03-close', 'btn-s04-back', 'btn-s05-close', 'btn-s12-close', 'btn-s13-close']) onId(id, () => { cb.onUiClick?.(id); focus.closeLayer('button'); });
     onId('btn-s06-classic', toggleS06Classic); onId('btn-nk07-seal', triggerNk07SealGleam);
     onId('rtab-howto', () => { cb.onUiClick?.('rtab-howto'); setSTab('howto'); }); onId('rtab-settings', () => { cb.onUiClick?.('rtab-settings'); setSTab('settings'); });
+    let pendingReset = null;
     onId('btn-reset-save', () => {
       if ($('btn-reset-save')?.disabled) return;
       cb.onUiClick?.('btn-reset-save');
+      pendingReset = null;
       hide('reset-inline-confirm', false);
-      focus.openInlineConfirm({ id: 'reset-confirm', containerEl: $('reset-inline-confirm'), initialFocusEl: $('btn-reset-confirm-no'), onDismiss: () => hide('reset-inline-confirm', true) });
+      focus.openInlineConfirm({ id: 'reset-confirm', containerEl: $('reset-inline-confirm'), initialFocusEl: $('btn-reset-confirm-no'), onDismiss: () => {
+        pendingReset = null;
+        hide('reset-inline-confirm', true);
+      } });
     });
-    onId('btn-reset-confirm-yes', () => { cb.onUiClick?.('btn-reset-confirm-yes'); focus.dismissInlineConfirm('confirmed'); cb.onResetSave?.(); });
+    onId('btn-reset-confirm-yes', async () => {
+      if (pendingReset || $('reset-inline-confirm')?.hasAttribute('hidden')) return;
+      cb.onUiClick?.('btn-reset-confirm-yes');
+      // Waiting for the writer is cancellable. Recheck this prompt under
+      // the lock, then close it only after the live settings have changed.
+      const request = pendingReset = {};
+      const current = () => pendingReset === request && !$('sheet-settings')?.hasAttribute('hidden');
+      try {
+        const write = cb.onResetSave?.(current);
+        if (write?.then) await write;
+        if (current()) {
+          focus.dismissInlineConfirm('confirmed');
+          $('btn-reset-save')?.focus?.();
+        }
+      } finally {
+        if (pendingReset === request) pendingReset = null;
+      }
+    });
     onId('btn-reset-confirm-no', () => { cb.onUiClick?.('btn-reset-confirm-no'); focus.dismissInlineConfirm('cancel'); });
     onId('btn-pause-confirm-yes', () => { cb.onUiClick?.('btn-pause-confirm-yes'); const a = pendP; focus.dismissInlineConfirm('confirmed'); if (a) cb.onPauseAction?.(a); });
     onId('btn-pause-confirm-no', () => { cb.onUiClick?.('btn-pause-confirm-no'); focus.dismissInlineConfirm('cancel'); });

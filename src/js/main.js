@@ -331,7 +331,7 @@ export function createGameController(opts = {}) {
       onRivalPreview: (rivalId) => audio.playCue('nk03_rival_preview', { rivalId }),
       onS06ClassicChange: (ruleset) => { R.ruleset = ruleset; audio.playCue('nk06_classic_toggle', { ruleset }); },
       onPauseAction: (act) => handlePauseAction(act),
-      onResetSave: () => handleResetSave(),
+      onResetSave: current => storage.transaction(() => current() && handleResetSave()),
       onNk07Seal: () => audio.playCue('nk07_crystal_chime', { year: 1967 }),
       onEscapeAction: (a) => (a === 'clear_chain' ? input.clearChain('escape') : a === 'pause' ? pauseRound('escape') : a === 'resume' && resumeRound('escape')),
       onOpenSettingsFromDrawer: (p) => openSet(p),
@@ -2572,8 +2572,7 @@ export function createGameController(opts = {}) {
     showBackNote();
   }
 
-  function handleResetSave(locked = false) {
-    if (!locked) return storage.transaction(() => handleResetSave(true));
+  function handleResetSave() {
     const res = storage.resetSave();
     if (res.ok) { applySettings(storage.getState().settings); refreshTitle(); specimenUi.render(); }
     return res;

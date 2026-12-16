@@ -378,6 +378,41 @@ function makeFakeDom() {
   return doc;
 }
 
+test('Reset waits for the save lock, honours cancellation and settles the right prompt once', async () => {
+  const doc = makeFakeDom();
+  const open = doc.makeNode('button', 'btn-reset-save');
+  const prompt = doc.makeNode('div', 'reset-inline-confirm');
+  const erase = doc.makeNode('button', 'btn-reset-confirm-yes');
+  const keep = doc.makeNode('button', 'btn-reset-confirm-no');
+  const requests = [];
+  let writes = 0;
+  const ui = createUiController({ document: doc, callbacks: {
+    onResetSave: current => new Promise(resolve => requests.push(() => {
+      if (current()) writes++;
+      resolve();
+    })),
+  } });
+  ui.bindDomControls();
+  open.click();
+  erase.click();
+  erase.click();
+  assert.ok(!prompt.hasAttribute('hidden'), 'do not signal completion while waiting for a writer');
+  assert.equal(requests.length, 1, 'only one request per prompt');
+  keep.click();
+  open.click();
+  erase.click();
+  requests.shift()();
+  await Promise.resolve();
+  assert.equal(writes, 0, 'the cancelled callback cannot erase a save');
+  assert.ok(!prompt.hasAttribute('hidden'), 'an earlier request cannot close this confirmation');
+  requests.shift()();
+  await Promise.resolve();
+  assert.equal(writes, 1);
+  assert.ok(prompt.hasAttribute('hidden'));
+  assert.equal(doc.activeElement, open);
+  ui.destroy();
+});
+
 test('W6-S2-01: Visit-1 Title Weighting (OQ-WF6-05), Owner Decision 1 banner & S03 Direct AI Rivals', () => {
   // Visit 1: Quick Dig primary above Daily Dig ('1 Shot Today'), Specimen peek hidden
   const v1 = computeTitleModel({ roundsCompleted: 0, dailyStatus: 'unplayed', specimenCollected: 0 });
