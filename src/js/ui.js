@@ -918,11 +918,15 @@ export function createUiController(o = {}) {
 
   const setSTab = (t) => { const k = t === 'howto' ? 'howto' : 'settings'; setGrp('s05-tabs', 'data-stab', k); hide('rpanel-howto', k !== 'howto'); hide('rpanel-settings', k !== 'settings'); };
   function openSettings(p = {}) {
+    const fromPlay = layoutHud.getScreen() === S.S07_ACTIVE_PLAY;
     const tab = p.tab === 'howto' ? 'howto' : 'settings'; setSTab(tab);
     const ro = p.newerVersionBlocked !== undefined ? Boolean(p.newerVersionBlocked) : od1Blk;
     hide('s05-od1-badge', !ro);
     const rb = $('btn-reset-save'); if (rb) rb.disabled = ro || (p.statelessReadOnly !== undefined ? Boolean(p.statelessReadOnly) : statRo); hide('reset-inline-confirm', true);
-    openSheet(S.S05_RULES_AND_SETTINGS, 'sheet-settings', p.returnFocusEl, p.returnFocusId || 'btn-nav-settings', $(tab === 'howto' ? 'rtab-howto' : 'rtab-settings'));
+    openSheet(S.S05_RULES_AND_SETTINGS, 'sheet-settings', p.returnFocusEl, p.returnFocusId || (fromPlay ? 'btn-pause' : 'btn-nav-settings'),
+      $(tab === 'howto' ? 'rtab-howto' : 'rtab-settings'), fromPlay ? r => {
+        if (r !== 'replaced') layoutHud.setScreen(S.S07_ACTIVE_PLAY);
+      } : undefined);
   }
 
   function openAbout(p = {}) {

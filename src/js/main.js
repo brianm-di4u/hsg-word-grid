@@ -2559,11 +2559,14 @@ export function createGameController(opts = {}) {
     if (!was || BG.armed) return;
     BG.caught++;
     BG.awaitPress = true;
-    input.abortActiveDrag('back');
+    const interrupted = input.abortActiveDrag('back');
+    const hadChain = input.clearChain('back');
     // The Android convention: Back closes what is open first.
     if (ui.focus.hasInlineConfirm()) { ui.focus.dismissInlineConfirm('escape'); return; }
     if (ui.focus.hasActiveLayer()) { ui.focus.closeLayer('escape'); return; }
-    if (ui.focus.msSinceClose() < 700) return; // the swipe's first touch already closed a sheet or confirm
+    // A new trace belongs to play, even if a sheet just closed. Otherwise
+    // keep the guard against a swipe whose first touch dismissed a layer.
+    if (!interrupted && !hadChain && ui.focus.msSinceClose() < 700) return;
     if (!backGuardLive()) return;
     if (ui.getScreen() === S.S07_ACTIVE_PLAY) {
       if (R.mode === 'relaxed') { showEmptyPreview(); saveCurrentActiveRun(false); }

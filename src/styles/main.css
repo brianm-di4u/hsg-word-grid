@@ -412,8 +412,10 @@ html[data-hand="left"] .view--workbench{grid-template-columns:minmax(220px,1fr) 
 .bench-root[data-screen^="S08"] .view--workbench{grid-template-columns:auto minmax(220px,1fr);grid-template-rows:minmax(0,1fr);grid-template-areas:"tray rail";align-items:stretch}
 html[data-hand="left"] .bench-root[data-screen^="S08"] .view--workbench{grid-template-columns:minmax(220px,1fr) auto;grid-template-areas:"rail tray"}
 .bench-root[data-screen^="S08"] .tray-wrap{width:var(--tray-size);height:var(--tray-size)}
-.bench-root:is([data-screen^="S10"],[data-screen^="S11"]) .view--workbench{grid-template-columns:auto minmax(240px,1fr);grid-template-rows:44px minmax(0,1fr);grid-template-areas:"tray s11bar" "tray rail";align-items:stretch}
-html[data-hand="left"] .bench-root:is([data-screen^="S10"],[data-screen^="S11"]) .view--workbench{grid-template-columns:minmax(240px,1fr) auto;grid-template-areas:"s11bar tray" "rail tray"}
+/* The layout reserves 240px for review when possible. At a cutout the
+   256px playable tray takes priority and the rail uses the remaining width. */
+.bench-root:is([data-screen^="S10"],[data-screen^="S11"]) .view--workbench{grid-template-columns:auto minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);grid-template-areas:"tray s11bar" "tray rail";align-items:stretch}
+html[data-hand="left"] .bench-root:is([data-screen^="S10"],[data-screen^="S11"]) .view--workbench{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"s11bar tray" "rail tray"}
 .bench-root[data-screen^="S10"] .tray-stage{display:flex}
 .bench-root:is([data-screen^="S10"],[data-screen^="S11"]) .tray-wrap{width:var(--assay-tray-size,284px);height:var(--assay-tray-size,284px)}
 .assay-word-list{min-height:88px}
@@ -641,6 +643,12 @@ html[data-motion="auto"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__sur
 .btn--replay-sub{min-width:54px}
 .assay-replay-bar .btn__surface{padding:2px 4px}
 .bench-root:is([data-screen^="S10"],[data-screen^="S11"]) .workbench-rail{overflow-y:auto}
+.assay-s11-bar__label{white-space:normal;text-align:left;line-height:1.1}
+.assay-s11-bar__toggle,.assay-s11-bar__filter{padding-inline:5px;gap:3px}
+.workbench-rail,.assay-forensics,.assay-word-row__word{min-width:0;overflow-wrap:anywhere}
+#assay-tabs .tab-btn{flex:1 1 auto;padding-inline:2px}
+.assay-word-row{gap:4px;padding-inline:5px}
+.assay-word-row__meta{max-width:55%;flex-shrink:0}
 .assay-forensics{min-height:104px}
 .assay-word-list{min-height:56px}
 }
