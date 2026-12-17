@@ -887,7 +887,7 @@ export function createUiController(o = {}) {
     if (p.rivalSettlement) ceremony.startShowdown(p.rivalSettlement, { expiryAtMs: p.expiryAtMs ?? clk.now() });
     else { hide('assay-rival-box', true); ceremony.setExpiryTime(p.expiryAtMs ?? clk.now()); }
     ceremony.startSpecimenReveal(p.unlockedSpecimens || [], p.buriedSpecimen || null);
-    safeFocus($('assay-heading'));
+    safeFocus(res.summaryExpanded ? $('assay-heading') : $('ftab-' + snap.forensicsTab));
     return res;
   }
 
@@ -900,6 +900,7 @@ export function createUiController(o = {}) {
     if (nxt === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = snap.scrollTop || 0;
     const out = { screen: nxt, snapshot: { ...snap } };
     cb.onAssayViewToggle?.(nxt, out.snapshot);
+    if (nxt !== cur) safeFocus(nxt === S.S11_ASSAY_BEAT3_FORENSICS ? $('ftab-' + snap.forensicsTab) : $('assay-heading'));
     return out;
   }
 

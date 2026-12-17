@@ -997,6 +997,7 @@ export function createGameController(opts = {}) {
         audio.playCue('ui_focus_brush', { row: vr, col: vc, gridSize: R.gridSize });
       },
       onRotate: (res) => {
+        const gridOwnsFocus = ariaGrid.getElement()?.contains?.(doc?.activeElement);
         R.rotation = res.nextRotation;
         setRotateNudge(false);
         storage.updateOnboarding({ hasUsedRotate: true });
@@ -1004,6 +1005,10 @@ export function createGameController(opts = {}) {
         if (gFoc) renderer.setState({ focusedVisualIndex: res.focusedVisualIndex });
         else renderer.requestRender();
         syncAria();
+        // Relabel first. A turn made with a separate button keeps its own focus.
+        if (gridOwnsFocus && !rig.isVeiled()) {
+          ariaGrid.setFocusedVisualIndex(res.focusedVisualIndex, { focusDom: true });
+        }
         if (inAssayScreen()) ui.setAssayForensicsMeta({ rotation: R.rotation });
       },
       onToggleMute: () => toggleMute(),
@@ -2361,7 +2366,11 @@ export function createGameController(opts = {}) {
         surf.className = 'btn__surface';
         surf.textContent = 'Check Near & Veins';
         go.appendChild(surf);
-        go.addEventListener('click', () => selectAssayTab('near'));
+        go.addEventListener('click', () => {
+          const focused = doc.activeElement === go;
+          selectAssayTab('near');
+          if (focused) $('ftab-near')?.focus?.({ preventScroll: true });
+        });
         emp.appendChild(go);
       }
       box.appendChild(emp);
@@ -2414,7 +2423,16 @@ export function createGameController(opts = {}) {
       surf.className = 'btn__surface';
       surf.textContent = `Showing ${PAGE_LIMIT} of ${items.length} words — Show All`;
       more.appendChild(surf);
-      more.addEventListener('click', () => { R.assayShowAll = true; renderAssayList(); });
+      more.addEventListener('click', () => {
+        const focused = doc.activeElement === more;
+        R.assayShowAll = true;
+        renderAssayList();
+        if (focused) {
+          const next = box.children[PAGE_LIMIT];
+          next?.focus?.({ preventScroll: true });
+          next?.scrollIntoView?.({ block: 'center' });
+        }
+      });
       box.appendChild(more);
     }
   }
@@ -2441,7 +2459,14 @@ export function createGameController(opts = {}) {
     rig.startAssayPathCascade(path, { isSpecimen: entry.isSpecimen });
     renderer.setState({ assayPath: path, assayPathIsSpecimen: entry.isSpecimen }); renderer.requestRender();
     audio.playCue('assay_path_ripple', { word: entry.word, isSpecimen: entry.isSpecimen });
-    syncAria(); renderAssayList(); renderAssayDefinition(entry.word);
+    // Selecting a word changes the current marker, not the list. Preserve
+    // the focused node, its scroll position and the accessibility tree.
+    syncAria();
+    for (const row of $('assay-word-list')?.querySelectorAll?.('[data-word]') || []) {
+      if (row.getAttribute('data-word') === entry.word) row.setAttribute('aria-current', 'true');
+      else row.removeAttribute('aria-current');
+    }
+    renderAssayDefinition(entry.word);
     return { word: entry.word, path, isSpecimen: entry.isSpecimen };
   }
 
@@ -2653,7 +2678,11 @@ export function createGameController(opts = {}) {
       on(ge, 'focusin', (ev) => {
         if (supFoc) { supFoc = false; return; }
         const v = Number(ev.target?.getAttribute?.('data-vidx'));
-        if (!rig.isVeiled() && Number.isInteger(v) && v >= 0) { gFoc = true; renderer.setState({ focusedVisualIndex: v }); }
+        if (!rig.isVeiled() && Number.isInteger(v) && v >= 0) {
+          input.acceptGridFocus(v);
+          gFoc = true;
+          renderer.setState({ focusedVisualIndex: v });
+        }
       });
       on(ge, 'focusout', (ev) => { if (!ge.contains?.(ev.relatedTarget)) clrFoc(); });
       on(doc, 'keydown', () => { supFoc = false; });

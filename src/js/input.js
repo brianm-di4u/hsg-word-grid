@@ -521,6 +521,13 @@ export function createInputController(options = {}) {
         ...meta,
       });
     }
+    // Once a letter or alternate path is accepted, Enter belongs to the tray.
+    // Move after the labels update so focus announces the selected endpoint.
+    if (chain.length && fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE &&
+        ['type', 'path_cycle', 'peel'].includes(meta.action)) {
+      focusedVisualIndex = logicalToVisualIndex(chain[chain.length - 1], layout.gridSize, rotation);
+      ariaGrid?.setFocusedVisualIndex?.(focusedVisualIndex, { focusDom: true });
+    }
   }
 
   function releaseCaptureSafe(pointerId) {
@@ -1214,7 +1221,7 @@ export function createInputController(options = {}) {
       return { handled: false };
     }
     if (matchedPaths.length <= 1) {
-      return { handled: true, cycled: false, index: pathCycleIndex, total: matchedPaths.length, path: [...chain] };
+      return { handled: false, cycled: false, index: pathCycleIndex, total: matchedPaths.length, path: [...chain] };
     }
     const delta = reverse ? -1 : 1;
     pathCycleIndex = (pathCycleIndex + delta + matchedPaths.length) % matchedPaths.length;
@@ -1227,6 +1234,14 @@ export function createInputController(options = {}) {
       ariaGrid.getAnnouncer().announcePathCycle(pathCycleIndex, matchedPaths.length);
     }
     return { handled: true, cycled: true, index: pathCycleIndex, total: matchedPaths.length, path: [...chain] };
+  }
+
+  function acceptGridFocus(index) {
+    if (veiled || !Number.isInteger(index) || index < 0 || index >= layout.gridSize ** 2) return;
+    if (index !== focusedVisualIndex) {
+      focusedVisualIndex = index;
+      ariaGrid?.setFocusedVisualIndex?.(index, { focusDom: false });
+    }
   }
 
   function moveGridCursor(key, ctrlKey = false) {
@@ -1781,6 +1796,7 @@ export function createInputController(options = {}) {
     handleTypeLetter,
     handleBackspace,
     handleTabCycle,
+    acceptGridFocus,
     moveGridCursor,
     activateGridCursor,
     rotateTray,
