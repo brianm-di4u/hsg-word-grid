@@ -1169,6 +1169,25 @@ test('W6-S3-03: HA-3 90° rotation cancels drag, preserves tap/type/cursor chain
   overlay.destroy();
 });
 
+test('Rapid turn destination matches the letter under the keyboard cursor', () => {
+  for (const sign of [1,-1]) for (const turns of ['+++','++-','+-+','++++','++--','++++++','+++-+--+']) {
+    for (const snap of [false,true]) {
+      const rig = createTrayRig({ gridSize:4, cubeSize:54 });
+      let accepted = 0;
+      for (const step of turns) {
+        const dir = step === '+' ? sign : -sign;
+        accepted = (accepted + dir + 4) % 4;
+        rig.rotate(dir);
+        rig.step(45);
+      }
+      if (snap) rig.setMotionProfile('reduced');
+      else for (let i=0; i<4; i++) rig.step(160);
+      assert.equal(rig.getRotation(), accepted, [turns, sign, snap].join(' '));
+      assert.equal(rig.getFrameState().rotating, false);
+    }
+  }
+});
+
 test('W6-S3-03: symmetrical 0:00.0 keyboard expiry guard blocks held keys until keyup, repeats & <300ms presses', () => {
   const { doc } = createMockDom();
   const container = doc.createElement('div');

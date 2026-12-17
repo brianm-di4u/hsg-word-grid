@@ -74,6 +74,28 @@ export const tests = ['high','25d'].map(quality=>({
         }
       }
     }
+    await act('setMotion','full');
+    await setup();
+    await press('Home'); await press('Space'); await press('ArrowRight');
+    for (let turn=0;turn<3;turn++) {
+      if (turn) await t.game('step',45);
+      await press(']');
+    }
+    for (let elapsed=0;elapsed<900;elapsed+=200) await t.game('step',Math.min(200,900-elapsed));
+    const triple=await inspect('three rights settled');
+    active(triple,1,8,'rapid turn');
+    t.expect(triple.shown===3 && !triple.moving,'three rights present the third quarter');
+    const mismatches=await p.evaluate(()=>{
+      const g=document.querySelector('[role=grid]').getBoundingClientRect();
+      return [...document.querySelectorAll('[role=gridcell]')].filter(el=>{
+        const r=el.getBoundingClientRect();
+        return __game.pickCell(r.left+r.width/2-g.left,r.top+r.height/2-g.top)!==Number(el.dataset.logicalIndex);
+      }).map(el=>el.dataset.logicalIndex);
+    });
+    t.equal(mismatches.length,0,'settled hit tests and all named cells agree before the next key');
+    await press('Space');
+    t.expect(String((await t.state()).activeChain)==='0,1','rapid turn preserves the pending letter');
+    await act('setMotion','reduced');
     await setup();
     await press('ArrowRight'); await press(']'); await t.game('step',350);
     const slot=await inspect('empty');

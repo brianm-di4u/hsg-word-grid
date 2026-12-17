@@ -996,6 +996,13 @@ export function createGameController(opts = {}) {
         supFoc = false; gFoc = true; renderer.setState({ focusedVisualIndex: vIdx });
         audio.playCue('ui_focus_brush', { row: vr, col: vc, gridSize: R.gridSize });
       },
+      onTurnSettled: () => {
+        // Rig completion occurs inside the frame, before WebGL has updated
+        // its projection. Read the final rectangles after the frame returns.
+        queueMicrotask(() => {
+          if (!destroyed && !rig.isRotating() && !rig.isVeiled()) syncAria();
+        });
+      },
       onRotate: (res) => {
         const gridOwnsFocus = ariaGrid.getElement()?.contains?.(doc?.activeElement);
         R.rotation = res.nextRotation;
@@ -1849,6 +1856,8 @@ export function createGameController(opts = {}) {
     stopHourglassTicker();
     clearGhost(); setRotateNudge(false); clrFoc(); input.abortActiveDrag('pause'); input.setVeiled(true);
     rig.snapVeilClosed(); renderer.snapVeilClosed(); ariaGrid.stripForVeil(); scheduler.pause();
+    // Finish the accepted turn under the lid before the tray can reopen.
+    rig.configure({ rotation: R.rotation });
     if (R.mode === 'daily' && !R.isPracticeDaily) {
       storage.flushDailyCheckpoint({ rotation:R.rotation, remainingMs: scheduler.getRemainingMs(), paused: isManualPause });
     } else {

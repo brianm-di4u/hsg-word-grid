@@ -1628,6 +1628,7 @@ export function createInputController(options = {}) {
     rotationStartedAtMs = -Infinity;
     deferTap = false;
     flushTurnTap();
+    callbacks.onTurnSettled?.();
   }
 
   function flushTurnTap() {
