@@ -1593,7 +1593,9 @@ export function createGameController(opts = {}) {
     if (R.mode === 'daily' && !R.isPracticeDaily && !opt.admitted) {
       const run = R.run;
       if (run.opening) return run.opening;
+      run.admitting = true;
       run.opening = storage.reserveDate(R.dailyDate, held => {
+        run.admitting = false;
         if (destroyed || run !== R.run || run.cancelled) return getState();
         const cp = held && storage.startDailyCheckpoint({
           startDate:R.dailyDate, ruleset:R.ruleset, boardSeed:R.board.dailySeedString || R.board.seed,
@@ -2787,8 +2789,12 @@ export function createGameController(opts = {}) {
     }));
   }
 
+  function pendingStart() {
+    return Boolean(queuedStart || (R.run?.admitting && !R.run.cancelled));
+  }
+
   function isIdle() {
-    return dictReady && art.isIdle() && !queuedStart && expiryTimerId === null && rig.isIdle() && rendererInitialized && (!renderer.isIdle || renderer.isIdle()) && particles.getActiveCount() === 0 && ui.isIdle();
+    return dictReady && art.isIdle() && !pendingStart() && expiryTimerId === null && rig.isIdle() && rendererInitialized && (!renderer.isIdle || renderer.isIdle()) && particles.getActiveCount() === 0 && ui.isIdle();
   }
 
   function getState() {
@@ -2851,7 +2857,7 @@ export function createGameController(opts = {}) {
       audioState: audio.getDebugState(),
       newerVersionBlocked: st.newerVersionBlocked, storageAvailable: st.storageAvailable,
       roundsCompleted: sv.onboarding.roundsCompleted, specimensCollected: sp.collected, specimensFieldAssayed: sp.fieldAssayed,
-      idle: isIdle(), pendingStartAction: Boolean(queuedStart), dictError: dictErr ? String(dictErr.message || dictErr) : null,
+      idle: isIdle(), pendingStartAction: pendingStart(), dictError: dictErr ? String(dictErr.message || dictErr) : null,
     };
   }
 
@@ -2874,6 +2880,12 @@ export function createGameController(opts = {}) {
   }
 
   function step(ms) {
+    // An accepted latch may still be waiting for the date and save locks.
+    // Never spend that step on the closed lid or on a replacement round.
+    const run = R.run;
+    if (run?.admitting && !run.cancelled) {
+      return run.opening.then(() => run === R.run && !run.cancelled && !destroyed ? step(ms) : getState());
+    }
     ensureRendererReady({ renderInitial: false });
     if (!clk.isDeterministic()) { clk.freeze(); rig.setClockMode('frozen_deterministic'); }
     const res = clk.step(ms);
