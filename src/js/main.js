@@ -229,6 +229,8 @@ export function createGameController(opts = {}) {
   let gFoc = false;
   let supFoc = false;
   let destroyed = false;
+  let ariaGrid = null;
+  let pauseReturnFocus = null;
   const unbinds = [];
 
   const R = {
@@ -298,7 +300,8 @@ export function createGameController(opts = {}) {
   const currentMusicMeta = () => ({ rivalId: R.mode === 'rival' ? R.rivalId : null, ruleset: R.ruleset });
   const openSet = (p = {}) => { ensureRendererReady({ renderInitial: true }); syncSettingsUi(); const st = storage.getStatus(); ui.openSettings({ ...p, newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable }); };
   const setRotateNudge = (on) => { $('btn-rotate-cw')?.classList?.toggle('is-rotate-nudge', Boolean(on)); };
-  const cancelAll = () => { cancelExpTimer(); stopHourglassTicker(); setRotateNudge(false); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
+  const clearAnnouncements = () => { ariaGrid?.getAnnouncer?.().clearAll(); };
+  const cancelAll = () => { cancelExpTimer(); stopHourglassTicker(); setRotateNudge(false); clearAnnouncements(); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
 
   const scheduler = new RoundClockScheduler(clk);
   const enforceDeadline = () => {
@@ -351,7 +354,10 @@ export function createGameController(opts = {}) {
       onModeDrawerRivalsReady: (listEl) => art.mountRivalDrawerPortraits(listEl),
       onRivalShowdownMounted: (rid, imgEl) => art.mountRivalImg(imgEl, rid),
       onCubeOrientationChange: (val) => applySettings({ cubeOrientation: val }),
-      onUiClick: (id) => audio.playCue('ui_click', { id }),
+      onUiClick: (id) => {
+        if (id === 'btn-beat1-skip') clearAnnouncements();
+        audio.playCue('ui_click', { id });
+      },
     },
   });
 
@@ -361,7 +367,7 @@ export function createGameController(opts = {}) {
     onModes: () => ui.getScreen() === S.S03_MODE_RIVAL_DRAWER,
     onSummary: () => ui.getScreen() === S.S10_ASSAY_BEAT1_2_SUMMARY,
     quiet: active => {
-      if (active) audio.suspendForHidden('scores');
+      if (active) { clearAnnouncements(); ui.clearHudTimers(); audio.suspendForHidden('scores'); }
       else if (!doc.hidden) audio.resumeFromVisible();
     },
   });
@@ -976,9 +982,10 @@ export function createGameController(opts = {}) {
     },
   };
 
-  const ariaGrid = createAriaGridOverlay({
+  ariaGrid = createAriaGridOverlay({
     document: doc, clock: clk, container: $('aria-grid-mount'),
     politeEl: $('sr-live-polite'), assertiveEl: $('sr-live-assertive'),
+    previewEl: $('btn-trace-preview'),
     layout: initLay.activeTrayLayout, veiled: true,
   });
 
@@ -1017,7 +1024,10 @@ export function createGameController(opts = {}) {
         R.prevChainVeinHits = 0;
         if (ev?.reason === 'escape') audio.playCue('trace_clear', { reason: ev.reason });
       },
-      onTypeMismatch: (ev) => audio.playCue('trace_mismatch', { letter: ev?.letter }),
+      onTypeMismatch: (ev) => {
+        audio.playCue('trace_mismatch', { letter: ev?.letter });
+        ariaGrid.getAnnouncer().announceRejection('type_mismatch', ev);
+      },
       onPathCycle: (ev) => audio.playCue('trace_path_cycle', { index: ev?.index, total: ev?.total }),
       onCursorMove: ({ vr, vc, vIdx }) => {
         supFoc = false; gFoc = true; renderer.setState({ focusedVisualIndex: vIdx });
@@ -1354,6 +1364,23 @@ export function createGameController(opts = {}) {
     });
   }
 
+  function syncActiveTracePreview() {
+    const ins = input.getState();
+    const p = ins.chain || [];
+    if (!p.length || !R.board) { showEmptyPreview(); return; }
+    const vh = R.ruleset === 'classic' ? 0 : countVeinHits(p, R.board.veinIndices);
+    ui.updateTracePreview({
+      phase: 'tracing',
+      word: ins.word || pathToWord(R.board.faces, p),
+      expandedLength: ins.expandedLength || expandedPathLength(R.board.faces, p),
+      gridSize: R.gridSize,
+      ruleset: R.ruleset,
+      veinHits: vh,
+      isKeyboardTyping: ins.fsmState === 'KEYBOARD_TYPE_ACTIVE',
+      matchedPathCount: ins.pathCount || 1,
+    });
+  }
+
   function onChainChange(ev) {
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return;
     if (ev.action === 'drag_start') clrFoc();
@@ -1519,6 +1546,7 @@ export function createGameController(opts = {}) {
         rig.triggerRejection('too_short', path); renderer.requestRender();
         ui.updateTracePreview({ phase: 'reject', reason: 'too_short', gridSize: R.gridSize, ruleset: R.ruleset });
         audio.playCue('reject_too_short', { word, expandedLength: expLen });
+        ariaGrid.getAnnouncer().announceRejection('too_short', { gridSize: R.gridSize, word });
       }
       return { accepted: false, reason: 'too_short', word };
     }
@@ -1527,6 +1555,7 @@ export function createGameController(opts = {}) {
         rig.triggerRejection('already_claimed', path); renderer.requestRender();
         ui.updateTracePreview({ phase: 'reject', reason: 'already_claimed', gridSize: R.gridSize, ruleset: R.ruleset });
         ui.pulseDuplicateWordFeedback(word); audio.playCue('reject_already_claimed', { word });
+        ariaGrid.getAnnouncer().announceRejection('already_claimed', { word });
       }
       return { accepted: false, reason: 'already_claimed', word };
     }
@@ -1536,6 +1565,7 @@ export function createGameController(opts = {}) {
         renderer.requestRender();
         ui.updateTracePreview({ phase: 'reject', reason: 'not_in_list', gridSize: R.gridSize, ruleset: R.ruleset });
         audio.playCue('reject_not_in_dict', { word });
+        ariaGrid.getAnnouncer().announceRejection('not_in_list', { word });
       }
       return { accepted: false, reason: 'not_in_list', word };
     }
@@ -1609,7 +1639,7 @@ export function createGameController(opts = {}) {
         });
         if (nextRankIdx >= 1 && !R.midwayFired) triggerMidway('quartz_seam');
       }
-      ariaGrid.getAnnouncer().announcePolite(sc.isSpecimen ? `${sc.word}, ${sc.totalPoints} points, Hot Springs Specimen!` : `${sc.word}, ${sc.totalPoints} points.`);
+      ariaGrid.getAnnouncer().announceClaim(sc);
     }
     syncHud(); renderLedger(); syncAria();
     return { accepted: true, claim };
@@ -1664,7 +1694,7 @@ export function createGameController(opts = {}) {
     storage.leaveDaily();
     cancelAll(); scheduler.stop();
     // Reset all transient input state and cursor before installing the new tray faces (W2-S4-01).
-    gFoc = false; supFoc = false;
+    gFoc = false; supFoc = false; pauseReturnFocus = null;
     input.resetForNewRound({ roundId: run.id, veiled: true });
     Object.assign(R, {
       run, replacement: null, synthetic: !!(prep.synthetic || opt.savedTray?.synthetic),
@@ -2030,14 +2060,28 @@ export function createGameController(opts = {}) {
     if (enforceDeadline()) return false;
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return false;
     const isManualPause = reason !== 'visibilitychange' && reason !== 'window_blur';
+    const prevEl = doc?.activeElement || null;
+    const gridEl = ariaGrid.getElement();
+    const wasInGrid = Boolean(gFoc || (gridEl && prevEl && gridEl.contains?.(prevEl)));
+    pauseReturnFocus = {
+      inGrid: wasInGrid,
+      visualIndex: ariaGrid.getFocusedVisualIndex(),
+      el: !wasInGrid && prevEl && prevEl !== doc?.body ? prevEl : null,
+      id: !wasInGrid && prevEl?.id ? prevEl.id : null,
+    };
     R.manualPaused = isManualPause;
     stopHourglassTicker();
     clearGhost(); setRotateNudge(false); clrFoc(); input.abortActiveDrag('pause'); input.setVeiled(true);
+    ui.clearHudTimers();
+    clearAnnouncements();
     audio.cancelTrayRotate();
     // Finish the accepted turn silently under the lid before rendering the veiled frame.
     rig.snapVeilClosed();
     if (rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
-    renderer.snapVeilClosed(); ariaGrid.stripForVeil(); scheduler.pause();
+    renderer.snapVeilClosed();
+    ariaGrid.stripForVeil({ preserveAssertive: false });
+    ui.updateTracePreview({ phase: 'covered', gridSize: R.gridSize, ruleset: R.ruleset });
+    scheduler.pause();
     if (R.mode === 'daily' && !R.isPracticeDaily) {
       flushCurrentDailyCheckpoint({ paused: isManualPause });
     } else {
@@ -2053,8 +2097,26 @@ export function createGameController(opts = {}) {
   function resumeRound(reason = 'manual') {
     if (!R.active || ui.getScreen() !== S.S08_PAUSED_VEILED) return false;
     R.manualPaused = false;
+    clearAnnouncements();
     ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); renderer.openFromPause(); input.setVeiled(false); scheduler.resume();
     syncLayoutAll({ immediate: true }); renderer.renderFrame(); syncHud(); syncAria();
+    syncActiveTracePreview();
+    const ret = pauseReturnFocus;
+    pauseReturnFocus = null;
+    const canFocusEl = (el) => Boolean(el && el.isConnected !== false && !el.disabled && !el.hasAttribute?.('hidden'));
+    if (ret?.inGrid) {
+      const vIdx = Number.isInteger(ret.visualIndex) ? ret.visualIndex : ariaGrid.getFocusedVisualIndex();
+      supFoc = false; gFoc = true;
+      renderer.setState({ focusedVisualIndex: vIdx });
+      ariaGrid.setFocusedVisualIndex(vIdx, { focusDom: true });
+    } else if (canFocusEl(ret?.el)) {
+      ret.el.focus?.({ preventScroll: true });
+    } else if (ret?.id && canFocusEl($(ret.id))) {
+      $(ret.id).focus?.({ preventScroll: true });
+    } else {
+      const fb = input.getState().chain.length > 0 ? $('btn-trace-preview') : $('btn-pause');
+      if (canFocusEl(fb)) fb.focus?.({ preventScroll: true });
+    }
     if (R.mode === 'daily' && !R.isPracticeDaily) flushCurrentDailyCheckpoint({ paused: false });
     else saveCurrentActiveRun(false);
     startHourglassTicker();
@@ -2145,6 +2207,7 @@ export function createGameController(opts = {}) {
     if (!R.board || !R.active || !run || run.settled || run.cancelled) return;
     if (opt.roundId !== undefined && opt.roundId !== run.id) return;
     run.settled = true;
+    pauseReturnFocus = null;
     if (R.mode === 'rival' && R.rivalPlan) {
       R.rivalClaims = Math.max(R.rivalClaims, getRivalClaimsUpTo(R.rivalPlan, scheduler.getElapsedMs()).claimsFiled);
     }
@@ -2163,6 +2226,7 @@ export function createGameController(opts = {}) {
     const expAt = clk.now();
     audio.clearPauseState({ sync: false });
     audio.playCue('round_end_resolve', { mode: R.mode, autoBanked: R.autoBanked > 0, autoBankedPoints: R.autoBanked });
+    clearAnnouncements();
     ariaGrid.getAnnouncer().announceAssertive(R.autoBanked > 0 ? `Time is up. Auto-banked ${R.autoBanked} points.` : 'Time is up. Assaying sluice.');
     if (opt.immediateAssay || R.mode === 'relaxed') {
       const entered = enterAssay(expAt);
@@ -2757,7 +2821,7 @@ export function createGameController(opts = {}) {
     if (R.run) R.run.cancelled = true;
     storage.leaveDaily();
     disarmBackGuard(); hideBackNote();
-    cancelAll(); scheduler.stop(); R.active = false; R.prevChainVeinHits = 0; hideRelaxedConfirm(); clrFoc(); supFoc = false;
+    cancelAll(); scheduler.stop(); R.active = false; R.prevChainVeinHits = 0; hideRelaxedConfirm(); clrFoc(); supFoc = false; pauseReturnFocus = null;
     input.resetForNewRound({ reason: 'return_title', veiled: true });
     rig.setTraceChain([]); rig.clearLeadStub();
     rig.snapVeilClosed();
@@ -2766,7 +2830,7 @@ export function createGameController(opts = {}) {
       renderer.snapVeilClosed();
     }
     showEmptyPreview();
-    ariaGrid.stripForVeil(); ui.focus.closeLayer('replaced');
+    ariaGrid.stripForVeil({ preserveAssertive: false }); ui.focus.closeLayer('replaced');
     ui.setScreen(S.S02_TITLE_BENCH); refreshTitle(); if (rendererInitialized) renderer.renderFrame();
     audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
     audio.setAmbience('title_bench');
@@ -3037,19 +3101,25 @@ export function createGameController(opts = {}) {
       on(win, 'pageshow', () => { BG.armed = onGuardEntry(); BG.skip = 0; });
     }
 
-    // Lifecycle & Zero-Leak Veil Guards (CD-WF6-08, CD-WF4-05)
+    // Lifecycle & Zero-Leak Veil Guards (CD-WF6-08, CD-WF4-05, CD-WF6-22)
     on(doc, 'visibilitychange', () => {
       if (doc.hidden) {
         ui.ceremony.finishPresentation();
         audio.suspendForHidden('hidden');
-        if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && R.mode !== 'relaxed') pauseRound('visibilitychange');
-        else input.abortActiveDrag('visibilitychange');
+        if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && R.mode !== 'relaxed') {
+          pauseRound('visibilitychange');
+        } else {
+          clearAnnouncements();
+          ui.clearHudTimers();
+          input.abortActiveDrag('visibilitychange');
+        }
       } else {
         if (!scores?.isOpen()) audio.resumeFromVisible();
       }
     });
     if (win) {
       on(win, 'pagehide', () => {
+        clearAnnouncements();
         audio.suspendForHidden('pagehide');
         if (enforceDeadline()) return;
         input.abortActiveDrag('pagehide');

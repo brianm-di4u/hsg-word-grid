@@ -51,7 +51,31 @@ export function formatCellAriaLabel(opts = {}) {
   return parts.join(', ');
 }
 
-// ── 3-Tier Debounced aria-live Announcer (WF-5 §5B, CD-WF5-12) ───────────────
+export function formatTracePreviewAriaLabel(model = {}) {
+  const ph = model.phase || 'empty';
+  if (ph === 'covered' || model.veiled) return 'Sluice tray covered';
+  const text = String(model.text || model.word || '').trim();
+  const rs = model.ruleset === 'classic' ? 'classic' : 'quartz';
+  const vh = rs === 'classic' ? 0 : Math.max(0, Math.floor(Number(model.veinHits) || 0));
+  const veinPart = vh >= 2 ? '3x Vein Bridge' : vh === 1 ? '2x Quartz Vein' : '';
+  if (ph === 'tracing' && text) {
+    const parts = [`Current word trace: ${text}`];
+    if (veinPart) parts.push(veinPart);
+    if (model.showTabChip) parts.push('Tab for alternate path');
+    return parts.join(', ');
+  }
+  if ((ph === 'claim' || ph === 'specimen') && text) {
+    const pts = Math.max(0, Math.floor(Number(model.points) || 0));
+    const parts = [`Claimed ${text}`, `${pts} ${pts === 1 ? 'point' : 'points'}`];
+    if (veinPart) parts.push(veinPart);
+    if (model.isSpecimen || ph === 'specimen') parts.push('Hot Springs Specimen');
+    return parts.join(', ');
+  }
+  if (ph === 'reject' && text) return `Trace rejected: ${text}`;
+  return text ? `Current word trace: ${text}` : 'Current word trace';
+}
+
+// ── 3-Tier Debounced aria-live Announcer (WF-5 §5B, CD-WF5-12, CD-WF6-22) ───
 // Tier 1 (Silent): per-cube mouse/touch drag steps & 1s timer ticks -> NEVER announced.
 // Tier 2 (Polite): debounced >= 400ms coalescing queue; rival claims throttled >= 10s.
 // Tier 3 (Assertive): immediate Last-Light milestones (30s/15s/5s), 0:00.0 expiry, Pause Veil, OD1 warning.
@@ -108,17 +132,29 @@ export function createLiveAnnouncer(options = {}) {
 
   let pendingPoliteText = null;
   let politeTimerId = null;
+  let politeGen = 0;
   let lastRivalAnnounceMs = -Infinity;
   const log = [];
 
   function writeRegion(el, text) {
     if (!el) return;
-    // Clear then assign so identical back-to-back assertive notices still trigger AT speech
+    // Clear then assign so identical back-to-back notices still trigger AT speech
     if (el.textContent === text) el.textContent = '';
     el.textContent = text;
   }
 
-  function flushPolite() {
+  function clearPolite() {
+    politeGen += 1;
+    if (politeTimerId !== null) {
+      clock.clearTimeout(politeTimerId);
+      politeTimerId = null;
+    }
+    pendingPoliteText = null;
+    if (politeEl) politeEl.textContent = '';
+  }
+
+  function flushPolite(expectedGen = politeGen) {
+    if (expectedGen !== politeGen) return null;
     if (politeTimerId !== null) {
       clock.clearTimeout(politeTimerId);
       politeTimerId = null;
@@ -144,25 +180,29 @@ export function createLiveAnnouncer(options = {}) {
     }
 
     // Coalesce/replace any stale queued polite message within the 400ms debounce window
+    politeGen += 1;
+    const gen = politeGen;
     pendingPoliteText = clean;
     if (politeTimerId !== null) {
       clock.clearTimeout(politeTimerId);
       politeTimerId = null;
     }
     if (opts.immediate || politeDebounceMs === 0) {
-      flushPolite();
+      flushPolite(gen);
       return true;
     }
     politeTimerId = clock.setTimeout(() => {
       politeTimerId = null;
-      flushPolite();
+      flushPolite(gen);
     }, politeDebounceMs);
     return true;
   }
 
-  function announceAssertive(message) {
+  function announceAssertive(message, opts = {}) {
     const clean = String(message || '').trim();
     if (!clean) return false;
+    // Prioritize the new assertive surface/alert by cancelling queued polite speech first (W6-S5-11, CD-WF6-22).
+    if (opts.preservePolite !== true) clearPolite();
     writeRegion(assertiveEl, clean);
     log.push({ tier: 'assertive', text: clean, tMs: clock.now() });
     return true;
@@ -171,6 +211,38 @@ export function createLiveAnnouncer(options = {}) {
   // Tier 1 Silent Drag / 1s Tick guard: explicit no-op so callers cannot spam AT
   function announceDragStep() {
     return false;
+  }
+
+  function announceClaim(sc = {}) {
+    const word = String(sc.word || '').trim().toUpperCase();
+    if (!word) return false;
+    const pts = Math.max(0, Math.floor(Number(sc.totalPoints ?? sc.points) || 0));
+    const parts = [`${word}, ${pts} ${pts === 1 ? 'point' : 'points'}`];
+    if (sc.isBridge) parts.push('3x Vein Bridge');
+    else if (Number(sc.veinHits) === 1) parts.push('2x Quartz Vein');
+    if (sc.isSpecimen) parts.push('Hot Springs Specimen');
+    return announcePolite(`${parts.join(', ')}${sc.isSpecimen ? '!' : '.'}`);
+  }
+
+  function announceRejection(reason, opts = {}) {
+    const g = opts.gridSize === 5 ? 5 : 4;
+    const word = String(opts.word || '').trim().toUpperCase();
+    let msg = '';
+    if (reason === 'too_short') {
+      const min = g === 5 ? 4 : 3;
+      const suffix = g === 5 ? ' on 5 by 5' : '';
+      msg = word ? `${word} is too short. Need ${min} or more letters${suffix}.` : `Too short. Need ${min} or more letters${suffix}.`;
+    } else if (reason === 'already_claimed') {
+      msg = word ? `${word}, already claimed.` : 'Already claimed.';
+    } else if (reason === 'not_in_list') {
+      msg = word ? `${word}, not in word list.` : 'Not in word list.';
+    } else if (reason === 'type_mismatch') {
+      const letter = String(opts.letter || '').trim().toUpperCase();
+      const prefix = String(opts.prefix || '').trim().toUpperCase();
+      msg = letter ? (prefix ? `No adjacent ${letter} after ${prefix}.` : `No ${letter} on tray.`) : 'Letter not available on tray.';
+    }
+    if (!msg) return false;
+    return announcePolite(msg, { immediate: reason !== 'type_mismatch' });
   }
 
   function announceTimerMilestone(remainingSec, opts = {}) {
@@ -200,12 +272,7 @@ export function createLiveAnnouncer(options = {}) {
   }
 
   function clearAll() {
-    if (politeTimerId !== null) {
-      clock.clearTimeout(politeTimerId);
-      politeTimerId = null;
-    }
-    pendingPoliteText = null;
-    if (politeEl) politeEl.textContent = '';
+    clearPolite();
     if (assertiveEl) assertiveEl.textContent = '';
   }
 
@@ -225,11 +292,14 @@ export function createLiveAnnouncer(options = {}) {
     announcePolite,
     announceAssertive,
     announceDragStep,
+    announceClaim,
+    announceRejection,
     announceTimerMilestone,
     announceRivalClaims,
     announceRotation,
     announcePathCycle,
     flushPolite,
+    clearPolite,
     clearAll,
     getPoliteElement: () => politeEl,
     getAssertiveElement: () => assertiveEl,
@@ -346,6 +416,8 @@ export function createAriaGridOverlay(options = {}) {
   });
   const ownsAnnouncer = !options.announcer;
 
+  const previewEl = options.previewEl || (doc && doc.getElementById ? doc.getElementById('btn-trace-preview') : null);
+
   let gridEl = options.gridEl || null;
   let ownsGridEl = false;
   if (!gridEl && doc && doc.createElement) {
@@ -401,10 +473,28 @@ export function createAriaGridOverlay(options = {}) {
     }
   }
 
-  // Hard 0ms Veil Strip Law (CD-WF1-13, WF-5 §5B):
-  // Synchronously strips all cached button labels AND empties gridEl in 0ms -> 0 leaked letters.
-  function stripForVeil() {
+  function syncPreviewLabel(model = {}) {
+    if (!previewEl) return '';
+    const label = formatTracePreviewAriaLabel(veiled ? { phase: 'covered', veiled: true } : model);
+    previewEl.setAttribute('aria-label', label);
+    return label;
+  }
+
+  // Hard 0ms Veil Strip Law (CD-WF1-13, WF-5 §5B, CD-WF6-22):
+  // Synchronously strips all cached button labels, retires queued speech, scrubs preview name, AND empties gridEl in 0ms.
+  function stripForVeil(opts = {}) {
+    const wasVeiled = veiled;
     veiled = true;
+    if (opts.clearAnnouncer !== false) {
+      if (opts.preserveAssertive || (wasVeiled && opts.preserveAssertive !== false)) {
+        announcer.clearPolite();
+      } else {
+        announcer.clearAll();
+      }
+    }
+    if (previewEl) {
+      previewEl.setAttribute('aria-label', 'Sluice tray covered');
+    }
     for (let i = 0; i < cellButtons.length; i++) {
       const btn = cellButtons[i];
       if (!btn) continue;
@@ -502,7 +592,7 @@ export function createAriaGridOverlay(options = {}) {
 
     if (veiled) {
       // Preserve 0-leak veiled state across resize/orientationchange (WF-6 §3C.4)
-      stripForVeil();
+      stripForVeil({ preserveAssertive: true });
       return cellRectCache;
     }
 
@@ -683,6 +773,7 @@ export function createAriaGridOverlay(options = {}) {
     isVeiled: () => veiled,
     syncLayout,
     syncState,
+    syncPreviewLabel,
     stripForVeil,
     setFocusedVisualIndex,
     destroy,

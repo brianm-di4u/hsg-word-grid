@@ -11,6 +11,7 @@ import { computeTrayLayout } from './render.js';
 import { RIVAL_META, SHARED_CLAIM_TIE_LABEL } from './rivals.js';
 import { bindTouchDedupButton } from './input.js';
 import { bindRovingGroup, createFocusManager, safeFocus } from './focus.js';
+import { formatTracePreviewAriaLabel } from './aria-grid.js';
 import { updateHourglassSvg } from './hourglass.js';
 
 export const SCREENS = Object.freeze({
@@ -163,6 +164,9 @@ export function formatTracePreviewModel(i = {}) {
       veinBadge: vb(Math.max(0, Math.floor(Number(i.veinHits) || 0))), showTabChip: false,
       resultBadge: sp && i.specimenFlashing ? '✦ +5 Specimen!' : `+${pts}`, specimenFlash: sp, isOracleFree: true,
     });
+  }
+  if (ph === 'covered') {
+    return Object.freeze({ phase: 'covered', text: '', isLongWord: false, veinBadge: null, showTabChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
   }
   if (ph === 'reject') {
     return Object.freeze({ phase: 'reject', text: formatRejectionCopy(i.reason, g), isLongWord: false, veinBadge: null, showTabChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
@@ -438,6 +442,9 @@ export function createLayoutHudController(o = {}) {
     txt('trace-text', m.text); txt('trace-vein-badge', m.veinBadge || ''); hide('trace-vein-badge', !m.veinBadge);
     hide('trace-tab-badge', !m.showTabChip); txt('trace-result-badge', m.resultBadge || '');
     cls('trace-result-badge', 'micro-badge--specimen', m.phase === 'specimen'); hide('trace-result-badge', !m.resultBadge);
+    atr('btn-trace-preview', 'aria-label', formatTracePreviewAriaLabel({
+      ...m, ruleset: i.ruleset, veinHits: i.veinHits, points: i.points, isSpecimen: i.isSpecimen,
+    }));
     if (i.phase === 'claim' && i.isSpecimen && !i.specimenFlashing) {
       pendingSpec = i;
       anims++;
@@ -1232,7 +1239,7 @@ export function createUiController(o = {}) {
     updateTracePreview: layoutHud.updateTracePreview, updateHudSlots: layoutHud.updateHudSlots,
     pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, pulseRankPromotion: layoutHud.pulseRankPromotion,
     pulseRivalPip: layoutHud.pulseRivalPip, applyRivalPipPose: layoutHud.applyRivalPipPose,
-    settleMotionForReduction, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
+    clearHudTimers: layoutHud.clearHudTimers, settleMotionForReduction, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
     applyTitleState, openModeDrawer, setCubeOrientationSetting, setGraphicsQualityStatus, openPreStartVeil, toggleS06Classic, openPauseVeil, updatePauseSaveStatus, requestPauseAction,
     openExpiryTransition, openAssay, toggleAssayView, openSpecimenCase, openSettings, openAbout, openWordCheck,
     triggerNk07SealGleam, cancelAllCeremonies,
