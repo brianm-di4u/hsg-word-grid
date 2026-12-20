@@ -74,7 +74,7 @@ function buildAssayEntries(r, specMap) {
       veinMultiplier: cl ? cl.veinMultiplier : sc.veinMultiplier,
       isBridge: cl ? cl.isBridge : sc.isBridge,
       isCommon: e.isCommon, scowlTier: e.scowlTier,
-      specimenCardId: specId, isSpecimen: Boolean(specId),
+      specimenCardId: specId, isSpecimen: Boolean(specId), specimenBonusAwarded: Boolean(cl?.specimenBonusAwarded),
       status: isCon ? 'contested' : cl ? 'claimed' : isRiv ? 'rival' : 'missed',
       path: cl?.path ? [...cl.path] : [...e.bestPath],
       unionMask: e.unionMask,
@@ -2385,8 +2385,11 @@ export function createGameController(opts = {}) {
   function renderAssayDefinition(word) {
     const card = $('assay-def-card');
     const hint = $('assay-hint-line');
-    if (!card) return;
     const w = normalizeWord(word);
+    const lookupLabel = w ? `Lookup ${w}` : 'Lookup word';
+    $('btn-assay-wordcheck')?.setAttribute?.('aria-label', lookupLabel);
+    $('btn-assay-wordcheck-mini')?.setAttribute?.('aria-label', lookupLabel);
+    if (!card) return;
     if (!w) {
       card.setAttribute('hidden', '');
       if (hint) hint.removeAttribute('hidden');
@@ -2586,8 +2589,10 @@ export function createGameController(opts = {}) {
     const shown = R.assayShowAll || items.length <= PAGE_LIMIT ? items : items.slice(0, PAGE_LIMIT);
     for (const it of shown) {
       const btn = doc.createElement('button'); btn.type = 'button';
+      btn.id = `assay-row-${it.word}`;
       const isBuriedSpec = it.isSpecimen && it.status !== 'claimed' && it.status !== 'contested';
       const isClaimedSpec = it.isSpecimen && it.status === 'claimed';
+      const isEarnedSpec = Boolean(it.specimenBonusAwarded);
       btn.className = it.status === 'contested'
         ? 'assay-word-row assay-word-row--contested'
         : isClaimedSpec
@@ -2597,12 +2602,21 @@ export function createGameController(opts = {}) {
             : 'assay-word-row';
       btn.setAttribute('data-word', it.word); btn.setAttribute('data-status', it.status);
       if (it.word === R.assayWord) btn.setAttribute('aria-current', 'true');
-      const ws = doc.createElement('span'); ws.className = 'assay-word-row__word'; ws.textContent = it.isSpecimen ? `✦ ${it.word}` : it.word;
+      const lead = doc.createElement('span'); lead.className = 'assay-word-row__lead';
+      const mark = doc.createElement('span'); mark.className = 'choice-mark'; mark.setAttribute('aria-hidden', 'true');
+      const ws = doc.createElement('span'); ws.className = 'assay-word-row__word';
+      ws.textContent = isClaimedSpec && isEarnedSpec ? `✦ ${it.word}` : it.word;
+      lead.appendChild(mark); lead.appendChild(ws);
       const ms = doc.createElement('span'); ms.className = 'assay-word-row__meta';
       if (isClaimedSpec) {
         const sb = doc.createElement('span');
         sb.className = 'assay-spec-badge assay-spec-badge--claimed';
         sb.textContent = 'Claimed';
+        ms.appendChild(sb);
+      } else if (it.status === 'contested' && isEarnedSpec) {
+        const sb = doc.createElement('span');
+        sb.className = 'assay-spec-badge assay-spec-badge--claimed';
+        sb.textContent = '✦ Kept';
         ms.appendChild(sb);
       } else if (isBuriedSpec) {
         const sb = doc.createElement('span');
@@ -2616,7 +2630,7 @@ export function createGameController(opts = {}) {
       const ptsSpan = doc.createElement('span');
       ptsSpan.textContent = tags.join(' · ');
       ms.appendChild(ptsSpan);
-      btn.appendChild(ws); btn.appendChild(ms);
+      btn.appendChild(lead); btn.appendChild(ms);
       btn.addEventListener('click', () => selectAssayWord(it.word));
       box.appendChild(btn);
     }

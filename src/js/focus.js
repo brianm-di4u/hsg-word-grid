@@ -8,6 +8,7 @@ function visFocus(e) {
   if (!e || e.disabled) return false;
   if (e.hasAttribute?.('hidden') || e.getAttribute?.('aria-hidden') === 'true') return false;
   if (e.closest?.('[hidden],[inert],[aria-hidden="true"]')) return false;
+  if (typeof e.checkVisibility === 'function' && !e.checkVisibility()) return false;
   return e.getAttribute?.('tabindex') !== '-1';
 }
 
@@ -77,12 +78,16 @@ export function createFocusManager(o = {}) {
   const restore = (r) => {
     if (!r) return false;
     if (r.el && r.el.isConnected !== false && visFocus(r.el)) return safeFocus(r.el);
-    const b = r.id && doc?.getElementById ? doc.getElementById(r.id) : null;
-    return b && visFocus(b) ? safeFocus(b) : false;
+    const ids = [r.id, ...(Array.isArray(r.fallbackIds) ? r.fallbackIds : [])].filter(Boolean);
+    for (const id of ids) {
+      const b = doc?.getElementById ? doc.getElementById(id) : null;
+      if (b && visFocus(b)) return safeFocus(b);
+    }
+    return false;
   };
 
   function openLayer(s = {}) {
-    const inh = layer ? { el: layer.el, id: layer.retId } : null;
+    const inh = layer ? { el: layer.el, id: layer.retId, fallbackIds: layer.fallbackIds } : null;
     if (layer) {
       const p = layer; layer = null; clrInert();
       if (s.notifyPrevious !== false) p.onClose?.('replaced');
@@ -91,6 +96,7 @@ export function createFocusManager(o = {}) {
     layer = {
       id: s.id || 'layer', containerEl: s.containerEl || null,
       el: trig, retId: s.returnFocusId || trig?.id || inh?.id || null,
+      fallbackIds: Array.isArray(s.fallbackIds) ? s.fallbackIds : inh?.fallbackIds || null,
       onClose: typeof s.onClose === 'function' ? s.onClose : null,
     };
     if (Array.isArray(s.backgroundEls)) {
@@ -106,7 +112,7 @@ export function createFocusManager(o = {}) {
     if (!layer) return false;
     const c = layer; layer = null; cfm = null; clrInert(); closedAt = wallNow();
     c.onClose?.(r);
-    if (r !== 'replaced') restore({ el: c.el, id: c.retId });
+    if (r !== 'replaced') restore({ el: c.el, id: c.retId, fallbackIds: c.fallbackIds });
     return true;
   }
 

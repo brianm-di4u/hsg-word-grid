@@ -674,11 +674,11 @@ export function createUiController(o = {}) {
   let s06 = { mode: 'daily', gridSize: 4, ruleset: 'quartz', dateStr: '', dailyInProgress: null, roundsCompleted: 0, rivalName: '', isPracticeDaily: false };
   let snap = { mode: 'solo', rank: null, score: 0, forensicsTab: 'finds', selectedWord: null, scrollTop: 0, rotation: 0, filterLetter: null, filterCount: 0, newerVersionBlocked: false, statelessReadOnly: false };
   const unbinds = [], bg = () => [$('screen-title'), $('screen-workbench')].filter(Boolean);
-  const openSheet = (scr, sid, retEl, retId, initEl, onClose) => {
+  const openSheet = (scr, sid, retEl, retId, initEl, onClose, fallbackIds) => {
     layoutHud.setScreen(scr);
     focus.openLayer({
       id: scr, containerEl: $(sid), backgroundEls: bg(),
-      returnFocusEl: retEl || $(retId), returnFocusId: retId, initialFocusEl: initEl,
+      returnFocusEl: retEl || $(retId), returnFocusId: retId, fallbackIds, initialFocusEl: initEl,
       onClose: onClose || ((r) => { if (r !== 'replaced') layoutHud.setScreen(S.S02_TITLE_BENCH); }),
     });
   };
@@ -707,6 +707,7 @@ export function createUiController(o = {}) {
     cls('btn-daily-dig', 'is-co-hero', m.dailyCoHero);
     txt('daily-cta-main', m.dailyMainLabel); txt('daily-cta-cue', m.dailyCueText); hide('daily-cta-cue', !m.showDailyCue);
     hide('title-specimen-peek', !m.showSpecimenPeek); txt('title-specimen-peek-text', m.specimenPeekText);
+    atr('title-specimen-peek', 'aria-label', `${m.specimenPeekText} — Open Specimen Case`);
     return m;
   }
 
@@ -760,11 +761,12 @@ export function createUiController(o = {}) {
         const b = mk('button', 'rival-card'); b.type = 'button'; b.id = `rival-opt-${id}`;
         b.setAttribute('role', 'radio'); b.setAttribute('data-rival-id', id);
         b.setAttribute('aria-checked', on ? 'true' : 'false'); b.setAttribute('tabindex', on ? '0' : '-1');
+        const mark = mk('span', 'choice-mark'); mark.setAttribute('aria-hidden', 'true');
         const av = mk('span', 'rival-pip__avatar'); av.setAttribute('aria-hidden', 'true');
         const rImg = mk('img', 'rival-pip__img'); rImg.setAttribute('alt', ''); rImg.setAttribute('width', '256'); rImg.setAttribute('height', '256'); rImg.setAttribute('decoding', 'async'); rImg.setAttribute('data-art-rival', id); rImg.setAttribute('hidden', '');
         av.appendChild(rImg); av.appendChild(mk('span', 'rival-pip__mono', c.monogram));
         const inf = mk('span', 'rival-card__info'); inf.appendChild(mk('span', 'rival-card__name', c.name)); inf.appendChild(mk('span', 'rival-card__meta', c.metaLine));
-        b.appendChild(av); b.appendChild(inf);
+        b.appendChild(mark); b.appendChild(av); b.appendChild(inf);
         b.addEventListener('click', () => { setup.rivalId = id; setGrp('s03-rival-list', 'data-rival-id', id); syncDrawer(recs); cb.onRivalPreview?.(id); });
         ls.appendChild(b);
       }
@@ -959,11 +961,19 @@ export function createUiController(o = {}) {
     if (fromA) ceremony.finishPresentation();
     spRet = fromA ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, rotation: snap.rotation } : { returnScreen: S.S02_TITLE_BENCH };
     txt('btn-s04-back-label', fromA ? 'Back to Assay' : 'Back');
-    openSheet(S.S04_SPECIMEN_CASE, 'sheet-specimens', p.returnFocusEl, p.returnFocusId || (fromA ? 'btn-assay-open-case' : 'btn-nav-specimens'), $('btn-s04-back'), (r) => {
+    atr('btn-s04-back', 'aria-label', fromA ? 'Back to Assay — Close Specimen Case' : 'Back — Close Specimen Case');
+    const activeId = doc?.activeElement?.id || null;
+    const retId = p.returnFocusId || (fromA ? (activeId || 'btn-assay-open-case') : 'btn-nav-specimens');
+    const fallbacks = fromA ? ['btn-assay-open-case', snap.selectedWord ? `assay-row-${snap.selectedWord}` : null, `ftab-${snap.forensicsTab}`, 'assay-heading'].filter(Boolean) : null;
+    openSheet(S.S04_SPECIMEN_CASE, 'sheet-specimens', p.returnFocusEl, retId, $('btn-s04-back'), (r) => {
       if (r === 'replaced') return;
       const s = spRet; spRet = null;
-      if (s?.returnScreen) { layoutHud.setScreen(s.returnScreen); if (s.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = s.scrollTop || 0; if (fromA) cb.onRestoreAssaySnapshot?.(s); }
-    });
+      if (s?.returnScreen) {
+        layoutHud.setScreen(s.returnScreen);
+        if (fromA) cb.onRestoreAssaySnapshot?.(s);
+        if (s.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = s.scrollTop || 0;
+      }
+    }, fallbacks);
     return spRet;
   }
 
@@ -996,16 +1006,20 @@ export function createUiController(o = {}) {
         ? { returnScreen: S.S08_PAUSED_VEILED }
         : { returnScreen: S.S02_TITLE_BENCH };
     if (fromAssay) ceremony.finishPresentation();
-    const retId = p.returnFocusId || (fromAssay ? 'btn-assay-wordcheck' : fromPause ? 'btn-pause-wordcheck' : 'btn-nav-wordcheck');
+    const activeId = doc?.activeElement?.id || null;
+    const retId = p.returnFocusId || (fromAssay ? (activeId || 'btn-assay-wordcheck') : fromPause ? 'btn-pause-wordcheck' : 'btn-nav-wordcheck');
+    const fallbacks = fromAssay
+      ? ['btn-assay-wordcheck', 'btn-assay-wordcheck-mini', snap.selectedWord ? `assay-row-${snap.selectedWord}` : null, `ftab-${snap.forensicsTab}`].filter(Boolean)
+      : null;
     openSheet(S.S13_WORD_CHECK, 'sheet-wordcheck', p.returnFocusEl, retId, $('wc-input') || $('btn-s13-close'), (r) => {
       if (r === 'replaced') return;
       const s = wcRet; wcRet = null;
       if (s?.returnScreen) {
         layoutHud.setScreen(s.returnScreen);
-        if (s.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = s.scrollTop || 0;
         if (fromAssay) cb.onRestoreAssaySnapshot?.(s);
+        if (s.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = s.scrollTop || 0;
       }
-    });
+    }, fallbacks);
     return wcRet;
   }
 
