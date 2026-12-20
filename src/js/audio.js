@@ -1384,12 +1384,15 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
   // 18. tray_rotate (110ms dry cedar pivot slide 260-580 Hz + 145ms matte-brass compass detent 2.1 kHz)
   if (id === 'tray_rotate') {
     const j = jitter(rng, 14);
-    if (!reduced) {
+    const phase = opts.phase === 'slide' || opts.phase === 'detent' ? opts.phase : 'full';
+    if (!reduced && phase !== 'detent') {
       noiseHit(t, 10, 65 * j.dec, 30, 0.20 * j.g, 'bandpass', 260 * j.flt, 1.4, { bus: 'ui', wetSend: 0.10 }, 580 * j.flt, j.off);
     }
-    const detAt = t + (reduced ? 0 : 0.145);
-    tone(2100 * j.f, detAt, 1, 18 * j.dec, 12, 0.18 * j.g, 'triangle', { bus: 'ui', wetSend: 0.10 });
-    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.20, pan: 0 };
+    if (phase !== 'slide') {
+      const detAt = t + (reduced || phase === 'detent' ? 0 : 0.145);
+      tone(2100 * j.f, detAt, 1, 18 * j.dec, 12, 0.18 * j.g, 'triangle', { bus: 'ui', wetSend: 0.10 });
+    }
+    return { bus: 'sfxUiBus', pitchRatio: j.f, gain: phase === 'detent' ? 0.18 : 0.20, pan: 0, phase };
   }
 
   // 19. assay_rank_up (+180ms 6-tier ascending brass-and-quartz 2-note D-Major lift)
@@ -1851,7 +1854,7 @@ export function createAudioEngine(options = {}) {
   // Partitioned voice & throttle state (<= 4 music + <= 8 SFX = <= 12 total)
   const sfxVoiceEnds = [];
   const traceVoiceEnds = [];
-  const activeTumbleVoices = [], assayVoices = [];
+  const activeTumbleVoices = [], activeRotateVoices = [], assayVoices = [];
   let lastTraceStepMs = -Infinity;
   let lastTraceVeinMs = -Infinity;
   let lastRivalPipMs = -Infinity;
@@ -2122,10 +2125,14 @@ export function createAudioEngine(options = {}) {
     pruneVoices(sfxVoiceEnds, nowSec);
     pruneVoices(traceVoiceEnds, nowSec);
     pruneVoices(activeTumbleVoices, nowSec);
+    pruneVoices(activeRotateVoices, nowSec);
     const voiceEnvs = [];
 
     if (id === 'tray_tumble' && activeTumbleVoices.length > 0) {
       silenceVoices(activeTumbleVoices, nowSec, 0.012);
+    }
+    if (id === 'tray_rotate' && activeRotateVoices.length > 0) {
+      silenceVoices(activeRotateVoices, nowSec, 0.010);
     }
 
     if (id === 'trace_step' || id === 'trace_step_vein') {
@@ -2162,6 +2169,8 @@ export function createAudioEngine(options = {}) {
       const tumbleEnd = nowSec + (spanMs + 260) / 1000;
       voiceEntry.end = tumbleEnd;
       activeTumbleVoices.push({ end: tumbleEnd, envs: voiceEnvs });
+    } else if (id === 'tray_rotate') {
+      activeRotateVoices.push({ end: nowSec + 0.25, envs: voiceEnvs });
     }
     emitLog(target.raw, id, { ...res, vfxDriftMs: Number(cueOpts.vfxDriftMs) || 0 });
     return { played: true, id, ...res };
@@ -2207,8 +2216,16 @@ export function createAudioEngine(options = {}) {
     return muted;
   }
 
+  function cancelTrayRotate(fadeMs = 12) {
+    const clampedMs = Math.max(4, Number(fadeMs) || 12);
+    const fadeSec = clampedMs / 1000;
+    const cancelledEnvs = ctx ? silenceVoices(activeRotateVoices, ctx.currentTime, fadeSec) : (activeRotateVoices.length = 0, 0);
+    return { cancelled: cancelledEnvs > 0, cancelledEnvs, fadeMs: Math.round(clampedMs) };
+  }
+
   function setMotionProfile(next) {
     motionProfile = next === 'reduced' ? 'reduced' : 'full';
+    if (motionProfile === 'reduced') cancelTrayRotate(10);
   }
 
   function resetBeat1BWave() {
@@ -2244,6 +2261,7 @@ export function createAudioEngine(options = {}) {
 
   function cancelAllCeremonies() {
     cancelBeat1B(AUDIO.beat1BCancelFadeMs);
+    cancelTrayRotate(12);
     if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
     else activeTumbleVoices.length = 0;
   }
@@ -2252,6 +2270,7 @@ export function createAudioEngine(options = {}) {
   function suspendForPause(reason = 'manual') {
     paused = true;
     haltContinuousLoop();
+    cancelTrayRotate(12);
     if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
     else activeTumbleVoices.length = 0;
     playCue('sluice_veil_pause_shut', { reason });
@@ -2282,6 +2301,7 @@ export function createAudioEngine(options = {}) {
   function suspendForHidden(reason = 'hidden') {
     hidden = true;
     haltContinuousLoop();
+    cancelTrayRotate(12);
     if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
     else activeTumbleVoices.length = 0;
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
@@ -2383,6 +2403,8 @@ export function createAudioEngine(options = {}) {
     haltContinuousLoop();
     if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.01);
     else activeTumbleVoices.length = 0;
+    if (activeRotateVoices.length > 0 && ctx) silenceVoices(activeRotateVoices, ctx.currentTime, 0.01);
+    else activeRotateVoices.length = 0;
     while (unbinds.length) { try { unbinds.pop()(); } catch {} }
     if (ctx) {
       try { ctx.onstatechange = null; } catch {}
@@ -2403,6 +2425,7 @@ export function createAudioEngine(options = {}) {
     resetBeat1BWave,
     cancelBeat1B,
     cancelTumble,
+    cancelTrayRotate,
     cancelAllCeremonies,
     suspendForPause,
     resumeFromPause,

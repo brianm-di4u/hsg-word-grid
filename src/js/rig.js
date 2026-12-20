@@ -336,6 +336,7 @@ export function createTrayRig(options = {}) {
   // L2 Tray Kinematics FSM
   let l2State = options.startVeiled ? L2_STATES.VEILED_CLOSED : L2_STATES.RESTING_ALIGNED;
   let rotation = normalizeRotation(options.rotation || 0);
+  let acceptedRotation = rotation;
   let compassOrientation = rotation;
 
   // Rotation state (160ms canonical, 145ms compass detent, queue depth 1)
@@ -478,8 +479,42 @@ export function createTrayRig(options = {}) {
     if (Array.isArray(cfg.veinIndices)) veinIndices = [...cfg.veinIndices];
     if (cfg.rotation !== undefined) {
       rotation = normalizeRotation(cfg.rotation);
+      acceptedRotation = rotation;
       compassOrientation = rotation;
     }
+  }
+
+  function settleRotation({ silent = false } = {}) {
+    const hadActive = rotAnim.active;
+    const detentFired = rotAnim.compassDetentFired;
+    const onDetent = rotAnim.onDetent;
+    const onComplete = rotAnim.onComplete;
+    const changed = hadActive || rotation !== acceptedRotation || compassOrientation !== acceptedRotation;
+
+    rotation = acceptedRotation;
+    compassOrientation = acceptedRotation;
+    rotAnim.active = false;
+    rotAnim.dir = 0;
+    rotAnim.elapsedMs = 0;
+    rotAnim.startTheta = 0;
+    rotAnim.targetTheta = 0;
+    rotAnim.currentTheta = 0;
+    rotAnim.queuedTurns = 0;
+    rotAnim.queuedOptions = null;
+    rotAnim.compassDetentFired = false;
+    rotAnim.onDetent = null;
+    rotAnim.onComplete = null;
+    if (!isVeiled()) l2State = L2_STATES.RESTING_ALIGNED;
+
+    if (!silent && hadActive) {
+      if (!detentFired && !isVeiled() && typeof onDetent === 'function') {
+        onDetent(compassOrientation);
+      }
+      if (typeof onComplete === 'function') {
+        onComplete(rotation);
+      }
+    }
+    return { settled: changed, rotation, compassOrientation };
   }
 
   function setMotionProfile(next) {
@@ -488,16 +523,7 @@ export function createTrayRig(options = {}) {
     if (motionProfile === 'reduced') {
       // Snap in-flight motion cleanly to settled endpoints
       if (rotAnim.active) {
-        const done = rotAnim.onComplete, queued = rotAnim.queuedTurns, options = rotAnim.queuedOptions;
-        rotAnim.onComplete = rotAnim.onDetent = null;
-        if (rotAnim.targetTheta !== 0) rotation = normalizeRotation(rotation + rotAnim.dir);
-        compassOrientation = rotation;
-        rotAnim.active = false;
-        rotAnim.currentTheta = 0;
-        rotAnim.queuedTurns = 0; rotAnim.queuedOptions = null;
-        l2State = L2_STATES.RESTING_ALIGNED;
-        done?.(rotation);
-        continueTurn(queued, options);
+        settleRotation({ silent: false });
       }
       if (veilAnim.active) {
         veilAnim.active = false;
@@ -622,10 +648,8 @@ export function createTrayRig(options = {}) {
     veilAnim.openProgress = 0;
     veilAnim.latchOffsetY = 0;
     veilAnim.inputBufferOpen = false;
-    rotAnim.active = false;
-    rotAnim.currentTheta = 0;
-    rotAnim.queuedTurns = 0; rotAnim.queuedOptions = null;
-    rotAnim.onComplete = rotAnim.onDetent = null;
+    // Commit the accepted quarter silently under the lid (zero detent sound, zero pose drift on resume).
+    settleRotation({ silent: true });
     trace.leadStub = null;
     frame1VeinGleam.active = false;
     brassGleam.active = false;
@@ -647,53 +671,64 @@ export function createTrayRig(options = {}) {
     if (particles) particles.setVeiled(false);
   }
 
-  // One pending destination, at most two quarters beyond the current segment.
-  // Use the same quarter-step path for normal and reduced-motion completion.
-  function continueTurn(turns, options) {
-    if (Math.abs(turns) === 2) rotate(turns);
-    if (turns) rotate(turns, options);
-  }
-
-  // Sequence 7: 160ms TRAY_ROTATE_90 with 145ms compass detent & queue depth 1 (CD-WF6-01, RC-04)
+  // Sequence 7: 160ms TRAY_ROTATE_90 with 145ms compass detent & bounded continuous retargeting (CD-WF6-01, W3-P-N01)
   function rotate(dir, opts = {}) {
     const stepDir = dir < 0 ? -1 : 1;
     trace.leadStub = null; // purge lead-stub cleanly on rotation
 
     if (isVeiled()) return false;
 
+    acceptedRotation = normalizeRotation(acceptedRotation + stepDir);
+    const nextDetent = typeof opts.onDetent === 'function' ? opts.onDetent : rotAnim.onDetent;
+    const nextComplete = typeof opts.onComplete === 'function' ? opts.onComplete : rotAnim.onComplete;
+
     if (motionProfile === 'reduced') {
-      rotation = normalizeRotation(rotation + stepDir);
+      rotation = acceptedRotation;
       compassOrientation = rotation;
       rotAnim.active = false;
+      rotAnim.dir = 0;
+      rotAnim.elapsedMs = 0;
+      rotAnim.startTheta = 0;
+      rotAnim.targetTheta = 0;
       rotAnim.currentTheta = 0;
-      rotAnim.queuedTurns = 0; rotAnim.queuedOptions = null;
+      rotAnim.queuedTurns = 0;
+      rotAnim.queuedOptions = null;
+      rotAnim.compassDetentFired = false;
+      rotAnim.onDetent = null;
+      rotAnim.onComplete = null;
       l2State = L2_STATES.RESTING_ALIGNED;
-      if (typeof opts.onDetent === 'function') opts.onDetent(compassOrientation);
-      if (typeof opts.onComplete === 'function') opts.onComplete(rotation);
+      if (typeof nextDetent === 'function') nextDetent(compassOrientation);
+      if (typeof nextComplete === 'function') nextComplete(rotation);
       return true;
     }
 
     if (rotAnim.active) {
-      if (!rotAnim.queuedTurns && rotAnim.targetTheta !== 0 && stepDir === -rotAnim.dir) {
-        // Opposite direction reverses cleanly from current angle (WF-4 §2C P1)
+      if (!rotAnim.queuedTurns && stepDir === -rotAnim.dir) {
+        // Opposite direction retargets smoothly from current live angle (both initial reverse & double-reversal)
         const prevCurrent = rotAnim.currentTheta;
+        const nextTarget = rotAnim.targetTheta !== 0 ? 0 : stepDir * Math.PI * 0.5;
         rotAnim.dir = stepDir;
-        rotAnim.onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
-        rotAnim.onDetent = typeof opts.onDetent === 'function' ? opts.onDetent : null;
+        rotAnim.onComplete = nextComplete || null;
+        rotAnim.onDetent = nextDetent || null;
         rotAnim.startTheta = prevCurrent;
-        rotAnim.targetTheta = 0;
+        rotAnim.targetTheta = nextTarget;
         rotAnim.elapsedMs = 0;
-        rotAnim.durationMs = Math.max(40, Math.round(KINEMATICS.TRAY_ROTATE_90_MS * (Math.abs(prevCurrent) / (Math.PI * 0.5))));
-        rotAnim.queuedTurns = 0; rotAnim.queuedOptions = null;
+        rotAnim.durationMs = Math.max(
+          40,
+          Math.round(KINEMATICS.TRAY_ROTATE_90_MS * (Math.abs(nextTarget - prevCurrent) / (Math.PI * 0.5))),
+        );
+        rotAnim.queuedTurns = 0;
+        rotAnim.queuedOptions = null;
         rotAnim.compassDetentFired = false;
         l2State = stepDir > 0 ? L2_STATES.ROTATING_CW : L2_STATES.ROTATING_CCW;
         return true;
       }
-      // Preserve accepted turns even when a third key arrives before the
-      // first detent. Three remaining quarters equal one in reverse.
+      // Preserve accepted modulo-4 intent across rapid bursts; 3 remaining quarters fold to 1 in reverse.
       const turns = rotAnim.queuedTurns + stepDir;
       rotAnim.queuedTurns = Math.abs(turns) === 3 ? -Math.sign(turns) : turns;
-      rotAnim.queuedOptions = turns ? opts : null;
+      rotAnim.queuedOptions = null;
+      rotAnim.onDetent = nextDetent || null;
+      rotAnim.onComplete = nextComplete || null;
       return true;
     }
 
@@ -704,7 +739,8 @@ export function createTrayRig(options = {}) {
     rotAnim.startTheta = 0;
     rotAnim.targetTheta = stepDir * Math.PI * 0.5;
     rotAnim.currentTheta = 0;
-    rotAnim.queuedTurns = 0; rotAnim.queuedOptions = null;
+    rotAnim.queuedTurns = 0;
+    rotAnim.queuedOptions = null;
     rotAnim.compassDetentFired = false;
     rotAnim.onDetent = typeof opts.onDetent === 'function' ? opts.onDetent : null;
     rotAnim.onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
@@ -1069,34 +1105,67 @@ export function createTrayRig(options = {}) {
       }
     }
 
-    // 2. TRAY_ROTATE_90 (160ms, 145ms compass detent)
+    // 2. TRAY_ROTATE_90 (160ms, 145ms compass detent on final visible arrival; carry overflow dt across queued segments)
     if (rotAnim.active) {
-      rotAnim.elapsedMs += dt;
-      const u = clamp01(rotAnim.elapsedMs / rotAnim.durationMs);
-      const eased = easeSluiceRotate(u);
-      rotAnim.currentTheta = rotAnim.startTheta + (rotAnim.targetTheta - rotAnim.startTheta) * eased;
+      let remDt = dt;
+      let guard = 0;
+      while (rotAnim.active && remDt > 0 && guard++ < 8) {
+        const need = Math.max(0, rotAnim.durationMs - rotAnim.elapsedMs);
+        const take = Math.min(remDt, need);
+        rotAnim.elapsedMs += take;
+        remDt -= take;
 
-      if (!rotAnim.compassDetentFired && rotAnim.elapsedMs >= KINEMATICS.COMPASS_DETENT_MS && rotAnim.targetTheta !== 0) {
-        rotAnim.compassDetentFired = true;
-        compassOrientation = normalizeRotation(rotation + rotAnim.dir);
-        if (rotAnim.onDetent) rotAnim.onDetent(compassOrientation);
-      }
+        const u = clamp01(rotAnim.elapsedMs / rotAnim.durationMs);
+        const eased = easeSluiceRotate(u);
+        rotAnim.currentTheta = rotAnim.startTheta + (rotAnim.targetTheta - rotAnim.startTheta) * eased;
 
-      if (rotAnim.elapsedMs >= rotAnim.durationMs) {
-        if (rotAnim.targetTheta !== 0) {
-          rotation = normalizeRotation(rotation + rotAnim.dir);
+        const detentAtMs = rotAnim.durationMs >= KINEMATICS.COMPASS_DETENT_MS
+          ? KINEMATICS.COMPASS_DETENT_MS
+          : Math.max(0, rotAnim.durationMs - 15);
+        if (!rotAnim.compassDetentFired && rotAnim.queuedTurns === 0 && rotAnim.elapsedMs >= detentAtMs) {
+          rotAnim.compassDetentFired = true;
+          compassOrientation = acceptedRotation;
+          if (!isVeiled() && rotAnim.onDetent) rotAnim.onDetent(compassOrientation);
         }
-        compassOrientation = rotation;
-        const queued = rotAnim.queuedTurns, options = rotAnim.queuedOptions;
-        const cb = rotAnim.onComplete;
-        rotAnim.active = false;
-        rotAnim.currentTheta = 0;
-        rotAnim.queuedTurns = 0; rotAnim.queuedOptions = null;
-        rotAnim.onDetent = null;
-        rotAnim.onComplete = null;
-        l2State = L2_STATES.RESTING_ALIGNED;
-        if (cb) cb(rotation);
-        continueTurn(queued, options);
+
+        if (rotAnim.elapsedMs >= rotAnim.durationMs) {
+          if (rotAnim.targetTheta !== 0) {
+            rotation = normalizeRotation(rotation + rotAnim.dir);
+          }
+          compassOrientation = rotation;
+          if (rotAnim.queuedTurns !== 0) {
+            const stepDir = rotAnim.queuedTurns < 0 ? -1 : 1;
+            rotAnim.queuedTurns -= stepDir;
+            rotAnim.dir = stepDir;
+            rotAnim.elapsedMs = 0;
+            rotAnim.durationMs = KINEMATICS.TRAY_ROTATE_90_MS;
+            rotAnim.startTheta = 0;
+            rotAnim.targetTheta = stepDir * Math.PI * 0.5;
+            rotAnim.currentTheta = 0;
+            rotAnim.compassDetentFired = false;
+            l2State = stepDir > 0 ? L2_STATES.ROTATING_CW : L2_STATES.ROTATING_CCW;
+          } else {
+            rotation = acceptedRotation;
+            compassOrientation = acceptedRotation;
+            const onDetent = rotAnim.onDetent;
+            const detentFired = rotAnim.compassDetentFired;
+            const cb = rotAnim.onComplete;
+            rotAnim.active = false;
+            rotAnim.dir = 0;
+            rotAnim.elapsedMs = 0;
+            rotAnim.startTheta = 0;
+            rotAnim.targetTheta = 0;
+            rotAnim.currentTheta = 0;
+            rotAnim.queuedTurns = 0;
+            rotAnim.queuedOptions = null;
+            rotAnim.compassDetentFired = false;
+            rotAnim.onDetent = null;
+            rotAnim.onComplete = null;
+            l2State = L2_STATES.RESTING_ALIGNED;
+            if (!detentFired && !isVeiled() && onDetent) onDetent(compassOrientation);
+            if (cb) cb(rotation);
+          }
+        }
       }
     }
 
@@ -1507,6 +1576,7 @@ export function createTrayRig(options = {}) {
       latchOffsetY: veilAnim.latchOffsetY,
       inputBufferOpen: veilAnim.inputBufferOpen,
       rotation,
+      acceptedRotation,
       compassOrientation,
       rotating: rotAnim.active,
       thetaRad,
@@ -1550,6 +1620,7 @@ export function createTrayRig(options = {}) {
     snapVeilClosed,
     openFromPause,
     rotate,
+    settleRotation,
     setTraceChain,
     setLeadStub,
     clearLeadStub,
@@ -1572,6 +1643,7 @@ export function createTrayRig(options = {}) {
     isRotating: () => rotAnim.active,
     isIdle,
     getRotation: () => rotation,
+    getAcceptedRotation: () => acceptedRotation,
     getCompassOrientation: () => compassOrientation,
     getRotationRad,
     getRotationScale,

@@ -4922,11 +4922,12 @@ export function createBoard3DRenderer(options = {}) {
       : assayPath.reduce((acc, idx) => acc + (veinSet.has(idx) ? 1 : 0), 0);
 
     // Conduits, ghost-trace demo, focus ring & glint bracket
+    const acceptedRot = frame && frame.acceptedRotation !== undefined ? frame.acceptedRotation : baseRot;
     let ghostVisible = false;
     if (tumble.active) {
       syncConduits([], { kind: 'none' });
       ghostBeadMesh.visible = false;
-      syncFocusRing(-1, baseRot);
+      syncFocusRing(-1, acceptedRot);
       syncGlintBracket(-1);
     } else if (isAssay) {
       syncConduits(assayPath, {
@@ -4935,7 +4936,7 @@ export function createBoard3DRenderer(options = {}) {
         isSpecimen: state.assayPathIsSpecimen,
       });
       ghostBeadMesh.visible = false;
-      syncFocusRing(state.focusedVisualIndex, baseRot);
+      syncFocusRing(state.focusedVisualIndex, acceptedRot);
       syncGlintBracket(-1);
     } else {
       const claimPath = frame?.seamClaimFx?.path?.length >= 2 ? frame.seamClaimFx.path : null;
@@ -4972,7 +4973,7 @@ export function createBoard3DRenderer(options = {}) {
         });
         ghostBeadMesh.visible = false;
       }
-      syncFocusRing(state.focusedVisualIndex, baseRot);
+      syncFocusRing(state.focusedVisualIndex, acceptedRot);
       syncGlintBracket(state.glintCellIndex);
     }
     stats.ghostTraceVisible = ghostVisible;
@@ -5305,9 +5306,17 @@ export function createBoard3DRenderer(options = {}) {
     };
   }
 
-  function projectCellRects() {
+  function syncTrayTransformForProjection() {
+    const trayAngleRad = currentTrayAngleRad();
+    lastTrayRotScale = computeTrayRotationScale(trayAngleRad, lastFraming);
+    trayGroup.rotation.y = -trayAngleRad;
+    trayGroup.scale.setScalar(lastTrayRotScale);
     trayGroup.updateMatrixWorld(true);
     camera.updateMatrixWorld(true);
+  }
+
+  function projectCellRects() {
+    syncTrayTransformForProjection();
     const n = state.spec.gridSize;
     const rot = rig ? rig.getRotation() : state.rotation;
     const rects = new Array(n * n);
@@ -5320,8 +5329,7 @@ export function createBoard3DRenderer(options = {}) {
 
   function hitTestCell(localX, localY) {
     if (viewW <= 0 || viewH <= 0) return null;
-    trayGroup.updateMatrixWorld(true);
-    camera.updateMatrixWorld(true);
+    syncTrayTransformForProjection();
 
     const spec = state.spec;
     const n = spec.gridSize;

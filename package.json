@@ -33,7 +33,8 @@
     "test:defs": "node --test tests-node/defs.test.mjs",
     "test:deadline": "node --test tests-node/deadline.test.mjs",
     "test:round-isolation": "node --test tests-node/round-isolation.test.mjs",
-    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/defs.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs tests-node/ui.test.mjs tests-node/specimen-main.test.mjs tests-node/audio.test.mjs tests-node/fonts.test.mjs tests-node/art.test.mjs tests-node/board3d.test.mjs tests-node/meshes.test.mjs tests-node/deadline.test.mjs tests-node/round-isolation.test.mjs",
+    "test:turn-pose": "node --test tests-node/turn-pose.test.mjs",
+    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/defs.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs tests-node/ui.test.mjs tests-node/specimen-main.test.mjs tests-node/audio.test.mjs tests-node/fonts.test.mjs tests-node/art.test.mjs tests-node/board3d.test.mjs tests-node/meshes.test.mjs tests-node/deadline.test.mjs tests-node/round-isolation.test.mjs tests-node/turn-pose.test.mjs",
     "pretest": "npm run test:node && npm run check:facts && npm run check:pipeline"
   }
 }

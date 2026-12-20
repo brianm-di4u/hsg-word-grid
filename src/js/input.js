@@ -1492,6 +1492,10 @@ export function createInputController(options = {}) {
     const turnRoundId = roundId;
     if (rig && typeof rig.rotate === 'function') {
       rig.rotate(stepDir, {
+        onDetent: (orient) => {
+          if (turnRoundId !== roundId) return;
+          callbacks.onTurnDetent?.(orient, turnRoundId);
+        },
         onComplete: () => {
           if (turnRoundId !== roundId) return;
           onRotationComplete(undefined, turnRoundId);

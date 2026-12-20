@@ -600,6 +600,16 @@ export function createGameController(opts = {}) {
     });
   }
 
+  function reconcileTurnForRendererChange() {
+    if (rig.isRotating()) {
+      audio.cancelTrayRotate();
+      rig.settleRotation({ silent: true });
+    }
+    if (R.board && rig.getRotation() !== R.rotation) {
+      rig.configure({ rotation: R.rotation });
+    }
+  }
+
   function rehydrateSwappedRenderer(wasVeiled) {
     activeRenderer.setBoard({ ...lastBoardSpec, rotation: R.rotation, orientationMode: R.orientationMode });
     activeRenderer.setState({ ...lastViewState, veiled: wasVeiled, orientationMode: R.orientationMode, motionProfile: getMotion() });
@@ -613,12 +623,12 @@ export function createGameController(opts = {}) {
         getCellRects: () => activeRenderer.projectCellRects(),
       });
     }
+    activeRenderer.renderFrame();
     if (ariaGrid) {
       if (wasVeiled) ariaGrid.stripForVeil();
       else if (R.board) syncAria();
       else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
     }
-    activeRenderer.renderFrame();
   }
 
   function clearDeferredWarmup() {
@@ -694,13 +704,13 @@ export function createGameController(opts = {}) {
           getCellRects: () => activeRenderer.projectCellRects(),
         });
       }
+      if (renderInitial) activeRenderer.renderFrame();
       if (ariaGrid) {
         if (rig.isVeiled()) ariaGrid.stripForVeil();
         else if (R.board) syncAria();
         else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
       }
       if (typeof syncQualityStatusUi === 'function') syncQualityStatusUi();
-      if (renderInitial) activeRenderer.renderFrame();
     }
     return activeRendererType;
   }
@@ -756,10 +766,13 @@ export function createGameController(opts = {}) {
   function downgradeTo25D(reason = 'fallback') {
     if (destroyed) return false;
     clearDeferredWarmup();
+    reconcileTurnForRendererChange();
     if (rendererInitialized && activeRendererType === 'canvas25d') {
       if (reason) fallbackReason = String(reason);
       activeQualityTier = '25d';
       stampRendererAttr('canvas25d', '25d');
+      activeRenderer?.renderFrame?.();
+      if (ariaGrid && !rig.isVeiled() && R.board) syncAria();
       return false;
     }
     if (activeRenderer?.isTumbling?.()) skipActiveTumble({ silent: true });
@@ -781,6 +794,7 @@ export function createGameController(opts = {}) {
   function switchRenderer(target = 'canvas25d', swOpts = {}) {
     if (destroyed) return activeRendererType;
     clearDeferredWarmup();
+    reconcileTurnForRendererChange();
     const want = target === 'webgl3d' ? 'webgl3d' : 'canvas25d';
     const desiredTier =
       swOpts.qualityTier === 'high' || swOpts.qualityTier === 'ultra'
@@ -792,11 +806,15 @@ export function createGameController(opts = {}) {
         activeQualityTier = applied || desiredTier;
         stampRendererAttr('webgl3d', activeQualityTier);
         if (input) input.setLayout(activeRenderer.getLayout());
+        activeRenderer.renderFrame();
         if (ariaGrid) {
           if (rig.isVeiled()) ariaGrid.stripForVeil();
           else if (R.board) syncAria();
           else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
         }
+      } else {
+        activeRenderer?.renderFrame?.();
+        if (ariaGrid && !rig.isVeiled() && R.board) syncAria();
       }
       return activeRendererType;
     }
@@ -836,6 +854,7 @@ export function createGameController(opts = {}) {
   function applyGraphicsQualityLive({ fromUser = false } = {}) {
     if (destroyed) return getResolvedQualityTier();
     clearDeferredWarmup();
+    reconcileTurnForRendererChange();
     const setting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
     if (fromUser) {
       explicitQualitySwitch = true;
@@ -853,6 +872,8 @@ export function createGameController(opts = {}) {
         fallbackReason = plan.fallbackReason || webglProbeResult.why || fallbackReason;
         activeQualityTier = '25d';
         stampRendererAttr('canvas25d', '25d');
+        activeRenderer?.renderFrame?.();
+        if (ariaGrid && !rig.isVeiled() && R.board) syncAria();
       }
     } else if (rendererInitialized && activeRendererType === 'webgl3d') {
       if (activeRenderer?.setQuality) {
@@ -864,6 +885,7 @@ export function createGameController(opts = {}) {
       fallbackReason = null;
       stampRendererAttr('webgl3d', activeQualityTier);
       if (input) input.setLayout(activeRenderer.getLayout());
+      activeRenderer.renderFrame();
       if (ariaGrid) {
         if (rig.isVeiled()) ariaGrid.stripForVeil();
         else if (R.board) syncAria();
@@ -1003,7 +1025,13 @@ export function createGameController(opts = {}) {
         supFoc = false; gFoc = true; renderer.setState({ focusedVisualIndex: vIdx });
         audio.playCue('ui_focus_brush', { row: vr, col: vc, gridSize: R.gridSize });
       },
+      onTurnDetent: (orient, roundId) => {
+        if (destroyed || rig.isVeiled()) return;
+        if (roundId !== undefined && roundId !== R.run?.id) return;
+        audio.playCue('tray_rotate_detent', { rotation: orient, phase: 'detent' });
+      },
       onTurnSettled: () => {
+        turnSettledInStep = true;
         // Rig completion occurs inside the frame, before WebGL has updated
         // its projection. Read the final rectangles after the frame returns.
         const run = R.run;
@@ -1016,13 +1044,22 @@ export function createGameController(opts = {}) {
         R.rotation = res.nextRotation;
         setRotateNudge(false);
         storage.updateOnboarding({ hasUsedRotate: true });
-        audio.playCue('tray_rotate', { dir: res.dir, rotation: res.nextRotation });
+        if (getMotion() !== 'reduced') {
+          audio.playCue('tray_rotate', { dir: res.dir, rotation: res.nextRotation, phase: 'slide' });
+        }
         if (gFoc) renderer.setState({ focusedVisualIndex: res.focusedVisualIndex });
         else renderer.requestRender();
         syncAria();
         // Relabel first. A turn made with a separate button keeps its own focus.
         if (gridOwnsFocus && !rig.isVeiled()) {
           ariaGrid.setFocusedVisualIndex(res.focusedVisualIndex, { focusDom: true });
+        }
+        if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY) {
+          if (R.mode === 'daily' && !R.isPracticeDaily) {
+            storage.flushDailyCheckpoint({ rotation: R.rotation, remainingMs: scheduler.getRemainingMs() });
+          } else {
+            saveCurrentActiveRun(false);
+          }
         }
         if (inAssayScreen()) ui.setAssayForensicsMeta({ rotation: R.rotation });
       },
@@ -1031,6 +1068,8 @@ export function createGameController(opts = {}) {
       onEscapeEmpty: () => {},
     },
   });
+
+  let turnSettledInStep = false;
 
   const specimenUi = createSpecimenCaseController({
     document: doc, clock: clk, specimensData: specData, getSaveState: () => storage.getState(),
@@ -1093,9 +1132,13 @@ export function createGameController(opts = {}) {
     storage.updateSettings(partial);
     const st = storage.getState().settings;
     ui.applyPreferences(st);
-    if (getMotion() === 'reduced') ui.ceremony.finishPresentation();
-    rig.setMotionProfile(getMotion());
-    audio.setMotionProfile(getMotion());
+    const nextMotion = getMotion();
+    if (nextMotion === 'reduced') {
+      ui.ceremony.finishPresentation();
+      audio.cancelTrayRotate();
+    }
+    audio.setMotionProfile(nextMotion);
+    rig.setMotionProfile(nextMotion);
     if (partial && partial.audio) {
       const cur = audio.getDebugState();
       const sfx = st.audio.sfxVolume ?? AUDIO.defaultSfxVolume;
@@ -1110,9 +1153,10 @@ export function createGameController(opts = {}) {
     if (partial && partial.graphicsQuality !== undefined) {
       applyGraphicsQualityLive({ fromUser: true });
     }
-    renderer.setState({ highContrast: st.contrast === 'high', orientationMode: R.orientationMode, motionProfile: getMotion() });
+    renderer.setState({ highContrast: st.contrast === 'high', orientationMode: R.orientationMode, motionProfile: nextMotion });
+    if (rendererInitialized) renderer.renderFrame();
     if (R.active && R.mode !== 'relaxed' && ui.getScreen() === S.S07_ACTIVE_PLAY) {
-      if (getMotion() === 'reduced') stopHourglassTicker();
+      if (nextMotion === 'reduced') stopHourglassTicker();
       else startHourglassTicker();
     }
     syncLayoutAll({ immediate: true });
@@ -1349,12 +1393,7 @@ export function createGameController(opts = {}) {
     const scr = ui.getScreen();
     if ((scr !== S.S07_ACTIVE_PLAY && !inAssayScreen(scr)) || rig.isVeiled()) return null;
     clearGhost();
-    const res = input.rotateTray(dir < 0 ? -1 : 1);
-    if (R.active && scr === S.S07_ACTIVE_PLAY) {
-      if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({rotation:R.rotation,remainingMs:scheduler.getRemainingMs()});
-      else saveCurrentActiveRun(false);
-    }
-    return res;
+    return input.rotateTray(dir < 0 ? -1 : 1);
   }
 
   function centersForPath(path) {
@@ -1886,9 +1925,11 @@ export function createGameController(opts = {}) {
     R.manualPaused = isManualPause;
     stopHourglassTicker();
     clearGhost(); setRotateNudge(false); clrFoc(); input.abortActiveDrag('pause'); input.setVeiled(true);
-    rig.snapVeilClosed(); renderer.snapVeilClosed(); ariaGrid.stripForVeil(); scheduler.pause();
-    // Finish the accepted turn under the lid before the tray can reopen.
-    rig.configure({ rotation: R.rotation });
+    audio.cancelTrayRotate();
+    // Finish the accepted turn silently under the lid before rendering the veiled frame.
+    rig.snapVeilClosed();
+    if (rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
+    renderer.snapVeilClosed(); ariaGrid.stripForVeil(); scheduler.pause();
     if (R.mode === 'daily' && !R.isPracticeDaily) {
       storage.flushDailyCheckpoint({ rotation:R.rotation, remainingMs: scheduler.getRemainingMs(), paused: isManualPause });
     } else {
@@ -1905,7 +1946,7 @@ export function createGameController(opts = {}) {
     if (!R.active || ui.getScreen() !== S.S08_PAUSED_VEILED) return false;
     R.manualPaused = false;
     ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); renderer.openFromPause(); input.setVeiled(false); scheduler.resume();
-    syncLayoutAll({ immediate: true }); syncHud(); syncAria(); renderer.renderFrame();
+    syncLayoutAll({ immediate: true }); renderer.renderFrame(); syncHud(); syncAria();
     if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ rotation:R.rotation, remainingMs: scheduler.getRemainingMs(), paused: false });
     else saveCurrentActiveRun(false);
     startHourglassTicker();
@@ -1989,6 +2030,9 @@ export function createGameController(opts = {}) {
     }
     disarmBackGuard(); hideBackNote(); // a finished round has nothing left to lose, so Back leaves at once
     R.active = false; stopHourglassTicker(); scheduler.stop(); clearGhost(); setRotateNudge(false); hideRelaxedConfirm();
+    audio.cancelTrayRotate();
+    rig.settleRotation({ silent: true });
+    if (rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
     if (R.glintCube >= 0) { R.glintCube = -1; renderer.setState({ glintCellIndex: -1 }); }
     const exp = input.onRoundExpire(run.id);
     R.autoBanked = 0;
@@ -2857,7 +2901,25 @@ export function createGameController(opts = {}) {
       };
       on(win, 'resize', onRes); on(win, 'orientationchange', onRes);
       const mq = win.matchMedia?.('(prefers-reduced-motion: reduce)');
-      if (mq?.addEventListener) { const f = () => { const m = getMotion(); if (m === 'reduced') ui.ceremony.finishPresentation(); rig.setMotionProfile(m); audio.setMotionProfile(m); renderer.setState({ motionProfile: m }); }; mq.addEventListener('change', f); unbinds.push(() => mq.removeEventListener('change', f)); }
+      if (mq?.addEventListener) {
+        const f = () => {
+          const m = getMotion();
+          ui.applyPreferences(storage.getState().settings);
+          if (m === 'reduced') {
+            ui.ceremony.finishPresentation();
+            audio.cancelTrayRotate();
+          }
+          audio.setMotionProfile(m);
+          rig.setMotionProfile(m);
+          renderer.setState({ motionProfile: m });
+          if (rendererInitialized) {
+            renderer.renderFrame();
+            if (!rig.isVeiled() && R.board) syncAria();
+          }
+        };
+        mq.addEventListener('change', f);
+        unbinds.push(() => mq.removeEventListener('change', f));
+      }
     }
     storage.attachStorageSync(win || null);
     unbinds.push(storage.subscribe((ev) => {
@@ -2981,11 +3043,16 @@ export function createGameController(opts = {}) {
     ensureRendererReady({ renderInitial: false });
     if (!clk.isDeterministic()) { clk.freeze(); rig.setClockMode('frozen_deterministic'); }
     const res = clk.step(ms);
+    turnSettledInStep = false;
     if (res.dt > 0) {
       if (renderer.step) renderer.step(res.dt);
       rig.step(res.dt);
     }
     renderer.renderFrame();
+    if (turnSettledInStep && !rig.isRotating() && !rig.isVeiled() && R.board) {
+      turnSettledInStep = false;
+      syncAria();
+    }
     if (R.active) syncHud();
     return getState();
   }
