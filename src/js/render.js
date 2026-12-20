@@ -2998,14 +2998,28 @@ export function createTrayRenderer(options = {}) {
     }
   }
 
+  function isCurrentlyVeiled() {
+    return forceVeiled || Boolean(rig && rig.isVeiled());
+  }
+
+  function stopIdleRaf() {
+    if (rafId !== null && !inFrame && !needsAnimation()) {
+      cancelRaf(rafId);
+      rafId = null;
+      lastRafTs = null;
+    }
+  }
+
   function requestRender() {
     if (destroyed) return;
     if (clock.isDeterministic()) {
       renderFrame();
+      stopIdleRaf();
       return;
     }
     if (!needsAnimation()) {
       renderFrame();
+      stopIdleRaf();
       return;
     }
     scheduleRaf();
@@ -3031,6 +3045,7 @@ export function createTrayRenderer(options = {}) {
       tumble.onComplete = null;
       tumble.completeFired = true;
       renderFrame();
+      stopIdleRaf();
       if (typeof opts.onComplete === 'function') {
         opts.onComplete({ skipped: false, instant: true, landingTimestampsMs: [...tumblePlan.landingTimestampsMs] });
       }
@@ -3054,6 +3069,11 @@ export function createTrayRenderer(options = {}) {
     const cb = tumble.onComplete;
     tumble.onComplete = null;
     renderFrame();
+    stopIdleRaf();
+    if (isCurrentlyVeiled()) {
+      tumble.completeFired = true;
+      return true;
+    }
     if (!tumble.completeFired) {
       tumble.completeFired = true;
       if (cb) cb({ skipped: true, landingTimestampsMs: tumble.plan ? [...tumble.plan.landingTimestampsMs] : [] });
@@ -3063,9 +3083,12 @@ export function createTrayRenderer(options = {}) {
 
   function snapVeilClosed() {
     tumble.active = false;
+    tumble.elapsedMs = tumble.durationMs;
     tumble.onComplete = null;
+    tumble.completeFired = true;
     forceVeiled = true;
     renderFrame();
+    stopIdleRaf();
   }
 
   function openFromPause() {
@@ -3206,7 +3229,12 @@ export function createTrayRenderer(options = {}) {
     if (typeof next.highContrast === 'boolean') viewState.highContrast = next.highContrast;
     if (typeof next.isAssay === 'boolean') viewState.isAssay = next.isAssay;
     if (typeof next.veiled === 'boolean') forceVeiled = next.veiled;
-    if (next.motionProfile === 'reduced' || next.motionProfile === 'full') viewState.motionProfile = next.motionProfile;
+    if (next.motionProfile === 'reduced' || next.motionProfile === 'full') {
+      viewState.motionProfile = next.motionProfile;
+      if (viewState.motionProfile === 'reduced' && tumble.active) {
+        skipTumble();
+      }
+    }
     if (next.orientationMode === 'aligned' || next.orientationMode === 'random') {
       board.orientationMode = next.orientationMode;
     }

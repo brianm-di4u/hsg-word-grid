@@ -5481,14 +5481,24 @@ export function createBoard3DRenderer(options = {}) {
     rafId = requestRaf(onRafFrame);
   }
 
+  function stopIdleRaf() {
+    if (rafId !== null && !inFrame && !needsAnimation()) {
+      cancelRaf(rafId);
+      rafId = null;
+      lastRafTs = null;
+    }
+  }
+
   function requestRender() {
     if (destroyed) return;
     if (clock.isDeterministic()) {
       renderFrame();
+      stopIdleRaf();
       return;
     }
     if (!needsAnimation()) {
       renderFrame();
+      stopIdleRaf();
       return;
     }
     scheduleRaf();
@@ -5516,6 +5526,7 @@ export function createBoard3DRenderer(options = {}) {
       tumble.onComplete = null;
       tumble.completeFired = true;
       renderFrame();
+      stopIdleRaf();
       if (typeof opts.onComplete === 'function') {
         opts.onComplete({ skipped: false, instant: true, landingTimestampsMs: [...plan.landingTimestampsMs] });
       }
@@ -5539,6 +5550,11 @@ export function createBoard3DRenderer(options = {}) {
     const cb = tumble.onComplete;
     tumble.onComplete = null;
     renderFrame();
+    stopIdleRaf();
+    if (isCurrentlyVeiled()) {
+      tumble.completeFired = true;
+      return true;
+    }
     if (!tumble.completeFired) {
       tumble.completeFired = true;
       if (cb) cb({ skipped: true, landingTimestampsMs: tumble.plan ? [...tumble.plan.landingTimestampsMs] : [] });
@@ -5548,10 +5564,13 @@ export function createBoard3DRenderer(options = {}) {
 
   function snapVeilClosed() {
     tumble.active = false;
+    tumble.elapsedMs = tumble.durationMs;
     tumble.onComplete = null;
+    tumble.completeFired = true;
     rotAnim.active = false;
     state.veiled = true;
     renderFrame();
+    stopIdleRaf();
   }
 
   function openFromPause() {
@@ -5762,7 +5781,20 @@ export function createBoard3DRenderer(options = {}) {
     if (typeof next.highContrast === 'boolean') state.highContrast = next.highContrast;
     if (typeof next.isAssay === 'boolean') state.isAssay = next.isAssay;
     if (typeof next.veiled === 'boolean') state.veiled = next.veiled;
-    if (next.motionProfile === 'reduced' || next.motionProfile === 'full') state.motionProfile = next.motionProfile;
+    if (next.motionProfile === 'reduced' || next.motionProfile === 'full') {
+      state.motionProfile = next.motionProfile;
+      if (state.motionProfile === 'reduced') {
+        if (rotAnim.active) {
+          rotAnim.active = false;
+          state.rotation = rotAnim.nextRotation;
+          rotAnim.currentAngle = state.rotation * (Math.PI * 0.5);
+          const rcb = rotAnim.onComplete;
+          rotAnim.onComplete = null;
+          if (rcb && !isCurrentlyVeiled()) rcb(state.rotation);
+        }
+        if (tumble.active) skipTumble();
+      }
+    }
     if (next.orientationMode === 'aligned' || next.orientationMode === 'random') {
       if (state.orientationMode !== next.orientationMode) {
         state.orientationMode = next.orientationMode;

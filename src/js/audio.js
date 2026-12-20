@@ -2225,7 +2225,11 @@ export function createAudioEngine(options = {}) {
 
   function setMotionProfile(next) {
     motionProfile = next === 'reduced' ? 'reduced' : 'full';
-    if (motionProfile === 'reduced') cancelTrayRotate(10);
+    if (motionProfile === 'reduced') {
+      cancelTrayRotate(10);
+      if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
+      else activeTumbleVoices.length = 0;
+    }
   }
 
   function resetBeat1BWave() {

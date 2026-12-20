@@ -1128,17 +1128,46 @@ export function createGameController(opts = {}) {
     if (rb) rb.disabled = !storage.getStatus().canResetSave;
   }
 
+  function applyMotionProfile(nextMotion = getMotion(), { renderNow = true } = {}) {
+    const m = nextMotion === 'reduced' ? 'reduced' : 'full';
+    const covered = rig.isVeiled() || ui.getScreen() === S.S06_PRE_START_VEILED || ui.getScreen() === S.S08_PAUSED_VEILED;
+    if (m === 'reduced') {
+      ui.ceremony.finishPresentation();
+      audio.cancelTrayRotate();
+      rig.setMotionProfile('reduced');
+      if (R.board && rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
+      if (covered) {
+        if (renderer.isTumbling()) {
+          audio.cancelTumble(25, { silent: true });
+          renderer.snapVeilClosed();
+        }
+      } else {
+        skipActiveTumble({ silent: true });
+      }
+      audio.setMotionProfile('reduced');
+    } else {
+      audio.setMotionProfile('full');
+      rig.setMotionProfile('full');
+    }
+    renderer.setState({ motionProfile: m });
+    if (R.active && R.mode !== 'relaxed' && !R.manualPaused && ui.getScreen() === S.S07_ACTIVE_PLAY) {
+      if (m === 'reduced') stopHourglassTicker();
+      else startHourglassTicker();
+      syncHud();
+    }
+    if (renderNow && rendererInitialized) {
+      renderer.renderFrame();
+      if (rig.isVeiled()) ariaGrid.stripForVeil();
+      else if (R.board) syncAria();
+    }
+    return m;
+  }
+
   function applySettings(partial) {
     storage.updateSettings(partial);
     const st = storage.getState().settings;
     ui.applyPreferences(st);
-    const nextMotion = getMotion();
-    if (nextMotion === 'reduced') {
-      ui.ceremony.finishPresentation();
-      audio.cancelTrayRotate();
-    }
-    audio.setMotionProfile(nextMotion);
-    rig.setMotionProfile(nextMotion);
+    const nextMotion = applyMotionProfile(getMotion(), { renderNow: false });
     if (partial && partial.audio) {
       const cur = audio.getDebugState();
       const sfx = st.audio.sfxVolume ?? AUDIO.defaultSfxVolume;
@@ -1155,10 +1184,6 @@ export function createGameController(opts = {}) {
     }
     renderer.setState({ highContrast: st.contrast === 'high', orientationMode: R.orientationMode, motionProfile: nextMotion });
     if (rendererInitialized) renderer.renderFrame();
-    if (R.active && R.mode !== 'relaxed' && ui.getScreen() === S.S07_ACTIVE_PLAY) {
-      if (nextMotion === 'reduced') stopHourglassTicker();
-      else startHourglassTicker();
-    }
     syncLayoutAll({ immediate: true });
     syncSettingsUi();
   }
@@ -1774,8 +1799,9 @@ export function createGameController(opts = {}) {
     } else {
       rig.openFromPause();
       const onSettled = () => {
-        if (destroyed || run !== R.run || run.cancelled) return;
-        if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY) {
+        if (destroyed || run !== R.run || run.cancelled || run.tumbleSettled) return;
+        run.tumbleSettled = true;
+        if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && !rig.isVeiled()) {
           scheduler.resume();
           input.onTumbleComplete(run.id);
           if (R.ruleset !== 'classic') rig.triggerFrame1VeinGleam();
@@ -2903,19 +2929,8 @@ export function createGameController(opts = {}) {
       const mq = win.matchMedia?.('(prefers-reduced-motion: reduce)');
       if (mq?.addEventListener) {
         const f = () => {
-          const m = getMotion();
           ui.applyPreferences(storage.getState().settings);
-          if (m === 'reduced') {
-            ui.ceremony.finishPresentation();
-            audio.cancelTrayRotate();
-          }
-          audio.setMotionProfile(m);
-          rig.setMotionProfile(m);
-          renderer.setState({ motionProfile: m });
-          if (rendererInitialized) {
-            renderer.renderFrame();
-            if (!rig.isVeiled() && R.board) syncAria();
-          }
+          applyMotionProfile(getMotion());
         };
         mq.addEventListener('change', f);
         unbinds.push(() => mq.removeEventListener('change', f));
@@ -2936,6 +2951,8 @@ export function createGameController(opts = {}) {
       else {
         if (ev.type === 'external_merge') {
           syncSeenBoardsFromStorage();
+          ui.applyPreferences(storage.getState().settings);
+          applyMotionProfile(getMotion());
           applyGraphicsQualityLive({ fromUser: false });
         }
         refreshTitle(); syncSettingsUi(); if (ui.getScreen() === S.S04_SPECIMEN_CASE) specimenUi.render();

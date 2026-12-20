@@ -521,15 +521,35 @@ export function createTrayRig(options = {}) {
     motionProfile = next === 'reduced' ? 'reduced' : 'full';
     if (particles) particles.setMotionProfile(motionProfile);
     if (motionProfile === 'reduced') {
-      // Snap in-flight motion cleanly to settled endpoints
+      // Snap in-flight sweeps cleanly to settled endpoints while preserving opaque cover & static reduced feedback
+      const covered = renderMode === RENDER_MODES.VEILED || l2State === L2_STATES.VEILED_CLOSED;
       if (rotAnim.active) {
-        settleRotation({ silent: false });
+        settleRotation({ silent: covered });
       }
       if (veilAnim.active) {
         veilAnim.active = false;
+        veilAnim.elapsedMs = veilAnim.durationMs;
         veilAnim.openProgress = 1;
         veilAnim.latchOffsetY = 0;
-        l2State = L2_STATES.RESTING_ALIGNED;
+        veilAnim.inputBufferOpen = false;
+        if (!covered) l2State = L2_STATES.RESTING_ALIGNED;
+        if (particles) particles.setVeiled(isVeiled());
+        const cb = veilAnim.onComplete;
+        veilAnim.onComplete = null;
+        if (cb && !covered) cb({ landingTimestampsMs: veilAnim.landingTimestampsMs });
+      }
+      frame1VeinGleam.active = false;
+      brassGleam.active = false;
+      trace.settling.clear();
+      for (const fx of cubeFx.values()) {
+        fx.delayMs = 0;
+        if (fx.kind === 'claim_confirm') {
+          fx.durationMs = Math.min(fx.durationMs, fx.isBridge ? 200 : fx.isSpecimen ? 180 : 160);
+          fx.holdMs = 0;
+        }
+      }
+      if (seamClaimFx) {
+        seamClaimFx.durationMs = Math.min(seamClaimFx.durationMs, seamClaimFx.isBridge ? 200 : seamClaimFx.isSpecimen ? 180 : 160);
       }
       if (lastLight.active) {
         lastLight.active = false;
@@ -538,6 +558,9 @@ export function createTrayRig(options = {}) {
       if (assay.dimActive) {
         assay.dimActive = false;
         assay.dimProgress = 1;
+      }
+      if (assay.showdownActive) {
+        assay.showdownActive = false;
       }
       if (assay.cascadeActive) {
         assay.cascadeActive = false;
