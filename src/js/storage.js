@@ -727,6 +727,7 @@ export function createStorageManager(options = {}) {
   function flagNewerVersion(version) {
     newerVersionBlocked = true;
     detectedSchemaVersion = Number(version);
+    leaveDaily();
     emit({ type: 'newer_version_blocked', detectedSchemaVersion, notice: OD1_NOTICE });
   }
 
@@ -1026,6 +1027,17 @@ export function createStorageManager(options = {}) {
   const hasOfficialDaily = (d) => isValidDateString(d) && Boolean(state.daily_official[d] || state.daily_classic[d]);
 
   function getDailyStatus(dateStr = getLocalDateString(nowEpoch())) {
+    if (newerVersionBlocked) {
+      return {
+        date: dateStr,
+        completed: false,
+        officialRuleset: null,
+        entry: null,
+        inProgress: false,
+        checkpoint: null,
+        isPracticeOnly: true,
+      };
+    }
     const off = state.daily_official[dateStr] || null;
     const cls = state.daily_classic[dateStr] || null;
     const completed = Boolean(off || cls || state.spentDate === dateStr);
@@ -1079,12 +1091,13 @@ export function createStorageManager(options = {}) {
   }
 
   function flushDailyCheckpoint({ foundWords, claimedPaths, remainingMs, rotation, paused, nowEpochMs = nowEpoch() } = {}) {
-    if (!state.dailyInProgress) return { ok: false, reason: 'no_active_checkpoint', persisted: false };
-    if (concurrentDailyPractice) return { ok: false, reason: 'concurrent_daily_practice', persisted: false };
+    if (newerVersionBlocked) return { ok: false, reason: 'newer_version_blocked', persisted: false, checkpoint: null };
+    if (!state.dailyInProgress) return { ok: false, reason: 'no_active_checkpoint', persisted: false, checkpoint: null };
+    if (concurrentDailyPractice) return { ok: false, reason: 'concurrent_daily_practice', persisted: false, checkpoint: null };
     const cp = state.dailyInProgress;
     if (denied || !activeDailyRun || cp.owner !== activeDailyRun.owner) {
       if (!denied) flagConflict('changed');
-      return { ok:false, persisted:false, reason:'not_owner' };
+      return { ok: false, persisted: false, reason: newerVersionBlocked ? 'newer_version_blocked' : 'not_owner', checkpoint: cloneJson(cp) };
     }
     const previous = cloneJson(cp);
     if (rotation !== undefined) cp.rotation = rotation;
@@ -1101,7 +1114,7 @@ export function createStorageManager(options = {}) {
     cp.lastSavedEpochMs = nonNegInt(nowEpochMs, cp.lastSavedEpochMs);
     const res = persist();
     if (!res.persisted) state.dailyInProgress = previous;
-    return { ok: res.persisted, checkpoint: cloneJson(cp), persisted: res.persisted };
+    return { ok: res.persisted, checkpoint: cloneJson(state.dailyInProgress), persisted: res.persisted, reason: res.reason || null };
   }
 
   function resolveDailyCheckpointOnLoad(today = getLocalDateString(nowEpoch()), nowEpochMs = nowEpoch()) {
@@ -1262,6 +1275,7 @@ export function createStorageManager(options = {}) {
   }
 
   function getResumableRun(today = getLocalDateString(nowEpoch()), nowEpochMs = nowEpoch()) {
+    if (newerVersionBlocked) return null;
     const candidates = [];
     const dailyRes = resolveDailyCheckpointOnLoad(today, nowEpochMs);
     if (dailyRes.action === 'resume' && dailyRes.checkpoint && dailyRes.checkpoint.startDate === today) {

@@ -1365,6 +1365,51 @@ export function createGameController(opts = {}) {
     R.prevChainVeinHits = vh;
   }
 
+  function getPauseSaveContext() {
+    const st = storage.getStatus();
+    return {
+      mode: R.mode,
+      isPracticeDaily: Boolean(R.isPracticeDaily),
+      remainingMs: R.mode === 'relaxed' ? 0 : scheduler.getRemainingMs(),
+      newerVersionBlocked: st.newerVersionBlocked,
+      storageAvailable: st.storageAvailable,
+      unsaved: Boolean(R.run?.unsaved),
+    };
+  }
+
+  function syncPauseSaveUi() {
+    if (ui.getScreen() === S.S08_PAUSED_VEILED) ui.updatePauseSaveStatus(getPauseSaveContext());
+  }
+
+  function flushCurrentDailyCheckpoint({ paused, remainingMs } = {}) {
+    if (!R.active || !R.board || R.mode !== 'daily' || R.isPracticeDaily) return false;
+    const run = R.run;
+    const claims = R.claims.map((c) => ({ word: c.word, path: [...c.path] }));
+    const rem = remainingMs !== undefined ? remainingMs : scheduler.getRemainingMs();
+    const finish = (res) => {
+      const cp = res?.checkpoint;
+      const verified = Boolean(
+        R.run === run && res?.persisted && cp &&
+        (!paused || cp.paused) &&
+        claims.every((c) => Array.isArray(cp.foundWords) && cp.foundWords.includes(c.word)),
+      );
+      if (R.run === run) {
+        run.unsaved = !verified;
+        run.lastSaveReason = verified ? null : (res?.reason || (storage.isNewerVersionBlocked() ? 'newer_version_blocked' : 'storage_unavailable'));
+        if (ui.getScreen() === S.S08_PAUSED_VEILED) syncPauseSaveUi();
+      }
+      return verified;
+    };
+    const out = storage.flushDailyCheckpoint({
+      rotation: R.rotation,
+      claimedPaths: claims,
+      foundWords: claims.map((c) => c.word),
+      remainingMs: rem,
+      ...(paused !== undefined ? { paused: Boolean(paused) } : {}),
+    });
+    return out?.then ? out.then(finish) : finish(out);
+  }
+
   function saveCurrentActiveRun(pausedOverride, expected) {
     if (!R.active || !R.board) return false;
     // Neither a dated checkpoint nor an unranked replay owns the ordinary slot.
@@ -1402,14 +1447,22 @@ export function createGameController(opts = {}) {
     };
     const nowEpochMs = clk.epochNow();
     return storage.transaction(() => {
-      const written = storage.saveActiveRun({ ...snapshot, attemptId:run.saved?.attemptId },
+      const written = storage.saveActiveRun({ ...snapshot, attemptId: run.saved?.attemptId },
         { nowEpochMs, expected: expected === undefined ? run.saved : expected });
-      if (written.persisted) run.saved = written.activeRun;
-      if (R.run === run && !written.persisted && !run.unsaved && ui.getScreen() === S.S07_ACTIVE_PLAY) {
-        showBackNote(written.reason === 'tray_changed' ? 'This tab only. Your saved tray is safe.' : 'This tray is unsaved. Retry from Pause.');
+      const ar = written?.activeRun;
+      const verified = Boolean(
+        R.run === run && written?.persisted && ar &&
+        ar.claimedPaths.length === snapshot.claimedPaths.length &&
+        ar.foundWords.join(',') === snapshot.foundWords.join(','),
+      );
+      if (verified) run.saved = ar;
+      if (R.run === run && !verified && !run.unsaved && ui.getScreen() === S.S07_ACTIVE_PLAY) {
+        showBackNote(written?.reason === 'tray_changed' ? 'This tab only. Your saved tray is safe.' : 'This tray is unsaved. Retry from Pause.');
       }
-      run.unsaved = !written.persisted;
-      return written.persisted;
+      run.unsaved = !verified;
+      run.lastSaveReason = verified ? null : (written?.reason || (storage.isNewerVersionBlocked() ? 'newer_version_blocked' : 'storage_unavailable'));
+      if (R.run === run && ui.getScreen() === S.S08_PAUSED_VEILED) syncPauseSaveUi();
+      return verified;
     });
   }
 
@@ -1501,12 +1554,7 @@ export function createGameController(opts = {}) {
     const nextRankIdx = Number.isInteger(R.rankInfo?.rankIndex) ? R.rankInfo.rankIndex : -1;
     if (R.mode === 'relaxed') R.harvestInfo = computeRelaxedHarvest(R.claims, R.board.solved);
     if (!isRes && R.mode === 'daily' && !R.isPracticeDaily) {
-      storage.flushDailyCheckpoint({ rotation:R.rotation,
-        foundWords: [sc.word],
-        claimedPaths: [{ word: sc.word, path: [...path] }],
-        remainingMs: scheduler.getRemainingMs(),
-        paused: false,
-      });
+      flushCurrentDailyCheckpoint({ paused: false });
     } else if (!isRes && R.active) {
       saveCurrentActiveRun(false);
     }
@@ -1957,11 +2005,11 @@ export function createGameController(opts = {}) {
     if (rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
     renderer.snapVeilClosed(); ariaGrid.stripForVeil(); scheduler.pause();
     if (R.mode === 'daily' && !R.isPracticeDaily) {
-      storage.flushDailyCheckpoint({ rotation:R.rotation, remainingMs: scheduler.getRemainingMs(), paused: isManualPause });
+      flushCurrentDailyCheckpoint({ paused: isManualPause });
     } else {
       saveCurrentActiveRun(isManualPause);
     }
-    ui.openPauseVeil({ mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), remainingMs: R.mode === 'relaxed' ? 0 : scheduler.getRemainingMs() });
+    ui.openPauseVeil(getPauseSaveContext());
     syncLayoutAll({ immediate: true }); renderer.renderFrame();
     syncSettingsUi(); audio.suspendForPause(reason);
     ariaGrid.getAnnouncer().announceAssertive('Game paused. Tray veiled.');
@@ -1973,7 +2021,7 @@ export function createGameController(opts = {}) {
     R.manualPaused = false;
     ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); renderer.openFromPause(); input.setVeiled(false); scheduler.resume();
     syncLayoutAll({ immediate: true }); renderer.renderFrame(); syncHud(); syncAria();
-    if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ rotation:R.rotation, remainingMs: scheduler.getRemainingMs(), paused: false });
+    if (R.mode === 'daily' && !R.isPracticeDaily) flushCurrentDailyCheckpoint({ paused: false });
     else saveCurrentActiveRun(false);
     startHourglassTicker();
     audio.resumeFromPause(reason);
@@ -1999,20 +2047,31 @@ export function createGameController(opts = {}) {
       R.manualPaused = true;
       let ok = false;
       if (R.mode === 'daily') {
-        if (!R.isPracticeDaily) ok = storage.flushDailyCheckpoint({ rotation:R.rotation,
-          remainingMs: scheduler.getRemainingMs(), paused: true,
-          claimedPaths: R.claims.map(c => ({ word: c.word, path: [...c.path] })),
-        }).persisted;
+        if (!R.isPracticeDaily) ok = Boolean(flushCurrentDailyCheckpoint({ paused: true }));
       } else {
         const parked = storage.getActiveRun();
-        if (!R.run.saved && parked && act !== 'replace_tray') {
+        if (!R.run.saved && parked && act !== 'replace_tray' && !storage.isNewerVersionBlocked()) {
           R.replacement = parked;
-          return ui.requestPauseAction('replace_tray', { prompt: 'Replace your saved tray with this one? Cancel to keep your old save.' });
+          const prompt = 'Replace your saved tray with this one? Cancel to keep your old save.';
+          return ui.requestPauseAction('replace_tray', { prompt, returnFocusId: 'btn-pause-save-exit' });
         }
-        ok = saveCurrentActiveRun(true, act === 'replace_tray' ? R.replacement : R.run.saved);
+        ok = Boolean(saveCurrentActiveRun(true, act === 'replace_tray' ? R.replacement : R.run.saved));
       }
       if (ok) return returnToTitle();
-      return ui.requestPauseAction('leave_unsaved', { prompt: 'Changes unsaved. Cancel to resume or retry Save & Exit. Leave without saving?' });
+      syncPauseSaveUi();
+      const nw = storage.isNewerVersionBlocked();
+      const prompt = nw
+        ? 'Newer save detected — read-only session won’t overwrite it. Cancel to stay paused, or leave without saving?'
+        : R.mode === 'daily'
+          ? 'Daily checkpoint could not be saved on this device. Cancel to stay paused or retry Save & Exit, or leave without saving?'
+          : storage.getActiveRun()
+            ? 'Changes could not be saved — your prior saved tray is still intact. Cancel to resume or retry Save & Exit, or leave without saving?'
+            : 'Changes could not be saved on this device. Cancel to resume or retry Save & Exit, or leave without saving?';
+      ariaGrid.getAnnouncer().announceAssertive(prompt);
+      return ui.requestPauseAction('leave_unsaved', {
+        prompt,
+        returnFocusId: R.mode === 'daily' ? 'btn-pause-daily-save' : 'btn-pause-save-exit',
+      });
     }
     if (act === 'daily_finish_early') expireRound({ skipAutoCommit: true, immediateAssay: true });
     else if (act === 'restart' || act === 'quit') {
@@ -2910,7 +2969,7 @@ export function createGameController(opts = {}) {
         if (enforceDeadline()) return;
         input.abortActiveDrag('pagehide');
         if (R.active && R.mode === 'daily' && !R.isPracticeDaily) {
-          storage.flushDailyCheckpoint({ rotation:R.rotation, remainingMs: scheduler.getRemainingMs(), paused: Boolean(R.manualPaused) });
+          flushCurrentDailyCheckpoint({ paused: Boolean(R.manualPaused) });
         } else if (R.active) {
           saveCurrentActiveRun(Boolean(R.manualPaused));
         }
@@ -2945,7 +3004,7 @@ export function createGameController(opts = {}) {
         if (R.mode !== 'daily' || R.dailyDate !== ev.startDate) return;
         R.isPracticeDaily = true;
         if ($('practice-mark')) $('practice-mark').hidden = false;
-        if (ui.getScreen() === S.S08_PAUSED_VEILED) ui.openPauseVeil({ mode: R.mode, isPracticeDaily: true, remainingMs: scheduler.getRemainingMs() });
+        if (ui.getScreen() === S.S08_PAUSED_VEILED) ui.openPauseVeil(getPauseSaveContext());
         ariaGrid.getAnnouncer().announceAssertive(ev.notice);
       }
       else {
@@ -2955,6 +3014,7 @@ export function createGameController(opts = {}) {
           applyMotionProfile(getMotion());
           applyGraphicsQualityLive({ fromUser: false });
         }
+        syncPauseSaveUi();
         refreshTitle(); syncSettingsUi(); if (ui.getScreen() === S.S04_SPECIMEN_CASE) specimenUi.render();
       }
     }));

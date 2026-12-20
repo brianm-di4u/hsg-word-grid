@@ -203,13 +203,14 @@ export function formatContinueRunMeta(run) {
   const words = Math.max(0, Math.floor(Number(run.wordCount) || 0));
   const wTxt = `${words} ${words === 1 ? 'word' : 'words'}`;
   const gTxt = `${run.gridSize === 5 ? 5 : 4}×${run.gridSize === 5 ? 5 : 4}`;
+  const suffix = run.tabOnly || run.memoryOnly ? ' · This tab only' : '';
   if (run.mode === 'daily') {
     const tag = run.isPracticeDaily ? 'Practice Daily' : 'Daily Dig';
-    return `${tag} · ${formatClockMMSS(run.remainingMs ?? 0)} left`;
+    return `${tag} · ${formatClockMMSS(run.remainingMs ?? 0)} left${suffix}`;
   }
-  if (run.mode === 'relaxed') return `${gTxt} Relaxed · ${wTxt}`;
-  if (run.mode === 'rival') return `${gTxt} vs ${formatRivalShortName(run.rivalId)} · ${formatClockMMSS(run.remainingMs ?? 0)} left`;
-  return `${gTxt} Solo · ${formatClockMMSS(run.remainingMs ?? 0)} left`;
+  if (run.mode === 'relaxed') return `${gTxt} Relaxed · ${wTxt}${suffix}`;
+  if (run.mode === 'rival') return `${gTxt} vs ${formatRivalShortName(run.rivalId)} · ${formatClockMMSS(run.remainingMs ?? 0)} left${suffix}`;
+  return `${gTxt} Solo · ${formatClockMMSS(run.remainingMs ?? 0)} left${suffix}`;
 }
 
 export function computeTitleModel(o = {}) {
@@ -797,6 +798,50 @@ export function createUiController(o = {}) {
     syncS06(); cb.onS06ClassicChange?.(s06.ruleset); return s06.ruleset;
   }
 
+  function updatePauseSaveStatus(p = {}) {
+    const mode = p.mode || 'solo';
+    const isOfficialDaily = mode === 'daily' && !p.isPracticeDaily;
+    const nw = Boolean(p.newerVersionBlocked);
+    const av = p.storageAvailable !== false;
+    const unsaved = Boolean(p.unsaved);
+    const tabOnly = Boolean(p.tabOnly);
+    let statusMsg = '';
+    if (isOfficialDaily) {
+      if (nw) {
+        statusMsg = 'Read-only session — newer save left untouched. Changes cannot be saved.';
+        txt('btn-pause-daily-save-label', 'Leave Unsaved (Read-Only)');
+      } else if (!av || unsaved) {
+        statusMsg = 'Daily checkpoint not saved — retry Save & Exit or stay paused.';
+        txt('btn-pause-daily-save-label', 'Retry Save & Exit');
+      } else {
+        txt('btn-pause-daily-save-label', `Save & Exit to Title (Resume Today — ${formatClockMMSS(p.remainingMs ?? 0)} left)`);
+      }
+    } else if (mode !== 'daily') {
+      const setSaveLbl = (lbl) => {
+        if ($('btn-pause-save-exit-label')) txt('btn-pause-save-exit-label', lbl);
+        else {
+          const surf = $('btn-pause-save-exit')?.querySelector?.('.btn__surface');
+          if (surf) surf.textContent = lbl;
+        }
+      };
+      if (nw) {
+        statusMsg = 'Read-only session — newer save left untouched. Changes cannot be saved.';
+        setSaveLbl('Leave Unsaved (Read-Only)');
+      } else if (tabOnly && av) {
+        statusMsg = 'This tab only — your earlier saved tray is still safe on Title.';
+        setSaveLbl('Replace Saved Tray & Exit');
+      } else if (!av || unsaved) {
+        statusMsg = 'Unsaved changes — browser storage unavailable. Retry Save & Exit or keep playing.';
+        setSaveLbl('Retry Save & Exit');
+      } else {
+        setSaveLbl('Save & Exit to Title');
+      }
+    }
+    hide('pause-save-status', !statusMsg);
+    txt('pause-save-status-text', statusMsg);
+    return statusMsg;
+  }
+
   function openPauseVeil(p = {}) {
     const mode = p.mode || 'solo';
     const isOfficialDaily = mode === 'daily' && !p.isPracticeDaily;
@@ -812,9 +857,7 @@ export function createUiController(o = {}) {
       wcBtn.disabled = !isRelaxed;
       txt('btn-pause-wordcheck-label', isRelaxed ? 'Check a Word' : 'Check a Word (Locked in Timed Dig)');
     }
-    if (isOfficialDaily) {
-      txt('btn-pause-daily-save-label', `Save & Exit to Title (Resume Today — ${formatClockMMSS(p.remainingMs ?? 0)} left)`);
-    } else {
+    if (!isOfficialDaily) {
       const lbl = isPracticeDaily ? 'Restart Practice' : 'Restart Tray';
       if ($('btn-pause-restart-label')) txt('btn-pause-restart-label', lbl);
       else {
@@ -822,6 +865,7 @@ export function createUiController(o = {}) {
         if (surf) surf.textContent = lbl;
       }
     }
+    updatePauseSaveStatus(p);
     safeFocus($('btn-pause-resume-rail'));
   }
 
@@ -837,7 +881,12 @@ export function createUiController(o = {}) {
         ? (isPracticeDaily ? 'Restart today’s Practice Daily tray and clear your current words?' : 'Restart with a fresh tray and clear your current words?')
         : (isPracticeDaily ? 'Exit to Title and end this Practice Daily run?' : 'Exit to Title and abandon this tray?')));
     hide('pause-inline-confirm', false);
-    focus.openInlineConfirm({ id: 'pause-confirm', containerEl: $('pause-inline-confirm'), initialFocusEl: $('btn-pause-confirm-no'), onDismiss: () => { hide('pause-inline-confirm', true); pendP = null; } });
+    const returnFocusId = ctx.returnFocusId || (act === 'daily_save_exit' ? 'btn-pause-daily-save'
+      : act === 'daily_finish_early' ? 'btn-pause-daily-finish'
+      : act === 'restart' ? 'btn-pause-restart'
+      : act === 'quit' ? 'btn-pause-quit'
+      : 'btn-pause-save-exit');
+    focus.openInlineConfirm({ id: 'pause-confirm', containerEl: $('pause-inline-confirm'), returnFocusId, initialFocusEl: $('btn-pause-confirm-no'), onDismiss: () => { hide('pause-inline-confirm', true); pendP = null; } });
     return { confirmed: false, prompted: true };
   }
 
@@ -1085,7 +1134,7 @@ export function createUiController(o = {}) {
     updateTracePreview: layoutHud.updateTracePreview, updateHudSlots: layoutHud.updateHudSlots,
     pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, pulseRankPromotion: layoutHud.pulseRankPromotion,
     pulseRivalPip: layoutHud.pulseRivalPip, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
-    applyTitleState, openModeDrawer, setCubeOrientationSetting, setGraphicsQualityStatus, openPreStartVeil, toggleS06Classic, openPauseVeil, requestPauseAction,
+    applyTitleState, openModeDrawer, setCubeOrientationSetting, setGraphicsQualityStatus, openPreStartVeil, toggleS06Classic, openPauseVeil, updatePauseSaveStatus, requestPauseAction,
     openExpiryTransition, openAssay, toggleAssayView, openSpecimenCase, openSettings, openAbout, openWordCheck,
     triggerNk07SealGleam, cancelAllCeremonies,
     isIdle: () => layoutHud.getActiveDomAnims() === 0 && ceremony.isIdle() && gId === null,
