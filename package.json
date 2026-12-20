@@ -42,7 +42,8 @@
     "test:selection-mark": "node --test tests-node/selection-mark.test.mjs",
     "test:motion-parity": "node --test tests-node/motion-parity.test.mjs",
     "test:speech-cover": "node --test tests-node/speech-cover.test.mjs",
-    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/defs.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs tests-node/ui.test.mjs tests-node/specimen-main.test.mjs tests-node/audio.test.mjs tests-node/fonts.test.mjs tests-node/art.test.mjs tests-node/board3d.test.mjs tests-node/meshes.test.mjs tests-node/deadline.test.mjs tests-node/round-isolation.test.mjs tests-node/turn-pose.test.mjs tests-node/motion-reduction.test.mjs tests-node/save-exit-guard.test.mjs tests-node/tray-protection.test.mjs tests-node/daily-reset.test.mjs tests-node/midnight-replay.test.mjs tests-node/selection-mark.test.mjs tests-node/motion-parity.test.mjs tests-node/speech-cover.test.mjs",
+    "test:playable": "node --test tests-node/playable.test.mjs",
+    "test:node": "node --test tests-node/save.test.mjs tests-node/dict.test.mjs tests-node/defs.test.mjs tests-node/rules.test.mjs tests-node/render.test.mjs tests-node/input.test.mjs tests-node/ui.test.mjs tests-node/specimen-main.test.mjs tests-node/audio.test.mjs tests-node/fonts.test.mjs tests-node/art.test.mjs tests-node/board3d.test.mjs tests-node/meshes.test.mjs tests-node/playable.test.mjs tests-node/deadline.test.mjs tests-node/round-isolation.test.mjs tests-node/turn-pose.test.mjs tests-node/motion-reduction.test.mjs tests-node/save-exit-guard.test.mjs tests-node/tray-protection.test.mjs tests-node/daily-reset.test.mjs tests-node/midnight-replay.test.mjs tests-node/selection-mark.test.mjs tests-node/motion-parity.test.mjs tests-node/speech-cover.test.mjs",
     "pretest": "npm run test:node && npm run check:facts && npm run check:pipeline"
   }
 }
