@@ -552,7 +552,12 @@ export function createInputController(options = {}) {
     lastDragPos = null;
   }
 
+  function checkDeadline() {
+    return !isAssay && typeof callbacks.onCheckDeadline === 'function' && Boolean(callbacks.onCheckDeadline());
+  }
+
   function clearChain(reason = 'clear') {
+    if (checkDeadline()) return false;
     pendingRotatePointer = null;
     const hadChain = chain.length > 0 || typedTokens.length > 0;
     chain = [];
@@ -568,6 +573,7 @@ export function createInputController(options = {}) {
 
   // Claims active chain synchronously -> immediately re-arms INPUT_IDLE (0ms lockout!)
   function claimActiveChain(source = 'tap') {
+    if (checkDeadline()) return null;
     if (isAssay || veiled || chain.length === 0) return null;
     const submittedPath = [...chain];
     const word = pathToWord(faces, submittedPath);
@@ -602,6 +608,7 @@ export function createInputController(options = {}) {
 
   // Conflict-Free Tap-to-Chain & Tap-Only Tremor Assist (WF-4 §2D, ERR-04, ERR-08)
   function tapCube(logicalIdx, opts = {}) {
+    if (checkDeadline()) return { action: 'expired' };
     if (veiled) return { action: 'ignored_veiled' };
     const n = layout.gridSize;
     if (!Number.isInteger(logicalIdx) || logicalIdx < 0 || logicalIdx >= n * n) {
@@ -767,6 +774,11 @@ export function createInputController(options = {}) {
 
   function handlePointerDown(e) {
     if (destroyed) return;
+    if (checkDeadline()) {
+      if (e.pointerId != null) expiryHeldPointerIds.add(e.pointerId);
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      return;
+    }
     // Right-click clears active chain cleanly (WF-5 §5A.1)
     if (e.pointerType === 'mouse' && e.button === 2) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
@@ -814,6 +826,7 @@ export function createInputController(options = {}) {
 
   function handlePointerMove(e) {
     if (destroyed || veiled || isAssay) return;
+    if (checkDeadline()) return;
     if (activePointerId === null || e.pointerId !== activePointerId) {
       if (activePointerId === null && e.pointerType === 'mouse' && typeof callbacks.onHoverCell === 'function') {
         const hoverPos = getLocalCoords(e);
@@ -917,6 +930,15 @@ export function createInputController(options = {}) {
 
   function handlePointerUp(e) {
     if (destroyed) return;
+    if (checkDeadline()) {
+      if (e.pointerId != null && expiryHeldPointerIds.has(e.pointerId)) {
+        expiryHeldPointerIds.delete(e.pointerId);
+        lastExpiryPointerUpMs = clock.now();
+        releaseCaptureSafe(e.pointerId);
+      }
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      return;
+    }
 
     // ERR-10: Ignore pointerup from a pointer held across 0:00.0 expiry!
     if (e.pointerId != null && expiryHeldPointerIds.has(e.pointerId)) {
@@ -986,6 +1008,12 @@ export function createInputController(options = {}) {
 
   function handlePointerCancel(e) {
     if (destroyed) return;
+    if (checkDeadline()) {
+      if (e && e.type !== 'lostpointercapture' && e.pointerId != null && expiryHeldPointerIds.has(e.pointerId)) {
+        expiryHeldPointerIds.delete(e.pointerId);
+      }
+      return;
+    }
     if (e && e.type !== 'lostpointercapture' && e.pointerId != null && expiryHeldPointerIds.has(e.pointerId)) {
       expiryHeldPointerIds.delete(e.pointerId);
     }
@@ -997,6 +1025,10 @@ export function createInputController(options = {}) {
   // ERR-04: Bind click on gridcell buttons calling tapCube strictly when NOT preceded by wrapper pointerup within 350ms
   function handleWrapperClick(e) {
     if (destroyed || veiled) return;
+    if (checkDeadline()) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      return;
+    }
     if (shouldBlockPostExpiryEvent(e)) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
@@ -1046,6 +1078,7 @@ export function createInputController(options = {}) {
 
   // ── W6-S3-03: Conflict-Free Keyboard Live Typing, Atomic Qu, Tab Cycle, WCAG Cursor & HA-3 Rotation ──
   function handleTypeLetter(rawLetter) {
+    if (checkDeadline()) return { action: 'expired' };
     if (veiled || isAssay) return { action: 'ignored' };
     flushTurnTap();
     const letter = String(rawLetter || '').toUpperCase();
@@ -1168,6 +1201,7 @@ export function createInputController(options = {}) {
   }
 
   function handleBackspace() {
+    if (checkDeadline()) return { action: 'expired' };
     if (veiled || isAssay) return { action: 'ignored' };
 
     if (fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE && typedTokens.length > 0) {
@@ -1216,6 +1250,7 @@ export function createInputController(options = {}) {
 
   // Tab cycles alternate valid paths ONLY while typing buffer is non-empty (CD-WF4-04, ERR-08)
   function handleTabCycle(reverse = false) {
+    if (checkDeadline()) return { handled: false, expired: true };
     if (veiled || isAssay) return { handled: false };
     if (fsmState !== L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE || typedTokens.length === 0) {
       return { handled: false };
@@ -1245,6 +1280,7 @@ export function createInputController(options = {}) {
   }
 
   function moveGridCursor(key, ctrlKey = false) {
+    if (checkDeadline()) return null;
     if (veiled) return null;
     const n = layout.gridSize;
     let vr = Math.floor(focusedVisualIndex / n);
@@ -1276,6 +1312,7 @@ export function createInputController(options = {}) {
   }
 
   function activateGridCursor() {
+    if (checkDeadline()) return { action: 'expired' };
     if (veiled) return { action: 'ignored_veiled' };
     const n = layout.gridSize;
     const logicalIdx = visualToLogicalIndex(focusedVisualIndex, n, rotation);
@@ -1287,6 +1324,7 @@ export function createInputController(options = {}) {
   // - Preserves & remaps TAP_CHAIN_ACTIVE, KEYBOARD_TYPE_ACTIVE, and KEYBOARD_CURSOR_ACTIVE in logical indices
   // - Moves roving CellSocket cursor to rotated visual coords when chain.length > 0; keeps visual (r,c) when chain empty
   function rotateTray(dir) {
+    if (checkDeadline()) return null;
     if (veiled) return null;
     flushTurnTap();
     const stepDir = dir < 0 ? -1 : 1;
@@ -1388,6 +1426,12 @@ export function createInputController(options = {}) {
     if (e.altKey && !e.ctrlKey && !e.metaKey && (key === 'm' || key === 'M')) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       if (typeof callbacks.onToggleMute === 'function') callbacks.onToggleMute();
+      return;
+    }
+
+    // Enforce monotonic 0:00.0 deadline before any gameplay key mutates, clears, rotates, or submits (W1-P-N01).
+    if (!isAssay && key !== 'Shift' && key !== 'Control' && key !== 'Alt' && key !== 'Meta' && checkDeadline()) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
     }
 
@@ -1632,6 +1676,10 @@ export function createInputController(options = {}) {
   }
 
   function flushTurnTap() {
+    if (checkDeadline()) {
+      pendingRotatePointer = null;
+      return;
+    }
     const tap = pendingRotatePointer;
     pendingRotatePointer = null;
     if (!tap || veiled || isAssay || destroyed) return;

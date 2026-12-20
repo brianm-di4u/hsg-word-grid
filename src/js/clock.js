@@ -452,8 +452,44 @@ export class RoundClockScheduler {
     this._scheduleNext();
   }
 
+  isExpiryDue() {
+    return Boolean(
+      this._running &&
+      !this._paused &&
+      !this._expired &&
+      !this._untimed &&
+      this.getRemainingMs() <= 1e-6,
+    );
+  }
+
+  _advanceDueMilestonesForExpiry() {
+    while (
+      this._nextRivalIndex < this._rivalTimestampsMs.length &&
+      this._rivalTimestampsMs[this._nextRivalIndex] <= this._durationMs + 1e-6
+    ) {
+      this._nextRivalIndex++;
+    }
+    while (
+      this._nextBoundaryIndex < this._actBoundaries.length &&
+      this._actBoundaries[this._nextBoundaryIndex].atElapsedMs <= this._durationMs + 1e-6
+    ) {
+      this._nextBoundaryIndex++;
+    }
+    this._ghostTraceFired = true;
+    this._ghostTraceAtMs = null;
+  }
+
+  // Idempotent synchronous check for a due running timed round (W1-P-N01, W6-S3-04).
+  settleIfDue() {
+    if (!this.isExpiryDue()) return false;
+    this._advanceDueMilestonesForExpiry();
+    this._triggerExpiry();
+    return true;
+  }
+
   pause() {
     if (!this._running || this._paused || this._expired) return false;
+    if (this.settleIfDue()) return false;
     this._pauseStartedAtMs = this._clock.now();
     this._paused = true;
     this._clearTimer();
@@ -512,6 +548,7 @@ export class RoundClockScheduler {
     }
 
     if (clampedRem <= 0) {
+      this._advanceDueMilestonesForExpiry();
       this._triggerExpiry();
       return true;
     }
@@ -555,41 +592,75 @@ export class RoundClockScheduler {
     const remainingMs = this.getRemainingMs();
     const EPS = 1e-6;
 
-    // 1. Fire any due Rival Pips in chronological order
+    // 0. Exact 0:00.0 expiry takes precedence over catch-up cues (W1-P-N01, W6-S6-05).
+    if (!this._untimed && remainingMs <= EPS) {
+      this._advanceDueMilestonesForExpiry();
+      this._triggerExpiry();
+      return;
+    }
+
+    // 1. Advance due Rival pips; collapse delayed/multi-pip wakes so authoritative count updates without stale cues.
+    const firstRivalIdx = this._nextRivalIndex;
     while (
-      this._running &&
-      !this._paused &&
-      !this._expired &&
       this._nextRivalIndex < this._rivalTimestampsMs.length &&
       this._rivalTimestampsMs[this._nextRivalIndex] <= elapsedMs + EPS
     ) {
-      const idx = this._nextRivalIndex++;
-      const timestampMs = this._rivalTimestampsMs[idx];
-      if (this._callbacks.onRivalPip) {
-        this._callbacks.onRivalPip({ index: idx, timestampMs, elapsedMs });
-      }
+      this._nextRivalIndex++;
     }
-
-    // 2. Fire any due Act boundaries
-    while (
-      this._running &&
-      !this._paused &&
-      !this._expired &&
-      this._nextBoundaryIndex < this._actBoundaries.length &&
-      this._actBoundaries[this._nextBoundaryIndex].atElapsedMs <= elapsedMs + EPS
-    ) {
-      const boundary = this._actBoundaries[this._nextBoundaryIndex++];
-      if (this._callbacks.onActBoundary) {
-        this._callbacks.onActBoundary({
-          id: boundary.id,
-          atElapsedMs: boundary.atElapsedMs,
+    if (this._nextRivalIndex > firstRivalIdx && this._running && !this._paused && !this._expired) {
+      const lastIdx = this._nextRivalIndex - 1;
+      const timestampMs = this._rivalTimestampsMs[lastIdx];
+      const collapsedCount = this._nextRivalIndex - firstRivalIdx;
+      const lagMs = Math.max(0, elapsedMs - timestampMs);
+      const stale = lagMs >= 500 || collapsedCount > 1;
+      if (this._callbacks.onRivalPip) {
+        this._callbacks.onRivalPip({
+          index: lastIdx,
+          timestampMs,
           elapsedMs,
-          remainingMs: this.getRemainingMs(),
+          collapsedCount,
+          catchUp: stale,
+          stale,
         });
       }
     }
 
-    // 3. Fire optional Visit-1 idle ghost-trace milestone
+    // 2. Advance due Act boundaries; collapse elapsed boundaries to the current phase (W6-S6-05).
+    const dueBoundaries = [];
+    while (
+      this._nextBoundaryIndex < this._actBoundaries.length &&
+      this._actBoundaries[this._nextBoundaryIndex].atElapsedMs <= elapsedMs + EPS
+    ) {
+      dueBoundaries.push(this._actBoundaries[this._nextBoundaryIndex++]);
+    }
+    if (dueBoundaries.length > 0 && this._running && !this._paused && !this._expired) {
+      const currentWholeSec = !this._untimed ? Math.ceil(this.getRemainingMs() / 1000) : Infinity;
+      for (let i = 0; i < dueBoundaries.length; i++) {
+        const boundary = dueBoundaries[i];
+        const isLatest = i === dueBoundaries.length - 1;
+        const lagMs = Math.max(0, elapsedMs - boundary.atElapsedMs);
+        const staleBySec =
+          (boundary.id === 'final_15s' && currentWholeSec < 15) ||
+          (boundary.id === 'final_5s' && currentWholeSec < 5) ||
+          (boundary.id === 'last_light' && !isLatest) ||
+          (boundary.id === 'midway' && !isLatest);
+        const superseded = !isLatest || staleBySec;
+        const catchUp = superseded || lagMs >= 1000;
+        if (this._callbacks.onActBoundary) {
+          this._callbacks.onActBoundary({
+            id: boundary.id,
+            atElapsedMs: boundary.atElapsedMs,
+            elapsedMs,
+            remainingMs: this.getRemainingMs(),
+            catchUp,
+            superseded,
+          });
+        }
+        if (!this._running || this._paused || this._expired) return;
+      }
+    }
+
+    // 3. Fire optional Visit-1 idle ghost-trace milestone (skip stale wakes)
     if (
       this._running &&
       !this._paused &&
@@ -598,18 +669,20 @@ export class RoundClockScheduler {
       this._ghostTraceAtMs !== null &&
       this._ghostTraceAtMs <= elapsedMs + EPS
     ) {
+      const lagMs = Math.max(0, elapsedMs - this._ghostTraceAtMs);
       this._ghostTraceFired = true;
       this._ghostTraceAtMs = null;
-      if (this._callbacks.onGhostTrace) {
+      if (lagMs < 1000 && this._callbacks.onGhostTrace) {
         this._callbacks.onGhostTrace({ elapsedMs, remainingMs: this.getRemainingMs() });
       }
     }
 
     if (!this._running || this._paused || this._expired) return;
 
-    // 4. Check exact 0:00.0 expiry (Zero-Extension Auto-Commit)
+    // 4. Re-check exact 0:00.0 expiry (Zero-Extension Auto-Commit)
     const freshRemainingMs = this.getRemainingMs();
     if (!this._untimed && freshRemainingMs <= EPS) {
+      this._advanceDueMilestonesForExpiry();
       this._triggerExpiry();
       return;
     }

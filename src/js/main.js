@@ -302,6 +302,10 @@ export function createGameController(opts = {}) {
   const cancelAll = () => { cancelExpTimer(); stopHourglassTicker(); setRotateNudge(false); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
 
   const scheduler = new RoundClockScheduler(clk);
+  const enforceDeadline = () => {
+    if (!R.active || R.mode === 'relaxed' || ui.getScreen() !== S.S07_ACTIVE_PLAY) return false;
+    return scheduler.settleIfDue();
+  };
   const particles = createParticlePool({ clock: clk, seed: seedSeq });
   const defs = createDefsController({ document: doc, window: win });
   const initSt = storage.getState().settings;
@@ -967,6 +971,7 @@ export function createGameController(opts = {}) {
     ruleset: 'quartz', rotation: 0, minLen: 3, veiled: true, isAssay: false,
     tapOnly: Boolean(initSt.tapOnly), controls: initSt.controls,
     callbacks: {
+      onCheckDeadline: () => enforceDeadline(),
       isTumbling: () => Boolean(renderer.isTumbling && renderer.isTumbling()),
       getTumbleElapsedMs: () => Number(renderer.peekRenderStats?.().tumbleElapsedMs) || 0,
       onSkipTumble: () => skipActiveTumble(),
@@ -1337,6 +1342,7 @@ export function createGameController(opts = {}) {
   }
 
   function rotateBoard(dir) {
+    if (enforceDeadline()) return null;
     const scr = ui.getScreen();
     if ((scr !== S.S07_ACTIVE_PLAY && !inAssayScreen(scr)) || rig.isVeiled()) return null;
     clearGhost();
@@ -1361,6 +1367,7 @@ export function createGameController(opts = {}) {
   }
 
   function commitWord(path, source = 'tap', opt = {}) {
+    if (source !== 'auto_commit' && !opt.isResume && enforceDeadline()) return { accepted: false, reason: 'expired' };
     if (!R.board || !Array.isArray(path) || !path.length) return { accepted: false, reason: 'empty' };
     const word = pathToWord(R.board.faces, path);
     const expLen = expandedPathLength(R.board.faces, path);
@@ -1665,26 +1672,32 @@ export function createGameController(opts = {}) {
         if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ rotation:R.rotation, remainingMs, paused: false });
         else saveCurrentActiveRun(false);
       },
-      onRivalPip: ({ index }) => {
+      onRivalPip: ({ index, stale }) => {
         if (!R.active || !R.rivalPlan) return;
         R.rivalClaims = Math.max(R.rivalClaims, index + 1);
-        rig.triggerRivalPip(R.rivalId); ui.pulseRivalPip(R.rivalId); renderer.requestRender(); syncHud();
+        syncHud();
+        if (stale) return;
+        rig.triggerRivalPip(R.rivalId); ui.pulseRivalPip(R.rivalId); renderer.requestRender();
         audio.playCue('rival_claim_pip', { rivalId: R.rivalId, claims: R.rivalClaims, pan: ui.getLayout().rivalPanValue });
         ariaGrid.getAnnouncer().announceRivalClaims(R.rivalPlan.rivalName, R.rivalClaims);
       },
-      onActBoundary: ({ id }) => {
+      onActBoundary: ({ id, superseded }) => {
         if (!R.active) return;
         if (id === 'midway') {
-          triggerMidway('clock');
+          if (superseded) R.midwayFired = true;
+          else triggerMidway('clock');
         } else if (id === 'last_light') {
           const lastLightSec = getLastLightSec(R.durationSec);
           R.isLastLight = true; rig.triggerLastLightEntry(untVeins()); renderer.requestRender(); syncHud();
-          if (storage.getState().settings.audio.lowTimeAlert !== false) {
-            audio.playCue('last_light_entry', { sec: lastLightSec });
-          }
           audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());
-          ariaGrid.getAnnouncer().announceTimerMilestone(lastLightSec, { isLastLight: true });
+          if (!superseded) {
+            if (storage.getState().settings.audio.lowTimeAlert !== false) {
+              audio.playCue('last_light_entry', { sec: lastLightSec });
+            }
+            ariaGrid.getAnnouncer().announceTimerMilestone(lastLightSec, { isLastLight: true });
+          }
         } else if (id === 'final_15s') {
+          if (superseded) return;
           if (R.lastEscapementSec !== 15) {
             R.lastEscapementSec = 15;
             if (storage.getState().settings.audio.lowTimeAlert !== false) {
@@ -1692,7 +1705,9 @@ export function createGameController(opts = {}) {
             }
           }
           ariaGrid.getAnnouncer().announceTimerMilestone(15);
-        } else if (id === 'final_5s') ariaGrid.getAnnouncer().announceTimerMilestone(5);
+        } else if (id === 'final_5s') {
+          if (!superseded) ariaGrid.getAnnouncer().announceTimerMilestone(5);
+        }
       },
       onGhostTrace: () => {
         if (!R.active || R.claims.length > 0 || R.isLastLight) return;
@@ -1850,6 +1865,7 @@ export function createGameController(opts = {}) {
   }
 
   function pauseRound(reason = 'manual') {
+    if (enforceDeadline()) return false;
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return false;
     const isManualPause = reason !== 'visibilitychange' && reason !== 'window_blur';
     R.manualPaused = isManualPause;
@@ -1950,6 +1966,9 @@ export function createGameController(opts = {}) {
 
   function expireRound(opt = {}) {
     if (!R.board || !R.active) return;
+    if (R.mode === 'rival' && R.rivalPlan) {
+      R.rivalClaims = Math.max(R.rivalClaims, getRivalClaimsUpTo(R.rivalPlan, scheduler.getElapsedMs()).claimsFiled);
+    }
     disarmBackGuard(); hideBackNote(); // a finished round has nothing left to lose, so Back leaves at once
     R.active = false; stopHourglassTicker(); scheduler.stop(); clearGhost(); setRotateNudge(false); hideRelaxedConfirm();
     if (R.glintCube >= 0) { R.glintCube = -1; renderer.setState({ glintCellIndex: -1 }); }
@@ -2595,6 +2614,7 @@ export function createGameController(opts = {}) {
     if (!was || BG.armed) return;
     BG.caught++;
     BG.awaitPress = true;
+    if (enforceDeadline()) return;
     const interrupted = input.abortActiveDrag('back');
     const hadChain = input.clearChain('back');
     // The Android convention: Back closes what is open first.
@@ -2659,7 +2679,7 @@ export function createGameController(opts = {}) {
     on($('wc-input'), 'input', () => { const v = $('wc-input')?.value || ''; if (!v.trim()) runWordCheck(''); });
     click('btn-s06-latch', () => openSluiceFromS06());
     click('btn-s06-back', () => returnToTitle());
-    click('btn-trace-preview', () => { if (ui.getScreen() === S.S07_ACTIVE_PLAY) input.claimFromTracePreview(); });
+    click('btn-trace-preview', () => { if (ui.getScreen() === S.S07_ACTIVE_PLAY && !enforceDeadline()) input.claimFromTracePreview(); });
     click('btn-finish-assay', () => showRelaxedConfirm());
     click('btn-relaxed-confirm-yes', () => { ui.focus.dismissInlineConfirm('confirmed'); expireRound({ skipAutoCommit: true, immediateAssay: true }); });
     click('btn-relaxed-confirm-no', () => ui.focus.dismissInlineConfirm('cancel'));
@@ -2785,7 +2805,9 @@ export function createGameController(opts = {}) {
     });
     if (win) {
       on(win, 'pagehide', () => {
-        audio.suspendForHidden('pagehide'); input.abortActiveDrag('pagehide');
+        audio.suspendForHidden('pagehide');
+        if (enforceDeadline()) return;
+        input.abortActiveDrag('pagehide');
         if (R.active && R.mode === 'daily' && !R.isPracticeDaily) {
           storage.flushDailyCheckpoint({ rotation:R.rotation, remainingMs: scheduler.getRemainingMs(), paused: Boolean(R.manualPaused) });
         } else if (R.active) {
@@ -2793,6 +2815,7 @@ export function createGameController(opts = {}) {
         }
       });
       on(win, 'blur', () => {
+        if (enforceDeadline()) return;
         input.abortActiveDrag('window_blur');
         if (!win.__TEST__ && R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && R.mode !== 'relaxed') pauseRound('window_blur');
       });
@@ -2965,6 +2988,7 @@ export function createGameController(opts = {}) {
         return ok;
       }
       case 'tracePath': {
+        if (enforceDeadline()) return getState();
         skipActiveTumble();
         const path = Array.isArray(payload) ? payload : (p.path || []);
         input.clearChain('hook');
@@ -2972,6 +2996,7 @@ export function createGameController(opts = {}) {
         return p.submit || p.claim ? input.claimActiveChain('hook') : input.getState();
       }
       case 'typeWord': {
+        if (enforceDeadline()) return getState();
         skipActiveTumble();
         const w = typeof payload === 'string' ? payload : String(p.word || '');
         input.clearChain('hook'); let last = null;
