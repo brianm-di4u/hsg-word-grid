@@ -886,7 +886,7 @@ export function createUiController(o = {}) {
       : act === 'restart' ? 'btn-pause-restart'
       : act === 'quit' ? 'btn-pause-quit'
       : 'btn-pause-save-exit');
-    focus.openInlineConfirm({ id: 'pause-confirm', containerEl: $('pause-inline-confirm'), returnFocusId, initialFocusEl: $('btn-pause-confirm-no'), onDismiss: () => { hide('pause-inline-confirm', true); pendP = null; } });
+    focus.openInlineConfirm({ id: 'pause-confirm', containerEl: $('pause-inline-confirm'), returnFocusEl: $(returnFocusId), returnFocusId, initialFocusEl: $('btn-pause-confirm-no'), onDismiss: () => { hide('pause-inline-confirm', true); pendP = null; } });
     return { confirmed: false, prompted: true };
   }
 

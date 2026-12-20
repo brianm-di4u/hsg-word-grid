@@ -1374,6 +1374,7 @@ export function createGameController(opts = {}) {
       newerVersionBlocked: st.newerVersionBlocked,
       storageAvailable: st.storageAvailable,
       unsaved: Boolean(R.run?.unsaved),
+      tabOnly: Boolean(!R.run?.saved && R.mode !== 'daily' && storage.getActiveRun()),
     };
   }
 
@@ -2053,6 +2054,7 @@ export function createGameController(opts = {}) {
         if (!R.run.saved && parked && act !== 'replace_tray' && !storage.isNewerVersionBlocked()) {
           R.replacement = parked;
           const prompt = 'Replace your saved tray with this one? Cancel to keep your old save.';
+          ariaGrid.getAnnouncer().announceAssertive(prompt);
           return ui.requestPauseAction('replace_tray', { prompt, returnFocusId: 'btn-pause-save-exit' });
         }
         ok = Boolean(saveCurrentActiveRun(true, act === 'replace_tray' ? R.replacement : R.run.saved));
