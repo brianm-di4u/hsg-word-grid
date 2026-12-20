@@ -262,7 +262,8 @@ test('W6-S1-15: materials.js enforces ERR-02 7-signal dark mineral contrast & WC
   assert.equal(QUARTZ_STATES.assay_dim.face, '#969B93');
   assert.equal(QUARTZ_STATES.assay_dim.bevelHighlight, '#9FA49C');
   assert.equal(QUARTZ_STATES.assay_dim.globalAlpha, 1.0);
-  assert.ok(contrastRatio(QUARTZ_STATES.assay_dim.glyphInk, QUARTZ_STATES.assay_dim.face) >= 5.0);
+  assert.ok(contrastRatio(QUARTZ_STATES.assay_dim.glyphInk, QUARTZ_STATES.assay_dim.face) >= 7.0);
+  assert.ok(contrastRatio(QUARTZ_STATES.assay_path_lit.glyphInk, QUARTZ_STATES.assay_path_lit.face) >= 7.0);
   assert.ok(contrastRatio(QUARTZ_STATES.assay_dim.bevelHighlight, QUARTZ_STATES.assay_dim.face) <= 1.15);
   assert.ok(contrastRatio(QUARTZ_STATES.assay_dim.face, QUARTZ_STATES.assay_dim.bevelShadow) <= 1.15);
   assert.ok(contrastRatio(QUARTZ_STATES.assay_dim.bevelHighlight, QUARTZ_STATES.assay_dim.bevelShadow) <= 1.15);

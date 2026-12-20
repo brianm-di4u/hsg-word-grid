@@ -96,12 +96,12 @@ export const QUARTZ_STATES = deepFreeze({
     globalAlpha: 1.0,
   },
   assay_dim: {
-    // CD-WF2-03 & CD-WF3-06: 100%-opaque #969B93 (5.06:1 AA), flat-matte bevel max #9FA49C (<= 1.15:1)
+    // CD-WF2-03, CD-WF3-06 & W2-S5-04: 100%-opaque #969B93 with #000000 ink (7.41:1 AAA), flat-matte bevel max #9FA49C (<= 1.15:1)
     face: '#969B93',
     bevelHighlight: '#9FA49C',
     bevelMid: '#969B93',
     bevelShadow: '#949991',
-    glyphInk: '#2B2A27',
+    glyphInk: '#000000',
     globalAlpha: 1.0,
   },
   assay_path_lit: {
@@ -109,7 +109,7 @@ export const QUARTZ_STATES = deepFreeze({
     bevelHighlight: '#FFFFFF',
     bevelMid: '#E2E6E4',
     bevelShadow: '#BDC4C0',
-    glyphInk: '#2B2A27',
+    glyphInk: '#000000',
     globalAlpha: 1.0,
   },
 });

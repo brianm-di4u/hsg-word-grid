@@ -2512,11 +2512,11 @@ export function compute3DTopCrownLayout(cellPx, opts = {}) {
     maxY: glyphLift + glyphHalfH,
   };
 
-  // Engraved orientation base-line strictly inside |dy| <= 0.30 (W6-P-N02)
+  // Engraved orientation base-line strictly inside |dy| <= 0.30 (W6-P-N02, W2-S5-04)
   const barW = cellPx * 0.28;
-  const barH = Math.max(2, cellPx * 0.026);
-  const debH = Math.max(1, barH * 0.55);
-  const barY = cellPx * 0.256;
+  const barH = Math.max(3, cellPx * 0.044);
+  const debH = Math.max(1, barH * 0.35);
+  const barY = cellPx * 0.254;
   const underline = {
     x: -barW * 0.5,
     y: barY,
@@ -2580,7 +2580,8 @@ export function compute3DTopCrownLayout(cellPx, opts = {}) {
 function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
   const isAssay = Boolean(opts.isAssay);
   const showUnderline = Boolean(opts.showUnderline);
-  const ink = QUARTZ_STATES.idle.glyphInk; // #2B2A27
+  const ink = opts.glyphInk || (isAssay ? QUARTZ_STATES.assay_dim.glyphInk : QUARTZ_STATES.idle.glyphInk);
+  const microDeboss = opts.microDeboss !== false && !isAssay;
 
   ctx.save();
   ctx.textAlign = 'center';
@@ -2592,7 +2593,7 @@ function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
 
   if (norm === 'Qu') {
     const qScale = isAssay ? 0.39 : 0.46;
-    const uScale = isAssay ? 0.31 : 0.36;
+    const uScale = isAssay ? 0.33 : 0.36;
     const qPx = cellPx * qScale;
     const uPx = cellPx * uScale;
     const ox = isAssay ? 0 : -cellPx * 0.02;
@@ -2602,35 +2603,47 @@ function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
     const qY = cy + oy;
     const uY = cy + oy + (qPx - uPx) * 0.14;
 
-    // Subtle crisp mineral deboss highlight
-    const debOff = Math.max(0.5, cellPx * 0.005);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
-    ctx.font = `800 ${qPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
-    ctx.fillText('Q', qX + debOff, qY + debOff);
-    ctx.font = `800 ${uPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
-    ctx.fillText('u', uX + debOff, uY + debOff);
+    // Subtle crisp mineral deboss highlight (suppressed on Assay and below 68px projected crowns)
+    if (microDeboss) {
+      const debOff = Math.max(0.5, cellPx * 0.005);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+      ctx.font = `800 ${qPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
+      ctx.fillText('Q', qX + debOff, qY + debOff);
+      ctx.font = `800 ${uPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
+      ctx.fillText('u', uX + debOff, uY + debOff);
+    }
 
     ctx.fillStyle = ink;
     ctx.font = `800 ${qPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
     ctx.fillText('Q', qX, qY);
-    ctx.font = `800 ${uPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
+    ctx.font = `${isAssay ? 900 : 800} ${uPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
+    if (isAssay && typeof ctx.strokeText === 'function') {
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(1.2, uPx * 0.065);
+      ctx.lineJoin = 'round';
+      ctx.strokeText('u', uX, uY);
+    }
     ctx.fillText('u', uX, uY);
   } else {
     const scale = isAssay ? 0.43 : 0.56;
     const fontPx = cellPx * scale;
-    const debOff = Math.max(0.5, cellPx * 0.005);
     ctx.font = `800 ${fontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
-    ctx.fillText(norm, cx + debOff, cy + glyphLift + debOff);
+    if (microDeboss) {
+      const debOff = Math.max(0.5, cellPx * 0.005);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+      ctx.fillText(norm, cx + debOff, cy + glyphLift + debOff);
+    }
     ctx.fillStyle = ink;
     ctx.fillText(norm, cx, cy + glyphLift);
   }
 
-  // Engraved orientation base-line strictly under ambiguous letters in Random mode (OD-W4-03, W6-P-N02)
+  // Engraved orientation base-line strictly under ambiguous letters in Random mode (OD-W4-03, W6-P-N02, W2-S5-04)
   if (showUnderline) {
     const ul = crown.underline;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-    ctx.fillRect(cx + ul.x, cy + ul.y + ul.h * 0.7, ul.w, ul.debH);
+    if (microDeboss) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.fillRect(cx + ul.x, cy + ul.y + ul.h * 0.7, ul.w, ul.debH);
+    }
     ctx.fillStyle = ink;
     ctx.fillRect(cx + ul.x, cy + ul.y, ul.w, ul.h);
   }
@@ -2898,6 +2911,8 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
   paintGlyphAndUnderline(ctx, spec.face, cx, cy, cellPx * (spec.mountScale || 1), {
     isAssay: Boolean(spec.isAssay),
     showUnderline: Boolean(spec.showUnderline),
+    glyphInk: mat.glyphInk,
+    microDeboss: spec.microDeboss !== false && !isDim && !spec.isAssay,
   });
 
   // Counter-rotate corner badges inside the top-face canvas so ◇2 / ◇ 2x and Assay Step numbers
@@ -5025,7 +5040,9 @@ export function createBoard3DRenderer(options = {}) {
       const rimKind = pose?.rimSignal?.kind || '';
       if (rimColor) recordOnQuartzColor(rimColor);
 
-      const slotKey = `${shoulder}|${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}`;
+      const estCubePx = Math.min(viewW, viewH) / Math.max(4, state.gridSize) * 0.72;
+      const allowMicroDeboss = !isAssay && estCubePx >= KINEMATICS.microDebossMinCubePx;
+      const slotKey = `${shoulder}|${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${allowMicroDeboss ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}`;
       if (topSlotKeys[i] !== slotKey) {
         topSlotKeys[i] = slotKey;
         const col = i % topAtlasSpec.cols;
@@ -5034,6 +5051,7 @@ export function createBoard3DRenderer(options = {}) {
           face,
           state: cubeState,
           isAssay,
+          microDeboss: allowMicroDeboss,
           isTopCrown: true, mountScale:1 / (1 + .226 * shoulder),
           showUnderline,
           veinLabel,

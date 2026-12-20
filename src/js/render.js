@@ -2079,8 +2079,8 @@ export function bakeCubeAtlas(ctx, plan, layout) {
 function drawSingleGlyph(ctx, face, cx, cy, boxPx, opts) {
   const isAssay = Boolean(opts.isAssay);
   const isCompactAssay = Boolean(opts.isCompactAssay);
-  const microDeboss = Boolean(opts.microDeboss);
-  const ink = QUARTZ_STATES.idle.glyphInk;
+  const microDeboss = Boolean(opts.microDeboss) && !isAssay;
+  const ink = isAssay ? QUARTZ_STATES.assay_dim.glyphInk : QUARTZ_STATES.idle.glyphInk;
 
   const cubeSpanRatio = isAssay ? 0.56 : 0.72;
   const equivCubePx = boxPx / cubeSpanRatio;
@@ -2578,9 +2578,9 @@ export function createTrayRenderer(options = {}) {
         // Engraved mineral orientation base-line strictly under ambiguous letters in Random mode
         if (showUnderline) {
           const lineW = Math.min(drawW, drawH) * 0.34;
-          const lineH = Math.max(1.5, Math.min(drawW, drawH) * 0.042);
+          const lineH = Math.max(2.2, Math.min(drawW, drawH) * 0.048);
           const lineY = Math.min(drawW, drawH) * 0.345;
-          ctx.fillStyle = QUARTZ_STATES.idle.glyphInk;
+          ctx.fillStyle = isAssay ? QUARTZ_STATES.assay_dim.glyphInk : QUARTZ_STATES.idle.glyphInk;
           ctx.fillRect(-lineW * 0.5, lineY - lineH * 0.5, lineW, lineH);
         }
         ctx.restore();
