@@ -1124,8 +1124,14 @@ export function createGameController(opts = {}) {
     ]) {
       $(id)?.setAttribute('aria-checked', on ? 'true' : 'false');
     }
+    const stStatus = storage.getStatus();
     const rb = $('btn-reset-save');
-    if (rb) rb.disabled = !storage.getStatus().canResetSave;
+    if (rb) rb.disabled = !stStatus.canResetSave;
+    const od1Badge = $('s05-od1-badge');
+    if (od1Badge) {
+      if (stStatus.newerVersionBlocked) od1Badge.removeAttribute('hidden');
+      else od1Badge.setAttribute('hidden', '');
+    }
   }
 
   function applyMotionProfile(nextMotion = getMotion(), { renderNow = true } = {}) {
@@ -2795,7 +2801,38 @@ export function createGameController(opts = {}) {
 
   function handleResetSave() {
     const res = storage.resetSave();
-    if (res.ok) { applySettings(storage.getState().settings); refreshTitle(); specimenUi.render(); }
+    if (res.ok && res.persisted) {
+      seenLayoutHashes.clear();
+      seenLetterSetHashes.clear();
+      zeroSpecStreak = 0;
+      const st = storage.getState().settings;
+      ui.applyPreferences(st);
+      const nextMotion = applyMotionProfile(getMotion(), { renderNow: false });
+      audio.setVolumes({
+        sfxVolume: st.audio.sfxVolume ?? AUDIO.defaultSfxVolume,
+        musicVolume: st.audio.musicVolume ?? AUDIO.defaultMusicVolume,
+        ambienceVolume: st.audio.ambienceVolume ?? AUDIO.defaultAmbienceVolume,
+        immediate: true,
+      });
+      if (audio.getDebugState().muted !== Boolean(st.audio.muted)) audio.setMuted(Boolean(st.audio.muted));
+      input.setTapOnly(Boolean(st.tapOnly));
+      R.orientationMode = resolveCubeOrientationMode(st.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: R.mode, rivalId: R.rivalId });
+      applyGraphicsQualityLive({ fromUser: false });
+      renderer.setState({ highContrast: st.contrast === 'high', orientationMode: R.orientationMode, motionProfile: nextMotion });
+      if (rendererInitialized) renderer.renderFrame();
+      syncLayoutAll({ immediate: true });
+      verifiedSummary();
+      scores?.refresh();
+      refreshTitle();
+      syncSettingsUi();
+      specimenUi.render();
+    } else {
+      syncSettingsUi();
+      refreshTitle();
+      if (storage.isNewerVersionBlocked()) {
+        ariaGrid.getAnnouncer().announceAssertive('Newer save detected — won’t overwrite it.');
+      }
+    }
     return res;
   }
 
@@ -3010,6 +3047,14 @@ export function createGameController(opts = {}) {
         ariaGrid.getAnnouncer().announceAssertive(ev.notice);
       }
       else {
+        if (ev.type === 'reset_elsewhere' && R.mode === 'daily' && ui.getScreen() === S.S06_PRE_START_VEILED) {
+          R.isPracticeDaily = true;
+          const s06 = ui.getS06State();
+          ui.openPreStartVeil({
+            mode: 'daily', gridSize: DAILY_DIG_CONFIG.gridSize, ruleset: s06.ruleset, dateStr: R.dailyDate || s06.dateStr,
+            dailyInProgress: null, roundsCompleted: storage.getState().onboarding.roundsCompleted, isPracticeDaily: true,
+          });
+        }
         if (ev.type === 'external_merge') {
           syncSeenBoardsFromStorage();
           ui.applyPreferences(storage.getState().settings);

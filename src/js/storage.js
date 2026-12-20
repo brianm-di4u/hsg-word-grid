@@ -643,8 +643,15 @@ export function mergeSaves(localRaw, remoteRaw) {
     activeRun = cloneJson(lar || rar);
   }
 
+  const spentDate = local.spentDate && remote.spentDate
+    ? (remote.spentDate > local.spentDate ? remote.spentDate : local.spentDate)
+    : (remote.spentDate || local.spentDate || null);
+  const resetId = remote.resetId || local.resetId || null;
+
   return {
     schemaVersion: SAVE_SCHEMA_VERSION,
+    ...(resetId ? { resetId } : {}),
+    ...(spentDate ? { spentDate } : {}),
     solo_quartz: mergeSoloMaps(local.solo_quartz, remote.solo_quartz),
     solo_classic: mergeSoloMaps(local.solo_classic, remote.solo_classic),
     daily_official,
@@ -981,6 +988,13 @@ export function createStorageManager(options = {}) {
       if (activeDailyRun && state.dailyInProgress?.owner !== activeDailyRun.owner) flagConflict('changed');
       emit({ type:'external_merge' });
       return { handled:true, merged:true, concurrentDailyPractice };
+    }
+    if (remote.resetId && remote.resetId !== state.resetId) {
+      resetSeen = true;
+      state = remote;
+      emit({ type: 'reset_elsewhere' });
+      flagConflict('reset');
+      return { handled: true, merged: false, resetElsewhere: true, concurrentDailyPractice, state: cloneJson(state) };
     }
     let flagReason = null;
     if (activeDailyRun) {
