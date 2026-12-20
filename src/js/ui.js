@@ -31,6 +31,11 @@ const MONO = Object.freeze({ boone: 'CB', holloway: 'NH', vance: 'EV', mercer: '
 const RIVAL_SHORT = Object.freeze({ boone: 'Caleb', holloway: 'Nora', vance: 'Dr. Vance', mercer: 'Arthur' });
 export function formatRivalShortName(id) { return RIVAL_SHORT[id] || (RIVALS[id] ? RIVALS[id].name.split(' ')[0] : 'Rival'); }
 
+export function resolveEffectiveMotion(pref = 'auto', win = null) {
+  if (pref === 'reduced' || pref === 'full') return pref;
+  return win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 'reduced' : 'full';
+}
+
 export function formatCubeOrientationHint(setting = CUBE_ORIENTATION.defaultMode, ctx = {}) {
   if (setting === 'aligned') return 'All cube letters stay upright when rotating.';
   if (setting === 'random') return 'Real-life 0°/90°/180°/270° letters turn with the tray.';
@@ -293,9 +298,24 @@ export function createLayoutHudController(o = {}) {
   const doc = o.document || (typeof document !== 'undefined' ? document : null);
   const win = o.window || (typeof window !== 'undefined' ? window : null);
   const clk = o.clock || gameClock;
+  const isRed = typeof o.isReducedMotion === 'function' ? o.isReducedMotion : () => false;
   const { $, hide, txt, atr, cls } = makeDom(doc);
   let cur = S.S02_TITLE_BENCH, lay = computeViewportLayout({ vw: win ? win.innerWidth : 360, dvh: win ? win.innerHeight : 560 });
-  let tId = null, dId = null, rId = null, sfId = null, rpId = null, anims = 0;
+  let tId = null, dId = null, rId = null, sfId = null, rpId = null, anims = 0, pendingSpec = null;
+
+  function applyRivalPipPose(pose = null) {
+    const av = $('btn-rival-pip')?.querySelector?.('.rival-pip__avatar');
+    if (!av?.style?.setProperty) return;
+    if (pose && pose.active && !isRed()) {
+      const y = Number(pose.offsetY) || 0;
+      const s = Number(pose.scale) || 1;
+      av.style.setProperty('--pip-y', Math.abs(y) < 1e-4 ? '0px' : `${y.toFixed(3)}px`);
+      av.style.setProperty('--pip-s', Math.abs(s - 1) < 1e-4 ? '1' : s.toFixed(4));
+    } else {
+      av.style.setProperty('--pip-y', '0px');
+      av.style.setProperty('--pip-s', '1');
+    }
+  }
 
   const clearHudTimers = () => {
     if (tId !== null) { clk.clearTimeout(tId); tId = null; }
@@ -303,15 +323,46 @@ export function createLayoutHudController(o = {}) {
     if (rId !== null) { clk.clearTimeout(rId); rId = null; }
     if (sfId !== null) { clk.clearTimeout(sfId); sfId = null; }
     if (rpId !== null) { clk.clearTimeout(rpId); rpId = null; }
+    pendingSpec = null;
     cls('hud-rank-delta', 'is-promoted', false);
     cls('hud-specimen-pip', 'is-flash', false);
     cls('btn-rival-pip', 'is-pip-pulse', false);
+    cls('hud-words-badge', 'is-dup-pulse', false);
+    const ls = $('desktop-ledger-list');
+    if (ls?.children) for (const li of ls.children) li.classList?.remove('is-dup-pulse');
+    applyRivalPipPose(null);
     anims = 0;
   };
+
+  function triggerSpecimenPipFlash() {
+    cls('hud-specimen-pip', 'is-flash', true);
+    if (sfId !== null) clk.clearTimeout(sfId);
+    sfId = clk.setTimeout(() => { sfId = null; cls('hud-specimen-pip', 'is-flash', false); }, 220);
+  }
+
+  function settleMotionForReduction() {
+    if (tId !== null) {
+      clk.clearTimeout(tId); tId = null;
+      anims = Math.max(0, anims - 1);
+      const sp = pendingSpec; pendingSpec = null;
+      if (sp) {
+        updateTracePreview({ ...sp, specimenFlashing: true });
+        triggerSpecimenPipFlash();
+      }
+    }
+    applyRivalPipPose(null);
+  }
 
   function applyRootPreferences(p = {}) {
     const h = doc?.documentElement; if (!h) return;
     if (p.motion === 'auto' || p.motion === 'reduced' || p.motion === 'full') h.setAttribute('data-motion', p.motion);
+    const rawMotion = (p.motion === 'auto' || p.motion === 'reduced' || p.motion === 'full')
+      ? p.motion
+      : (h.getAttribute('data-motion') || 'auto');
+    const eff = p.effectiveMotion === 'reduced' || p.effectiveMotion === 'full'
+      ? p.effectiveMotion
+      : resolveEffectiveMotion(rawMotion, win);
+    h.setAttribute('data-motion-effective', eff);
     if (p.contrast === 'standard' || p.contrast === 'high') h.setAttribute('data-contrast', p.contrast);
     if (p.handedness === 'right' || p.handedness === 'left') h.setAttribute('data-hand', p.handedness);
     if (p.uiScale !== undefined) {
@@ -373,6 +424,14 @@ export function createLayoutHudController(o = {}) {
   }
 
   function updateTracePreview(i = {}) {
+    if (!i.specimenFlashing && tId !== null) {
+      clk.clearTimeout(tId); tId = null; pendingSpec = null; anims = Math.max(0, anims - 1);
+    }
+    if (i.phase === 'claim' && i.isSpecimen && !i.specimenFlashing && isRed()) {
+      const m = updateTracePreview({ ...i, specimenFlashing: true });
+      triggerSpecimenPipFlash();
+      return m;
+    }
     const m = formatTracePreviewModel(i);
     atr('trace-pill', 'data-phase', m.phase); cls('trace-pill', 'is-long-word', m.isLongWord);
     cls('trace-pill', 'has-badges', Boolean(m.veinBadge || m.showTabChip || m.resultBadge));
@@ -380,14 +439,12 @@ export function createLayoutHudController(o = {}) {
     hide('trace-tab-badge', !m.showTabChip); txt('trace-result-badge', m.resultBadge || '');
     cls('trace-result-badge', 'micro-badge--specimen', m.phase === 'specimen'); hide('trace-result-badge', !m.resultBadge);
     if (i.phase === 'claim' && i.isSpecimen && !i.specimenFlashing) {
-      if (tId !== null) clk.clearTimeout(tId);
+      pendingSpec = i;
       anims++;
       tId = clk.setTimeout(() => {
-        tId = null; anims = Math.max(0, anims - 1);
+        tId = null; pendingSpec = null; anims = Math.max(0, anims - 1);
         updateTracePreview({ ...i, specimenFlashing: true });
-        cls('hud-specimen-pip', 'is-flash', true);
-        if (sfId !== null) clk.clearTimeout(sfId);
-        sfId = clk.setTimeout(() => { sfId = null; cls('hud-specimen-pip', 'is-flash', false); }, 220);
+        triggerSpecimenPipFlash();
       }, KINEMATICS.MICRO_STAGGER_MS.specimenFlash);
     }
     return m;
@@ -455,12 +512,14 @@ export function createLayoutHudController(o = {}) {
     rId = clk.setTimeout(() => { rId = null; cls('hud-rank-delta', 'is-promoted', false); }, ms);
   }
 
-  // W6-S2-08: Transient DOM pulse on #btn-rival-pip synchronized with rig.triggerRivalPip.
+  // W6-S2-08 / W5-S4-05: Transient DOM outline on #btn-rival-pip synchronized with rig.triggerRivalPip.
   function pulseRivalPip(rivalId = 'boone') {
-    const dur = Math.max(120, Math.round(Number(RIVALS[rivalId]?.pipPulseMs) || 180));
+    const dur = Math.max(100, Math.round(Number(RIVALS[rivalId]?.pipPulseMs) || 180));
+    atr('btn-rival-pip', 'data-rival', rivalId);
     cls('btn-rival-pip', 'is-pip-pulse', true);
+    if (isRed()) applyRivalPipPose(null);
     if (rpId !== null) clk.clearTimeout(rpId);
-    rpId = clk.setTimeout(() => { rpId = null; cls('btn-rival-pip', 'is-pip-pulse', false); }, dur);
+    rpId = clk.setTimeout(() => { rpId = null; cls('btn-rival-pip', 'is-pip-pulse', false); applyRivalPipPose(null); }, dur);
   }
 
   function updateAssayS11Bar(p = {}) {
@@ -476,7 +535,8 @@ export function createLayoutHudController(o = {}) {
   return {
     getScreen: () => cur, getLayout: () => lay, getActiveDomAnims: () => anims,
     applyRootPreferences, applyViewportLayout, setScreen, updateTracePreview,
-    updateHudSlots, pulseDuplicateWordFeedback, pulseRankPromotion, pulseRivalPip, updateAssayS11Bar, clearHudTimers,
+    updateHudSlots, pulseDuplicateWordFeedback, pulseRankPromotion, pulseRivalPip, applyRivalPipPose,
+    settleMotionForReduction, updateAssayS11Bar, clearHudTimers,
   };
 }
 
@@ -585,7 +645,7 @@ export function createAssayCeremonyController(o = {}) {
     const red = isRed();
     if (hasU) {
       specs.forEach((sp, i) => {
-        const c = mk('div', red ? 'specimen-unlock-card' : 'specimen-unlock-card is-flipping');
+        const c = mk('div', red ? 'specimen-unlock-card is-settled' : 'specimen-unlock-card is-flipping');
         c.appendChild(mk('span', 'specimen-tag', sp.isNew ? 'NEW SPECIMEN ✦' : 'SPECIMEN ✦'));
         c.appendChild(mk('strong', '', ` ${sp.title || sp.word || ''}`));
         if (sp.blurb || sp.habitatWhisper) c.appendChild(mk('p', 'assay-note', sp.blurb || sp.habitatWhisper));
@@ -658,11 +718,10 @@ export function createUiController(o = {}) {
   const win = o.window || (typeof window !== 'undefined' ? window : null);
   const clk = o.clock || gameClock, cb = o.callbacks || {};
   const { $, hide, txt, atr, cls, mk } = makeDom(doc);
-  const layoutHud = createLayoutHudController({ document: doc, window: win, clock: clk });
-  const focus = createFocusManager({ document: doc, clock: clk });
-
   let moPref = 'auto', gId = null, od1Dis = false, od1Blk = false, statRo = false, pendP = null, spRet = null, wcRet = null;
-  const isRed = () => moPref === 'reduced' || (moPref === 'auto' && Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches));
+  const isRed = () => resolveEffectiveMotion(moPref, win) === 'reduced';
+  const layoutHud = createLayoutHudController({ document: doc, window: win, clock: clk, isReducedMotion: isRed });
+  const focus = createFocusManager({ document: doc, clock: clk });
   const ceremony = createAssayCeremonyController({
     clock: clk, document: doc, isReducedMotion: isRed,
     onBeat1BAudioTick: cb.onBeat1BAudioTick, onCancelAudio: cb.onCancelAudio,
@@ -992,6 +1051,10 @@ export function createUiController(o = {}) {
 
   function openAbout(p = {}) {
     txt('about-art-credit', AI_ART_CREDIT_LINE);
+    if (gId !== null) { clk.clearTimeout(gId); gId = null; }
+    cls('btn-nk07-seal', 'is-gleam', false);
+    $('btn-nk07-seal')?.removeAttribute?.('data-acknowledged');
+    hide('nk07-seal-status', true);
     openSheet(S.S12_ABOUT_PROVENANCE, 'sheet-about', p.returnFocusEl, p.returnFocusId || 'btn-nav-about', $('btn-s12-close'));
   }
 
@@ -1024,21 +1087,41 @@ export function createUiController(o = {}) {
   }
 
   function triggerNk07SealGleam() {
-    cls('btn-nk07-seal', 'is-gleam', true);
-    if (gId !== null) clk.clearTimeout(gId);
-    gId = clk.setTimeout(() => { gId = null; cls('btn-nk07-seal', 'is-gleam', false); }, 180);
+    atr('btn-nk07-seal', 'data-acknowledged', 'true');
+    txt('nk07-seal-status', '✦ Clear quartz seal rung · Act 128 (1967)');
+    hide('nk07-seal-status', false);
+    if (gId !== null) { clk.clearTimeout(gId); gId = null; }
+    if (isRed()) {
+      cls('btn-nk07-seal', 'is-gleam', false);
+    } else {
+      cls('btn-nk07-seal', 'is-gleam', true);
+      gId = clk.setTimeout(() => { gId = null; cls('btn-nk07-seal', 'is-gleam', false); }, 180);
+    }
     cb.onNk07Seal?.();
+  }
+
+  function settleMotionForReduction() {
+    ceremony.finishPresentation();
+    layoutHud.settleMotionForReduction();
+    if (gId !== null) {
+      clk.clearTimeout(gId); gId = null;
+      cls('btn-nk07-seal', 'is-gleam', false);
+    }
   }
 
   function cancelAllCeremonies() {
     if (gId !== null) { clk.clearTimeout(gId); gId = null; }
+    cls('btn-nk07-seal', 'is-gleam', false);
     layoutHud.clearHudTimers();
     return ceremony.cancelAllCeremonies();
   }
 
   function applyPreferences(p = {}) {
     if (p.motion === 'auto' || p.motion === 'reduced' || p.motion === 'full') moPref = p.motion;
-    layoutHud.applyRootPreferences(p);
+    const eff = resolveEffectiveMotion(moPref, win);
+    layoutHud.applyRootPreferences({ ...p, motion: moPref, effectiveMotion: eff });
+    if (eff === 'reduced') settleMotionForReduction();
+    return eff;
   }
 
   function bindDomControls() {
@@ -1148,7 +1231,8 @@ export function createUiController(o = {}) {
     applyPreferences, applyViewportLayout: layoutHud.applyViewportLayout, setScreen: layoutHud.setScreen,
     updateTracePreview: layoutHud.updateTracePreview, updateHudSlots: layoutHud.updateHudSlots,
     pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, pulseRankPromotion: layoutHud.pulseRankPromotion,
-    pulseRivalPip: layoutHud.pulseRivalPip, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
+    pulseRivalPip: layoutHud.pulseRivalPip, applyRivalPipPose: layoutHud.applyRivalPipPose,
+    settleMotionForReduction, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
     applyTitleState, openModeDrawer, setCubeOrientationSetting, setGraphicsQualityStatus, openPreStartVeil, toggleS06Classic, openPauseVeil, updatePauseSaveStatus, requestPauseAction,
     openExpiryTransition, openAssay, toggleAssayView, openSpecimenCase, openSettings, openAbout, openWordCheck,
     triggerNk07SealGleam, cancelAllCeremonies,

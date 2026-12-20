@@ -320,6 +320,7 @@ export function enforceRc01Pose(pose, gridSize, cubeSize) {
 export function createTrayRig(options = {}) {
   const clock = options.clock || gameClock;
   let particles = options.particles || null;
+  const onRivalPipPose = typeof options.onRivalPipPose === 'function' ? options.onRivalPipPose : null;
 
   let gridSize = options.gridSize === 5 ? 5 : 4;
   let cubeSize = Number(options.cubeSize) > 0 ? Number(options.cubeSize) : 58;
@@ -410,7 +411,14 @@ export function createTrayRig(options = {}) {
     rivalId: 'boone',
     elapsedMs: 0,
     durationMs: 180,
+    lastClockNow: 0,
   };
+  function emitRivalPipPose() {
+    if (!onRivalPipPose) return;
+    onRivalPipPose(rivalPip.active
+      ? computeRivalPipPose(rivalPip.rivalId, rivalPip.elapsedMs, motionProfile)
+      : computeRivalPipPose(rivalPip.rivalId, -1, motionProfile));
+  }
 
   // Post-round Assay state (ERR-01, ERR-06, CD-WF5-10)
   const assay = {
@@ -566,6 +574,11 @@ export function createTrayRig(options = {}) {
         assay.cascadeActive = false;
         assay.cascadeProgress = 1;
       }
+      if (rivalPip.active) {
+        rivalPip.active = false;
+        rivalPip.elapsedMs = rivalPip.durationMs;
+      }
+      emitRivalPipPose();
     }
   }
 
@@ -960,8 +973,16 @@ export function createTrayRig(options = {}) {
     const profile = RIVALS[rivalId] || RIVALS.boone;
     rivalPip.rivalId = profile.id;
     rivalPip.elapsedMs = 0;
-    rivalPip.durationMs = motionProfile === 'reduced' ? 180 : profile.pipPulseMs;
+    rivalPip.lastClockNow = clock.now();
+    if (motionProfile === 'reduced') {
+      rivalPip.durationMs = 0;
+      rivalPip.active = false;
+      emitRivalPipPose();
+      return { rivalId: profile.id, durationMs: 0 };
+    }
+    rivalPip.durationMs = profile.pipPulseMs;
     rivalPip.active = true;
+    emitRivalPipPose();
     return { rivalId: profile.id, durationMs: rivalPip.durationMs };
   }
 
@@ -1053,6 +1074,7 @@ export function createTrayRig(options = {}) {
     frame1VeinGleam.active = false;
     brassGleam.active = false;
     rivalPip.active = false;
+    emitRivalPipPose();
     clearLastLight();
     ghostTrace.active = false;
     ghostTrace.path = [];
@@ -1087,7 +1109,7 @@ export function createTrayRig(options = {}) {
   }
 
   // Advance L2 + L4 + particles by clamped dtMs (<= 200ms)
-  function step(rawDtMs) {
+  function step(rawDtMs, stepOpts = null) {
     const dt = clock.clampSimDt(rawDtMs);
     if (dt <= 0) return !isIdle();
 
@@ -1264,10 +1286,14 @@ export function createTrayRig(options = {}) {
 
     // 7. Rival Pip pulse
     if (rivalPip.active) {
-      rivalPip.elapsedMs += dt;
+      const nowMs = clock.now();
+      const pipDt = stepOpts && stepOpts.clockSynced ? Math.max(0, nowMs - rivalPip.lastClockNow) : dt;
+      rivalPip.lastClockNow = nowMs;
+      rivalPip.elapsedMs += pipDt;
       if (rivalPip.elapsedMs >= rivalPip.durationMs) {
         rivalPip.active = false;
       }
+      emitRivalPipPose();
     }
 
     // 8. Assay Dim, Showdown & Path Cascade

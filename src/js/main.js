@@ -27,7 +27,7 @@ import { createTrayRenderer, getCellRects } from './render.js';
 import { createBoard3DRenderer, probe as probeWebGL3D } from './board3d.js';
 import { createAriaGridOverlay } from './aria-grid.js';
 import { createInputController } from './input.js';
-import { SCREENS, SHEET_SCREENS, createUiController, formatRivalShortName } from './ui.js';
+import { SCREENS, SHEET_SCREENS, createUiController, formatRivalShortName, resolveEffectiveMotion } from './ui.js';
 import { computeSpecimenCounts, createSpecimenCaseController } from './specimen-ui.js';
 import { createAudioEngine } from './audio.js';
 import { createArtLoader } from './art.js';
@@ -224,6 +224,7 @@ export function createGameController(opts = {}) {
   let zeroSpecStreak = 0;
   let roundSeq = 0;
   let expiryTimerId = null;
+  let expiryAtMs = -Infinity;
   let hgTimerId = null;
   let gFoc = false;
   let supFoc = false;
@@ -244,11 +245,7 @@ export function createGameController(opts = {}) {
     prevChainVeinHits: 0, lastEscapementSec: -1, orientationMode: 'random', manualPaused: false,
   };
 
-  const getMotion = () => {
-    const m = storage.getState().settings.motion;
-    if (m === 'reduced' || m === 'full') return m;
-    return win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 'reduced' : 'full';
-  };
+  const getMotion = () => resolveEffectiveMotion(storage.getState().settings.motion, win);
   const inAssayScreen = (s = ui.getScreen()) => s === S.S10_ASSAY_BEAT1_2_SUMMARY || s === S.S11_ASSAY_BEAT3_FORENSICS;
   const clearGhost = () => {
     scheduler.cancelGhostTrace();
@@ -260,7 +257,7 @@ export function createGameController(opts = {}) {
     seedSeq = drawRandomUint32();
     return seedSeq;
   };
-  const cancelExpTimer = () => { if (expiryTimerId !== null) { clk.clearTimeout(expiryTimerId); expiryTimerId = null; } };
+  const cancelExpTimer = () => { if (expiryTimerId !== null) { clk.clearTimeout(expiryTimerId); expiryTimerId = null; } expiryAtMs = -Infinity; };
   const stopHourglassTicker = () => { if (hgTimerId !== null) { clk.clearTimeout(hgTimerId); hgTimerId = null; } };
   const startHourglassTicker = () => {
     stopHourglassTicker();
@@ -382,6 +379,7 @@ export function createGameController(opts = {}) {
   const rig = createTrayRig({
     clock: clk, particles, gridSize: 4, cubeSize: initLay.activeCubePx,
     ruleset: 'quartz', veinIndices: [], startVeiled: true, motionProfile: getMotion(),
+    onRivalPipPose: (pose) => ui.applyRivalPipPose(pose),
   });
   rig.setArtFallback(artOff);
 
@@ -1138,7 +1136,7 @@ export function createGameController(opts = {}) {
     const m = nextMotion === 'reduced' ? 'reduced' : 'full';
     const covered = rig.isVeiled() || ui.getScreen() === S.S06_PRE_START_VEILED || ui.getScreen() === S.S08_PAUSED_VEILED;
     if (m === 'reduced') {
-      ui.ceremony.finishPresentation();
+      ui.settleMotionForReduction();
       audio.cancelTrayRotate();
       rig.setMotionProfile('reduced');
       if (R.board && rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
@@ -1150,15 +1148,31 @@ export function createGameController(opts = {}) {
       } else {
         skipActiveTumble({ silent: true });
       }
+      if (expiryTimerId !== null && Number.isFinite(expiryAtMs)) {
+        const expAt = expiryAtMs;
+        const run = R.run;
+        const rem = Math.max(0, KINEMATICS.EXPIRY_TRANSITION_REDUCED_MS - (clk.now() - expAt));
+        cancelExpTimer();
+        if (rem <= 0) {
+          if (!destroyed && run === R.run && !run.cancelled) enterAssay(expAt);
+        } else {
+          expiryAtMs = expAt;
+          expiryTimerId = clk.setTimeout(() => {
+            expiryTimerId = null; expiryAtMs = -Infinity;
+            if (destroyed || run !== R.run || run.cancelled) return;
+            enterAssay(expAt);
+          }, rem);
+        }
+      }
       audio.setMotionProfile('reduced');
     } else {
       audio.setMotionProfile('full');
       rig.setMotionProfile('full');
     }
     renderer.setState({ motionProfile: m });
-    if (R.active && R.mode !== 'relaxed' && !R.manualPaused && ui.getScreen() === S.S07_ACTIVE_PLAY) {
+    if (R.active && R.mode !== 'relaxed') {
       if (m === 'reduced') stopHourglassTicker();
-      else startHourglassTicker();
+      else if (!R.manualPaused && ui.getScreen() === S.S07_ACTIVE_PLAY) startHourglassTicker();
       syncHud();
     }
     if (renderNow && rendererInitialized) {
@@ -2158,8 +2172,9 @@ export function createGameController(opts = {}) {
     const dwellMs = getMotion() === 'reduced' ? KINEMATICS.EXPIRY_TRANSITION_REDUCED_MS : KINEMATICS.EXPIRY_TRANSITION_MS;
     ui.openExpiryTransition({ autoBankedPoints: R.autoBanked, heldKeys: exp.heldKeysAtExpiry });
     renderer.requestRender(); cancelExpTimer();
+    expiryAtMs = expAt;
     expiryTimerId = clk.setTimeout(() => {
-      expiryTimerId = null;
+      expiryTimerId = null; expiryAtMs = -Infinity;
       if (destroyed || run !== R.run || run.cancelled) return;
       enterAssay(expAt);
     }, dwellMs);
@@ -3201,7 +3216,7 @@ export function createGameController(opts = {}) {
     turnSettledInStep = false;
     if (res.dt > 0) {
       if (renderer.step) renderer.step(res.dt);
-      rig.step(res.dt);
+      rig.step(res.dt, { clockSynced: true });
     }
     renderer.renderFrame();
     if (turnSettledInStep && !rig.isRotating() && !rig.isVeiled() && R.board) {
