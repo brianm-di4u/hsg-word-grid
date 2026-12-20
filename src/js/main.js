@@ -1953,18 +1953,31 @@ export function createGameController(opts = {}) {
     return getState();
   }
 
+  function startPracticeDaily(cfg = {}) {
+    if (!dictReady) { queuedStart = () => startPracticeDaily(cfg); ui.setScreen(S.S01_BOOT_LOADING); return dictPromise.then(() => getState()); }
+    const localToday = getLocalDateString(clk.epochNow());
+    const trayDate = cfg.dateStr || localToday;
+    const ruleset = cfg.ruleset === 'classic' ? 'classic' : 'quartz';
+    const prep = prepareBoard({ mode: 'daily', ruleset, dailyDate: trayDate, forcedBoard: cfg.forcedBoard });
+    if (trayDate !== localToday) prep.synthetic = true;
+    mountRound(prep, { isPracticeDaily: true });
+    return beginActivePlay({ skipVeil: Boolean(cfg.skipVeil), remainingMs: DAILY_DIG_CONFIG.durationSec * 1000 }) || getState();
+  }
+
   function openDailyFlow(cfg = {}) {
     if (!dictReady) { queuedStart = () => openDailyFlow(cfg); ui.setScreen(S.S01_BOOT_LOADING); return dictPromise.then(() => getState()); }
-    const today = cfg.dateStr || getLocalDateString(clk.epochNow());
-    const cp = cfg.isPracticeDaily ? {action:'none'} : storage.resolveDailyCheckpointOnLoad(today, clk.epochNow());
-    if (cp.action === 'finalize_stale' && cp.checkpoint) finalizeStaleDaily(cp.checkpoint);
-    const ds = storage.getDailyStatus(today);
-    const res = cp.action === 'resume' && cp.checkpoint?.startDate === today;
-    const exp = cp.action === 'expired_to_assay' && cp.checkpoint?.startDate === today;
+    if (cfg.isPracticeDaily) return startPracticeDaily(cfg);
+    const localToday = getLocalDateString(clk.epochNow());
+    const trayDate = cfg.dateStr || localToday;
+    const cp = storage.resolveDailyCheckpointOnLoad(trayDate, clk.epochNow());
+    if (!cfg.dateStr && cp.action === 'finalize_stale' && cp.checkpoint) finalizeStaleDaily(cp.checkpoint);
+    const ds = storage.getDailyStatus(trayDate);
+    const res = cp.action === 'resume' && cp.checkpoint?.startDate === trayDate;
+    const exp = cp.action === 'expired_to_assay' && cp.checkpoint?.startDate === trayDate;
     const ruleset = res || exp ? cp.lockedRuleset : (cfg.ruleset === 'classic' ? 'classic' : 'quartz');
-    const prep = prepareBoard({ mode: 'daily', ruleset, dailyDate: today, forcedBoard: cfg.forcedBoard });
-    if (cfg.dateStr && cfg.dateStr !== getLocalDateString(clk.epochNow())) prep.synthetic = true;
-    const prac = Boolean(cfg.isPracticeDaily) || ds.completed || !storage.canPersist();
+    const prep = prepareBoard({ mode: 'daily', ruleset, dailyDate: trayDate, forcedBoard: cfg.forcedBoard });
+    if (cfg.dateStr && cfg.dateStr !== localToday) prep.synthetic = true;
+    const prac = ds.completed || !storage.canPersist();
     mountRound(prep, {
       isPracticeDaily: prac,
       resumeClaims: res || exp ? cp.checkpoint.claimedPaths : null,
@@ -1975,7 +1988,7 @@ export function createGameController(opts = {}) {
         remainingMs:res || exp ? cp.checkpoint.remainingMs : DAILY_DIG_CONFIG.durationSec * 1000 }) || getState();
     }
     ui.openPreStartVeil({
-      mode: 'daily', gridSize: DAILY_DIG_CONFIG.gridSize, ruleset, dateStr: today,
+      mode: 'daily', gridSize: DAILY_DIG_CONFIG.gridSize, ruleset, dateStr: trayDate,
       dailyInProgress: res ? cp.checkpoint : null, roundsCompleted: storage.getState().onboarding.roundsCompleted, isPracticeDaily: prac,
     });
     syncLayoutAll({ immediate: true });
@@ -2169,6 +2182,8 @@ export function createGameController(opts = {}) {
 
   function finalizeStaleDaily(cp, reserved = false) {
     if (!cp || !dict) return;
+    const localToday = getLocalDateString(clk.epochNow());
+    if (!cp.startDate || !(cp.startDate < localToday)) return;
     if (!reserved) return storage.reserveDate(cp.startDate, held => held && finalizeStaleDaily(cp,true));
     const sb = generateDailyBoard(dict, cubesData, cp.startDate, { ruleset: cp.ruleset, specimens: specData });
     const aw = new Set(); const scoredWords = new Set(); let tot = 0, wCnt = 0;
@@ -2196,7 +2211,7 @@ export function createGameController(opts = {}) {
   function enterAssay(expAt, locked = false) {
     const run = R.run;
     if (!run || run.cancelled || run.assayEntered) return getState();
-    if (!locked && R.mode === 'daily') {
+    if (!locked && R.mode === 'daily' && !R.isPracticeDaily) {
       return storage.transaction(() => {
         if (run === R.run && !run.cancelled && !run.assayEntered) enterAssay(expAt,true);
         return getState();
@@ -2217,7 +2232,9 @@ export function createGameController(opts = {}) {
       storage.recordRivalMatch({ rivalId: R.rivalId, outcome: R.rivalSettlement.outcome, margin: R.rivalSettlement.netMargin });
     } else if (R.mode === 'daily') {
       R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, DAILY_DIG_CONFIG.durationSec);
-      const res = storage.completeDailyRun({ startDate: R.dailyDate, ruleset: R.ruleset, score: R.score, rank: R.rankInfo.currentRank?.id || null, words: R.claims.length, specimensFound: R.awardedSpec.size, isPractice: R.isPracticeDaily });
+      const res = R.isPracticeDaily
+        ? { savedAsOfficial: false, practiceUnranked: true, bucket: null, streak: storage.getState().dailyStreak, persisted: false }
+        : storage.completeDailyRun({ startDate: R.dailyDate, ruleset: R.ruleset, score: R.score, rank: R.rankInfo.currentRank?.id || null, words: R.claims.length, specimensFound: R.awardedSpec.size, isPractice: false });
       dailyResult = res;
       R.run.receipt = res.entry;
       if (res.practiceUnranked) { R.isPracticeDaily = true; bestNote = 'Practice (Unranked) · No official result saved for this play.'; }
@@ -2296,7 +2313,7 @@ export function createGameController(opts = {}) {
       : `${R.gridSize}×${R.gridSize} · ${Math.round(R.durationSec / 60)}m · ${rLbl}`;
     const res = ui.openAssay({
       mode: R.mode, rank: R.rankInfo.currentRank || { id: 'unranked', label: 'Prospector', shortLabel: 'Prospector' },
-      score: R.score, modeBadge: badge, isPracticeDaily: R.isPracticeDaily,
+      score: R.score, modeBadge: badge, isPracticeDaily: R.isPracticeDaily, dailyDate: R.dailyDate,
       rankRatio: R.mode === 'relaxed' && R.harvestInfo ? R.harvestInfo.ratio : R.rankInfo.overallProgress,
       rankMetaText: R.mode === 'relaxed' && R.harvestInfo ? `${R.harvestInfo.pct}% of everyday tray words (${R.harvestInfo.foundCommonCount}/${R.harvestInfo.totalCommonCount})` : `${R.rankInfo.pctOfCCommon}% of common tray haul`,
       autoBankedPoints: R.autoBanked, bestNote, nearMiss, rivalSettlement: R.rivalSettlement,
@@ -2702,7 +2719,7 @@ export function createGameController(opts = {}) {
   function replayCurrent() {
     cancelAll();
     return R.mode === 'daily'
-      ? openDailyFlow({ dateStr: R.dailyDate || undefined, ruleset: R.ruleset, openSluice: true, isPracticeDaily: true })
+      ? startPracticeDaily({ dateStr: R.dailyDate || undefined, ruleset: R.ruleset })
       : startMode({ mode: R.mode, gridSize: R.gridSize, durationSec: R.durationSec, ruleset: R.ruleset, rivalId: R.rivalId });
   }
 
@@ -2886,7 +2903,7 @@ export function createGameController(opts = {}) {
     click('btn-pause-daily-save', () => { if (R.mode === 'daily' && !R.isPracticeDaily) ui.requestPauseAction('daily_save_exit', { mode: 'daily', isPracticeDaily: false }); });
     click('btn-pause-daily-finish', () => { if (R.mode === 'daily' && !R.isPracticeDaily) ui.requestPauseAction('daily_finish_early', { mode: 'daily', isPracticeDaily: false }); });
     click('btn-pause-save-exit', () => { if (!(R.mode === 'daily' && !R.isPracticeDaily)) ui.requestPauseAction('save_exit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily) }); });
-    click('btn-pause-restart', () => ui.requestPauseAction('restart', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
+    click('btn-pause-restart', () => ui.requestPauseAction('restart', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), dailyDate: R.dailyDate, claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
     click('btn-pause-quit', () => ui.requestPauseAction('quit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
     click('btn-assay-title', () => returnToTitle());
     click('btn-copy-daily', () => { if (verifiedSummary()) { specimenUi.copyDailySummary(R.lastDailySummary); ariaGrid.getAnnouncer().announcePolite('Daily Dig summary copied.'); } });

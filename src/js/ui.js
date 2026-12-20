@@ -878,7 +878,7 @@ export function createUiController(o = {}) {
     txt('pause-confirm-text', ctx.prompt || (act === 'daily_finish_early'
       ? (isPracticeDaily ? 'Finish this Practice Daily tray early and assay your words?' : 'Finish today’s official Daily Dig early and lock in your current words?')
       : act === 'restart'
-        ? (isPracticeDaily ? 'Restart today’s Practice Daily tray and clear your current words?' : 'Restart with a fresh tray and clear your current words?')
+        ? (isPracticeDaily ? `Restart ${ctx.dailyDate ? `${ctx.dailyDate} ` : ''}Practice Daily tray and clear your current words?` : 'Restart with a fresh tray and clear your current words?')
         : (isPracticeDaily ? 'Exit to Title and end this Practice Daily run?' : 'Exit to Title and abandon this tray?')));
     hide('pause-inline-confirm', false);
     const returnFocusId = ctx.returnFocusId || (act === 'daily_save_exit' ? 'btn-pause-daily-save'
@@ -908,12 +908,13 @@ export function createUiController(o = {}) {
       mode: p.mode || 'solo', rank: p.rank || null, score: Math.max(0, Math.floor(Number(p.score) || 0)),
       forensicsTab: p.forensicsTab || 'finds', selectedWord: p.selectedWord || null, scrollTop: 0,
       rotation: p.rotation || 0, filterLetter: null, filterCount: 0, isPracticeDaily: !!p.isPracticeDaily,
+      dailyDate: p.dailyDate || null,
       newerVersionBlocked: Boolean(p.newerVersionBlocked), statelessReadOnly: Boolean(p.statelessReadOnly),
     };
     txt('assay-total-score', String(snap.score)); txt('assay-rank-crest', p.rank ? p.rank.label : 'Prospector');
     if (p.modeBadge) txt('assay-mode-badge', p.modeBadge);
     txt('btn-s10-inspect-label', res.inspectCtaLabel);
-    txt('btn-assay-replay-label', p.mode === 'rival' ? 'Rematch' : p.mode === 'daily' ? 'Practice Today’s Tray' : 'Tumble Again');
+    txt('btn-assay-replay-label', p.mode === 'rival' ? 'Rematch' : p.mode === 'daily' ? (p.dailyDate ? `Practice ${p.dailyDate} Tray` : 'Practice Today’s Tray') : 'Tumble Again');
     hide('btn-copy-daily', p.mode !== 'daily');
     $('assay-rank-fill')?.style?.setProperty?.('--rank-ratio', Math.max(0, Math.min(1, Number(p.rankRatio) || 0)).toFixed(4));
     if (p.rankMetaText) txt('assay-rank-meta', p.rankMetaText);

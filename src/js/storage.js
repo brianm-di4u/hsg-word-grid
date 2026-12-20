@@ -1133,12 +1133,15 @@ export function createStorageManager(options = {}) {
 
   function resolveDailyCheckpointOnLoad(today = getLocalDateString(nowEpoch()), nowEpochMs = nowEpoch()) {
     const cp = state.dailyInProgress;
-    if (!cp) return { action: 'none', checkpoint: null };
+    if (!cp || !isValidDateString(today)) return { action: 'none', checkpoint: null };
     if (hasOfficialDaily(cp.startDate) || state.spentDate === cp.startDate) {
       return { action: 'already_completed', checkpoint: null };
     }
-    if (cp.startDate !== today) {
+    if (cp.startDate < today) {
       return { action: 'finalize_stale', checkpoint: cloneJson(cp), lockedRuleset: cp.ruleset, notice: STALE_DAILY_NOTICE };
+    }
+    if (cp.startDate > today) {
+      return { action: 'none', checkpoint: null };
     }
     let deductedMs = 0;
     let remainingMs = cp.remainingMs;
@@ -1167,15 +1170,18 @@ export function createStorageManager(options = {}) {
   } = {}) {
     if (!isValidDateString(startDate)) throw new Error(`Invalid Daily Dig completion date: ${startDate}`);
     const safeRuleset = VALID_RULESETS.has(ruleset) ? ruleset : 'quartz';
+    const currentLocalDate = getLocalDateString(nowEpoch());
     const cp = state.dailyInProgress;
+    const ownedLive = Boolean(activeDailyRun && cp && activeDailyRun.startDate === cp.startDate && activeDailyRun.owner === cp.owner);
+    const staleValid = Boolean(stale && cp && cp.startDate < currentLocalDate && !ownedLive && JSON.stringify(cp) === JSON.stringify(stale));
     const accepted = cp && cp.startDate === startDate && cp.ruleset === safeRuleset &&
-      (stale ? JSON.stringify(cp) === JSON.stringify(stale) : cp.owner && cp.owner === activeDailyRun?.owner);
+      (stale ? staleValid : Boolean(cp.owner && cp.owner === activeDailyRun?.owner));
     // Injected legacy ledger callers may import an already finished historical
     // entry. Interactive play always needs a live lease and an exact checkpoint.
     const imported = hasBackend && !options.interactive && !cp && !activeDailyRun && !concurrentDailyPractice;
     const wasPractice = denied || newerVersionBlocked || resetSeen || isPractice || (concurrentDailyPractice && !imported) ||
       (!accepted && !imported) || hasOfficialDaily(startDate) || state.spentDate === startDate || (browser && !releaseDate);
-    leaveDaily();
+    if (!stale && activeDailyRun && activeDailyRun.startDate === startDate) leaveDaily();
     if (wasPractice) {
       return {
         savedAsOfficial: false,

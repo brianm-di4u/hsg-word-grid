@@ -2204,10 +2204,10 @@ test('W6-S2-02: State-aware Next-Dig routing honors CD-WF6-07 direct S07 Rival l
   assert.equal(doc.getElementById('assay-word-list').querySelectorAll('.assay-show-all-btn').length, 0, 'Clicking Show All removes pagination button');
   assert.equal(doc.getElementById('assay-word-list').querySelectorAll('.assay-word-row').length, totalWords, 'Show All renders every word on tray');
 
-  // 3. Complete today's Daily Dig -> Daily Assay recommends 5x5 & replay label says Practice Today’s Tray
+  // 3. Complete today's Daily Dig -> Daily Assay recommends 5x5 & replay label names the tray date (W6-S2-01)
   ctrl.hooks.act('startDaily', { openSluice: true, skipVeil: true });
   ctrl.hooks.act('finishRound', { immediateAssay: true });
-  assert.equal(doc.getElementById('btn-assay-replay-label').textContent, 'Practice Today’s Tray');
+  assert.equal(doc.getElementById('btn-assay-replay-label').textContent, `Practice ${ctrl.hooks.getState().dailyDate} Tray`);
   assert.equal(doc.getElementById('btn-next-dig-label').textContent, 'Try 5×5', 'After Daily 4x4, recommends 5x5 Big Vein');
 
   // 4. First Rival match shows inline Contested-Claim cue once & Next-Dig Rival escalation launches DIRECTLY to S07 (CD-WF6-07: zero S06 lid detour!)
