@@ -306,6 +306,11 @@ export class RoundClockScheduler {
     this._lastDisplayedWholeSec = null;
 
     this._callbacks = {};
+    this._sessionId = 0;
+  }
+
+  getSessionId() {
+    return this._sessionId;
   }
 
   _clearTimer() {
@@ -363,6 +368,7 @@ export class RoundClockScheduler {
 
   start(config = {}) {
     this._clearTimer();
+    this._sessionId += 1;
 
     const untimed = Boolean(config.untimed) || !Number.isFinite(config.durationMs) || config.durationMs <= 0;
     this._untimed = untimed;
@@ -561,24 +567,28 @@ export class RoundClockScheduler {
 
   stop() {
     this._clearTimer();
+    this._sessionId += 1;
     this._running = false;
     this._paused = false;
     this._pauseStartedAtMs = null;
+    this._callbacks = {};
   }
 
   destroy() {
     this.stop();
-    this._callbacks = {};
   }
 
   _triggerExpiry() {
+    if (this._expired) return;
     this._clearTimer();
+    const sid = this._sessionId;
+    const onExpire = this._callbacks.onExpire;
     this._expired = true;
     this._running = false;
     this._paused = false;
     this._lastDisplayedWholeSec = 0;
-    if (this._callbacks.onExpire) {
-      this._callbacks.onExpire({
+    if (onExpire) {
+      onExpire({
         elapsedMs: this._durationMs,
         remainingMs: 0,
       });
@@ -749,14 +759,18 @@ export class RoundClockScheduler {
       return; // Untimed mode with no pending milestones -> 0 active timers
     }
 
-    this._timerId = this._clock.setTimeout(() => {
-      this._timerId = null;
+    const sid = this._sessionId;
+    const tid = this._clock.setTimeout(() => {
+      if (sid !== this._sessionId) return;
+      if (this._timerId === tid) this._timerId = null;
       this._tickAndReschedule();
     }, Math.max(0, nextDelayMs));
+    this._timerId = tid;
   }
 
   getDebugState() {
     return {
+      sessionId: this._sessionId,
       running: this._running,
       paused: this._paused,
       expired: this._expired,

@@ -10,6 +10,7 @@ import {
   expandedPathLength,
   findWordPaths,
   getNeighbors,
+  isValidPath,
   logicalToVisualIndex,
   normalizeFace,
   normalizeRotation,
@@ -439,11 +440,30 @@ export function createInputController(options = {}) {
 
   // Symmetrical 0:00.0 Expiry Guard — Pointer & Keyboard (ERR-10, CD-WF5-10, CD-WF6-07)
   const expiryHeldPointerIds = new Set();
+  const stalePointerIds = new Set();
   const pressedKeys = new Set();
   const heldKeysAtExpiry = new Set();
   let expiryTimestampMs = -Infinity;
   let lastExpiryPointerUpMs = -Infinity;
+  let lastStalePointerUpMs = -Infinity;
+  let roundId = options.roundId !== undefined && options.roundId !== null ? options.roundId : 1;
+  let chainRoundId = roundId;
   let destroyed = false;
+
+  function nextRoundIdentity(explicitId) {
+    if (explicitId !== undefined && explicitId !== null) return explicitId;
+    return typeof roundId === 'number' ? roundId + 1 : 1;
+  }
+
+  function hasOwnedValidChain() {
+    const n = layout.gridSize;
+    return (
+      chainRoundId === roundId &&
+      chain.length > 0 &&
+      faces.length === n * n &&
+      isValidPath(chain, n)
+    );
+  }
 
   function eventTimestamp(evt) {
     if (evt && Number.isFinite(evt.timeStamp) && evt.timeStamp > 0) {
@@ -516,6 +536,7 @@ export function createInputController(options = {}) {
         word,
         expandedLength: expandedLen,
         fsmState,
+        roundId,
         pathIndex: fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE ? pathCycleIndex : 0,
         pathCount: fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE ? matchedPaths.length : (chain.length > 0 ? 1 : 0),
         ...meta,
@@ -552,6 +573,55 @@ export function createInputController(options = {}) {
     lastDragPos = null;
   }
 
+  function clearTransientState(opts = {}) {
+    if (activePointerId !== null && activePointerId !== undefined) {
+      releaseCaptureSafe(activePointerId);
+      stalePointerIds.add(activePointerId);
+    }
+    if (pendingOpeningInput && pendingOpeningInput.pointerId != null && !pendingOpeningInput.released) {
+      stalePointerIds.add(pendingOpeningInput.pointerId);
+    }
+    resetPointerTracking();
+    setHoverLogical(-1);
+    pendingRotatePointer = null;
+    pendingOpeningInput = null;
+    rotationStartedAtMs = -Infinity;
+    chain = [];
+    chainRoundId = roundId;
+    resetTypingBuffer();
+    lastTapLogicalIdx = -1;
+    lastTapTs = -Infinity;
+    headAddedTs = -Infinity;
+    lastChainChangeTs = -Infinity;
+    lastWrapperPointerUpMs = -Infinity;
+    expiryTimestampMs = -Infinity;
+    expiryHeldPointerIds.clear();
+    heldKeysAtExpiry.clear();
+    pressedKeys.clear();
+    lastExpiryPointerUpMs = -Infinity;
+    if (opts.resetCursor !== false) {
+      focusedVisualIndex = 0;
+      ariaGrid?.setFocusedVisualIndex?.(0, { focusDom: false });
+    }
+    if (opts.veiled !== undefined) {
+      veiled = Boolean(opts.veiled);
+    }
+    isAssay = false;
+    fsmState = L3_INPUT_STATES.INPUT_IDLE;
+    prePointerDownFsmState = L3_INPUT_STATES.INPUT_IDLE;
+    if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
+    if (rig && typeof rig.setTraceChain === 'function') rig.setTraceChain([]);
+  }
+
+  function resetForNewRound(opts = {}) {
+    roundId = nextRoundIdentity(opts.roundId);
+    clearTransientState({
+      veiled: opts.veiled !== undefined ? opts.veiled : true,
+      resetCursor: opts.resetCursor !== false,
+    });
+    return { roundId };
+  }
+
   function checkDeadline() {
     return !isAssay && typeof callbacks.onCheckDeadline === 'function' && Boolean(callbacks.onCheckDeadline());
   }
@@ -561,6 +631,7 @@ export function createInputController(options = {}) {
     pendingRotatePointer = null;
     const hadChain = chain.length > 0 || typedTokens.length > 0;
     chain = [];
+    chainRoundId = roundId;
     resetTypingBuffer();
     if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
     if (!isAssay) fsmState = L3_INPUT_STATES.INPUT_IDLE;
@@ -575,6 +646,15 @@ export function createInputController(options = {}) {
   function claimActiveChain(source = 'tap') {
     if (checkDeadline()) return null;
     if (isAssay || veiled || chain.length === 0) return null;
+    if (!hasOwnedValidChain()) {
+      chain = [];
+      chainRoundId = roundId;
+      resetTypingBuffer();
+      fsmState = L3_INPUT_STATES.INPUT_IDLE;
+      if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
+      emitChainChange({ action: 'clear', reason: 'invalid_owner' });
+      return null;
+    }
     const submittedPath = [...chain];
     const word = pathToWord(faces, submittedPath);
     const expandedLength = expandedPathLength(faces, submittedPath);
@@ -582,6 +662,7 @@ export function createInputController(options = {}) {
 
     if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
     chain = [];
+    chainRoundId = roundId;
     resetTypingBuffer();
     fsmState = L3_INPUT_STATES.INPUT_IDLE;
     lastTapLogicalIdx = -1;
@@ -594,6 +675,7 @@ export function createInputController(options = {}) {
       minLen,
       validLength,
       source,
+      roundId,
     };
     if (typeof callbacks.onClaim === 'function') {
       callbacks.onClaim(payload);
@@ -646,6 +728,7 @@ export function createInputController(options = {}) {
     // 1. Empty chain -> start 1-cube chain
     if (chain.length === 0) {
       chain = [logicalIdx];
+      chainRoundId = roundId;
       fsmState = source === 'keyboard_cursor' ? L3_INPUT_STATES.KEYBOARD_CURSOR_ACTIVE : L3_INPUT_STATES.TAP_CHAIN_ACTIVE;
       headAddedTs = ts;
       lastChainChangeTs = ts;
@@ -673,6 +756,7 @@ export function createInputController(options = {}) {
         return { action: 'clear' };
       }
       const removed = chain.pop();
+      chainRoundId = roundId;
       headAddedTs = ts;
       lastChainChangeTs = ts;
       emitChainChange({ action: 'peel', removedLogical: removed, source });
@@ -683,6 +767,7 @@ export function createInputController(options = {}) {
     // 3. Tapping penultimate cube -> peel back 1 step
     if (chain.length >= 2 && logicalIdx === chain[chain.length - 2]) {
       const removed = chain.pop();
+      chainRoundId = roundId;
       headAddedTs = ts;
       lastChainChangeTs = ts;
       emitChainChange({ action: 'peel', removedLogical: removed, source });
@@ -693,6 +778,7 @@ export function createInputController(options = {}) {
     // 4. Tapping unused 8-way adjacent cube -> append
     if (areAdjacent(head, logicalIdx, n) && !chain.includes(logicalIdx)) {
       chain.push(logicalIdx);
+      chainRoundId = roundId;
       fsmState = source === 'keyboard_cursor' ? L3_INPUT_STATES.KEYBOARD_CURSOR_ACTIVE : L3_INPUT_STATES.TAP_CHAIN_ACTIVE;
       headAddedTs = ts;
       lastChainChangeTs = ts;
@@ -702,6 +788,7 @@ export function createInputController(options = {}) {
 
     // 5. Tapping non-adjacent (or earlier non-penultimate) cube -> clear & anchor fresh 1-cube chain
     chain = [logicalIdx];
+    chainRoundId = roundId;
     fsmState = source === 'keyboard_cursor' ? L3_INPUT_STATES.KEYBOARD_CURSOR_ACTIVE : L3_INPUT_STATES.TAP_CHAIN_ACTIVE;
     headAddedTs = ts;
     lastChainChangeTs = ts;
@@ -774,6 +861,9 @@ export function createInputController(options = {}) {
 
   function handlePointerDown(e) {
     if (destroyed) return;
+    if (e.pointerId != null && stalePointerIds.has(e.pointerId)) {
+      stalePointerIds.delete(e.pointerId);
+    }
     if (checkDeadline()) {
       if (e.pointerId != null) expiryHeldPointerIds.add(e.pointerId);
       if (typeof e.preventDefault === 'function') e.preventDefault();
@@ -803,6 +893,7 @@ export function createInputController(options = {}) {
       if (rig && rig.getFrameState && rig.getFrameState().inputBufferOpen) {
         pendingOpeningInput = {
           kind: 'pointerdown',
+          roundId,
           localPos,
           pointerId: e.pointerId,
           pointerType: e.pointerType,
@@ -826,6 +917,7 @@ export function createInputController(options = {}) {
 
   function handlePointerMove(e) {
     if (destroyed || veiled || isAssay) return;
+    if (e.pointerId != null && stalePointerIds.has(e.pointerId)) return;
     if (checkDeadline()) return;
     if (activePointerId === null || e.pointerId !== activePointerId) {
       if (activePointerId === null && e.pointerType === 'mouse' && typeof callbacks.onHoverCell === 'function') {
@@ -861,6 +953,7 @@ export function createInputController(options = {}) {
           resetTypingBuffer();
           fsmState = L3_INPUT_STATES.DRAG_TRACE_ACTIVE;
           chain = [downLogicalIdx];
+          chainRoundId = roundId;
           lastChainChangeTs = sampleTs;
           headAddedTs = sampleTs;
           emitChainChange({ action: 'drag_start', logicalIdx: downLogicalIdx, source: 'drag' });
@@ -887,12 +980,14 @@ export function createInputController(options = {}) {
           });
           if (res.action === 'append') {
             chain.push(res.logicalIdx);
+            chainRoundId = roundId;
             lastChainChangeTs = sampleTs;
             headAddedTs = sampleTs;
             emitChainChange({ action: 'append', logicalIdx: res.logicalIdx, source: 'drag', isDiagonal: res.isDiagonal });
             segStart = res.hitPoint || currPos;
           } else if (res.action === 'peel') {
             chain.pop();
+            chainRoundId = roundId;
             lastChainChangeTs = sampleTs;
             headAddedTs = sampleTs;
             emitChainChange({ action: 'peel', removedLogical: res.removedLogical, source: 'drag' });
@@ -930,6 +1025,13 @@ export function createInputController(options = {}) {
 
   function handlePointerUp(e) {
     if (destroyed) return;
+    if (e.pointerId != null && stalePointerIds.has(e.pointerId)) {
+      stalePointerIds.delete(e.pointerId);
+      lastStalePointerUpMs = clock.now();
+      releaseCaptureSafe(e.pointerId);
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      return;
+    }
     if (checkDeadline()) {
       if (e.pointerId != null && expiryHeldPointerIds.has(e.pointerId)) {
         expiryHeldPointerIds.delete(e.pointerId);
@@ -993,7 +1095,7 @@ export function createInputController(options = {}) {
 
     fsmState = prePointerDownFsmState;
     if (waitForStop) {
-      pendingRotatePointer = { logicalIdx: prevDownIdx, evtTs, localPos };
+      pendingRotatePointer = { logicalIdx: prevDownIdx, evtTs, localPos, roundId };
       return;
     }
     // Discrete tap (mouse click, touch tap, or Tap-Only)
@@ -1008,6 +1110,10 @@ export function createInputController(options = {}) {
 
   function handlePointerCancel(e) {
     if (destroyed) return;
+    if (e && e.pointerId != null && stalePointerIds.has(e.pointerId)) {
+      if (e.type !== 'lostpointercapture') stalePointerIds.delete(e.pointerId);
+      return;
+    }
     if (checkDeadline()) {
       if (e && e.type !== 'lostpointercapture' && e.pointerId != null && expiryHeldPointerIds.has(e.pointerId)) {
         expiryHeldPointerIds.delete(e.pointerId);
@@ -1029,11 +1135,15 @@ export function createInputController(options = {}) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
     }
+    const now = clock.now();
+    if (now - lastStalePointerUpMs < INPUT_GUARDS.touchClickDedupMs) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      return;
+    }
     if (shouldBlockPostExpiryEvent(e)) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
     }
-    const now = clock.now();
     if (now - lastWrapperPointerUpMs < INPUT_GUARDS.touchClickDedupMs) {
       return;
     }
@@ -1124,6 +1234,7 @@ export function createInputController(options = {}) {
         matchedPaths = candQu;
         pathCycleIndex = 0;
         chain = [...matchedPaths[0].path];
+        chainRoundId = roundId;
         fsmState = L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE;
         emitChainChange({ action: 'type', letter: 'Q', isQu: true, source: 'keyboard' });
         const res = {
@@ -1148,6 +1259,7 @@ export function createInputController(options = {}) {
         matchedPaths = candSingleQ;
         pathCycleIndex = 0;
         chain = [...matchedPaths[0].path];
+        chainRoundId = roundId;
         fsmState = L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE;
         emitChainChange({ action: 'type', letter: 'Q', isQu: false, source: 'keyboard' });
         const res = {
@@ -1183,6 +1295,7 @@ export function createInputController(options = {}) {
     matchedPaths = paths;
     pathCycleIndex = 0;
     chain = [...matchedPaths[0].path];
+    chainRoundId = roundId;
     fsmState = L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE;
     emitChainChange({ action: 'type', letter, isQu: false, source: 'keyboard' });
     const res = {
@@ -1214,6 +1327,7 @@ export function createInputController(options = {}) {
         matchedPaths = [];
         pathCycleIndex = 0;
         chain = [];
+        chainRoundId = roundId;
         fsmState = L3_INPUT_STATES.INPUT_IDLE;
       } else {
         const remBuf = getTypedBufferString();
@@ -1225,6 +1339,7 @@ export function createInputController(options = {}) {
         });
         pathCycleIndex = 0;
         chain = matchedPaths.length > 0 ? [...matchedPaths[0].path] : [];
+        chainRoundId = roundId;
         if (chain.length === 0) fsmState = L3_INPUT_STATES.INPUT_IDLE;
       }
 
@@ -1237,6 +1352,7 @@ export function createInputController(options = {}) {
 
     if (chain.length > 0) {
       const removedLogical = chain.pop();
+      chainRoundId = roundId;
       if (chain.length === 0) fsmState = L3_INPUT_STATES.INPUT_IDLE;
       emitChainChange({ action: 'peel', removedLogical, source: 'keyboard' });
       if (typeof callbacks.onPeel === 'function') {
@@ -1261,6 +1377,7 @@ export function createInputController(options = {}) {
     const delta = reverse ? -1 : 1;
     pathCycleIndex = (pathCycleIndex + delta + matchedPaths.length) % matchedPaths.length;
     chain = [...matchedPaths[pathCycleIndex].path];
+    chainRoundId = roundId;
     emitChainChange({ action: 'path_cycle', pathIndex: pathCycleIndex, pathCount: matchedPaths.length, source: 'keyboard' });
     if (typeof callbacks.onPathCycle === 'function') {
       callbacks.onPathCycle({ path: [...chain], index: pathCycleIndex, total: matchedPaths.length });
@@ -1372,10 +1489,12 @@ export function createInputController(options = {}) {
       ariaGrid.setFocusedVisualIndex(focusedVisualIndex, { focusDom: false });
     }
 
+    const turnRoundId = roundId;
     if (rig && typeof rig.rotate === 'function') {
       rig.rotate(stepDir, {
         onComplete: () => {
-          onRotationComplete();
+          if (turnRoundId !== roundId) return;
+          onRotationComplete(undefined, turnRoundId);
         },
       });
     }
@@ -1585,10 +1704,21 @@ export function createInputController(options = {}) {
   }
 
   // Synchronous 0:00.0 Expiry Auto-Commit & Symmetrical Pointer+Keyboard Guard (ERR-10, CD-WF1-06, CD-WF6-07)
-  function onRoundExpire() {
-    const autoCommitPath = [...chain];
-    const autoCommitWord = pathToWord(faces, autoCommitPath);
-    const expandedLength = expandedPathLength(faces, autoCommitPath);
+  function onRoundExpire(expectedRoundId) {
+    if (expectedRoundId !== undefined && expectedRoundId !== roundId) {
+      return {
+        autoCommitPath: [],
+        autoCommitWord: '',
+        expandedLength: 0,
+        validLength: false,
+        releasedPointerId: null,
+        heldKeysAtExpiry: [],
+        staleRound: true,
+      };
+    }
+    const autoCommitPath = hasOwnedValidChain() ? [...chain] : [];
+    const autoCommitWord = autoCommitPath.length > 0 ? pathToWord(faces, autoCommitPath) : '';
+    const expandedLength = autoCommitPath.length > 0 ? expandedPathLength(faces, autoCommitPath) : 0;
     const validLength = autoCommitPath.length > 0 && expandedLength >= minLen;
 
     let releasedPointerId = null;
@@ -1607,6 +1737,7 @@ export function createInputController(options = {}) {
 
     if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
     chain = [];
+    chainRoundId = roundId;
     resetTypingBuffer();
     isAssay = true;
     fsmState = L3_INPUT_STATES.ASSAY_INSPECT_ONLY;
@@ -1665,7 +1796,8 @@ export function createInputController(options = {}) {
     rotationStartedAtMs = clock.now();
   }
 
-  function onRotationComplete(nextRotation) {
+  function onRotationComplete(nextRotation, expectedRoundId) {
+    if (expectedRoundId !== undefined && expectedRoundId !== roundId) return;
     if (nextRotation !== undefined) {
       rotation = normalizeRotation(nextRotation);
     }
@@ -1682,18 +1814,19 @@ export function createInputController(options = {}) {
     }
     const tap = pendingRotatePointer;
     pendingRotatePointer = null;
-    if (!tap || veiled || isAssay || destroyed) return;
+    if (!tap || tap.roundId !== roundId || veiled || isAssay || destroyed) return;
     const idx = tap.logicalIdx >= 0 ? tap.logicalIdx :
       hitTestPhase1Cell(tap.localPos.x, tap.localPos.y, layout, rotation)?.logicalIdx;
     if (idx != null) tapCube(idx, { ts: tap.evtTs, source: 'tap' });
   }
 
-  function onTumbleComplete() {
+  function onTumbleComplete(expectedRoundId) {
+    if (expectedRoundId !== undefined && expectedRoundId !== roundId) return;
     veiled = false;
     if (pendingOpeningInput) {
       const buf = pendingOpeningInput;
       pendingOpeningInput = null;
-      if (!isAssay && buf.kind === 'pointerdown') {
+      if (buf.roundId === roundId && !isAssay && buf.kind === 'pointerdown') {
         if (buf.released) {
           const hit = resolveHitTest(buf.localPos.x, buf.localPos.y, rotation, null);
           if (hit) tapCube(hit.logicalIdx, { ts: buf.evtTs, source: 'tap' });
@@ -1706,9 +1839,13 @@ export function createInputController(options = {}) {
 
   function setBoardState(next = {}) {
     if (Array.isArray(next.faces)) {
-      abortActiveDrag('board_change');
-      pendingOpeningInput = null;
+      roundId = nextRoundIdentity(next.roundId);
+      clearTransientState({
+        resetCursor: next.resetCursor !== false,
+        veiled: next.veiled,
+      });
       faces = next.faces.map(normalizeFace);
+      chainRoundId = roundId;
     }
     if (Array.isArray(next.veinIndices)) veinIndices = [...next.veinIndices];
     if (next.ruleset === 'classic' || next.ruleset === 'quartz') ruleset = next.ruleset;
@@ -1747,6 +1884,7 @@ export function createInputController(options = {}) {
     if (isAssay) {
       abortActiveDrag('enter_assay');
       chain = [];
+      chainRoundId = roundId;
       resetTypingBuffer();
       fsmState = L3_INPUT_STATES.ASSAY_INSPECT_ONLY;
     } else {
@@ -1794,6 +1932,7 @@ export function createInputController(options = {}) {
     setHoverLogical(-1);
     abortActiveDrag('destroy');
     clearPressedKeys();
+    stalePointerIds.clear();
     if (gridElement && typeof gridElement.removeEventListener === 'function') {
       gridElement.removeEventListener('pointerdown', handlePointerDown);
       gridElement.removeEventListener('pointermove', handlePointerMove);
@@ -1812,6 +1951,8 @@ export function createInputController(options = {}) {
 
   return {
     getState: () => ({
+      roundId,
+      chainRoundId,
       fsmState,
       chain: [...chain],
       word: pathToWord(faces, chain),
@@ -1830,6 +1971,7 @@ export function createInputController(options = {}) {
       heldKeysAtExpiry: Array.from(heldKeysAtExpiry),
       postExpiryGuarded: isPostExpiryGuarded(),
     }),
+    resetForNewRound,
     setBoardState,
     setLayout,
     setGeometryProvider,

@@ -222,6 +222,7 @@ export function createGameController(opts = {}) {
     return explicitSeed;
   };
   let zeroSpecStreak = 0;
+  let roundSeq = 0;
   let expiryTimerId = null;
   let hgTimerId = null;
   let gFoc = false;
@@ -230,6 +231,7 @@ export function createGameController(opts = {}) {
   const unbinds = [];
 
   const R = {
+    run: { id: 0, saved: null, settled: false, assayEntered: false, cancelled: false },
     active: false, mode: 'solo', ruleset: 'quartz', gridSize: 4, durationSec: SCORING.defaultDurationSec,
     board: null, cCommon: 0, rotation: 0, claims: [], foundSet: new Set(), awardedSpec: new Set(),
     score: 0, rankInfo: null, harvestInfo: null, relaxedPulsed: new Set(),
@@ -986,7 +988,7 @@ export function createGameController(opts = {}) {
         clearGhost();
       },
       onChainChange: (ev) => onChainChange(ev),
-      onClaim: (p) => (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY ? (clearGhost(), commitWord(p.path, p.source || 'tap')) : null),
+      onClaim: (p) => (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && (p.roundId === undefined || p.roundId === R.run?.id) ? (clearGhost(), commitWord(p.path, p.source || 'tap')) : null),
       onPeel: (ev) => {
         const coords = ev && Number.isInteger(ev.removedLogical) ? visualCoordsForLogical(ev.removedLogical) : {};
         audio.playCue('trace_peel', { step: (ev?.path?.length || 0) + 1, ...coords, gridSize: R.gridSize });
@@ -1004,8 +1006,9 @@ export function createGameController(opts = {}) {
       onTurnSettled: () => {
         // Rig completion occurs inside the frame, before WebGL has updated
         // its projection. Read the final rectangles after the frame returns.
+        const run = R.run;
         queueMicrotask(() => {
-          if (!destroyed && !rig.isRotating() && !rig.isVeiled()) syncAria();
+          if (!destroyed && run === R.run && !run.cancelled && !rig.isRotating() && !rig.isVeiled()) syncAria();
         });
       },
       onRotate: (res) => {
@@ -1368,7 +1371,9 @@ export function createGameController(opts = {}) {
 
   function commitWord(path, source = 'tap', opt = {}) {
     if (source !== 'auto_commit' && !opt.isResume && enforceDeadline()) return { accepted: false, reason: 'expired' };
+    if (source !== 'auto_commit' && !opt.isResume && !R.active) return { accepted: false, reason: 'inactive' };
     if (!R.board || !Array.isArray(path) || !path.length) return { accepted: false, reason: 'empty' };
+    if (!isValidPath(path, R.gridSize)) return { accepted: false, reason: 'invalid_path' };
     const word = pathToWord(R.board.faces, path);
     const expLen = expandedPathLength(R.board.faces, path);
     if (expLen < GRID_CONFIGS[R.gridSize].minLen) {
@@ -1521,10 +1526,15 @@ export function createGameController(opts = {}) {
 
   function mountRound(prep, opt = {}) {
     scores?.clear();
+    if (R.run) R.run.cancelled = true;
+    const run = { id: ++roundSeq, saved: opt.savedTray || null, settled: false, assayEntered: false, cancelled: false };
     storage.leaveDaily();
     cancelAll(); scheduler.stop();
+    // Reset all transient input state and cursor before installing the new tray faces (W2-S4-01).
+    gFoc = false; supFoc = false;
+    input.resetForNewRound({ roundId: run.id, veiled: true });
     Object.assign(R, {
-      run: { saved: opt.savedTray || null }, replacement: null, synthetic: !!(prep.synthetic || opt.savedTray?.synthetic),
+      run, replacement: null, synthetic: !!(prep.synthetic || opt.savedTray?.synthetic),
       lastDailySummary:null,
       active: false, mode: prep.mode, ruleset: prep.ruleset, gridSize: prep.gridSize, durationSec: prep.durationSec,
       board: prep.board, cCommon: computeCCommon(prep.board.solved, { gridSize: prep.gridSize, ruleset: prep.ruleset }).cCommon,
@@ -1576,14 +1586,14 @@ export function createGameController(opts = {}) {
       dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed, rotation: 0,
       cubeOrientations: R.board.cubeOrientations, cubeFaces: R.board.cubeFaces, orientationMode: R.orientationMode,
     });
-    gFoc = false;
     renderer.setState({ tracePath: [], assayPath: [], glintCellIndex: -1, focusedVisualIndex: -1, hoverLogicalIndex: -1, isAssay: false, motionProfile: getMotion() });
     rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: 0 });
     rig.setTraceChain([]); rig.clearLeadStub();
     rig.setRenderMode(RENDER_MODES.VEILED); rig.snapVeilClosed(); renderer.snapVeilClosed();
     input.setLayout(renderer.getLayout());
-    input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: 0 });
+    input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: 0, roundId: run.id });
     input.setAssayMode(false); input.setVeiled(true);
+    showEmptyPreview();
     ariaGrid.stripForVeil(); renderLedger();
   }
 
@@ -1608,9 +1618,10 @@ export function createGameController(opts = {}) {
   }
 
   function beginActivePlay(opt = {}) {
+    const run = R.run;
+    if (!run || run.cancelled) return getState();
     const rel = R.mode === 'relaxed', fullMs = rel ? Infinity : R.durationSec * 1000;
     if (R.mode === 'daily' && !R.isPracticeDaily && !opt.admitted) {
-      const run = R.run;
       if (run.opening) return run.opening;
       run.admitting = true;
       run.opening = storage.reserveDate(R.dailyDate, held => {
@@ -1627,11 +1638,11 @@ export function createGameController(opts = {}) {
           R.orientationMode = cp.checkpoint.orientationMode;
           renderer.setBoard({ ...lastBoardSpec, rotation:R.rotation, orientationMode:R.orientationMode });
           rig.configure({ gridSize:R.gridSize, cubeSize:renderer.getLayout().cubeSize, ruleset:R.ruleset, veinIndices:R.board.veinIndices, rotation:R.rotation });
-          input.setBoardState({ faces:R.board.faces, veinIndices:R.board.veinIndices, gridSize:R.gridSize, ruleset:R.ruleset, rotation:R.rotation });
+          input.setBoardState({ faces:R.board.faces, veinIndices:R.board.veinIndices, gridSize:R.gridSize, ruleset:R.ruleset, rotation:R.rotation, roundId: run.id });
         }
         if (opt.remainingMs === 0) {
           R.active=true;
-          expireRound({ skipAutoCommit:true, immediateAssay:true });
+          expireRound({ skipAutoCommit:true, immediateAssay:true, roundId: run.id });
         } else beginActivePlay({ ...opt, admitted:true });
         return getState();
       });
@@ -1654,7 +1665,7 @@ export function createGameController(opts = {}) {
       rivalTimestampsMs: R.rivalPlan ? R.rivalPlan.claims.map((c) => c.foundAtMs) : [],
       ghostTraceDelayMs: allowGhost ? INPUT_GUARDS.visit1GhostTraceIdleMs : null,
       onSecondTick: ({ remainingMs }) => {
-        if (!R.active) return;
+        if (destroyed || run !== R.run || run.cancelled || !R.active) return;
         syncHud();
         if (!R.rotateNudgeShown && !storage.getState().onboarding.hasUsedRotate && scheduler.getElapsedMs() >= 25000) {
           R.rotateNudgeShown = true;
@@ -1673,7 +1684,7 @@ export function createGameController(opts = {}) {
         else saveCurrentActiveRun(false);
       },
       onRivalPip: ({ index, stale }) => {
-        if (!R.active || !R.rivalPlan) return;
+        if (destroyed || run !== R.run || run.cancelled || !R.active || !R.rivalPlan) return;
         R.rivalClaims = Math.max(R.rivalClaims, index + 1);
         syncHud();
         if (stale) return;
@@ -1682,7 +1693,7 @@ export function createGameController(opts = {}) {
         ariaGrid.getAnnouncer().announceRivalClaims(R.rivalPlan.rivalName, R.rivalClaims);
       },
       onActBoundary: ({ id, superseded }) => {
-        if (!R.active) return;
+        if (destroyed || run !== R.run || run.cancelled || !R.active) return;
         if (id === 'midway') {
           if (superseded) R.midwayFired = true;
           else triggerMidway('clock');
@@ -1710,20 +1721,24 @@ export function createGameController(opts = {}) {
         }
       },
       onGhostTrace: () => {
-        if (!R.active || R.claims.length > 0 || R.isLastLight) return;
+        if (destroyed || run !== R.run || run.cancelled || !R.active || R.claims.length > 0 || R.isLastLight) return;
         const gp = pickGhostPath(R.board);
         if (gp) { rig.setGhostTrace(gp); renderer.requestRender(); }
       },
-      onExpire: () => expireRound(),
+      onExpire: () => {
+        if (destroyed || run !== R.run || run.cancelled || run.settled || !R.active) return;
+        expireRound({ roundId: run.id });
+      },
     });
     if (opt.skipVeil) {
-      rig.openFromPause(); renderer.openFromPause(); input.onTumbleComplete();
+      rig.openFromPause(); renderer.openFromPause(); input.onTumbleComplete(run.id);
     } else {
       rig.openFromPause();
       const onSettled = () => {
+        if (destroyed || run !== R.run || run.cancelled) return;
         if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY) {
           scheduler.resume();
-          input.onTumbleComplete();
+          input.onTumbleComplete(run.id);
           if (R.ruleset !== 'classic') rig.triggerFrame1VeinGleam();
           syncAria();
           renderer.requestRender();
@@ -1794,7 +1809,7 @@ export function createGameController(opts = {}) {
     });
     renderer.setState({ glintCellIndex: R.mode === 'relaxed' ? R.glintCube : -1, orientationMode: R.orientationMode });
     rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: R.rotation });
-    input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: R.rotation });
+    input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: R.rotation, roundId: R.run.id });
     beginActivePlay({ skipVeil: true, remainingMs: ar.mode === 'relaxed' ? undefined : ar.remainingMs });
     return getState();
   }
@@ -1965,14 +1980,17 @@ export function createGameController(opts = {}) {
   }
 
   function expireRound(opt = {}) {
-    if (!R.board || !R.active) return;
+    const run = R.run;
+    if (!R.board || !R.active || !run || run.settled || run.cancelled) return;
+    if (opt.roundId !== undefined && opt.roundId !== run.id) return;
+    run.settled = true;
     if (R.mode === 'rival' && R.rivalPlan) {
       R.rivalClaims = Math.max(R.rivalClaims, getRivalClaimsUpTo(R.rivalPlan, scheduler.getElapsedMs()).claimsFiled);
     }
     disarmBackGuard(); hideBackNote(); // a finished round has nothing left to lose, so Back leaves at once
     R.active = false; stopHourglassTicker(); scheduler.stop(); clearGhost(); setRotateNudge(false); hideRelaxedConfirm();
     if (R.glintCube >= 0) { R.glintCube = -1; renderer.setState({ glintCellIndex: -1 }); }
-    const exp = input.onRoundExpire();
+    const exp = input.onRoundExpire(run.id);
     R.autoBanked = 0;
     if (!opt.skipAutoCommit && exp.autoCommitPath.length && exp.validLength) {
       const cm = commitWord(exp.autoCommitPath, 'auto_commit', { skipVisuals: true, silentReject: true });
@@ -1990,7 +2008,11 @@ export function createGameController(opts = {}) {
     const dwellMs = getMotion() === 'reduced' ? KINEMATICS.EXPIRY_TRANSITION_REDUCED_MS : KINEMATICS.EXPIRY_TRANSITION_MS;
     ui.openExpiryTransition({ autoBankedPoints: R.autoBanked, heldKeys: exp.heldKeysAtExpiry });
     renderer.requestRender(); cancelExpTimer();
-    expiryTimerId = clk.setTimeout(() => { expiryTimerId = null; enterAssay(expAt); }, dwellMs);
+    expiryTimerId = clk.setTimeout(() => {
+      expiryTimerId = null;
+      if (destroyed || run !== R.run || run.cancelled) return;
+      enterAssay(expAt);
+    }, dwellMs);
   }
 
   function verifiedSummary() {
@@ -2035,13 +2057,15 @@ export function createGameController(opts = {}) {
   }
 
   function enterAssay(expAt, locked = false) {
+    const run = R.run;
+    if (!run || run.cancelled || run.assayEntered) return getState();
     if (!locked && R.mode === 'daily') {
-      const run = R.run;
       return storage.transaction(() => {
-        if (run === R.run && !run.cancelled) enterAssay(expAt,true);
+        if (run === R.run && !run.cancelled && !run.assayEntered) enterAssay(expAt,true);
         return getState();
       });
     }
+    run.assayEntered = true;
     let retired;
     if (R.mode !== 'daily') {
       const run = R.run;
@@ -2550,9 +2574,16 @@ export function createGameController(opts = {}) {
     if (R.run) R.run.cancelled = true;
     storage.leaveDaily();
     disarmBackGuard(); hideBackNote();
-    cancelAll(); scheduler.stop(); R.active = false; hideRelaxedConfirm(); clrFoc();
-    input.abortActiveDrag('return_title'); input.setAssayMode(false); input.setVeiled(true);
-    rig.snapVeilClosed(); if (rendererInitialized) renderer.snapVeilClosed(); ariaGrid.stripForVeil(); ui.focus.closeLayer('replaced');
+    cancelAll(); scheduler.stop(); R.active = false; R.prevChainVeinHits = 0; hideRelaxedConfirm(); clrFoc(); supFoc = false;
+    input.resetForNewRound({ reason: 'return_title', veiled: true });
+    rig.setTraceChain([]); rig.clearLeadStub();
+    rig.snapVeilClosed();
+    if (rendererInitialized) {
+      renderer.setState({ tracePath: [], assayPath: [], hoverLogicalIndex: -1, focusedVisualIndex: -1 });
+      renderer.snapVeilClosed();
+    }
+    showEmptyPreview();
+    ariaGrid.stripForVeil(); ui.focus.closeLayer('replaced');
     ui.setScreen(S.S02_TITLE_BENCH); refreshTitle(); if (rendererInitialized) renderer.renderFrame();
     audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
     audio.setAmbience('title_bench');
