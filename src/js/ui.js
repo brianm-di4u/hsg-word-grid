@@ -162,11 +162,13 @@ export function formatTracePreviewModel(i = {}) {
     });
   }
   if (ph === 'claim') {
-    const w = String(i.word || '').toUpperCase(), pts = Math.max(0, Math.floor(Number(i.points) || 0)), sp = Boolean(i.isSpecimen);
+    const w = String(i.word || '').toUpperCase(), pts = Math.max(0, Math.floor(Number(i.points) || 0));
+    const sp = i.specimenBonusAwarded !== undefined ? Boolean(i.specimenBonusAwarded) : Boolean(i.isSpecimen);
+    const fl = sp && Boolean(i.specimenFlashing), text = fl ? `${w} +${pts}` : w;
     return Object.freeze({
-      phase: sp && i.specimenFlashing ? 'specimen' : 'claim', text: w, isLongWord: w.length >= 10,
+      phase: fl ? 'specimen' : 'claim', text, isLongWord: text.length >= 10,
       veinBadge: vb(Math.max(0, Math.floor(Number(i.veinHits) || 0))), showTabChip: false, showClaimChip: false,
-      resultBadge: sp && i.specimenFlashing ? '✦ +5 Specimen!' : `+${pts}`, specimenFlash: sp, isOracleFree: true,
+      resultBadge: fl ? '✦ +5 Specimen!' : `+${pts}`, specimenFlash: sp, isOracleFree: true,
     });
   }
   if (ph === 'covered') {
@@ -316,7 +318,7 @@ export function createLayoutHudController(o = {}) {
   const isRed = typeof o.isReducedMotion === 'function' ? o.isReducedMotion : () => false;
   const { $, hide, txt, atr, cls } = makeDom(doc);
   let cur = S.S02_TITLE_BENCH, lay = computeViewportLayout({ vw: win ? win.innerWidth : 360, dvh: win ? win.innerHeight : 560 });
-  let tId = null, dId = null, rId = null, sfId = null, rpId = null, anims = 0, pendingSpec = null;
+  let tId = null, dId = null, rId = null, sfId = null, rpId = null, anims = 0, pendingSpec = null, pGen = 0;
 
   function applyRivalPipPose(pose = null) {
     const av = $('btn-rival-pip')?.querySelector?.('.rival-pip__avatar');
@@ -332,13 +334,18 @@ export function createLayoutHudController(o = {}) {
     }
   }
 
+  const cancelPendingTraceBonus = () => {
+    pGen++;
+    if (tId !== null) { clk.clearTimeout(tId); tId = null; anims = Math.max(0, anims - 1); }
+    pendingSpec = null;
+  };
+
   const clearHudTimers = () => {
-    if (tId !== null) { clk.clearTimeout(tId); tId = null; }
+    cancelPendingTraceBonus();
     if (dId !== null) { clk.clearTimeout(dId); dId = null; }
     if (rId !== null) { clk.clearTimeout(rId); rId = null; }
     if (sfId !== null) { clk.clearTimeout(sfId); sfId = null; }
     if (rpId !== null) { clk.clearTimeout(rpId); rpId = null; }
-    pendingSpec = null;
     cls('hud-rank-delta', 'is-promoted', false);
     cls('hud-specimen-pip', 'is-flash', false);
     cls('btn-rival-pip', 'is-pip-pulse', false);
@@ -361,8 +368,9 @@ export function createLayoutHudController(o = {}) {
       anims = Math.max(0, anims - 1);
       const sp = pendingSpec; pendingSpec = null;
       if (sp) {
-        updateTracePreview({ ...sp, specimenFlashing: true });
+        updateTracePreview({ ...sp, isSpecimen: true, specimenBonusAwarded: true, specimenFlashing: true });
         triggerSpecimenPipFlash();
+        sp.onSpecimenFlash?.();
       }
     }
     applyRivalPipPose(null);
@@ -413,6 +421,7 @@ export function createLayoutHudController(o = {}) {
 
   function setScreen(n) {
     if (!S[n]) throw new Error(`Unknown screen: ${n}`);
+    if (n !== S.S07_ACTIVE_PLAY) cancelPendingTraceBonus();
     cur = n;
     const sh = SHEET_SCREENS.includes(n), wb = WORKBENCH_SCREENS.includes(n);
     if (!sh) {
@@ -439,12 +448,12 @@ export function createLayoutHudController(o = {}) {
   }
 
   function updateTracePreview(i = {}) {
-    if (!i.specimenFlashing && tId !== null) {
-      clk.clearTimeout(tId); tId = null; pendingSpec = null; anims = Math.max(0, anims - 1);
-    }
-    if (i.phase === 'claim' && i.isSpecimen && !i.specimenFlashing && isRed()) {
-      const m = updateTracePreview({ ...i, specimenFlashing: true });
+    if (!i.specimenFlashing) cancelPendingTraceBonus();
+    const sp = i.specimenBonusAwarded !== undefined ? Boolean(i.specimenBonusAwarded) : Boolean(i.isSpecimen);
+    if (i.phase === 'claim' && sp && !i.specimenFlashing && isRed()) {
+      const m = updateTracePreview({ ...i, isSpecimen: true, specimenBonusAwarded: true, specimenFlashing: true });
       triggerSpecimenPipFlash();
+      i.onSpecimenFlash?.();
       return m;
     }
     const m = formatTracePreviewModel(i);
@@ -459,15 +468,19 @@ export function createLayoutHudController(o = {}) {
     hide('trace-tab-badge', !m.showTabChip && !m.showClaimChip); txt('trace-result-badge', m.resultBadge || '');
     cls('trace-result-badge', 'micro-badge--specimen', m.phase === 'specimen'); hide('trace-result-badge', !m.resultBadge);
     atr('btn-trace-preview', 'aria-label', formatTracePreviewAriaLabel({
-      ...m, ruleset: i.ruleset, veinHits: i.veinHits, points: i.points, isSpecimen: i.isSpecimen,
+      ...m, word: i.word, ruleset: i.ruleset, veinHits: i.veinHits, points: i.points, isSpecimen: sp, specimenBonusAwarded: sp,
     }));
-    if (i.phase === 'claim' && i.isSpecimen && !i.specimenFlashing) {
+    if (i.phase === 'claim' && sp && !i.specimenFlashing) {
+      const g = pGen;
       pendingSpec = i;
       anims++;
       tId = clk.setTimeout(() => {
-        tId = null; pendingSpec = null; anims = Math.max(0, anims - 1);
-        updateTracePreview({ ...i, specimenFlashing: true });
+        tId = null; anims = Math.max(0, anims - 1);
+        const curSp = pendingSpec; pendingSpec = null;
+        if (g !== pGen || !curSp) return;
+        updateTracePreview({ ...curSp, isSpecimen: true, specimenBonusAwarded: true, specimenFlashing: true });
         triggerSpecimenPipFlash();
+        curSp.onSpecimenFlash?.();
       }, KINEMATICS.MICRO_STAGGER_MS.specimenFlash);
     }
     return m;
@@ -522,7 +535,7 @@ export function createLayoutHudController(o = {}) {
     cls('hud-words-badge', 'is-dup-pulse', true);
     const up = String(w || '').toUpperCase(), ls = $('desktop-ledger-list');
     let row = null;
-    if (ls?.children) for (const li of ls.children) if (li.getAttribute?.('data-word') === up) { row = li; li.classList?.add('is-dup-pulse'); break; }
+    if (ls?.children) for (const li of ls.children) { li.classList?.remove('is-dup-pulse'); if (li.getAttribute?.('data-word') === up) { row = li; li.classList?.add('is-dup-pulse'); } }
     if (dId !== null) clk.clearTimeout(dId);
     dId = clk.setTimeout(() => { dId = null; cls('hud-words-badge', 'is-dup-pulse', false); row?.classList?.remove('is-dup-pulse'); }, 220);
   }
@@ -568,7 +581,7 @@ export function createLayoutHudController(o = {}) {
     getScreen: () => cur, getLayout: () => lay, getActiveDomAnims: () => anims,
     applyRootPreferences, applyViewportLayout, setScreen, updateTracePreview,
     updateHudSlots, pulseDuplicateWordFeedback, pulseRankPromotion, pulseRivalPip, applyRivalPipPose,
-    settleMotionForReduction, updateAssayS11Bar, clearHudTimers,
+    settleMotionForReduction, updateAssayS11Bar, clearHudTimers, cancelPendingTraceBonus,
   };
 }
 
@@ -1303,7 +1316,7 @@ export function createUiController(o = {}) {
     updateTracePreview: layoutHud.updateTracePreview, updateHudSlots: layoutHud.updateHudSlots,
     pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, pulseRankPromotion: layoutHud.pulseRankPromotion,
     pulseRivalPip: layoutHud.pulseRivalPip, applyRivalPipPose: layoutHud.applyRivalPipPose,
-    clearHudTimers: layoutHud.clearHudTimers, settleMotionForReduction, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
+    clearHudTimers: layoutHud.clearHudTimers, cancelPendingTraceBonus: layoutHud.cancelPendingTraceBonus, settleMotionForReduction, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
     applyTitleState, openModeDrawer, setCubeOrientationSetting, setGraphicsQualityStatus, openPreStartVeil, toggleS06Classic, openPauseVeil, updatePauseSaveStatus, requestPauseAction,
     openExpiryTransition, openAssay, toggleAssayView, openSpecimenCase, openSettings, openAbout, openWordCheck,
     triggerNk07SealGleam, cancelAllCeremonies,

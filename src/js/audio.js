@@ -1854,7 +1854,7 @@ export function createAudioEngine(options = {}) {
   // Partitioned voice & throttle state (<= 4 music + <= 8 SFX = <= 12 total)
   const sfxVoiceEnds = [];
   const traceVoiceEnds = [];
-  const activeTumbleVoices = [], activeRotateVoices = [], assayVoices = [];
+  const activeTumbleVoices = [], activeRotateVoices = [], activeBonusVoices = [], assayVoices = [];
   let lastTraceStepMs = -Infinity;
   let lastTraceVeinMs = -Infinity;
   let lastRivalPipMs = -Infinity;
@@ -2134,6 +2134,9 @@ export function createAudioEngine(options = {}) {
     if (id === 'tray_rotate' && activeRotateVoices.length > 0) {
       silenceVoices(activeRotateVoices, nowSec, 0.010);
     }
+    if (id === 'claim_specimen_bonus' && activeBonusVoices.length > 0) {
+      silenceVoices(activeBonusVoices, nowSec, 0.010);
+    }
 
     if (id === 'trace_step' || id === 'trace_step_vein') {
       if (traceVoiceEnds.length >= AUDIO.maxTraceStepVoices) stealOldestVoice(traceVoiceEnds, nowSec);
@@ -2171,6 +2174,8 @@ export function createAudioEngine(options = {}) {
       activeTumbleVoices.push({ end: tumbleEnd, envs: voiceEnvs });
     } else if (id === 'tray_rotate') {
       activeRotateVoices.push({ end: nowSec + 0.25, envs: voiceEnvs });
+    } else if (id === 'claim_specimen_bonus') {
+      activeBonusVoices.push({ end: nowSec + (Number(cueOpts.staggerSec) || 0) + 0.52, envs: voiceEnvs });
     }
     emitLog(target.raw, id, { ...res, vfxDriftMs: Number(cueOpts.vfxDriftMs) || 0 });
     return { played: true, id, ...res };
@@ -2263,9 +2268,16 @@ export function createAudioEngine(options = {}) {
     return { cancelled: cancelledEnvs > 0, cancelledEnvs, fadeMs: Math.round(clampedMs) };
   }
 
+  function cancelSpecimenBonus(fadeMs = 12) {
+    const ms = Math.max(4, Number(fadeMs) || 12);
+    const n = ctx ? silenceVoices(activeBonusVoices, ctx.currentTime, ms / 1000) : (activeBonusVoices.length = 0, 0);
+    return { cancelled: n > 0, cancelledEnvs: n, fadeMs: Math.round(ms) };
+  }
+
   function cancelAllCeremonies() {
     cancelBeat1B(AUDIO.beat1BCancelFadeMs);
     cancelTrayRotate(12);
+    cancelSpecimenBonus(12);
     if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
     else activeTumbleVoices.length = 0;
   }
@@ -2275,6 +2287,7 @@ export function createAudioEngine(options = {}) {
     paused = true;
     haltContinuousLoop();
     cancelTrayRotate(12);
+    cancelSpecimenBonus(12);
     if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
     else activeTumbleVoices.length = 0;
     playCue('sluice_veil_pause_shut', { reason });
@@ -2306,6 +2319,7 @@ export function createAudioEngine(options = {}) {
     hidden = true;
     haltContinuousLoop();
     cancelTrayRotate(12);
+    cancelSpecimenBonus(12);
     if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
     else activeTumbleVoices.length = 0;
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
@@ -2409,6 +2423,7 @@ export function createAudioEngine(options = {}) {
     else activeTumbleVoices.length = 0;
     if (activeRotateVoices.length > 0 && ctx) silenceVoices(activeRotateVoices, ctx.currentTime, 0.01);
     else activeRotateVoices.length = 0;
+    cancelSpecimenBonus(10);
     while (unbinds.length) { try { unbinds.pop()(); } catch {} }
     if (ctx) {
       try { ctx.onstatechange = null; } catch {}
@@ -2430,6 +2445,7 @@ export function createAudioEngine(options = {}) {
     cancelBeat1B,
     cancelTumble,
     cancelTrayRotate,
+    cancelSpecimenBonus,
     cancelAllCeremonies,
     suspendForPause,
     resumeFromPause,

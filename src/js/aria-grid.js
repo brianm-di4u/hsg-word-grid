@@ -65,11 +65,13 @@ export function formatTracePreviewAriaLabel(model = {}) {
     if (model.isKeyboardTyping) parts.push('Enter to submit');
     return parts.join(', ');
   }
-  if ((ph === 'claim' || ph === 'specimen') && text) {
+  if ((ph === 'claim' || ph === 'specimen') && (model.word || text)) {
+    const w = String(model.word || text).trim().toUpperCase();
     const pts = Math.max(0, Math.floor(Number(model.points) || 0));
-    const parts = [`Claimed ${text}`, `${pts} ${pts === 1 ? 'point' : 'points'}`];
+    const sp = model.specimenBonusAwarded !== undefined ? Boolean(model.specimenBonusAwarded) : Boolean(model.isSpecimen || ph === 'specimen');
+    const parts = [`Claimed ${w}`, `${pts} ${pts === 1 ? 'point' : 'points'}`];
     if (veinPart) parts.push(veinPart);
-    if (model.isSpecimen || ph === 'specimen') parts.push('Hot Springs Specimen');
+    if (sp) parts.push('Hot Springs Specimen, +5 included');
     return parts.join(', ');
   }
   if (ph === 'reject' && text) return `Trace rejected: ${text}`;
@@ -221,8 +223,9 @@ export function createLiveAnnouncer(options = {}) {
     const parts = [`${word}, ${pts} ${pts === 1 ? 'point' : 'points'}`];
     if (sc.isBridge) parts.push('3x Vein Bridge');
     else if (Number(sc.veinHits) === 1) parts.push('2x Quartz Vein');
-    if (sc.isSpecimen) parts.push('Hot Springs Specimen');
-    return announcePolite(`${parts.join(', ')}${sc.isSpecimen ? '!' : '.'}`);
+    const sp = sc.specimenBonusAwarded !== undefined ? Boolean(sc.specimenBonusAwarded) : Boolean(sc.isSpecimen);
+    if (sp) parts.push('Hot Springs Specimen, +5 included');
+    return announcePolite(`${parts.join(', ')}${sp ? '!' : '.'}`);
   }
 
   function announceRejection(reason, opts = {}) {

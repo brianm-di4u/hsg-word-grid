@@ -1069,6 +1069,7 @@ export function createGameController(opts = {}) {
       },
       onRotate: (res) => {
         clearGhost();
+        if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY) { ui.cancelPendingTraceBonus?.(); audio.cancelSpecimenBonus(); }
         const gridOwnsFocus = ariaGrid.getElement()?.contains?.(doc?.activeElement);
         R.rotation = res.nextRotation;
         setRotateNudge(false);
@@ -1383,7 +1384,7 @@ export function createGameController(opts = {}) {
       const c = R.claims[i], li = doc.createElement('li');
       li.className = 'ledger-row'; li.setAttribute('data-word', c.word);
       const a = doc.createElement('span'), b = doc.createElement('span');
-      a.textContent = c.isSpecimen ? `✦ ${c.word}` : c.word; b.textContent = `+${c.totalPoints}`;
+      a.textContent = c.specimenBonusAwarded ? `✦ ${c.word}` : c.word; b.textContent = `+${c.totalPoints}`;
       li.appendChild(a); li.appendChild(b); list.appendChild(li);
     }
   }
@@ -1421,7 +1422,7 @@ export function createGameController(opts = {}) {
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return;
     if (ev.action === 'drag_start') clrFoc();
     const p = ev.path || [];
-    if (p.length) { clearGhost(); hideBackNote(); }
+    if (p.length) { clearGhost(); hideBackNote(); audio.cancelSpecimenBonus(); }
     renderer.setState({ tracePath: p });
     syncAria();
     if (!p.length) {
@@ -1583,6 +1584,7 @@ export function createGameController(opts = {}) {
     const expLen = expandedPathLength(R.board.faces, path);
     if (expLen < GRID_CONFIGS[R.gridSize].minLen) {
       if (!opt.silentReject) {
+        audio.cancelSpecimenBonus();
         rig.triggerRejection('too_short', path); renderer.requestRender();
         ui.updateTracePreview({ phase: 'reject', reason: 'too_short', gridSize: R.gridSize, ruleset: R.ruleset });
         audio.playCue('reject_too_short', { word, expandedLength: expLen });
@@ -1592,6 +1594,7 @@ export function createGameController(opts = {}) {
     }
     if (R.foundSet.has(word)) {
       if (!opt.silentReject) {
+        audio.cancelSpecimenBonus();
         rig.triggerRejection('already_claimed', path); renderer.requestRender();
         ui.updateTracePreview({ phase: 'reject', reason: 'already_claimed', gridSize: R.gridSize, ruleset: R.ruleset });
         ui.pulseDuplicateWordFeedback(word); audio.playCue('reject_already_claimed', { word });
@@ -1601,6 +1604,7 @@ export function createGameController(opts = {}) {
     }
     if (!R.board.solved?.words?.has(word) && !(dict && dictHas(dict, word))) {
       if (!opt.silentReject) {
+        audio.cancelSpecimenBonus();
         rig.triggerRejection('not_in_dict', path, centersForPath(path));
         renderer.requestRender();
         ui.updateTracePreview({ phase: 'reject', reason: 'not_in_list', gridSize: R.gridSize, ruleset: R.ruleset });
@@ -1655,27 +1659,28 @@ export function createGameController(opts = {}) {
       saveCurrentActiveRun(false);
     }
     if (!opt.skipVisuals) {
+      const spPaid = Boolean(sc.specimenBonusAwarded), runId = R.run?.id;
+      audio.cancelSpecimenBonus();
       rig.triggerWordClaim({
         path, wordLength: sc.letterLength, isVein: sc.veinHits === 1, isBridge: sc.isBridge,
-        isSpecimen: sc.isSpecimen, cubes: centersForPath(path), nowMs: clk.now(),
+        isSpecimen: spPaid, cubes: centersForPath(path), nowMs: clk.now(),
       });
       renderer.setState({ tracePath: [] }); renderer.requestRender();
-      ui.updateTracePreview({
-        phase: 'claim', word: sc.word, points: sc.totalPoints, gridSize: R.gridSize,
-        ruleset: R.ruleset, veinHits: sc.veinHits, isSpecimen: sc.isSpecimen,
-      });
       const claimCue = sc.isBridge ? 'claim_bridge_3x'
         : sc.veinHits === 1 ? 'claim_vein_2x'
         : sc.letterLength >= 7 ? 'claim_long_7_plus'
         : sc.letterLength >= 5 ? 'claim_medium_5_6'
         : 'claim_short_3_4';
       audio.playCue(claimCue, { word: sc.word, points: sc.totalPoints, letterLength: sc.letterLength });
-      if (sc.isSpecimen) {
-        audio.playCue('claim_specimen_bonus', {
-          cardId: sc.specimenCardId, word: sc.word,
-          staggerSec: KINEMATICS.MICRO_STAGGER_MS.specimenFlash / 1000,
-        });
-      }
+      ui.updateTracePreview({
+        phase: 'claim', word: sc.word, points: sc.totalPoints, gridSize: R.gridSize,
+        ruleset: R.ruleset, veinHits: sc.veinHits, isSpecimen: spPaid, specimenBonusAwarded: spPaid,
+        onSpecimenFlash: spPaid ? () => {
+          if (!destroyed && R.active && R.run?.id === runId && ui.getScreen() === S.S07_ACTIVE_PLAY && !rig.isVeiled()) {
+            audio.playCue('claim_specimen_bonus', { cardId: sc.specimenCardId, word: sc.word, staggerSec: 0 });
+          }
+        } : undefined,
+      });
       if (nextRankIdx > prevRankIdx && nextRankIdx >= 0) {
         if (R.mode !== 'relaxed') ui.pulseRankPromotion();
         audio.playCue('assay_rank_up', {
@@ -2233,7 +2238,7 @@ export function createGameController(opts = {}) {
 
   function triggerGlint() {
     if (!R.active || R.mode !== 'relaxed' || ui.getScreen() !== S.S07_ACTIVE_PLAY) return { available: false, reason: 'not_relaxed' };
-    clearGhost();
+    clearGhost(); audio.cancelSpecimenBonus();
     const res = selectRelaxedGlintTarget(R.board.solved, R.claims, {
       ruleset: R.ruleset, specimenMap: specMap, remainingGlints: R.glintsLeft, activeGlintCube: R.glintCube >= 0 ? R.glintCube : null,
     });
@@ -2266,6 +2271,8 @@ export function createGameController(opts = {}) {
     }
     disarmBackGuard(); hideBackNote(); // a finished round has nothing left to lose, so Back leaves at once
     R.active = false; stopHourglassTicker(); scheduler.stop(); clearGhost(); setRotateNudge(false); hideRelaxedConfirm();
+    ui.clearHudTimers();
+    audio.cancelSpecimenBonus();
     audio.cancelTrayRotate();
     rig.settleRotation({ silent: true });
     if (rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
