@@ -351,7 +351,7 @@ function sanitizeActiveRun(raw) {
     remainingMs,
     elapsedMs: Math.max(0, finiteNum(raw.elapsedMs, 0)),
     // Older v1 wrote null for an unknown charge count. Numeric zero is exhaustion.
-    glintsLeft: Math.min(RELAXED_CONFIG.maxGlints, nonNegInt(raw.glintsLeft ?? RELAXED_CONFIG.maxGlints, RELAXED_CONFIG.maxGlints)),
+    glintsLeft: Number.isFinite(raw.glintsLeft) ? Math.max(0, Math.min(RELAXED_CONFIG.maxGlints, Math.floor(raw.glintsLeft))) : RELAXED_CONFIG.maxGlints,
     glintCube: Number.isInteger(raw.glintCube) && raw.glintCube >= 0 && raw.glintCube < cellCount ? raw.glintCube : -1,
     glintLen: nonNegInt(raw.glintLen, 0),
     midwayFired: Boolean(raw.midwayFired),
@@ -635,6 +635,7 @@ export function mergeSaves(localRaw, remoteRaw) {
         foundWords: normalizeWordList([...lar.foundWords, ...rar.foundWords, ...mergedPaths.map((c) => c.word)]),
         remainingMs: lar.mode === 'relaxed' ? null : Math.min(lar.remainingMs, rar.remainingMs),
         elapsedMs: Math.max(lar.elapsedMs, rar.elapsedMs),
+        glintsLeft: Math.min(lar.glintsLeft, rar.glintsLeft),
       };
     } else {
       activeRun = cloneJson(newer);
