@@ -335,7 +335,7 @@ export function createGameController(opts = {}) {
       onReplayClick: () => replayCurrent(),
       onLaunchMode: (cfg) => (cfg.mode === 'daily' ? openDailyFlow({ ruleset: cfg.ruleset }) : startMode(cfg)),
       onRivalPreview: (rivalId) => audio.playCue('nk03_rival_preview', { rivalId }),
-      onS06ClassicChange: (ruleset) => { R.ruleset = ruleset; audio.playCue('nk06_classic_toggle', { ruleset }); },
+      onS06ClassicChange: (ruleset) => { audio.playCue('nk06_classic_toggle', { ruleset }); },
       onPauseAction: (act) => handlePauseAction(act),
       onResetSave: current => storage.transaction(() => current() && handleResetSave()),
       onNk07Seal: () => audio.playCue('nk07_crystal_chime', { year: 1967 }),
@@ -2043,17 +2043,18 @@ export function createGameController(opts = {}) {
   function openSluiceFromS06(opt = {}) {
     if (ui.getScreen() !== S.S06_PRE_START_VEILED || !R.board) return getState();
     const s06 = ui.getS06State();
+    const targetRuleset = s06.dailyInProgress ? R.board.ruleset : (s06.ruleset === 'classic' ? 'classic' : 'quartz');
     if (R.mode === 'daily' && !R.synthetic && !s06.dailyInProgress && !R.isPracticeDaily &&
         R.dailyDate !== getLocalDateString(clk.epochNow())) {
-      return openDailyFlow({ ruleset:s06.ruleset, openSluice:true, skipVeil:opt.skipVeil });
+      return openDailyFlow({ ruleset: targetRuleset, openSluice: true, skipVeil: opt.skipVeil });
     }
-    if (s06.ruleset !== R.board.ruleset && !s06.dailyInProgress) {
-      const prep = prepareBoard({mode:R.mode, gridSize:R.gridSize, durationSec:R.durationSec, ruleset:s06.ruleset, dailyDate:R.dailyDate, seed:R.board.seed});
+    if (targetRuleset !== R.board.ruleset && !s06.dailyInProgress) {
+      const prep = prepareBoard({ mode: R.mode, gridSize: R.gridSize, durationSec: R.durationSec, ruleset: targetRuleset, dailyDate: R.dailyDate, seed: R.board.seed });
       prep.synthetic = R.synthetic;
-      mountRound(prep, {rivalId:R.rivalId, isPracticeDaily:R.isPracticeDaily});
+      mountRound(prep, { rivalId: R.rivalId, isPracticeDaily: R.isPracticeDaily });
     }
-    return beginActivePlay({remainingMs:s06.dailyInProgress?.remainingMs, dailyCheckpoint:s06.dailyInProgress,
-      skipVeil:Boolean(opt.skipVeil)}) || getState();
+    return beginActivePlay({ remainingMs: s06.dailyInProgress?.remainingMs, dailyCheckpoint: s06.dailyInProgress,
+      skipVeil: Boolean(opt.skipVeil) }) || getState();
   }
 
   function pauseRound(reason = 'manual') {

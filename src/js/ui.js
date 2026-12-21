@@ -171,9 +171,11 @@ export function formatTracePreviewModel(i = {}) {
   if (ph === 'reject') {
     return Object.freeze({ phase: 'reject', text: formatRejectionCopy(i.reason, g), isLongWord: false, veinBadge: null, showTabChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
   }
+  const minL = (GRID_CONFIGS[g] || GRID_CONFIGS[4]).minLen;
   const text = i.glintActive
     ? (Number(i.glintWordLen) >= 5 ? 'Glint: 5+ letter word starts here' : 'Glint: word starts here')
-    : i.showRivalRuleCue ? 'Contested words cancel to 0 pts — find unique veins!'
+    : i.showRivalRuleCue
+      ? (rs === 'classic' ? `Contested words cancel to 0 pts — find unique ${minL}+ letter words!` : `Contested words cancel to 0 pts — find unique ${minL}+ letter veins!`)
     : i.showRound1Cue ? formatAdaptiveOnboardingCue(g, i.primaryInput || 'hybrid') : '';
   return Object.freeze({ phase: 'empty', text, isLongWord: false, veinBadge: null, showTabChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
 }
@@ -249,9 +251,14 @@ export function formatS06PreStartModel(o = {}) {
   const rd = Math.max(0, Math.floor(Number(o.roundsCompleted) || 0));
   const modeTag = m === 'daily' ? (o.isPracticeDaily ? 'Daily Dig · Practice (Unranked)' : 'Daily Dig') : m === 'rival' ? (o.rivalName || 'AI Rival') : m === 'relaxed' ? 'Relaxed Dig' : 'Solo Dig';
   const fn = res ? Math.max(0, Math.floor(Number(dip.foundCount ?? dip.foundWords?.length ?? 0) || 0)) : 0;
+  const resumeInfo = res ? `Daily Dig in Progress · ${formatClockMMSS(dip.remainingMs ?? 0)} Left · ${fn} Words Claimed` : '';
+  const rLbl = cls ? 'Pure Classic (1×)' : 'Quartz (2×/3×)';
+  const dailyNotice = m === 'daily' && !res
+    ? (o.isPracticeDaily ? `Practice (Unranked) · ${rLbl}` : `1 official shot today (Quartz or Classic) · ${rLbl}`)
+    : '';
   return Object.freeze({
     mode: m, gridSize: g, minLen, modeTag, dateStamp: String(o.dateStr || ''), isResumingDaily: res,
-    resumeInfo: res ? `Daily Dig in Progress · ${formatClockMMSS(dip.remainingMs ?? 0)} Left · ${fn} Words Claimed` : '',
+    resumeInfo, dailyNotice,
     showVisit1Strip: rd === 0,
     iconStripText: cls ? `[Trace ${minLen}+ letters] · [Clear Quartz Only · 1× Classic]` : `[Trace ${minLen}+ letters] · [◇ 2x Vein] · [◇—◇ 3x Bridge]`,
     latchLabel: res ? 'Resume Dig' : 'Shake & Open Sluice',
@@ -846,7 +853,8 @@ export function createUiController(o = {}) {
   function syncS06() {
     const m = formatS06PreStartModel(s06);
     txt('s06-mode-tag', m.modeTag); txt('s06-date-stamp', m.dateStamp); hide('s06-date-stamp', !m.dateStamp);
-    txt('s06-resume-info', m.resumeInfo); hide('s06-resume-info', !m.isResumingDaily);
+    const info = m.resumeInfo || m.dailyNotice;
+    txt('s06-resume-info', info); hide('s06-resume-info', !info);
     txt('s06-icon-strip', m.iconStripText); hide('s06-icon-strip', !m.showVisit1Strip);
     txt('btn-s06-latch-label', m.latchLabel); hide('s06-classic-row', !m.showClassicToggle);
     const b = $('btn-s06-classic'); if (b) { b.setAttribute('aria-checked', m.classicChecked ? 'true' : 'false'); b.disabled = m.classicToggleLocked; }
