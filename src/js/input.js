@@ -717,6 +717,9 @@ export function createInputController(options = {}) {
 
     const ts = Number.isFinite(opts.ts) ? opts.ts : clock.now();
     const source = opts.source || 'tap';
+    if (typeof callbacks.onAnyUserInput === 'function') {
+      callbacks.onAnyUserInput({ type: source === 'keyboard_cursor' ? 'keydown' : 'tap', source, logicalIdx });
+    }
 
     // ERR-04 Tap-Only 160ms same-cell tremor bounce dedup
     if (tapOnly && logicalIdx === lastTapLogicalIdx && ts - lastTapTs < INPUT_GUARDS.tapOnlyBounceDedupMs) {
@@ -1422,6 +1425,9 @@ export function createInputController(options = {}) {
     if (ariaGrid && typeof ariaGrid.setFocusedVisualIndex === 'function') {
       ariaGrid.setFocusedVisualIndex(focusedVisualIndex, { focusDom: true });
     }
+    if (typeof callbacks.onAnyUserInput === 'function') {
+      callbacks.onAnyUserInput({ type: 'keydown', key });
+    }
     if (typeof callbacks.onCursorMove === 'function') {
       callbacks.onCursorMove({ vr, vc, vIdx: focusedVisualIndex, logicalIdx });
     }
@@ -1445,6 +1451,9 @@ export function createInputController(options = {}) {
     if (veiled) return null;
     flushTurnTap();
     const stepDir = dir < 0 ? -1 : 1;
+    if (typeof callbacks.onAnyUserInput === 'function') {
+      callbacks.onAnyUserInput({ type: 'rotate', dir: stepDir });
+    }
     const n = layout.gridSize;
     const prevRotation = rotation;
     const nextRotation = normalizeRotation(prevRotation + stepDir);

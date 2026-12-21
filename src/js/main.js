@@ -309,7 +309,7 @@ export function createGameController(opts = {}) {
   const openSet = (p = {}) => { ensureRendererReady({ renderInitial: true }); syncSettingsUi(); const st = storage.getStatus(); ui.openSettings({ ...p, newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable }); };
   const setRotateNudge = (on) => { $('btn-rotate-cw')?.classList?.toggle('is-rotate-nudge', Boolean(on)); };
   const clearAnnouncements = () => { ariaGrid?.getAnnouncer?.().clearAll(); };
-  const cancelAll = () => { cancelExpTimer(); stopHourglassTicker(); setRotateNudge(false); clearAnnouncements(); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
+  const cancelAll = () => { cancelExpTimer(); stopHourglassTicker(); clearGhost(); setRotateNudge(false); clearAnnouncements(); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
 
   const scheduler = new RoundClockScheduler(clk);
   const enforceDeadline = () => {
@@ -1063,6 +1063,7 @@ export function createGameController(opts = {}) {
         });
       },
       onRotate: (res) => {
+        clearGhost();
         const gridOwnsFocus = ariaGrid.getElement()?.contains?.(doc?.activeElement);
         R.rotation = res.nextRotation;
         setRotateNudge(false);
@@ -1413,7 +1414,7 @@ export function createGameController(opts = {}) {
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return;
     if (ev.action === 'drag_start') clrFoc();
     const p = ev.path || [];
-    if (p.length) hideBackNote();
+    if (p.length) { clearGhost(); hideBackNote(); }
     renderer.setState({ tracePath: p });
     syncAria();
     if (!p.length) {
@@ -1916,7 +1917,7 @@ export function createGameController(opts = {}) {
         }
       },
       onGhostTrace: () => {
-        if (destroyed || run !== R.run || run.cancelled || !R.active || R.claims.length > 0 || R.isLastLight) return;
+        if (destroyed || run !== R.run || run.cancelled || !R.active || R.claims.length > 0 || R.isLastLight || input.getState().chain.length > 0) return;
         const gp = pickGhostPath(R.board);
         if (gp) { rig.setGhostTrace(gp); renderer.requestRender(); }
       },

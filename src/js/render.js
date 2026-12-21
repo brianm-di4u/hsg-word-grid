@@ -2471,6 +2471,7 @@ export function createTrayRenderer(options = {}) {
     lastFrameCubeDraws: 0,
     lastFrameGlyphDraws: 0,
     lastFrameVeiled: false,
+    ghostTraceVisible: false,
     lastFrameOnQuartzColors: [],
   };
 
@@ -2733,6 +2734,7 @@ export function createTrayRenderer(options = {}) {
         tableArtImage,
       });
       stats.lastFrameOnQuartzColors = [];
+      stats.ghostTraceVisible = false;
       ctx.restore();
       return;
     }
@@ -2818,6 +2820,7 @@ export function createTrayRenderer(options = {}) {
 
     // Z-Layer 2: Under-Face Conduits & Dark-Pocket Cues (strictly BELOW cube faces)
     const seamScale = gridScale * m.scaleSpan;
+    let ghostVisible = false;
     if (!isAssay && !tumble.active) {
       if (viewState.glintCellIndex >= 0 && viewState.glintCellIndex < cellCount) {
         const gp = byLogical[viewState.glintCellIndex];
@@ -2825,7 +2828,7 @@ export function createTrayRenderer(options = {}) {
         drawRelaxedPocketGlintBracket(ctx, fc.x, fc.y, gp.width * 0.52, gp.height * 0.52, seamScale);
       }
 
-      if (frame.ghostTraceActive && frame.ghostTracePath && frame.ghostTracePath.length >= 2) {
+      if (!activePath.length && !frame.seamClaimFx && frame.ghostTraceActive && frame.ghostTracePath && frame.ghostTracePath.length >= 2) {
         const gPts = frame.ghostTracePath.map((idx) => floorCenters[idx]).filter(Boolean);
         ctx.save();
         ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.seam;
@@ -2834,6 +2837,7 @@ export function createTrayRenderer(options = {}) {
         ctx.setLineDash([6 * seamScale, 4 * seamScale]);
         strokePolyline(ctx, gPts, 1);
         ctx.restore();
+        ghostVisible = true;
       }
 
       if (frame.seamClaimFx && frame.seamClaimFx.path.length >= 2) {
@@ -3028,6 +3032,7 @@ export function createTrayRenderer(options = {}) {
     }
 
     stats.lastFrameOnQuartzColors = Array.from(onQuartzColorSet);
+    stats.ghostTraceVisible = ghostVisible;
     ctx.restore();
   }
 
@@ -3373,6 +3378,7 @@ export function createTrayRenderer(options = {}) {
       lastFrameCubeDraws: stats.lastFrameCubeDraws,
       lastFrameGlyphDraws: stats.lastFrameGlyphDraws,
       lastFrameVeiled: stats.lastFrameVeiled,
+      ghostTraceVisible: stats.ghostTraceVisible,
       veiled: forceVeiled || Boolean(rig && rig.isVeiled()),
       tumbleActive: tumble.active,
       tumbleElapsedMs: Math.round(tumble.elapsedMs),
