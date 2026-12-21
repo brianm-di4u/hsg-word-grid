@@ -1010,6 +1010,7 @@ export function createUiController(o = {}) {
     snap = {
       mode: p.mode || 'solo', rank: p.rank || null, score: Math.max(0, Math.floor(Number(p.score) || 0)),
       forensicsTab: p.forensicsTab || 'finds', selectedWord: p.selectedWord || null, scrollTop: 0,
+      buriedWord: p.buriedSpecimen?.word ? String(p.buriedSpecimen.word).toUpperCase() : null,
       rotation: p.rotation || 0, filterLetter: null, filterCount: 0, isPracticeDaily: !!p.isPracticeDaily,
       dailyDate: p.dailyDate || null,
       newerVersionBlocked: Boolean(p.newerVersionBlocked), statelessReadOnly: Boolean(p.statelessReadOnly),
@@ -1199,7 +1200,8 @@ export function createUiController(o = {}) {
       ['btn-pause', () => cb.onPauseClick?.()], ['btn-mute', () => cb.onMuteClick?.()],
       ['btn-rotate-ccw', () => cb.onRotateClick?.(-1)], ['btn-rotate-cw', () => cb.onRotateClick?.(1)],
       ['btn-assay-rotate', () => cb.onRotateClick?.(1)], ['btn-glint', () => cb.onGlintClick?.()],
-      ['btn-assay-toggle', () => { cb.onUiClick?.('btn-assay-toggle'); toggleAssayView(); }], ['btn-s10-inspect', () => { cb.onUiClick?.('btn-s10-inspect'); if (cb.onInspectClick) cb.onInspectClick(); else toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); }],
+      ['btn-assay-toggle', () => { cb.onUiClick?.('btn-assay-toggle'); toggleAssayView(); }],
+      ['btn-s10-inspect', () => { cb.onUiClick?.('btn-s10-inspect'); if (cb.onInspectClick) cb.onInspectClick({ buriedWord: snap.buriedWord }); else { if (snap.buriedWord) { snap.forensicsTab = 'finds'; snap.selectedWord = snap.buriedWord; } toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); } }],
       ['btn-beat1-skip', () => { cb.onUiClick?.('btn-beat1-skip'); ceremony.skipBeat1(); }],
       ['btn-assay-replay', () => { if (ceremony.canTriggerReplay().allowed) { cancelAllCeremonies(); cb.onReplayClick?.(); } }],
     ]) { const e = $(id); if (e) unbinds.push(bindTouchDedupButton(e, fn, { clock: clk })); }

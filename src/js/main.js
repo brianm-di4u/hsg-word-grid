@@ -2867,6 +2867,7 @@ export function createGameController(opts = {}) {
       clearCubeFilter();
       ariaGrid.getAnnouncer().announcePolite(`Cube filter cleared to show ${entry.word}.`);
     }
+    const prevTab = R.assayTab;
     let destTab = ['finds', 'near', 'veins', 'all'].includes(tab) ? tab : 'all';
     if (!filteredAssay(destTab).some((e) => e.word === entry.word)) destTab = 'all';
     const destItems = filteredAssay(destTab);
@@ -2875,6 +2876,7 @@ export function createGameController(opts = {}) {
     if (idx >= 120) R.assayShowAll = true;
     ui.setAssayForensicsMeta({ forensicsTab: destTab, selectedWord: entry.word });
     ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS, { preserveFocus: Boolean(focusRow) });
+    if (prevTab !== destTab) { const ls = $('assay-word-list'); if (ls) ls.scrollTop = 0; }
     renderAssayList();
     const sel = selectAssayWord(entry.word);
     if (focusRow) {
