@@ -454,6 +454,7 @@ export function createLayoutHudController(o = {}) {
     cls('trace-pill', 'has-right-only', !hasVein && hasRight);
     cls('trace-pill', 'has-vein-only', hasVein && !hasRight);
     txt('trace-text', m.text); txt('trace-vein-badge', m.veinBadge || ''); hide('trace-vein-badge', !m.veinBadge);
+    const te = $('trace-text'); if (te) te.scrollLeft = m.phase === 'tracing' ? (te.scrollWidth || 0) : 0;
     txt('trace-tab-badge', m.showTabChip ? 'Tab ↻' : m.showClaimChip ? 'Bank' : '');
     hide('trace-tab-badge', !m.showTabChip && !m.showClaimChip); txt('trace-result-badge', m.resultBadge || '');
     cls('trace-result-badge', 'micro-badge--specimen', m.phase === 'specimen'); hide('trace-result-badge', !m.resultBadge);
@@ -546,9 +547,18 @@ export function createLayoutHudController(o = {}) {
 
   function updateAssayS11Bar(p = {}) {
     const hf = Boolean(p.filterLetter);
-    txt('assay-s11-label', p.isPracticeDaily ? `Practice · ${p.rank?.shortLabel || 'Prospector'} · ${p.score}` :
-      formatAssayHeaderLabel(p.rank, p.score, lay.useShortLabels));
-    atr('btn-assay-toggle', 'aria-expanded', p.summaryExpanded ? 'true' : 'false'); hide('btn-assay-toggle', hf);
+    const sc = Math.max(0, Math.floor(Number(p.score) || 0));
+    const rk = p.rank ? (lay.useShortLabels ? p.rank.shortLabel || p.rank.label : p.rank.label || 'Assay') : 'Assay';
+    if ($('assay-s11-score')) {
+      txt('assay-s11-label', hf ? 'Summary' : (p.isPracticeDaily ? `Practice · ${p.rank?.shortLabel || 'Prospector'}` : `ASSAY REVIEW · ${rk}`));
+      txt('assay-s11-score', String(sc));
+    } else {
+      txt('assay-s11-label', hf ? `Summary · ${sc}` : (p.isPracticeDaily ? `Practice · ${p.rank?.shortLabel || 'Prospector'} · ${sc}` : formatAssayHeaderLabel(p.rank, sc, lay.useShortLabels)));
+    }
+    cls('assay-s11-bar', 'is-filtered', hf);
+    atr('btn-assay-toggle', 'aria-expanded', p.summaryExpanded ? 'true' : 'false');
+    atr('btn-assay-toggle', 'aria-label', `${p.summaryExpanded ? 'Hide' : 'Show'} Assay Summary, ${rk}, ${sc} points`);
+    hide('btn-assay-toggle', false);
     txt('nk08-filter-text', hf ? formatNk08FilterLabel(p.filterLetter, p.filterCount) : ''); hide('btn-nk08-clear', !hf);
     const ro = Boolean(p.newerVersionBlocked || p.statelessReadOnly), fold = ro && lay.compactOd1Assay;
     hide('assay-od1-pill', !fold); hide('assay-od1-footer', !ro || fold);

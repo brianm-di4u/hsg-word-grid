@@ -2719,7 +2719,6 @@ export function createGameController(opts = {}) {
           : R.assayTab === 'finds'
             ? (R.ruleset === 'classic' ? 'No finds claimed yet — check Near or All to trace words on this tray.' : 'No finds claimed yet — check Near or Veins to trace high-value words on this tray.')
             : 'No matching words in this tab — check All tray words.';
-      emp.appendChild(p);
       const go = doc.createElement('button');
       go.id = R.filterCube >= 0 ? 'btn-assay-empty-clear' : R.assayTab === 'finds' ? 'btn-assay-empty-near' : 'btn-assay-empty-all';
       go.type = 'button';
@@ -2728,6 +2727,7 @@ export function createGameController(opts = {}) {
       surf.className = 'btn__surface';
       surf.textContent = R.filterCube >= 0 ? 'Clear Filter' : R.assayTab === 'finds' ? (R.ruleset === 'classic' ? 'Check Near' : 'Check Near & Veins') : 'Check All Words';
       go.appendChild(surf);
+      go.addEventListener('focus', () => go.scrollIntoView?.({ block: 'nearest' }));
       go.addEventListener('click', () => {
         const focused = doc.activeElement === go;
         if (R.filterCube >= 0) {
@@ -2740,6 +2740,7 @@ export function createGameController(opts = {}) {
         }
       });
       emp.appendChild(go);
+      emp.appendChild(p);
       box.appendChild(emp);
       return;
     }
