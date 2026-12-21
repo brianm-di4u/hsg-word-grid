@@ -1294,45 +1294,54 @@ export function createStorageManager(options = {}) {
     return { ok: true, persisted: res.persisted, recentBoards: cloneJson(state.recentBoards) };
   }
 
+  function refreshFromDisk() {
+    const disk = readRawSafe();
+    if (!disk.ok || newerVersionBlocked) return false;
+    if (!disk.raw) {
+      if (state.resetId) {
+        resetSeen = true;
+        state = createDefaultSave();
+        emit({ type: 'reset_elsewhere' });
+        flagConflict('reset');
+        return false;
+      }
+      state = createDefaultSave();
+      storageAvailable = true;
+      statelessReason = null;
+      return true;
+    }
+    return refresh();
+  }
+
+  function getResumableActiveRun(today = getLocalDateString(nowEpoch())) {
+    if (newerVersionBlocked) return null;
+    const ar = state.activeRun ? sanitizeActiveRun(state.activeRun) : null;
+    if (!ar || (ar.mode === 'daily' && ar.dailyDate !== today)) return null;
+    return {
+      kind: 'active_run', mode: ar.mode, ruleset: ar.ruleset, gridSize: ar.gridSize,
+      durationSec: ar.durationSec, rivalId: ar.rivalId, dailyDate: ar.dailyDate,
+      isPracticeDaily: ar.isPracticeDaily, remainingMs: ar.remainingMs,
+      wordCount: ar.foundWords.length, lastSavedEpochMs: ar.lastSavedEpochMs,
+      attemptId: ar.attemptId, activeRun: cloneJson(ar),
+    };
+  }
+
   function getResumableRun(today = getLocalDateString(nowEpoch()), nowEpochMs = nowEpoch()) {
     if (newerVersionBlocked) return null;
-    const candidates = [];
-    const dailyRes = resolveDailyCheckpointOnLoad(today, nowEpochMs);
-    if (dailyRes.action === 'resume' && dailyRes.checkpoint && dailyRes.checkpoint.startDate === today) {
-      candidates.push({
-        kind: 'daily_official',
-        mode: 'daily',
-        ruleset: dailyRes.checkpoint.ruleset,
-        gridSize: DAILY_DIG_CONFIG.gridSize,
-        durationSec: DAILY_DIG_CONFIG.durationSec,
-        rivalId: null,
-        dailyDate: dailyRes.checkpoint.startDate,
-        isPracticeDaily: false,
-        remainingMs: dailyRes.checkpoint.remainingMs,
-        wordCount: dailyRes.checkpoint.foundWords.length,
-        lastSavedEpochMs: dailyRes.checkpoint.lastSavedEpochMs,
-      });
+    const ar = getResumableActiveRun(today);
+    if (ar) return ar;
+    const d = resolveDailyCheckpointOnLoad(today, nowEpochMs);
+    if (d.action === 'resume' && d.checkpoint && d.checkpoint.startDate === today) {
+      const cp = d.checkpoint;
+      return {
+        kind: 'daily_official', mode: 'daily', ruleset: cp.ruleset,
+        gridSize: DAILY_DIG_CONFIG.gridSize, durationSec: DAILY_DIG_CONFIG.durationSec,
+        rivalId: null, dailyDate: cp.startDate, isPracticeDaily: false,
+        remainingMs: cp.remainingMs, wordCount: cp.foundWords.length,
+        lastSavedEpochMs: cp.lastSavedEpochMs, owner: cp.owner,
+      };
     }
-    const ar = state.activeRun ? sanitizeActiveRun(state.activeRun) : null;
-    if (ar && (ar.mode !== 'daily' || ar.dailyDate === today)) {
-      candidates.push({
-        kind: 'active_run',
-        mode: ar.mode,
-        ruleset: ar.ruleset,
-        gridSize: ar.gridSize,
-        durationSec: ar.durationSec,
-        rivalId: ar.rivalId,
-        dailyDate: ar.dailyDate,
-        isPracticeDaily: ar.isPracticeDaily,
-        remainingMs: ar.remainingMs,
-        wordCount: ar.foundWords.length,
-        lastSavedEpochMs: ar.lastSavedEpochMs,
-        activeRun: cloneJson(ar),
-      });
-    }
-    if (!candidates.length) return null;
-    // Daily has its own dated return button. Keep Continue on the ordinary tray.
-    return candidates.find(c => c.kind === 'active_run') || candidates[0];
+    return null;
   }
 
   function recordSoloRound({ gridSize = 4, durationSec = 180, ruleset = 'quartz', score = 0, rank = null, wordCount = 0 } = {}) {
@@ -1507,8 +1516,10 @@ export function createStorageManager(options = {}) {
     clearDailyCheckpoint: () => transaction(clearDailyCheckpoint),
     saveActiveRun: (...args) => transaction(() => saveActiveRun(...args)),
     refreshActiveRun,
+    refreshFromDisk,
     clearActiveRun: (expected = state.activeRun) => transaction(() => clearActiveRun(expected)),
     getActiveRun: () => (state.activeRun ? cloneJson(state.activeRun) : null),
+    getResumableActiveRun,
     getResumableRun,
     recordRecentBoard: mutation(recordRecentBoard),
     getRecentBoards: () => cloneJson(state.recentBoards),

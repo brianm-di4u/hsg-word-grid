@@ -1242,19 +1242,29 @@ export function createGameController(opts = {}) {
     return next;
   }
 
+  let titleContId = null, titleDailyId = null;
+  function titleResumeIds(today, nowMs) {
+    const st = storage.getStatus(), d = storage.getDailyStatus(today);
+    const res = storage.getResumableActiveRun(today) || storage.getResumableRun(today, nowMs);
+    const contId = !res ? 'none'
+      : res.kind === 'active_run'
+        ? `a:${res.attemptId}:${res.mode}:${res.ruleset}:${res.gridSize}:${res.activeRun?.boardSeed}:${res.lastSavedEpochMs}:${res.wordCount}`
+        : `d:${res.dailyDate}:${res.ruleset}:${res.owner || ''}:${res.lastSavedEpochMs}:${res.wordCount}`;
+    const ds = d.completed ? 'completed' : (d.inProgress && d.checkpoint ? 'in_progress' : 'unplayed');
+    const dailyId = `D:${ds}:${today}:${d.checkpoint?.ruleset || d.officialRuleset || ''}:${d.checkpoint?.owner || ''}:${d.checkpoint?.lastSavedEpochMs || 0}:${st.newerVersionBlocked ? 1 : 0}:${st.storageAvailable ? 1 : 0}`;
+    return { res, d, ds, st, contId, dailyId };
+  }
+
   function refreshTitle() {
-    const sv = storage.getState(), st = storage.getStatus();
-    const today = getLocalDateString(clk.epochNow());
-    const d = storage.getDailyStatus(today);
+    const sv = storage.getState(), nowMs = clk.epochNow(), today = getLocalDateString(nowMs);
+    const { res: resumableRun, d, ds: dailyStatus, st, contId, dailyId } = titleResumeIds(today, nowMs);
+    titleContId = contId; titleDailyId = dailyId;
     const sp = computeSpecimenCounts(sv.specimens, SPECIMEN_CONFIG.totalCards);
-    let dailyStatus = 'unplayed', dailyRemainingMs = DAILY_DIG_CONFIG.durationSec * 1000;
-    if (d.completed) dailyStatus = 'completed';
-    else if (d.inProgress && d.checkpoint) {
-      const res = storage.resolveDailyCheckpointOnLoad(today, clk.epochNow());
-      dailyStatus = 'in_progress';
-      dailyRemainingMs = res.checkpoint ? res.checkpoint.remainingMs : d.checkpoint.remainingMs;
+    let dailyRemainingMs = DAILY_DIG_CONFIG.durationSec * 1000;
+    if (dailyStatus === 'in_progress' && d.checkpoint) {
+      const dr = storage.resolveDailyCheckpointOnLoad(today, nowMs);
+      dailyRemainingMs = dr.checkpoint ? dr.checkpoint.remainingMs : d.checkpoint.remainingMs;
     }
-    const resumableRun = storage.getResumableRun(today, clk.epochNow());
     return ui.applyTitleState({
       roundsCompleted: sv.onboarding.roundsCompleted, dailyStatus, dailyRemainingMs,
       specimenCollected: sp.collected, specimenTotal: sp.total,
@@ -1957,14 +1967,13 @@ export function createGameController(opts = {}) {
 
   function continueSavedRun() {
     if (!dictReady) { queuedStart = () => continueSavedRun(); ui.setScreen(S.S01_BOOT_LOADING); return dictPromise.then(() => getState()); }
-    const today = getLocalDateString(clk.epochNow());
-    const displayed = storage.getActiveRun();
-    if (!storage.refreshActiveRun() || JSON.stringify(displayed) !== JSON.stringify(storage.getActiveRun())) {
+    const nowMs = clk.epochNow(), today = getLocalDateString(nowMs), prevId = titleContId;
+    storage.refreshFromDisk();
+    const { res, contId } = titleResumeIds(today, nowMs);
+    if ((prevId !== null && contId !== prevId) || !res) {
       refreshTitle();
       return getState();
     }
-    const res = storage.getResumableRun(today, clk.epochNow());
-    if (!res) return getState();
     if (res.kind === 'daily_official') return openDailyFlow({});
     const ar = res.activeRun;
     if (!ar) return getState();
@@ -2033,9 +2042,17 @@ export function createGameController(opts = {}) {
   function openDailyFlow(cfg = {}) {
     if (!dictReady) { queuedStart = () => openDailyFlow(cfg); ui.setScreen(S.S01_BOOT_LOADING); return dictPromise.then(() => getState()); }
     if (cfg.isPracticeDaily) return startPracticeDaily(cfg);
-    const localToday = getLocalDateString(clk.epochNow());
+    const nowMs = clk.epochNow(), localToday = getLocalDateString(nowMs);
     const trayDate = cfg.dateStr || localToday;
-    const cp = storage.resolveDailyCheckpointOnLoad(trayDate, clk.epochNow());
+    if (cfg.fromTitle) {
+      const prevId = titleDailyId;
+      storage.refreshFromDisk();
+      if (prevId !== null && titleResumeIds(trayDate, nowMs).dailyId !== prevId) {
+        refreshTitle();
+        return getState();
+      }
+    }
+    const cp = storage.resolveDailyCheckpointOnLoad(trayDate, nowMs);
     if (!cfg.dateStr && cp.action === 'finalize_stale' && cp.checkpoint) finalizeStaleDaily(cp.checkpoint);
     const ds = storage.getDailyStatus(trayDate);
     const res = cp.action === 'resume' && cp.checkpoint?.startDate === trayDate;
@@ -3081,7 +3098,7 @@ export function createGameController(opts = {}) {
     click('btn-continue-game', (ev) => { noteMod(ev); continueSavedRun(); });
     click('btn-quick-dig', (ev) => { noteMod(ev); startMode({ mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz' }); });
     click('btn-quick-dig-5', (ev) => { noteMod(ev); startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: 'quartz' }); });
-    click('btn-daily-dig', (ev) => { noteMod(ev); openDailyFlow({}); });
+    click('btn-daily-dig', (ev) => { noteMod(ev); openDailyFlow({ fromTitle: true }); });
     click('btn-more-modes', () => ui.openModeDrawer({ defaultTab: 'rival', rivalRecords: storage.getState().rivals, cubeOrientation: storage.getState().settings.cubeOrientation }));
     for (const id of ['btn-nav-specimens', 'title-specimen-peek', 'btn-assay-open-case']) {
       click(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id }); art.prefetchSpecimenVignettes(); });
