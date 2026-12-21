@@ -363,7 +363,7 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .howto-card h3{margin:0 0 2px;font-family:var(--f-hd);font-size:15px;color:var(--ink0)}
 .howto-card p{margin:0;font-size:calc(14px * var(--ui-scale))}
 .assay-def-card{display:flex;flex-direction:column;gap:4px;padding:7px 9px;border-radius:6px;background:var(--scrim);border:1.5px solid var(--br2);flex:none}
-.assay-def-card__head{display:flex;align-items:center;gap:6px;min-width:0}
+.assay-def-card__head{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
 .assay-def-card__word{font-family:var(--f-hd);font-size:14px;font-weight:700;letter-spacing:.03em;color:var(--ink0);white-space:nowrap}
 .assay-def-card__badge{font-size:11px;font-weight:700;padding:1px 6px;border-radius:4px;background:var(--folio);color:var(--ink2);border:1px solid var(--ced2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .assay-def-card__badge[data-spec="1"]{background:var(--spec);color:var(--ink0);border-color:var(--bd)}
@@ -668,7 +668,6 @@ html[data-motion="auto"] :is(.btn.is-pressed,.btn:active:not(:disabled))::before
 .assay-word-row__meta{flex-shrink:0;max-width:55%}
 .assay-def-card{max-height:138px;overflow-y:auto}
 .assay-def-card__btn{padding-inline:4px}
-.assay-def-card__head{flex-wrap:wrap}
 .next-dig-card{gap:4px;padding:1px 4px}
 .bench-root[data-screen^="S11"] .workbench-rail{overflow-y:auto;gap:3px}
 .assay-forensics{min-height:104px;overflow-y:auto}

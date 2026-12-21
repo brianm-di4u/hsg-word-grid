@@ -55,19 +55,20 @@ function buildAssayEntries(r, specMap) {
   if (!b?.solved) return [];
   const claimed = new Map(r.claims.map((c) => [c.word, c]));
   const contested = new Set((r.rivalSettlement?.contestedWords || []).map((c) => c.word));
-  const rivalClear = new Set((r.rivalSettlement?.rivalClearClaims || []).map((c) => c.word));
+  const rivMap = new Map((r.rivalSettlement?.rivalClearClaims || []).map((c) => [c.word, c]));
   const out = [];
   for (const e of b.solved.words.values()) {
     const cl = claimed.get(e.word) || null;
     const isCon = contested.has(e.word);
-    const isRiv = rivalClear.has(e.word);
+    const rv = rivMap.get(e.word) || null;
     const specId = lookupSpecimenCardId(e.word, specMap);
     const sc = scoreWord({
       word: e.word, veinHits: cl ? cl.veinHits : e.maxVeinHits,
       gridSize: b.gridSize, ruleset: r.ruleset, specimenCardId: specId,
       awardedSpecimenCards: cl ? null : r.awardedSpec,
     });
-    const unearnedSpecimen = Boolean(specId && !cl && !(r.awardedSpec && r.awardedSpec.has(specId)));
+    const banked = Boolean(specId && r.awardedSpec?.has(specId));
+    const unearnedSpecimen = Boolean(specId && !cl && !banked);
     let mask = e.unionMask;
     if (cl?.path?.length) {
       mask = 0;
@@ -77,13 +78,18 @@ function buildAssayEntries(r, specMap) {
       word: e.word, length: e.length,
       points: cl ? (isCon ? 0 : cl.totalPoints) : sc.totalPoints,
       grossPoints: cl ? cl.totalPoints : sc.totalPoints,
+      rivalPoints: rv ? rv.points : null,
+      rivalVeinHits: rv ? rv.veinHits : 0,
+      rivalIsBridge: Boolean(rv?.isBridge),
+      rivalPath: rv?.path ? [...rv.path] : null,
       veinHits: cl ? cl.veinHits : (r.ruleset === 'classic' ? 0 : e.maxVeinHits),
       veinMultiplier: cl ? cl.veinMultiplier : sc.veinMultiplier,
       isBridge: cl ? cl.isBridge : sc.isBridge,
       isCommon: e.isCommon, scowlTier: e.scowlTier,
       specimenCardId: specId, isSpecimen: Boolean(specId), unearnedSpecimen,
+      spentSpecimen: Boolean(specId && !cl && banked),
       specimenBonusAwarded: Boolean(cl?.specimenBonusAwarded),
-      status: isCon ? 'contested' : cl ? 'claimed' : isRiv ? 'rival' : 'missed',
+      status: isCon ? 'contested' : cl ? 'claimed' : rv ? 'rival' : 'missed',
       path: cl?.path ? [...cl.path] : [...e.bestPath],
       unionMask: mask,
     });
@@ -2578,8 +2584,8 @@ export function createGameController(opts = {}) {
       badgeEl.setAttribute('data-spec', isSpec ? '1' : '0');
       if (entry) {
         const view = resolveAssayRoute(entry);
-        const stLbl = entry.status === 'claimed' ? `Claimed +${entry.points}` : entry.status === 'contested' ? 'Contested · ✕ 0' : entry.status === 'rival' ? `Rival +${view.grossPoints}` : `Missed · +${view.grossPoints}`;
-        badgeEl.textContent = isSpec ? `✦ Specimen · ${stLbl}` : stLbl;
+        const stLbl = entry.status === 'claimed' ? `Claimed +${entry.points}` : entry.status === 'contested' ? `Contested · ${entry.grossPoints} gross · ✕ 0` : entry.status === 'rival' ? `Rival +${entry.rivalPoints ?? view.grossPoints}` : `Missed · +${view.grossPoints}`;
+        badgeEl.textContent = entry.spentSpecimen ? `✦ Card Banked · +${view.grossPoints}` : isSpec ? `✦ Specimen · ${stLbl}` : stLbl;
       } else {
         badgeEl.textContent = isSpec ? '✦ Specimen' : w.length >= 4 ? 'Valid · 4×4 & 5×5' : 'Valid · 4×4 only';
       }
@@ -2722,6 +2728,7 @@ export function createGameController(opts = {}) {
   function resolveAssayRoute(entry, { forSelection = false } = {}) {
     if (!entry) return { path: [], grossPoints: 0, veinHits: 0, isBridge: false };
     if ((entry.status === 'claimed' || entry.status === 'contested') && entry.path?.length) return { path: [...entry.path], grossPoints: entry.grossPoints, veinHits: entry.veinHits, isBridge: entry.isBridge };
+    if (R.filterCube < 0 && entry.status === 'rival' && entry.rivalPath?.length) return { path: [...entry.rivalPath], grossPoints: entry.grossPoints, veinHits: entry.rivalVeinHits, isBridge: entry.rivalIsBridge };
     if (R.filterCube >= 0 && R.board) {
       const all = findWordPaths(R.board.faces, entry.word, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: R.rotation });
       const hit = all.find((p) => p.path.includes(R.filterCube)) || all[0];
@@ -2839,26 +2846,20 @@ export function createGameController(opts = {}) {
       ws.textContent = isClaimedSpec && isEarnedSpec ? `✦ ${it.word}` : it.word;
       lead.appendChild(mark); lead.appendChild(ws);
       const ms = doc.createElement('span'); ms.className = 'assay-word-row__meta';
-      if (isClaimedSpec) {
+      const sbTxt = isClaimedSpec ? 'Claimed' : (it.status === 'contested' && it.isSpecimen) ? '✦ Kept' : it.spentSpecimen ? 'Card Banked' : isBuriedSpec ? 'Buried · Claim Live' : '';
+      if (sbTxt) {
         const sb = doc.createElement('span');
-        sb.className = 'assay-spec-badge assay-spec-badge--claimed';
-        sb.textContent = 'Claimed';
-        ms.appendChild(sb);
-      } else if (it.status === 'contested' && isEarnedSpec) {
-        const sb = doc.createElement('span');
-        sb.className = 'assay-spec-badge assay-spec-badge--claimed';
-        sb.textContent = '✦ Kept';
-        ms.appendChild(sb);
-      } else if (isBuriedSpec) {
-        const sb = doc.createElement('span');
-        sb.className = 'assay-spec-badge assay-spec-badge--buried';
-        sb.textContent = 'Buried · Claim Live';
+        sb.className = `assay-spec-badge assay-spec-badge--${isBuriedSpec && !it.spentSpecimen && !isClaimedSpec && it.status !== 'contested' ? 'buried' : 'claimed'}`;
+        sb.textContent = sbTxt;
         ms.appendChild(sb);
       }
-      const view = R.filterCube >= 0 && (it.status === 'missed' || it.status === 'rival') ? resolveAssayRoute(it) : it;
+      const isRiv = it.status === 'rival';
+      const view = R.filterCube >= 0 && (it.status === 'missed' || isRiv) ? resolveAssayRoute(it) : it;
+      const vh = isRiv && R.filterCube < 0 ? it.rivalVeinHits : view.veinHits;
+      const br = isRiv && R.filterCube < 0 ? it.rivalIsBridge : view.isBridge;
       const tags = [];
-      if (view.isBridge) tags.push('3×'); else if (view.veinHits === 1) tags.push('2×');
-      tags.push(it.status === 'claimed' ? `+${it.points}` : it.status === 'contested' ? '✕ 0' : it.status === 'rival' ? `Rival +${view.grossPoints}` : `(${view.grossPoints})`);
+      if (br) tags.push('3×'); else if (vh === 1) tags.push('2×');
+      tags.push(it.status === 'claimed' ? `+${it.points}` : it.status === 'contested' ? `✕ 0 (${it.grossPoints} gross)` : isRiv ? `Rival +${it.rivalPoints ?? view.grossPoints}` : `(${view.grossPoints})`);
       const ptsSpan = doc.createElement('span');
       ptsSpan.textContent = tags.join(' · ');
       ms.appendChild(ptsSpan);
