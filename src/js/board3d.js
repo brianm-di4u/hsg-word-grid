@@ -2529,26 +2529,26 @@ export function compute3DTopCrownLayout(cellPx, opts = {}) {
     maxY: barY + barH * 0.7 + debH,
   };
 
-  // Top-right Vein pill pinned cleanly to outer chamfer margin (height <= 0.17 * cellPx, outside |dy| <= 0.31)
   let veinPill = null;
   let veinPillGlyphLocal = null;
   if (veinLabel) {
-    // The larger 5×5 diamond needs a solid teal margin clear of the cut corner.
-    const pw = cellPx * (veinLabel === '◇2' ? 0.42 : veinLabel.length > 3 ? 0.36 : 0.34);
-    const ph = cellPx * (isTopCrown ? 0.162 : 0.160);
-    const marginX = cellPx * (isTopCrown ? 0.026 : 0.016);
-    const marginY = cellPx * (isTopCrown ? 0.016 : 0.014);
+    const projPx = Number(opts.projectedCubePx) || 0;
+    const compact = projPx > 0 && projPx < 62;
+    const displayLabel = compact ? (veinLabel.includes('3') ? '◇3' : '◇2') : veinLabel;
+    const maxPh = norm === 'Qu' ? 0.196 : 0.216;
+    const phRatio = compact ? Math.max(0.162, Math.min(maxPh, 10.5 / projPx)) : (isTopCrown ? 0.162 : 0.160);
+    const pwRatio = compact ? (phRatio > 0.182 ? 0.34 : 0.42) : (veinLabel === '◇2' ? 0.42 : veinLabel.length > 3 ? 0.36 : 0.34);
+    const pw = cellPx * pwRatio;
+    const ph = cellPx * phRatio;
+    const marginX = cellPx * (compact ? 0.012 : isTopCrown ? 0.026 : 0.016);
+    const marginY = cellPx * (compact ? 0.010 : isTopCrown ? 0.016 : 0.014);
     const px = half - pw - marginX;
     const py = -half + marginY;
     veinPill = {
-      x: px,
-      y: py,
-      w: pw,
-      h: ph,
-      minX: px,
-      maxX: px + pw,
-      minY: py,
-      maxY: py + ph,
+      x: px, y: py, w: pw, h: ph,
+      minX: px, maxX: px + pw, minY: py, maxY: py + ph,
+      compactBadge: compact, displayLabel,
+      projectedPillH: projPx > 0 ? +(phRatio * projPx).toFixed(2) : null,
     };
     const rad = -(effAngleDeg * Math.PI) / 180;
     const cs = Math.cos(rad);
@@ -2983,15 +2983,28 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
         isTopCrown,
         veinLabel: spec.veinLabel,
         effAngleDeg: spec.badgeCounterDeg || 0,
+        projectedCubePx: spec.projectedCubePx,
       });
       const vp = crown.veinPill;
-      // Compensate warm 0xfff1d8 key light so rendered GPU pixel lands squarely on #174A54 (rgb 23,74,84)
       ctx.fillStyle = '#063B50';
       ctx.fillRect(vp.x, vp.y, vp.w, vp.h);
-      ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
-      const fpx = Math.max(8, Math.round(vp.h * (spec.veinLabel.length === 2 ? 1.02 : .94)));
-      ctx.font = `800 ${fpx}px ${GLYPH_FONT_STACK}`;
-      ctx.fillText(spec.veinLabel, vp.x + vp.w * 0.49, vp.y + vp.h * 0.54, vp.w * .94);
+      ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+      if (vp.compactBadge) {
+        const dCx = vp.x + vp.w * 0.28, dCy = vp.y + vp.h * 0.5, dR = vp.h * 0.3;
+        ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+        ctx.lineWidth = Math.max(2, vp.h * 0.115);
+        ctx.beginPath();
+        ctx.moveTo(dCx, dCy - dR); ctx.lineTo(dCx + dR, dCy);
+        ctx.lineTo(dCx, dCy + dR); ctx.lineTo(dCx - dR, dCy);
+        ctx.closePath(); ctx.stroke();
+        const dig = vp.displayLabel.includes('3') ? '3' : '2';
+        ctx.font = `900 ${Math.max(10, Math.round(vp.h * 0.9))}px ${GLYPH_FONT_STACK}`;
+        ctx.fillText(dig, vp.x + vp.w * 0.72, vp.y + vp.h * 0.54);
+      } else {
+        const fpx = Math.max(8, Math.round(vp.h * (spec.veinLabel.length === 2 ? 1.02 : .94)));
+        ctx.font = `800 ${fpx}px ${GLYPH_FONT_STACK}`;
+        ctx.fillText(spec.veinLabel, vp.x + vp.w * 0.49, vp.y + vp.h * 0.54, vp.w * .94);
+      }
     }
 
     if (spec.stepLabel) {
@@ -5085,7 +5098,9 @@ export function createBoard3DRenderer(options = {}) {
         cubeState === 'bridge_3x_head' ||
         (isAssay && assayVeinHits >= 2 && assaySet.has(i))
       );
-      const veinLabel = hasVein ? (isBridgeCube ? '◇3x' : (state.gridSize === 5 ? '◇2' : '◇ 2x')) : '';
+      const estCubePx = Math.min(viewW, viewH) / Math.max(4, state.gridSize) * 0.72;
+      const projBucket = estCubePx < 62 ? Math.max(28, Math.round(estCubePx / 2) * 2) : 0;
+      const veinLabel = hasVein ? (isBridgeCube ? (projBucket ? '◇3' : '◇3x') : (state.gridSize === 5 || projBucket ? '◇2' : '◇ 2x')) : '';
       const stepLabel = stepNum != null ? String(stepNum) : '';
       const stepDirKey = stepOutDir ? `${stepOutDir.dx},${stepOutDir.dy}` : '';
       const showUnderline = needsOrientationUnderline(face, state.orientationMode);
@@ -5101,9 +5116,8 @@ export function createBoard3DRenderer(options = {}) {
       const rimKind = pose?.rimSignal?.kind || '';
       if (rimColor) recordOnQuartzColor(rimColor);
 
-      const estCubePx = Math.min(viewW, viewH) / Math.max(4, state.gridSize) * 0.72;
       const allowMicroDeboss = !isAssay && estCubePx >= KINEMATICS.microDebossMinCubePx;
-      const slotKey = `${shoulder}|${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${allowMicroDeboss ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}|${joinKey}|${stepTextCounterRad}`;
+      const slotKey = `${shoulder}|${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${allowMicroDeboss ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}|${joinKey}|${stepTextCounterRad}|${projBucket}`;
       if (topSlotKeys[i] !== slotKey) {
         topSlotKeys[i] = slotKey;
         const col = i % topAtlasSpec.cols;
@@ -5116,6 +5130,7 @@ export function createBoard3DRenderer(options = {}) {
           isTopCrown: true, mountScale:1 / (1 + .226 * shoulder),
           showUnderline,
           veinLabel,
+          projectedCubePx: projBucket,
           stepLabel,
           stepNum,
           stepIsEnd,
