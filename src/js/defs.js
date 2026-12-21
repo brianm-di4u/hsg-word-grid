@@ -334,6 +334,12 @@ export function resolveDefinitionInMap(rawWord, map) {
   };
 }
 
+export function orderContextualSenses(word, senses) {
+  if (!Array.isArray(senses) || senses.length < 2 || normalizeWord(word) !== 'QUARTZ') return Array.isArray(senses) ? senses : [];
+  const i = senses.findIndex((s) => /\b(?:mineral|crystal|silicon dioxide)\b/i.test(s.gloss || ''));
+  return i > 0 ? [senses[i], ...senses.slice(0, i), ...senses.slice(i + 1)] : senses;
+}
+
 export function evaluateWordCheck(rawInput, { dict, defsMap, specimenMap } = {}) {
   const cleaned = String(rawInput || '').replace(/[^a-zA-Z]/g, '').toUpperCase();
   if (!cleaned) {
@@ -396,7 +402,7 @@ export function evaluateWordCheck(rawInput, { dict, defsMap, specimenMap } = {})
     : 'Counts on 4×4 trays (5×5 Big Vein requires 4+ letters).';
   const isSpecimen = Boolean(specimenMap && specimenMap.has(cleaned));
   const def = defsMap ? resolveDefinitionInMap(cleaned, defsMap) : null;
-
+  const senses = def ? orderContextualSenses(cleaned, def.senses, { isSpecimen }) : [];
   return {
     word: cleaned,
     status,
@@ -408,7 +414,7 @@ export function evaluateWordCheck(rawInput, { dict, defsMap, specimenMap } = {})
     isSpecimen,
     lemma: def ? def.lemma : null,
     inflectionNote: def ? def.inflectionNote : null,
-    senses: def ? def.senses : [],
+    senses,
   };
 }
 

@@ -581,6 +581,7 @@ export function createAssayCeremonyController(o = {}) {
   const onExt = typeof o.onExternalCancel === 'function' ? o.onExternalCancel : null;
   const onSet = typeof o.onBeat1Settled === 'function' ? o.onBeat1Settled : null;
   const onFlip = typeof o.onSpecimenFlip === 'function' ? o.onSpecimenFlip : null;
+  const onOpenSpec = typeof o.onOpenSpecimenCard === 'function' ? o.onOpenSpecimenCard : null;
   const onShowdownArt = typeof o.onRivalShowdownMounted === 'function' ? o.onRivalShowdownMounted : null;
 
   const tallyTimers = new Set(), revealTimers = new Set(), turningCards = new Set();
@@ -678,9 +679,18 @@ export function createAssayCeremonyController(o = {}) {
     if (hasU) {
       specs.forEach((sp, i) => {
         const c = mk('div', red ? 'specimen-unlock-card is-settled' : 'specimen-unlock-card is-flipping');
-        c.appendChild(mk('span', 'specimen-tag', sp.isNew ? 'NEW SPECIMEN ✦' : 'SPECIMEN ✦'));
-        c.appendChild(mk('strong', '', ` ${sp.title || sp.word || ''}`));
+        c.appendChild(mk('span', 'specimen-tag', sp.sessionOnly ? 'SESSION NOTE (UNSAVED) ✦' : sp.isNew ? 'NEW SPECIMEN ✦' : 'SPECIMEN ✦'));
+        const head = sp.word && sp.title && sp.word !== sp.title ? `${sp.word} — ${sp.title}` : (sp.title || sp.word || '');
+        c.appendChild(mk('strong', '', ` ${head}`));
         if (sp.blurb || sp.habitatWhisper) c.appendChild(mk('p', 'assay-note', sp.blurb || sp.habitatWhisper));
+        if (sp.cardId) {
+          const b = mk('button', 'btn btn--secondary btn--mini specimen-unlock-card__btn');
+          b.id = `btn-spec-note-${sp.cardId}`; b.type = 'button';
+          b.setAttribute('aria-label', `Open ${head} in Specimen Case`);
+          b.appendChild(mk('span', 'btn__surface', `Open ${sp.word || sp.title || 'Card'} in Case`));
+          b.addEventListener('click', () => onOpenSpec?.({ cardId: sp.cardId, trayId: sp.trayId, word: sp.word, returnFocusId: b.id, returnFocusEl: b }));
+          c.appendChild(b);
+        }
         box.appendChild(c);
         if (!red) {
           turningCards.add(c);
@@ -758,7 +768,8 @@ export function createUiController(o = {}) {
     clock: clk, document: doc, isReducedMotion: isRed,
     onBeat1BAudioTick: cb.onBeat1BAudioTick, onCancelAudio: cb.onCancelAudio,
     onExternalCancel: cb.onExternalCancel, onBeat1Settled: cb.onBeat1Settled,
-    onSpecimenFlip: cb.onSpecimenFlip, onRivalShowdownMounted: cb.onRivalShowdownMounted,
+    onSpecimenFlip: cb.onSpecimenFlip, onOpenSpecimenCard: cb.onOpenSpecimenCard,
+    onRivalShowdownMounted: cb.onRivalShowdownMounted,
   });
 
   const setup = { mode: 'rival', rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: 'quartz', cubeOrientation: CUBE_ORIENTATION.defaultMode };
@@ -1071,23 +1082,26 @@ export function createUiController(o = {}) {
   }
 
   function openSpecimenCase(p = {}) {
-    const prev = layoutHud.getScreen(), fromA = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS, ls = $('assay-word-list');
+    const prev = layoutHud.getScreen(), fromA = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS, ls = $('assay-word-list'), sm = $('assay-summary');
     if (fromA) ceremony.finishPresentation();
-    spRet = fromA ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, rotation: snap.rotation } : { returnScreen: S.S02_TITLE_BENCH };
+    spRet = fromA ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, assayShowAll: Boolean(snap.assayShowAll), scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, summaryScrollTop: sm ? sm.scrollTop || 0 : 0, rotation: snap.rotation } : { returnScreen: S.S02_TITLE_BENCH };
     txt('btn-s04-back-label', fromA ? 'Back to Assay' : 'Back');
     atr('btn-s04-back', 'aria-label', fromA ? 'Back to Assay — Close Specimen Case' : 'Back — Close Specimen Case');
     const activeId = doc?.activeElement?.id || null;
     const retId = p.returnFocusId || (fromA ? (activeId || 'btn-assay-open-case') : 'btn-nav-specimens');
     const fallbacks = fromA ? ['btn-assay-open-case', snap.selectedWord ? `assay-row-${snap.selectedWord}` : null, `ftab-${snap.forensicsTab}`, 'assay-heading'].filter(Boolean) : null;
-    openSheet(S.S04_SPECIMEN_CASE, 'sheet-specimens', p.returnFocusEl, retId, $('btn-s04-back'), (r) => {
+    const initEl = (p.initialFocusId && $(p.initialFocusId)) || p.initialFocusEl || $('btn-s04-back');
+    openSheet(S.S04_SPECIMEN_CASE, 'sheet-specimens', p.returnFocusEl, retId, initEl, (r) => {
       if (r === 'replaced') return;
       const s = spRet; spRet = null;
       if (s?.returnScreen) {
         layoutHud.setScreen(s.returnScreen);
         if (fromA) cb.onRestoreAssaySnapshot?.(s);
         if (s.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = s.scrollTop || 0;
+        if (s.returnScreen === S.S10_ASSAY_BEAT1_2_SUMMARY && sm) sm.scrollTop = s.summaryScrollTop || 0;
       }
     }, fallbacks);
+    if (initEl && initEl !== $('btn-s04-back')) initEl.scrollIntoView?.({ block: 'center', inline: 'nearest' });
     return spRet;
   }
 
@@ -1117,9 +1131,9 @@ export function createUiController(o = {}) {
     const prev = layoutHud.getScreen();
     const fromAssay = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS;
     const fromPause = prev === S.S08_PAUSED_VEILED;
-    const ls = $('assay-word-list');
+    const ls = $('assay-word-list'), sm = $('assay-summary');
     wcRet = fromAssay
-      ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, rotation: snap.rotation }
+      ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, assayShowAll: Boolean(snap.assayShowAll), scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, summaryScrollTop: sm ? sm.scrollTop || 0 : 0, rotation: snap.rotation }
       : fromPause
         ? { returnScreen: S.S08_PAUSED_VEILED }
         : { returnScreen: S.S02_TITLE_BENCH };
@@ -1136,6 +1150,7 @@ export function createUiController(o = {}) {
         layoutHud.setScreen(s.returnScreen);
         if (fromAssay) cb.onRestoreAssaySnapshot?.(s);
         if (s.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = s.scrollTop || 0;
+        if (s.returnScreen === S.S10_ASSAY_BEAT1_2_SUMMARY && sm) sm.scrollTop = s.summaryScrollTop || 0;
       }
     }, fallbacks);
     return wcRet;

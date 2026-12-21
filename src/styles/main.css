@@ -258,6 +258,7 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 /* Expose a narrow edge on the cue frame, before the first transition tick. */
 .specimen-unlock-card.is-flipping{transform:scaleX(.06);opacity:0}.specimen-unlock-card.is-settled{transition:none;transform:none}.specimen-unlock-card--buried{border-style:dashed}
 .specimen-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:4px;background:var(--spec);color:var(--ink0);font-size:12px;font-weight:700}
+.specimen-unlock-card__btn{margin-top:6px;width:100%}
 .assay-forensics{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:4px}
 .assay-hint-line{margin:0;font-size:12px;color:var(--ink2);text-align:center}
 @media (max-height: 600px){.assay-hint-line{display:none}.bench-root[data-screen^="S11"] .view--workbench{padding-top:max(2px,var(--st));padding-bottom:max(2px,var(--sb));gap:2px}.assay-forensics{gap:2px}.assay-word-list{padding:2px 4px;gap:2px}.next-dig-card{padding:1px 6px}.assay-replay-bar{height:44px}}

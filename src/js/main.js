@@ -31,7 +31,7 @@ import { SCREENS, SHEET_SCREENS, createUiController, formatRivalShortName, resol
 import { computeSpecimenCounts, createSpecimenCaseController } from './specimen-ui.js';
 import { createAudioEngine } from './audio.js';
 import { createArtLoader } from './art.js';
-import { createDefsController } from './defs.js';
+import { createDefsController, orderContextualSenses } from './defs.js';
 import { updateHourglassSvg } from './hourglass.js';
 import { connectScores } from './scores.js';
 import { createGameHooks } from './hooks.js';
@@ -360,6 +360,11 @@ export function createGameController(opts = {}) {
         if (R.rivalSettlement === st) scores?.finish(R);
       },
       onSpecimenFlip: (ev) => audio.playCue('specimen_card_flip', ev),
+      onOpenSpecimenCard: ({ cardId, trayId, returnFocusId, returnFocusEl }) => {
+        specimenUi.render({ trayId, expandCardId: cardId });
+        art.prefetchSpecimenVignettes();
+        ui.openSpecimenCase({ returnFocusId, returnFocusEl, initialFocusId: cardId ? `spec-toggle-${cardId}` : null });
+      },
       onModeDrawerRivalsReady: (listEl) => art.mountRivalDrawerPortraits(listEl),
       onRivalShowdownMounted: (rid, imgEl) => art.mountRivalImg(imgEl, rid),
       onCubeOrientationChange: (val) => applySettings({ cubeOrientation: val }),
@@ -1095,8 +1100,10 @@ export function createGameController(opts = {}) {
 
   let turnSettledInStep = false;
 
+  const unsavedSpecs = new Set();
   const specimenUi = createSpecimenCaseController({
     document: doc, clock: clk, specimensData: specData, getSaveState: () => storage.getState(),
+    getSessionOnlyCards: () => unsavedSpecs,
     onVignetteSlot: (imgEl, trayId, file) => art.mountVignetteImg(imgEl, trayId || file),
   });
   specimenUi.bindDom();
@@ -1260,7 +1267,7 @@ export function createGameController(opts = {}) {
     const sv = storage.getState(), nowMs = clk.epochNow(), today = getLocalDateString(nowMs);
     const { res: resumableRun, d, ds: dailyStatus, st, contId, dailyId } = titleResumeIds(today, nowMs);
     titleContId = contId; titleDailyId = dailyId;
-    const sp = computeSpecimenCounts(sv.specimens, SPECIMEN_CONFIG.totalCards);
+    const sp = computeSpecimenCounts(sv.specimens, SPECIMEN_CONFIG.totalCards, null, unsavedSpecs);
     let dailyRemainingMs = DAILY_DIG_CONFIG.durationSec * 1000;
     if (dailyStatus === 'in_progress' && d.checkpoint) {
       const dr = storage.resolveDailyCheckpointOnLoad(today, nowMs);
@@ -1622,12 +1629,17 @@ export function createGameController(opts = {}) {
     }
 
     if (sc.specimenCardId) {
-      const disc = isRes ? { isNewCard: false, upgradedSeal: false } : storage.recordSpecimenDiscovery({ cardId: sc.specimenCardId, rootWord: sc.word, isRelaxed: R.mode === 'relaxed' });
+      const hadSaved = Boolean(storage.getState().specimens?.[sc.specimenCardId]) && !unsavedSpecs.has(sc.specimenCardId);
+      const disc = isRes ? { isNewCard: false, upgradedSeal: false, persisted: hadSaved } : storage.recordSpecimenDiscovery({ cardId: sc.specimenCardId, rootWord: sc.word, isRelaxed: R.mode === 'relaxed' });
+      const durable = Boolean(disc.persisted || storage.getStatus().canPersist);
+      if (durable) unsavedSpecs.delete(sc.specimenCardId);
+      else if (!isRes && !hadSaved) unsavedSpecs.add(sc.specimenCardId);
       if (!R.unlockedSpecs.some((s) => s.cardId === sc.specimenCardId)) {
         const card = cardById.get(sc.specimenCardId);
         R.unlockedSpecs.push({
-          cardId: sc.specimenCardId, word: sc.word, title: card?.title || sc.specimenCardId,
+          cardId: sc.specimenCardId, trayId: card?.trayId || 'geology', word: sc.word, title: card?.title || sc.specimenCardId,
           blurb: card?.note || '', habitatWhisper: card?.habitatWhisper || '', isNew: disc.isNewCard, upgradedSeal: disc.upgradedSeal,
+          sessionOnly: unsavedSpecs.has(sc.specimenCardId),
         });
       }
     }
@@ -2559,10 +2571,11 @@ export function createGameController(opts = {}) {
       return;
     }
     const def = defs.lookup(w);
-    if (def && def.senses && def.senses.length > 0) {
+    const senses = def?.senses?.length ? orderContextualSenses(w, def.senses, { isSpecimen: isSpec }) : [];
+    if (senses.length > 0) {
       if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
+      const s0 = senses[0];
       if (doc?.createElement) {
-        const s0 = def.senses[0];
         const pos = doc.createElement('span');
         pos.className = 'assay-def-card__pos';
         pos.textContent = s0.pos;
@@ -2570,7 +2583,7 @@ export function createGameController(opts = {}) {
         const prefix = def.inflectionNote ? `(${def.inflectionNote}) ` : '';
         bodyEl.appendChild(doc.createTextNode(`${prefix}${s0.gloss}`));
       } else {
-        bodyEl.textContent = `${def.senses[0].pos}. ${def.senses[0].gloss}`;
+        bodyEl.textContent = `${s0.pos}. ${s0.gloss}`;
       }
     } else {
       bodyEl.textContent = 'Valid word in Quartz Scramble’s word list.';
@@ -2824,6 +2837,7 @@ export function createGameController(opts = {}) {
       more.addEventListener('click', () => {
         const focused = doc.activeElement === more;
         R.assayShowAll = true;
+        ui.setAssayForensicsMeta({ assayShowAll: true });
         renderAssayList();
         if (focused) {
           const next = box.children[PAGE_LIMIT];
@@ -2839,7 +2853,7 @@ export function createGameController(opts = {}) {
     const entry = R.assayEntries.find((e) => e.word === normalizeWord(raw));
     if (!entry) return null;
     R.assayWord = entry.word;
-    ui.setAssayForensicsMeta({ selectedWord: entry.word, forensicsTab: R.assayTab });
+    ui.setAssayForensicsMeta({ selectedWord: entry.word, forensicsTab: R.assayTab, assayShowAll: R.assayShowAll });
     const view = resolveAssayRoute(entry, { forSelection: true });
     const path = view.path;
     R.assayPath = [...path];
@@ -2874,7 +2888,7 @@ export function createGameController(opts = {}) {
     const idx = destItems.findIndex((e) => e.word === entry.word);
     R.assayTab = destTab;
     if (idx >= 120) R.assayShowAll = true;
-    ui.setAssayForensicsMeta({ forensicsTab: destTab, selectedWord: entry.word });
+    ui.setAssayForensicsMeta({ forensicsTab: destTab, selectedWord: entry.word, assayShowAll: R.assayShowAll });
     ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS, { preserveFocus: Boolean(focusRow) });
     if (prevTab !== destTab) { const ls = $('assay-word-list'); if (ls) ls.scrollTop = 0; }
     renderAssayList();
@@ -2889,7 +2903,7 @@ export function createGameController(opts = {}) {
 
   function selectAssayTab(tab) {
     if (!['finds', 'near', 'veins', 'all'].includes(tab)) return R.assayTab;
-    R.assayTab = tab; R.assayShowAll = false; ui.setAssayForensicsMeta({ forensicsTab: tab }); renderAssayList(); return tab;
+    R.assayTab = tab; R.assayShowAll = false; ui.setAssayForensicsMeta({ forensicsTab: tab, assayShowAll: false }); renderAssayList(); return tab;
   }
 
   // NK-08 Dimmed-Cube Filter strictly gated to projected min cube size >= 44px (CD-WF2-08, ERR-03)
@@ -2906,7 +2920,7 @@ export function createGameController(opts = {}) {
     R.filterCube = idx; R.filterLetter = R.board.faces[idx]; R.assayShowAll = false;
     const bit = 1 << idx;
     R.filterCount = R.assayEntries.filter((e) => (e.unionMask & bit) !== 0).length;
-    ui.setAssayForensicsMeta({ filterLetter: R.filterLetter, filterCount: R.filterCount });
+    ui.setAssayForensicsMeta({ filterLetter: R.filterLetter, filterCount: R.filterCount, assayShowAll: false });
     if (ui.getScreen() === S.S10_ASSAY_BEAT1_2_SUMMARY) ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS);
     renderAssayList();
     return { applied: true, logicalIdx: idx, letter: R.filterLetter, count: R.filterCount };
@@ -2914,16 +2928,18 @@ export function createGameController(opts = {}) {
 
   function clearCubeFilter() {
     R.filterCube = -1; R.filterLetter = null; R.filterCount = 0; R.assayShowAll = false;
-    ui.setAssayForensicsMeta({ filterLetter: null, filterCount: 0 }); syncAssayBar(); renderAssayList();
+    ui.setAssayForensicsMeta({ filterLetter: null, filterCount: 0, assayShowAll: false }); syncAssayBar(); renderAssayList();
     return { applied: false, cleared: true };
   }
 
   function restoreAfterCase(snap) {
     if (!snap) return;
     if (snap.forensicsTab) R.assayTab = snap.forensicsTab;
-    if (snap.selectedWord) R.assayWord = snap.selectedWord;
+    if (snap.selectedWord !== undefined) R.assayWord = snap.selectedWord;
+    if (typeof snap.assayShowAll === 'boolean') R.assayShowAll = snap.assayShowAll;
     input.setAssayMode(true);
     input.setVeiled(!(snap.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A'));
+    syncAssayBar(); syncLayoutAll({ immediate: true });
     renderAssayList(); renderAssayDefinition(R.assayWord); syncAria(); renderer.requestRender();
   }
 
@@ -3032,6 +3048,7 @@ export function createGameController(opts = {}) {
     if (res.ok && res.persisted) {
       seenLayoutHashes.clear();
       seenLetterSetHashes.clear();
+      unsavedSpecs.clear();
       zeroSpecStreak = 0;
       const st = storage.getState().settings;
       ui.applyPreferences(st);
@@ -3321,7 +3338,7 @@ export function createGameController(opts = {}) {
 
   function getState() {
     const sv = storage.getState(), st = storage.getStatus();
-    const sp = computeSpecimenCounts(sv.specimens, SPECIMEN_CONFIG.totalCards);
+    const sp = computeSpecimenCounts(sv.specimens, SPECIMEN_CONFIG.totalCards, null, unsavedSpecs);
     const ins = input.getState(), rf = rig.getFrameState(), rs = renderer.peekRenderStats();
     return {
       ready: true, dictReady, dictDecodeMs: dict && Number.isFinite(dict.decodeMs) ? dict.decodeMs : null, bootDecodeSettled: dictReady && art.isBootSettled(),

@@ -68,26 +68,26 @@ function buildUseEl(doc, href, cls = 'ico ico--xs') {
   return svg;
 }
 
-export function computeSpecimenCounts(map = {}, totalCards = SPECIMEN_CONFIG.totalCards, ids = null) {
+export function computeSpecimenCounts(map = {}, totalCards = SPECIMEN_CONFIG.totalCards, ids = null, sessionOnlyIds = null) {
   const src = map && typeof map === 'object' ? map : {};
   let collected = 0, fieldAssayed = 0, relaxedOnly = 0;
   for (const k of ids || Object.keys(src)) {
     const r = src[k];
     if (!r || (Number(r.count) || 0) <= 0) continue;
     collected++;
-    if (r.seal === SPECIMEN_CONFIG.seals.fieldAssayed) fieldAssayed++;
+    if (r.seal === SPECIMEN_CONFIG.seals.fieldAssayed && !sessionOnlyIds?.has?.(k)) fieldAssayed++;
     else relaxedOnly++;
   }
   return Object.freeze({ collected, fieldAssayed, relaxedOnly, total: Math.max(1, Math.floor(Number(totalCards) || SPECIMEN_CONFIG.totalCards)) });
 }
 
-export function formatSpecimenTelemetry(map = {}, totalCards = SPECIMEN_CONFIG.totalCards) {
-  const c = computeSpecimenCounts(map, totalCards);
+export function formatSpecimenTelemetry(map = {}, totalCards = SPECIMEN_CONFIG.totalCards, sessionOnlyIds = null) {
+  const c = computeSpecimenCounts(map, totalCards, null, sessionOnlyIds);
   return `${c.collected}/${c.total} Collected · ${c.fieldAssayed} Field-Assayed`;
 }
 
 // Locked cards strictly expose habitat whisper with ZERO word-length clues (CD-WF2-11).
-export function buildSpecimenCardViewModel(card, rec = null) {
+export function buildSpecimenCardViewModel(card, rec = null, opts = {}) {
   const unlocked = Boolean(rec && (Number(rec.count) || 0) > 0);
   const stampId = SPECIMEN_STAMPS[card?.stampId] ? card.stampId : 'quartz-point';
   if (!unlocked) {
@@ -97,14 +97,16 @@ export function buildSpecimenCardViewModel(card, rec = null) {
       seal: null, sealLabel: 'Locked', count: 0, roots: Object.freeze([]), note: '', source: '', upgradeHint: '',
     });
   }
-  const fa = rec.seal === SPECIMEN_CONFIG.seals.fieldAssayed;
+  const sess = Boolean(opts.sessionOnly);
+  const fa = !sess && rec.seal === SPECIMEN_CONFIG.seals.fieldAssayed;
   return Object.freeze({
     id: String(card?.id || ''), trayId: String(card?.trayId || 'geology'), stampId, unlocked: true,
     title: String(card?.title || card?.id || ''), habitatWhisper: String(card?.habitatWhisper || ''),
-    seal: fa ? SPECIMEN_CONFIG.seals.fieldAssayed : SPECIMEN_CONFIG.seals.relaxedStudy,
-    sealLabel: fa ? 'Field-Assayed' : 'Relaxed Study', count: Math.max(1, Math.floor(Number(rec.count) || 1)),
+    seal: sess ? 'session_only' : fa ? SPECIMEN_CONFIG.seals.fieldAssayed : SPECIMEN_CONFIG.seals.relaxedStudy,
+    sealLabel: sess ? 'Session Only' : fa ? 'Field-Assayed' : 'Relaxed Study', count: Math.max(1, Math.floor(Number(rec.count) || 1)),
     roots: Object.freeze(Array.isArray(rec.roots) ? [...rec.roots] : []),
-    note: String(card?.note || ''), source: String(card?.source || ''), upgradeHint: fa ? '' : RELAXED_UPGRADE_HINT,
+    note: String(card?.note || ''), source: String(card?.source || ''),
+    upgradeHint: sess ? 'Unsaved session — this temporary note was not permanently saved.' : fa ? '' : RELAXED_UPGRADE_HINT,
   });
 }
 
@@ -194,6 +196,7 @@ export function createSpecimenCaseController(o = {}) {
   const clk = o.clock || gameClock;
   const data = o.specimensData || { trays: [], cards: [], stamps: SPECIMEN_STAMP_IDS };
   const getSave = typeof o.getSaveState === 'function' ? o.getSaveState : () => ({});
+  const getSess = typeof o.getSessionOnlyCards === 'function' ? o.getSessionOnlyCards : () => null;
   const onTray = typeof o.onTrayChange === 'function' ? o.onTrayChange : null;
   const onVignetteSlot = typeof o.onVignetteSlot === 'function' ? o.onVignetteSlot : null;
   const trays = Array.isArray(data.trays) ? data.trays : [], cards = Array.isArray(data.cards) ? data.cards : [];
@@ -237,12 +240,12 @@ export function createSpecimenCaseController(o = {}) {
     p.appendChild(bSec);
   }
 
-  function renderTray(sv) {
+  function renderTray(sv, sessIds = getSess()) {
     const body = $('specimen-case-body');
     if (!body || !doc?.createElement) return;
     clr(body);
     const sp = sv?.specimens || {}, tm = trays.find((t) => t.id === activeTray) || trays[0] || { id: 'geology', label: 'Geology & Quartz', vignette: 'tray-geology.webp' };
-    const tCards = byTray.get(tm.id) || [], tc = computeSpecimenCounts(sp, tCards.length || 7, tCards.map((c) => c.id));
+    const tCards = byTray.get(tm.id) || [], tc = computeSpecimenCounts(sp, tCards.length || 7, tCards.map((c) => c.id), sessIds);
 
     const ban = mk('div', 'tray-banner'), vw = mk('div', 'tray-banner__vignette');
     const img = mk('img', 'tray-banner__img'); img.setAttribute('alt', ''); img.setAttribute('width', '320'); img.setAttribute('height', '180'); img.setAttribute('decoding', 'async'); img.setAttribute('data-art-vignette', tm.vignette || ''); img.setAttribute('hidden', '');
@@ -267,7 +270,7 @@ export function createSpecimenCaseController(o = {}) {
 
     const grid = mk('div', 'specimen-grid');
     for (const card of tCards) {
-      const vm = buildSpecimenCardViewModel(card, sp[card.id] || null);
+      const vm = buildSpecimenCardViewModel(card, sp[card.id] || null, { sessionOnly: Boolean(sessIds?.has?.(card.id)) });
       const art = mk('article', vm.unlocked ? 'specimen-card specimen-card--unlocked' : 'specimen-card specimen-card--locked');
       art.setAttribute('data-card-id', vm.id); art.setAttribute('data-unlocked', vm.unlocked ? 'true' : 'false');
       const sb = mk('span', vm.unlocked ? 'specimen-card__stamp' : 'specimen-card__stamp specimen-card__stamp--silhouette');
@@ -276,7 +279,7 @@ export function createSpecimenCaseController(o = {}) {
       top.appendChild(mk('span', 'mono-stamp', vm.id));
       const fa = vm.seal === SPECIMEN_CONFIG.seals.fieldAssayed;
       const seal = mk('span', !vm.unlocked ? 'specimen-seal specimen-seal--locked' : fa ? 'specimen-seal specimen-seal--assayed' : 'specimen-seal specimen-seal--relaxed');
-      seal.appendChild(buildUseEl(doc, !vm.unlocked ? '#ico-lock' : fa ? '#ico-seal-assayed' : '#ico-seal-relaxed'));
+      seal.appendChild(buildUseEl(doc, !vm.unlocked ? '#ico-lock' : fa ? '#ico-seal-assayed' : vm.seal === 'session_only' ? '#ico-warn' : '#ico-seal-relaxed'));
       seal.appendChild(mk('span', '', vm.sealLabel));
       top.appendChild(seal); meta.appendChild(top);
       meta.appendChild(mk('h4', 'specimen-card__title', vm.title));
@@ -285,10 +288,17 @@ export function createSpecimenCaseController(o = {}) {
         const hd = mk('div', 'specimen-card__head'); hd.appendChild(sb); hd.appendChild(meta); art.appendChild(hd);
       } else {
         const open = expCard === vm.id, btn = mk('button', 'specimen-card__toggle');
-        btn.type = 'button'; btn.setAttribute('aria-expanded', open ? 'true' : 'false'); btn.setAttribute('aria-controls', `spec-detail-${vm.id}`);
+        btn.id = `spec-toggle-${vm.id}`; btn.type = 'button';
+        btn.setAttribute('data-card-id', vm.id);
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false'); btn.setAttribute('aria-controls', `spec-detail-${vm.id}`);
         meta.appendChild(mk('p', 'specimen-card__roots', `Found ${vm.count}×${vm.roots.length ? ` · ${vm.roots.join(', ')}` : ''}`));
         btn.appendChild(sb); btn.appendChild(meta); btn.appendChild(buildUseEl(doc, '#ico-chevron', 'ico ico--xs specimen-card__chev'));
-        btn.addEventListener('click', () => { expCard = expCard === vm.id ? null : vm.id; renderTray(getSave()); });
+        btn.addEventListener('click', () => {
+          const had = doc.activeElement === btn;
+          expCard = expCard === vm.id ? null : vm.id;
+          renderTray(getSave(), getSess());
+          if (had) $(`spec-toggle-${vm.id}`)?.focus?.({ preventScroll: true });
+        });
         art.appendChild(btn);
         const det = mk('div', 'specimen-card__detail'); det.id = `spec-detail-${vm.id}`;
         if (!open) det.setAttribute('hidden', '');
@@ -306,13 +316,13 @@ export function createSpecimenCaseController(o = {}) {
     if (p.trayId && byTray.has(p.trayId)) activeTray = p.trayId;
     if (typeof p.recordExpanded === 'boolean') recOpen = p.recordExpanded;
     if (p.expandCardId !== undefined) expCard = p.expandCardId;
-    const sv = p.saveState || getSave() || {};
-    if ($('s04-telemetry')) $('s04-telemetry').textContent = formatSpecimenTelemetry(sv.specimens || {}, cards.length || SPECIMEN_CONFIG.totalCards);
+    const sv = p.saveState || getSave() || {}, sessIds = p.sessionOnlyIds || getSess();
+    if ($('s04-telemetry')) $('s04-telemetry').textContent = formatSpecimenTelemetry(sv.specimens || {}, cards.length || SPECIMEN_CONFIG.totalCards, sessIds);
     for (const b of $('s04-tray-tabs')?.querySelectorAll?.('[role="tab"]') || []) {
       const on = b.getAttribute('data-tray') === activeTray;
       b.setAttribute('aria-selected', on ? 'true' : 'false'); b.setAttribute('tabindex', on ? '0' : '-1');
     }
-    renderRecord(sv); renderTray(sv);
+    renderRecord(sv); renderTray(sv, sessIds);
   }
 
   function selectTray(id) { if (!byTray.has(id)) return activeTray; activeTray = id; expCard = null; render(); onTray?.(id); return id; }
