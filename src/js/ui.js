@@ -135,11 +135,12 @@ export function computeViewportLayout(o = {}) {
   });
 }
 
-export function formatAdaptiveOnboardingCue(g = 4, inp = 'hybrid') {
+export function formatAdaptiveOnboardingCue(g = 4, inp = 'hybrid', tapOnly = false) {
   const m = (GRID_CONFIGS[g] || GRID_CONFIGS[4]).minLen;
-  if (inp === 'touch') return `Swipe or tap ${m}+ connected letters`;
-  if (inp === 'keyboard') return `Arrow keys + Space, or type ${m}+ letters`;
-  return `Drag, tap, or type ${m}+ connected letters`;
+  if (inp === 'keyboard') return `Type ${m}+ letters, press Enter`;
+  if (tapOnly) return `Tap ${m}+ letters, tap last again`;
+  if (inp === 'touch') return `Swipe ${m}+ letters and lift`;
+  return `Drag ${m}+ letters and lift`;
 }
 
 export function formatRejectionCopy(r, g = 4) {
@@ -148,12 +149,15 @@ export function formatRejectionCopy(r, g = 4) {
 
 export function formatTracePreviewModel(i = {}) {
   const ph = i.phase || 'empty', g = i.gridSize === 5 ? 5 : 4, rs = i.ruleset === 'classic' ? 'classic' : 'quartz';
+  const minL = (GRID_CONFIGS[g] || GRID_CONFIGS[4]).minLen;
   const vb = (h) => (rs === 'classic' ? null : h >= 2 ? '◇—◇ 3x' : h === 1 ? '◇ 2x' : null);
   if (ph === 'tracing') {
     const w = String(i.word || '').toUpperCase(), el = Number.isFinite(i.expandedLength) ? i.expandedLength : w.length;
+    const showTabChip = Boolean(i.isKeyboardTyping && Number(i.matchedPathCount) >= 2);
     return Object.freeze({
       phase: 'tracing', text: w, isLongWord: el >= 10, veinBadge: vb(Math.max(0, Math.floor(Number(i.veinHits) || 0))),
-      showTabChip: Boolean(i.isKeyboardTyping && Number(i.matchedPathCount) >= 2),
+      showTabChip, showClaimChip: Boolean(i.isTapChain && el >= minL && !showTabChip),
+      isKeyboardTyping: Boolean(i.isKeyboardTyping),
       resultBadge: null, specimenFlash: false, isOracleFree: true,
     });
   }
@@ -161,23 +165,22 @@ export function formatTracePreviewModel(i = {}) {
     const w = String(i.word || '').toUpperCase(), pts = Math.max(0, Math.floor(Number(i.points) || 0)), sp = Boolean(i.isSpecimen);
     return Object.freeze({
       phase: sp && i.specimenFlashing ? 'specimen' : 'claim', text: w, isLongWord: w.length >= 10,
-      veinBadge: vb(Math.max(0, Math.floor(Number(i.veinHits) || 0))), showTabChip: false,
+      veinBadge: vb(Math.max(0, Math.floor(Number(i.veinHits) || 0))), showTabChip: false, showClaimChip: false,
       resultBadge: sp && i.specimenFlashing ? '✦ +5 Specimen!' : `+${pts}`, specimenFlash: sp, isOracleFree: true,
     });
   }
   if (ph === 'covered') {
-    return Object.freeze({ phase: 'covered', text: '', isLongWord: false, veinBadge: null, showTabChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
+    return Object.freeze({ phase: 'covered', text: '', isLongWord: false, veinBadge: null, showTabChip: false, showClaimChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
   }
   if (ph === 'reject') {
-    return Object.freeze({ phase: 'reject', text: formatRejectionCopy(i.reason, g), isLongWord: false, veinBadge: null, showTabChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
+    return Object.freeze({ phase: 'reject', text: formatRejectionCopy(i.reason, g), isLongWord: false, veinBadge: null, showTabChip: false, showClaimChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
   }
-  const minL = (GRID_CONFIGS[g] || GRID_CONFIGS[4]).minLen;
   const text = i.glintActive
     ? (Number(i.glintWordLen) >= 5 ? 'Glint: 5+ letter word starts here' : 'Glint: word starts here')
     : i.showRivalRuleCue
       ? (rs === 'classic' ? `Contested words cancel to 0 pts — find unique ${minL}+ letter words!` : `Contested words cancel to 0 pts — find unique ${minL}+ letter veins!`)
-    : i.showRound1Cue ? formatAdaptiveOnboardingCue(g, i.primaryInput || 'hybrid') : '';
-  return Object.freeze({ phase: 'empty', text, isLongWord: false, veinBadge: null, showTabChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
+    : i.showRound1Cue ? formatAdaptiveOnboardingCue(g, i.primaryInput || 'hybrid', Boolean(i.tapOnly)) : '';
+  return Object.freeze({ phase: 'empty', text, isLongWord: false, veinBadge: null, showTabChip: false, showClaimChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
 }
 
 export function formatClockMMSS(ms) {
@@ -444,10 +447,14 @@ export function createLayoutHudController(o = {}) {
       return m;
     }
     const m = formatTracePreviewModel(i);
+    const hasVein = Boolean(m.veinBadge), hasRight = Boolean(m.showTabChip || m.showClaimChip || m.resultBadge);
     atr('trace-pill', 'data-phase', m.phase); cls('trace-pill', 'is-long-word', m.isLongWord);
-    cls('trace-pill', 'has-badges', Boolean(m.veinBadge || m.showTabChip || m.resultBadge));
+    cls('trace-pill', 'has-badges', hasVein || hasRight);
+    cls('trace-pill', 'has-right-only', !hasVein && hasRight);
+    cls('trace-pill', 'has-vein-only', hasVein && !hasRight);
     txt('trace-text', m.text); txt('trace-vein-badge', m.veinBadge || ''); hide('trace-vein-badge', !m.veinBadge);
-    hide('trace-tab-badge', !m.showTabChip); txt('trace-result-badge', m.resultBadge || '');
+    txt('trace-tab-badge', m.showTabChip ? 'Tab ↻' : m.showClaimChip ? 'Bank' : '');
+    hide('trace-tab-badge', !m.showTabChip && !m.showClaimChip); txt('trace-result-badge', m.resultBadge || '');
     cls('trace-result-badge', 'micro-badge--specimen', m.phase === 'specimen'); hide('trace-result-badge', !m.resultBadge);
     atr('btn-trace-preview', 'aria-label', formatTracePreviewAriaLabel({
       ...m, ruleset: i.ruleset, veinHits: i.veinHits, points: i.points, isSpecimen: i.isSpecimen,

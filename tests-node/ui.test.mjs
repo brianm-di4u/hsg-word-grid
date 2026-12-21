@@ -246,10 +246,11 @@ test('W6-P-N01: Non-Oracle Trace Preview (CD-WF5-02), Slot 2/4 fit (ERR-03) & S1
   assert.equal(classicLong.veinBadge, null);
   assert.equal(classicLong.isLongWord, true);
 
-  // Round-1 adaptive onboarding cue parameterizes minLen (3 on 4x4, 4 on 5x5)
-  assert.equal(formatAdaptiveOnboardingCue(4, 'hybrid'), 'Drag, tap, or type 3+ connected letters');
-  assert.equal(formatAdaptiveOnboardingCue(5, 'touch'), 'Swipe or tap 4+ connected letters');
-  assert.equal(formatAdaptiveOnboardingCue(5, 'keyboard'), 'Arrow keys + Space, or type 4+ letters');
+  // Round-1 adaptive onboarding cue parameterizes minLen (3 on 4x4, 4 on 5x5), modality, and Tap-Only (W1-S5-11)
+  assert.equal(formatAdaptiveOnboardingCue(4, 'hybrid'), 'Drag 3+ letters and lift');
+  assert.equal(formatAdaptiveOnboardingCue(5, 'touch'), 'Swipe 4+ letters and lift');
+  assert.equal(formatAdaptiveOnboardingCue(5, 'touch', true), 'Tap 4+ letters, tap last again');
+  assert.equal(formatAdaptiveOnboardingCue(5, 'keyboard'), 'Type 4+ letters, press Enter');
 
   // Post-release claim & plain rejection copy (zero technical jargon)
   const claim = formatTracePreviewModel({ phase: 'claim', word: 'quartz', points: 26, veinHits: 1, isSpecimen: true });

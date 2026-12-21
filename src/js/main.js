@@ -1019,9 +1019,11 @@ export function createGameController(opts = {}) {
         }
       },
       onAnyUserInput: (m) => {
+        const prev = R.primaryInput;
         if (m?.type === 'pointerdown') { R.primaryInput = m.pointerType === 'touch' ? 'touch' : 'hybrid'; clrFoc(); }
         else if (m?.type === 'keydown') { R.primaryInput = 'keyboard'; supFoc = false; }
         clearGhost();
+        if (R.primaryInput !== prev && R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && !input.getState().chain.length) showEmptyPreview();
       },
       onChainChange: (ev) => onChainChange(ev),
       onClaim: (p) => (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && (p.roundId === undefined || p.roundId === R.run?.id) ? (clearGhost(), commitWord(p.path, p.source || 'tap')) : null),
@@ -1039,7 +1041,11 @@ export function createGameController(opts = {}) {
       },
       onPathCycle: (ev) => audio.playCue('trace_path_cycle', { index: ev?.index, total: ev?.total }),
       onCursorMove: ({ vr, vc, vIdx }) => {
+        clearGhost();
+        const prev = R.primaryInput;
+        R.primaryInput = 'keyboard';
         supFoc = false; gFoc = true; renderer.setState({ focusedVisualIndex: vIdx });
+        if (prev !== 'keyboard' && R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && !input.getState().chain.length) showEmptyPreview();
         audio.playCue('ui_focus_brush', { row: vr, col: vc, gridSize: R.gridSize });
       },
       onTurnDetent: (orient, roundId) => {
@@ -1217,6 +1223,7 @@ export function createGameController(opts = {}) {
       if (cur.muted !== muted) audio.setMuted(muted);
     }
     input.setTapOnly(Boolean(st.tapOnly));
+    if (partial && 'tapOnly' in partial && R.active && !input.getState().chain.length) showEmptyPreview();
     R.orientationMode = resolveCubeOrientationMode(st.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: R.mode, rivalId: R.rivalId });
     if (partial && partial.graphicsQuality !== undefined) {
       applyGraphicsQualityLive({ fromUser: true });
@@ -1364,9 +1371,9 @@ export function createGameController(opts = {}) {
   }
 
   function showEmptyPreview() {
-    const ob = storage.getState().onboarding;
+    const sv = storage.getState(), ob = sv.onboarding;
     ui.updateTracePreview({
-      phase: 'empty', gridSize: R.gridSize, ruleset: R.ruleset, primaryInput: R.primaryInput,
+      phase: 'empty', gridSize: R.gridSize, ruleset: R.ruleset, primaryInput: R.primaryInput, tapOnly: Boolean(sv.settings.tapOnly),
       showRivalRuleCue: R.mode === 'rival' && !ob.rivalRuleSeen && R.claims.length === 0,
       showRound1Cue: !ob.round1CueDismissed && R.claims.length === 0,
       glintActive: R.mode === 'relaxed' && R.glintCube >= 0, glintWordLen: R.glintLen,
@@ -1386,6 +1393,7 @@ export function createGameController(opts = {}) {
       ruleset: R.ruleset,
       veinHits: vh,
       isKeyboardTyping: ins.fsmState === 'KEYBOARD_TYPE_ACTIVE',
+      isTapChain: ins.fsmState === 'TAP_CHAIN_ACTIVE' || ins.fsmState === 'KEYBOARD_CURSOR_ACTIVE',
       matchedPathCount: ins.pathCount || 1,
     });
   }
@@ -1405,7 +1413,9 @@ export function createGameController(opts = {}) {
     const vh = R.ruleset === 'classic' ? 0 : countVeinHits(p, R.board.veinIndices);
     ui.updateTracePreview({
       phase: 'tracing', word: ev.word, expandedLength: ev.expandedLength, gridSize: R.gridSize, ruleset: R.ruleset,
-      veinHits: vh, isKeyboardTyping: ev.fsmState === 'KEYBOARD_TYPE_ACTIVE', matchedPathCount: ev.pathCount || 1,
+      veinHits: vh, isKeyboardTyping: ev.fsmState === 'KEYBOARD_TYPE_ACTIVE',
+      isTapChain: ev.fsmState === 'TAP_CHAIN_ACTIVE' || ev.fsmState === 'KEYBOARD_CURSOR_ACTIVE',
+      matchedPathCount: ev.pathCount || 1,
     });
     if (ev.action === 'start' || ev.action === 'append' || ev.action === 'type' || ev.action === 'drag_start') {
       const tip = p[p.length - 1];
@@ -3051,13 +3061,25 @@ export function createGameController(opts = {}) {
 
   function bindAll() {
     if (!doc) return;
-    const on = (el, t, fn) => { if (!el?.addEventListener) return; el.addEventListener(t, fn); unbinds.push(() => el.removeEventListener(t, fn)); };
+    const on = (el, t, fn, opt) => { if (!el?.addEventListener) return; el.addEventListener(t, fn, opt); unbinds.push(() => el.removeEventListener(t, fn, opt)); };
     const click = (id, fn) => on($(id), 'click', fn);
+    const noteMod = (ev) => {
+      if (!ev) return;
+      if (ev.type === 'pointerdown') R.primaryInput = ev.pointerType === 'touch' ? 'touch' : 'hybrid';
+      else if (ev.type === 'keydown') { if (!['Shift', 'Control', 'Alt', 'Meta'].includes(ev.key)) R.primaryInput = 'keyboard'; }
+      else if (ev.type === 'click') {
+        if (ev.pointerType === 'touch') R.primaryInput = 'touch';
+        else if (ev.pointerType === 'mouse' || ev.pointerType === 'pen') R.primaryInput = 'hybrid';
+        else if (ev.detail === 0) R.primaryInput = 'keyboard';
+      }
+    };
+    on(doc, 'pointerdown', noteMod, true);
+    on(doc, 'keydown', noteMod, true);
 
-    click('btn-continue-game', () => continueSavedRun());
-    click('btn-quick-dig', () => { startMode({ mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz' }); });
-    click('btn-quick-dig-5', () => { startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: 'quartz' }); });
-    click('btn-daily-dig', () => openDailyFlow({}));
+    click('btn-continue-game', (ev) => { noteMod(ev); continueSavedRun(); });
+    click('btn-quick-dig', (ev) => { noteMod(ev); startMode({ mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz' }); });
+    click('btn-quick-dig-5', (ev) => { noteMod(ev); startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: 'quartz' }); });
+    click('btn-daily-dig', (ev) => { noteMod(ev); openDailyFlow({}); });
     click('btn-more-modes', () => ui.openModeDrawer({ defaultTab: 'rival', rivalRecords: storage.getState().rivals, cubeOrientation: storage.getState().settings.cubeOrientation }));
     for (const id of ['btn-nav-specimens', 'title-specimen-peek', 'btn-assay-open-case']) {
       click(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id }); art.prefetchSpecimenVignettes(); });
@@ -3072,7 +3094,7 @@ export function createGameController(opts = {}) {
     click('btn-nav-about', () => ui.openAbout({}));
     on($('wc-form'), 'submit', (ev) => { ev.preventDefault?.(); runWordCheck($('wc-input')?.value || ''); });
     on($('wc-input'), 'input', () => { const v = $('wc-input')?.value || ''; if (!v.trim()) runWordCheck(''); });
-    click('btn-s06-latch', () => openSluiceFromS06());
+    click('btn-s06-latch', (ev) => { noteMod(ev); openSluiceFromS06(); });
     click('btn-s06-back', () => returnToTitle());
     click('btn-trace-preview', () => { if (ui.getScreen() === S.S07_ACTIVE_PLAY && !enforceDeadline()) input.claimFromTracePreview(); });
     click('btn-finish-assay', () => showRelaxedConfirm());

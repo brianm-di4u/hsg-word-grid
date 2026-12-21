@@ -59,9 +59,10 @@ export function formatTracePreviewAriaLabel(model = {}) {
   const vh = rs === 'classic' ? 0 : Math.max(0, Math.floor(Number(model.veinHits) || 0));
   const veinPart = vh >= 2 ? '3x Vein Bridge' : vh === 1 ? '2x Quartz Vein' : '';
   if (ph === 'tracing' && text) {
-    const parts = [`Current word trace: ${text}`];
+    const parts = [model.showClaimChip ? `Submit ${text}` : `Current word trace: ${text}`];
     if (veinPart) parts.push(veinPart);
     if (model.showTabChip) parts.push('Tab for alternate path');
+    if (model.isKeyboardTyping) parts.push('Enter to submit');
     return parts.join(', ');
   }
   if ((ph === 'claim' || ph === 'specimen') && text) {
