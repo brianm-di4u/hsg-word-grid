@@ -2363,7 +2363,7 @@ export function createAudioEngine(options = {}) {
     }
     if (win) {
       on(win, 'pageshow', () => { if (!doc?.hidden) resumeFromVisible(); });
-      on(win, 'focus', () => { if (!doc?.hidden && unlocked && !muted) recoverContext(); });
+      on(win, 'focus', () => { if (!doc?.hidden && !hidden && unlocked && !muted) recoverContext(); });
     }
   }
   bindLifecycleListeners();

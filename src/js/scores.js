@@ -8,6 +8,7 @@ const channel = 'hsg-scores-v1';
 const game = 'word-grid';
 
 export function finalScore(round, daily) {
+  if (!round || typeof round !== 'object') return null;
   const { mode: board, gridSize, durationSec, ruleset, rivalId, dailyDate } = round;
   if (round.synthetic || round.active || round.isPracticeDaily || !['quartz', 'classic'].includes(ruleset)) return null;
   const value = board === 'rival' ? round.rivalSettlement?.playerNetScore : round.score;
@@ -50,7 +51,7 @@ export function connectScores({ win, $, clock, onTitle, onModes, onSummary, owns
   const share = $('btn-share-score');
   if (!row || !open || !share || !link || !parent) return null;
   if (parent === win) {
-    if (loc.host === 'www.hsargames.com' && loc.pathname === '/g/word-grid/') {
+    if (loc.host === 'www.hsargames.com' && /^\/g\/word-grid\/(?:index\.html)?$/.test(loc.pathname)) {
       link.href = '/scores/?game=word-grid';
       link.hidden = false;
       row.classList.add('with-scores');
@@ -76,7 +77,8 @@ export function connectScores({ win, $, clock, onTitle, onModes, onSummary, owns
     if (!d || Array.isArray(d) || typeof d !== 'object' || event.source !== parent || event.origin !== loc.origin || d?.channel !== channel || d.game !== game) return;
     if (d.type === 'ready') {
       ready = true;
-      open.hidden = drawer.hidden = false;
+      open.hidden = false;
+      if (drawer) drawer.hidden = false;
       row.classList.add('with-scores');
       render();
     } else if (d.type === 'closed' && returnTo) {
@@ -85,6 +87,7 @@ export function connectScores({ win, $, clock, onTitle, onModes, onSummary, owns
       quiet(false);
       render();
       if (!el.hidden && (el === open ? onTitle() : el === drawer ? onModes() : onSummary())) el.focus();
+      else if (el === share && onSummary()) $('assay-heading')?.focus?.();
     }
   };
   const unbindOpen = bindTouchDedupButton(open, () => {
@@ -92,11 +95,11 @@ export function connectScores({ win, $, clock, onTitle, onModes, onSummary, owns
     returnTo = open;
     send('open');
   }, { clock });
-  const unbindDrawer = bindTouchDedupButton(drawer, () => {
+  const unbindDrawer = drawer ? bindTouchDedupButton(drawer, () => {
     if (!ready || !onModes() || returnTo) return;
     returnTo = drawer;
     send('open');
-  }, { clock });
+  }, { clock }) : () => {};
   const unbindShare = bindTouchDedupButton(share, () => {
     if (!ready || returnTo || !result || !onSummary()) return;
     render();
@@ -126,7 +129,8 @@ export function connectScores({ win, $, clock, onTitle, onModes, onSummary, owns
       unbindOpen();
       unbindShare();
       unbindDrawer();
-      open.hidden = drawer.hidden = share.hidden = true;
+      open.hidden = share.hidden = true;
+      if (drawer) drawer.hidden = true;
       row.classList.remove('with-scores');
     },
   };
