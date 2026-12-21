@@ -13,7 +13,7 @@ import { has as dictHas, loadDict, normalizeWord } from './dict.js';
 import { deriveSeed, normalizeSeed } from './rng.js';
 import {
   buildSpecimenWordMap, computeBoardFingerprints, countVeinHits, createBoardFromFaces, expandedPathLength,
-  findBestPathForWord, generateBoard, generateDailyBoard, getEffectiveCubeAngles,
+  findBestPathForWord, findWordPaths, generateBoard, generateDailyBoard, getEffectiveCubeAngles,
   isValidPath, needsOrientationUnderline, pathToWord, resolveCubeOrientationMode, shouldRequireSpecimen,
 } from './board.js';
 import {
@@ -65,7 +65,14 @@ function buildAssayEntries(r, specMap) {
     const sc = scoreWord({
       word: e.word, veinHits: cl ? cl.veinHits : e.maxVeinHits,
       gridSize: b.gridSize, ruleset: r.ruleset, specimenCardId: specId,
+      awardedSpecimenCards: cl ? null : r.awardedSpec,
     });
+    const unearnedSpecimen = Boolean(specId && !cl && !(r.awardedSpec && r.awardedSpec.has(specId)));
+    let mask = e.unionMask;
+    if (cl?.path?.length) {
+      mask = 0;
+      for (const idx of cl.path) mask |= 1 << idx;
+    }
     out.push({
       word: e.word, length: e.length,
       points: cl ? (isCon ? 0 : cl.totalPoints) : sc.totalPoints,
@@ -74,10 +81,11 @@ function buildAssayEntries(r, specMap) {
       veinMultiplier: cl ? cl.veinMultiplier : sc.veinMultiplier,
       isBridge: cl ? cl.isBridge : sc.isBridge,
       isCommon: e.isCommon, scowlTier: e.scowlTier,
-      specimenCardId: specId, isSpecimen: Boolean(specId), specimenBonusAwarded: Boolean(cl?.specimenBonusAwarded),
+      specimenCardId: specId, isSpecimen: Boolean(specId), unearnedSpecimen,
+      specimenBonusAwarded: Boolean(cl?.specimenBonusAwarded),
       status: isCon ? 'contested' : cl ? 'claimed' : isRiv ? 'rival' : 'missed',
       path: cl?.path ? [...cl.path] : [...e.bestPath],
-      unionMask: e.unionMask,
+      unionMask: mask,
     });
   }
   out.sort((a, b2) => b2.grossPoints - a.grossPoints || b2.length - a.length || (a.word < b2.word ? -1 : 1));
@@ -86,10 +94,10 @@ function buildAssayEntries(r, specMap) {
 
 function pickCuriosityWord(entries, rankInfo) {
   if (!entries.length) return null;
+  const spec = entries.find((e) => e.unearnedSpecimen);
+  if (spec) return spec;
   const missed = entries.filter((e) => e.status === 'missed' || e.status === 'rival');
   if (!missed.length) return entries[0];
-  const spec = missed.find((e) => e.isSpecimen);
-  if (spec) return spec;
   if (rankInfo && !rankInfo.isCrown && rankInfo.pointsToNext > 0) {
     const near = missed.filter((e) => e.isCommon && e.grossPoints >= rankInfo.pointsToNext)
       .sort((a, b) => a.grossPoints - b.grossPoints || (a.word < b.word ? -1 : 1));
@@ -241,7 +249,7 @@ export function createGameController(opts = {}) {
     glintsLeft: RELAXED_CONFIG.maxGlints, glintCube: -1, glintLen: 0,
     rivalId: 'boone', rivalPlan: null, rivalClaims: 0, rivalSettlement: null,
     dailyDate: null, isPracticeDaily: false, isLastLight: false, midwayFired: false, autoBanked: 0,
-    unlockedSpecs: [], buriedSpec: null, assayEntries: [], assayTab: 'finds', assayShowAll: false,
+    unlockedSpecs: [], buriedSpec: null, nearMiss: null, assayEntries: [], assayTab: 'finds', assayShowAll: false,
     assayWord: null, filterCube: -1, filterLetter: null, filterCount: 0,
     nextDig: null, lastDailySummary: null, primaryInput: 'hybrid',
     prevChainVeinHits: 0, lastEscapementSec: -1, orientationMode: 'random', manualPaused: false,
@@ -342,6 +350,7 @@ export function createGameController(opts = {}) {
       onEscapeAction: (a) => (a === 'clear_chain' ? input.clearChain('escape') : a === 'pause' ? pauseRound('escape') : a === 'resume' && resumeRound('escape')),
       onOpenSettingsFromDrawer: (p) => openSet(p),
       onAssayViewToggle: (nxt) => { input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll({ immediate: true }); },
+      onInspectClick: () => { if (R.buriedSpec?.word) openAssayTarget({ word: R.buriedSpec.word, tab: 'finds', focusRow: true }); else ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); },
       onRestoreAssaySnapshot: (snap) => restoreAfterCase(snap),
       onBeat1BAudioTick: (ev) => audio.playCue('beat1b_strike_tick', ev),
       onCancelAudio: (fadeMs) => audio.cancelBeat1B(fadeMs),
@@ -1300,7 +1309,7 @@ export function createGameController(opts = {}) {
       layout: renderer.getLayout(), cellRects: renderer.projectCellRects(),
       faces: R.board.faces, veinIndices: R.board.veinIndices,
       ruleset: R.ruleset, rotation: R.rotation, tracePath: assay ? [] : input.getState().chain,
-      assayPath: sel ? sel.path : [], glintCellIndex: R.mode === 'relaxed' ? R.glintCube : -1, isAssay: assay,
+      assayPath: sel ? (R.assayPath.length ? R.assayPath : sel.path) : [], glintCellIndex: R.mode === 'relaxed' ? R.glintCube : -1, isAssay: assay,
     });
   }
 
@@ -1706,7 +1715,7 @@ export function createGameController(opts = {}) {
       relaxedPulsed: new Set(), glintsLeft: RELAXED_CONFIG.maxGlints, glintCube: -1, glintLen: 0,
       rivalId: opt.rivalId || R.rivalId || 'boone', rivalPlan: null, rivalClaims: 0, rivalSettlement: null,
       dailyDate: prep.dailyDate || null, isPracticeDaily: Boolean(opt.isPracticeDaily),
-      isLastLight: false, midwayFired: false, autoBanked: 0, unlockedSpecs: [], buriedSpec: null,
+      isLastLight: false, midwayFired: false, autoBanked: 0, unlockedSpecs: [], buriedSpec: null, nearMiss: null,
       assayEntries: [], assayTab: 'finds', assayWord: null, assayPath: [], filterCube: -1, filterLetter: null, filterCount: 0, nextDig: null,
       prevChainVeinHits: 0, lastEscapementSec: -1, manualPaused: false,
       orientationMode: resolveCubeOrientationMode(storage.getState().settings.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: prep.mode, rivalId: opt.rivalId || R.rivalId || 'boone' }),
@@ -2348,9 +2357,10 @@ export function createGameController(opts = {}) {
 
     if (R.mode !== 'rival') scores?.finish(R,dailyResult);
     R.assayEntries = buildAssayEntries(R, specMap);
-    const buried = R.assayEntries.find((e) => e.isSpecimen && e.status !== 'claimed');
+    const buried = R.assayEntries.find((e) => e.unearnedSpecimen);
     R.buriedSpec = buried ? { word: buried.word, cardId: buried.specimenCardId, habitatWhisper: cardById.get(buried.specimenCardId)?.habitatWhisper || '' } : null;
-    const autoW = pickCuriosityWord(R.assayEntries, R.rankInfo);
+    const finds0 = R.assayEntries.filter((e) => e.status !== 'missed' || e.unearnedSpecimen);
+    const autoW = finds0.length ? pickCuriosityWord(finds0, R.rankInfo) : null;
     R.assayWord = autoW?.word || null; R.assayPath = autoW ? [...autoW.path] : []; R.assayTab = 'finds'; R.assayShowAll = false; R.filterCube = -1; R.filterLetter = null; R.filterCount = 0;
 
     if (R.mode === 'rival' && !storage.getState().onboarding.rivalRuleSeen) storage.updateOnboarding({ rivalRuleSeen: true });
@@ -2359,20 +2369,33 @@ export function createGameController(opts = {}) {
     if (R.mode !== 'relaxed' && R.rankInfo && !R.rankInfo.isCrown && R.rankInfo.nextRank && R.rankInfo.pointsToNext > 0) {
       const need = R.rankInfo.pointsToNext;
       const missedPool = R.assayEntries.filter((e) => e.status === 'missed' || e.status === 'rival');
-      const pick = missedPool.find((e) => e.isBridge && e.grossPoints >= need)
-        || missedPool.find((e) => e.veinHits >= 1 && e.grossPoints >= need)
-        || missedPool.find((e) => e.isCommon && e.grossPoints >= need)
-        || missedPool.find((e) => e.grossPoints >= need)
-        || missedPool.find((e) => e.isBridge)
-        || missedPool[0] || null;
-      nearMiss = {
-        pointsToNext: need,
-        nextRankLabel: R.rankInfo.nextRank.label,
-        word: pick?.word || null,
-        wordPoints: pick?.grossPoints || 0,
-        isBridge: Boolean(pick?.isBridge),
-      };
+      if (missedPool.length > 0) {
+        const prefPool = R.mode === 'rival'
+          ? [...missedPool.filter((e) => e.status === 'missed'), ...missedPool.filter((e) => e.status === 'rival')]
+          : missedPool;
+        const pick = prefPool.find((e) => e.isBridge && e.grossPoints >= need)
+          || prefPool.find((e) => e.veinHits >= 1 && e.grossPoints >= need)
+          || prefPool.find((e) => e.isCommon && e.grossPoints >= need)
+          || prefPool.find((e) => e.grossPoints >= need)
+          || prefPool.find((e) => e.isBridge)
+          || prefPool.find((e) => e.isCommon)
+          || prefPool[0];
+        nearMiss = {
+          pointsToNext: need,
+          nextRankLabel: R.rankInfo.nextRank.label,
+          word: pick.word,
+          wordPoints: pick.grossPoints,
+          remainingAfter: Math.max(0, need - pick.grossPoints),
+          sufficient: pick.grossPoints >= need,
+          isBridge: Boolean(pick.isBridge),
+          veinHits: pick.veinHits || 0,
+          isSpecimen: Boolean(pick.unearnedSpecimen),
+          isRivalMode: R.mode === 'rival',
+          isRivalWord: pick.status === 'rival',
+        };
+      }
     }
+    R.nearMiss = nearMiss;
 
     ui.cancelAllCeremonies();
     rig.cancelAllCeremonies();
@@ -2392,7 +2415,7 @@ export function createGameController(opts = {}) {
       : R.mode === 'rival' ? `${R.gridSize}×${R.gridSize} · ${Math.round(R.durationSec / 60)}m · vs ${formatRivalShortName(R.rivalId)}`
       : `${R.gridSize}×${R.gridSize} · ${Math.round(R.durationSec / 60)}m · ${rLbl}`;
     const res = ui.openAssay({
-      mode: R.mode, rank: R.rankInfo.currentRank || { id: 'unranked', label: 'Prospector', shortLabel: 'Prospector' },
+      mode: R.mode, ruleset: R.ruleset, rank: R.rankInfo.currentRank || { id: 'unranked', label: 'Prospector', shortLabel: 'Prospector' },
       score: R.score, modeBadge: badge, isPracticeDaily: R.isPracticeDaily, dailyDate: R.dailyDate,
       rankRatio: R.mode === 'relaxed' && R.harvestInfo ? R.harvestInfo.ratio : R.rankInfo.overallProgress,
       rankMetaText: R.mode === 'relaxed' && R.harvestInfo ? `${R.harvestInfo.pct}% of everyday tray words (${R.harvestInfo.foundCommonCount}/${R.harvestInfo.totalCommonCount})` : `${R.rankInfo.pctOfCCommon}% of common tray haul`,
@@ -2480,10 +2503,17 @@ export function createGameController(opts = {}) {
     if ($('assay-def-word')) $('assay-def-word').textContent = w;
     const badgeEl = $('assay-def-badge');
     const bodyEl = $('assay-def-body');
+    const entry = R.assayEntries.find((e) => e.word === w) || null;
     const isSpec = Boolean(specMap && specMap.has(w));
     if (badgeEl) {
       badgeEl.setAttribute('data-spec', isSpec ? '1' : '0');
-      badgeEl.textContent = isSpec ? '✦ Specimen' : w.length >= 4 ? 'Valid · 4×4 & 5×5' : 'Valid · 4×4 only';
+      if (entry) {
+        const view = resolveAssayRoute(entry);
+        const stLbl = entry.status === 'claimed' ? `Claimed +${entry.points}` : entry.status === 'contested' ? 'Contested · ✕ 0' : entry.status === 'rival' ? `Rival +${view.grossPoints}` : `Missed · +${view.grossPoints}`;
+        badgeEl.textContent = isSpec ? `✦ Specimen · ${stLbl}` : stLbl;
+      } else {
+        badgeEl.textContent = isSpec ? '✦ Specimen' : w.length >= 4 ? 'Valid · 4×4 & 5×5' : 'Valid · 4×4 only';
+      }
     }
     if (!bodyEl) return;
     if (!defs.isReady()) {
@@ -2612,17 +2642,43 @@ export function createGameController(opts = {}) {
     return { opened: true, result: res };
   }
 
-  function filteredAssay() {
+  function clearAssaySelection() {
+    R.assayWord = null; R.assayPath = [];
+    ui.setAssayForensicsMeta({ selectedWord: null, forensicsTab: R.assayTab });
+    rig.startAssayPathCascade([]); renderer.setState({ assayPath: [], assayPathIsSpecimen: false });
+    renderAssayDefinition(null); syncAria(); renderer.requestRender();
+  }
+
+  function resolveAssayRoute(entry, { forSelection = false } = {}) {
+    if (!entry) return { path: [], grossPoints: 0, veinHits: 0, isBridge: false };
+    if ((entry.status === 'claimed' || entry.status === 'contested') && entry.path?.length) return { path: [...entry.path], grossPoints: entry.grossPoints, veinHits: entry.veinHits, isBridge: entry.isBridge };
+    if (R.filterCube >= 0 && R.board) {
+      const all = findWordPaths(R.board.faces, entry.word, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: R.rotation });
+      const hit = all.find((p) => p.path.includes(R.filterCube)) || all[0];
+      if (hit) {
+        const sc = scoreWord({ word: entry.word, veinHits: hit.veinHits, gridSize: R.gridSize, ruleset: R.ruleset, specimenCardId: entry.specimenCardId, awardedSpecimenCards: R.awardedSpec });
+        return { path: [...hit.path], grossPoints: sc.totalPoints, veinHits: sc.veinHits, isBridge: sc.isBridge };
+      }
+    }
+    if (forSelection && R.board) {
+      const best = findBestPathForWord(R.board.faces, entry.word, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: R.rotation });
+      if (best) return { path: [...best.path], grossPoints: entry.grossPoints, veinHits: entry.veinHits, isBridge: entry.isBridge };
+    }
+    return { path: [...entry.path], grossPoints: entry.grossPoints, veinHits: entry.veinHits, isBridge: entry.isBridge };
+  }
+
+  function filteredAssay(tab = R.assayTab) {
     let ls = R.assayEntries;
     if (R.filterCube >= 0) { const bit = 1 << R.filterCube; ls = ls.filter((e) => (e.unionMask & bit) !== 0); }
-    if (R.assayTab === 'finds') return ls.filter((e) => e.status !== 'missed' || e.isSpecimen);
-    if (R.assayTab === 'near') {
+    if (tab === 'finds') return ls.filter((e) => e.status !== 'missed' || e.unearnedSpecimen);
+    if (tab === 'near') {
       const roots = new Set(R.claims.map((c) => rootStem(c.word)));
       const need = R.rankInfo && !R.rankInfo.isCrown ? R.rankInfo.pointsToNext : 0;
-      const near = ls.filter((e) => (e.status === 'missed' || e.status === 'rival') && (roots.has(rootStem(e.word)) || (need > 0 && e.isCommon && e.grossPoints >= need) || e.isSpecimen));
-      return near.length ? near : ls.filter((e) => e.status === 'missed' && e.isCommon).slice(0, 30);
+      const nmWord = R.nearMiss?.word || null;
+      const near = ls.filter((e) => (e.status === 'missed' || e.status === 'rival') && (e.word === nmWord || roots.has(rootStem(e.word)) || (need > 0 && e.isCommon && e.grossPoints >= need) || e.unearnedSpecimen));
+      return near.length || R.filterCube >= 0 ? near : ls.filter((e) => (e.status === 'missed' || e.status === 'rival') && e.isCommon).slice(0, 30);
     }
-    if (R.assayTab === 'veins') { const v = ls.filter((e) => e.isBridge || e.veinHits >= 1); return v.length ? v : ls.slice(0, 30); }
+    if (tab === 'veins') { const v = ls.filter((e) => e.isBridge || e.veinHits >= 1); return v.length ? v : ls.slice(0, 30); }
     return ls;
   }
 
@@ -2637,6 +2693,7 @@ export function createGameController(opts = {}) {
     const items = filteredAssay();
     if (R.filterCube >= 0) { R.filterCount = items.length; syncAssayBar(); }
     if (!items.length) {
+      if (R.assayWord || R.assayPath.length) clearAssaySelection();
       const emp = doc.createElement('div');
       emp.className = 'assay-empty-state';
       emp.setAttribute('role', 'status');
@@ -2644,24 +2701,30 @@ export function createGameController(opts = {}) {
       p.className = 'assay-empty-state__text';
       p.textContent = R.filterCube >= 0
         ? 'No words in this tab use that cube — clear filter or check All.'
-        : 'No finds claimed yet — check Near or Veins to trace high-value words on this tray.';
+        : R.assayTab === 'finds'
+          ? (R.ruleset === 'classic' ? 'No finds claimed yet — check Near or All to trace words on this tray.' : 'No finds claimed yet — check Near or Veins to trace high-value words on this tray.')
+          : 'No matching words in this tab — check All tray words.';
       emp.appendChild(p);
-      if (R.assayTab === 'finds' && R.filterCube < 0) {
-        const go = doc.createElement('button');
-        go.id = 'btn-assay-empty-near';
-        go.type = 'button';
-        go.className = 'btn btn--secondary btn--mini';
-        const surf = doc.createElement('span');
-        surf.className = 'btn__surface';
-        surf.textContent = 'Check Near & Veins';
-        go.appendChild(surf);
-        go.addEventListener('click', () => {
-          const focused = doc.activeElement === go;
-          selectAssayTab('near');
-          if (focused) $('ftab-near')?.focus?.({ preventScroll: true });
-        });
-        emp.appendChild(go);
-      }
+      const go = doc.createElement('button');
+      go.id = R.filterCube >= 0 ? 'btn-assay-empty-clear' : R.assayTab === 'finds' ? 'btn-assay-empty-near' : 'btn-assay-empty-all';
+      go.type = 'button';
+      go.className = 'btn btn--secondary btn--mini';
+      const surf = doc.createElement('span');
+      surf.className = 'btn__surface';
+      surf.textContent = R.filterCube >= 0 ? 'Clear Filter' : R.assayTab === 'finds' ? (R.ruleset === 'classic' ? 'Check Near' : 'Check Near & Veins') : 'Check All Words';
+      go.appendChild(surf);
+      go.addEventListener('click', () => {
+        const focused = doc.activeElement === go;
+        if (R.filterCube >= 0) {
+          clearCubeFilter();
+          if (focused) $(`ftab-${R.assayTab}`)?.focus?.({ preventScroll: true });
+        } else {
+          const dest = R.assayTab === 'finds' ? 'near' : 'all';
+          selectAssayTab(dest);
+          if (focused) $(`ftab-${dest}`)?.focus?.({ preventScroll: true });
+        }
+      });
+      emp.appendChild(go);
       box.appendChild(emp);
       return;
     }
@@ -2670,7 +2733,7 @@ export function createGameController(opts = {}) {
     for (const it of shown) {
       const btn = doc.createElement('button'); btn.type = 'button';
       btn.id = `assay-row-${it.word}`;
-      const isBuriedSpec = it.isSpecimen && it.status !== 'claimed' && it.status !== 'contested';
+      const isBuriedSpec = Boolean(it.unearnedSpecimen);
       const isClaimedSpec = it.isSpecimen && it.status === 'claimed';
       const isEarnedSpec = Boolean(it.specimenBonusAwarded);
       btn.className = it.status === 'contested'
@@ -2704,9 +2767,10 @@ export function createGameController(opts = {}) {
         sb.textContent = 'Buried · Claim Live';
         ms.appendChild(sb);
       }
+      const view = R.filterCube >= 0 && (it.status === 'missed' || it.status === 'rival') ? resolveAssayRoute(it) : it;
       const tags = [];
-      if (it.isBridge) tags.push('3×'); else if (it.veinHits === 1) tags.push('2×');
-      tags.push(it.status === 'claimed' ? `+${it.points}` : it.status === 'contested' ? '✕ 0' : it.status === 'rival' ? `Rival +${it.grossPoints}` : `(${it.grossPoints})`);
+      if (view.isBridge) tags.push('3×'); else if (view.veinHits === 1) tags.push('2×');
+      tags.push(it.status === 'claimed' ? `+${it.points}` : it.status === 'contested' ? '✕ 0' : it.status === 'rival' ? `Rival +${view.grossPoints}` : `(${view.grossPoints})`);
       const ptsSpan = doc.createElement('span');
       ptsSpan.textContent = tags.join(' · ');
       ms.appendChild(ptsSpan);
@@ -2742,25 +2806,12 @@ export function createGameController(opts = {}) {
     if (!entry) return null;
     R.assayWord = entry.word;
     ui.setAssayForensicsMeta({ selectedWord: entry.word, forensicsTab: R.assayTab });
-    // W6-P-N04: Illuminate the player's actual traced path for claimed/contested words
-    // instead of overwriting with a higher-multiplier Vein route.
-    const useExactTracedPath =
-      (entry.status === 'claimed' || entry.status === 'contested') &&
-      Array.isArray(entry.path) &&
-      entry.path.length > 0;
-    let path;
-    if (useExactTracedPath) {
-      path = [...entry.path];
-    } else {
-      const best = findBestPathForWord(R.board.faces, entry.word, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: R.rotation });
-      path = best ? best.path : entry.path;
-    }
+    const view = resolveAssayRoute(entry, { forSelection: true });
+    const path = view.path;
     R.assayPath = [...path];
     rig.startAssayPathCascade(path, { isSpecimen: entry.isSpecimen });
     renderer.setState({ assayPath: path, assayPathIsSpecimen: entry.isSpecimen }); renderer.requestRender();
     audio.playCue('assay_path_ripple', { word: entry.word, isSpecimen: entry.isSpecimen });
-    // Selecting a word changes the current marker, not the list. Preserve
-    // the focused node, its scroll position and the accessibility tree.
     syncAria();
     for (const row of $('assay-word-list')?.querySelectorAll?.('[data-word]') || []) {
       if (row.getAttribute('data-word') === entry.word) row.setAttribute('aria-current', 'true');
@@ -2768,6 +2819,36 @@ export function createGameController(opts = {}) {
     }
     renderAssayDefinition(entry.word);
     return { word: entry.word, path, isSpecimen: entry.isSpecimen };
+  }
+
+  function openAssayTarget({ word, tab = 'near', focusRow = true } = {}) {
+    const w = normalizeWord(word);
+    const entry = w ? R.assayEntries.find((e) => e.word === w) : null;
+    if (!entry) {
+      ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS);
+      if (tab) selectAssayTab(tab);
+      return null;
+    }
+    if (R.filterCube >= 0 && (entry.unionMask & (1 << R.filterCube)) === 0) {
+      clearCubeFilter();
+      ariaGrid.getAnnouncer().announcePolite(`Cube filter cleared to show ${entry.word}.`);
+    }
+    let destTab = ['finds', 'near', 'veins', 'all'].includes(tab) ? tab : 'all';
+    if (!filteredAssay(destTab).some((e) => e.word === entry.word)) destTab = 'all';
+    const destItems = filteredAssay(destTab);
+    const idx = destItems.findIndex((e) => e.word === entry.word);
+    R.assayTab = destTab;
+    if (idx >= 120) R.assayShowAll = true;
+    ui.setAssayForensicsMeta({ forensicsTab: destTab, selectedWord: entry.word });
+    ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS, { preserveFocus: Boolean(focusRow) });
+    renderAssayList();
+    const sel = selectAssayWord(entry.word);
+    if (focusRow) {
+      const row = $(`assay-row-${entry.word}`);
+      row?.scrollIntoView?.({ block: 'nearest' });
+      row?.focus?.({ preventScroll: true });
+    }
+    return sel;
   }
 
   function selectAssayTab(tab) {
@@ -3001,12 +3082,10 @@ export function createGameController(opts = {}) {
     click('btn-pause-quit', () => ui.requestPauseAction('quit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
     click('btn-assay-title', () => returnToTitle());
     click('btn-copy-daily', () => { if (verifiedSummary()) { specimenUi.copyDailySummary(R.lastDailySummary); ariaGrid.getAnnouncer().announcePolite('Daily Dig summary copied.'); } });
-    click('btn-heartbreaker', () => { const w = $('btn-heartbreaker')?.getAttribute('data-word'); if (w) { ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); selectAssayWord(w); } });
+    click('btn-heartbreaker', () => { const w = $('btn-heartbreaker')?.getAttribute('data-word'); if (w) openAssayTarget({ word: w, tab: 'finds', focusRow: true }); });
     click('btn-assay-nearmiss', () => {
-      const w = $('btn-assay-nearmiss')?.getAttribute('data-word');
-      ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS);
-      selectAssayTab('near');
-      if (w) selectAssayWord(w);
+      const w = R.nearMiss?.word || $('btn-assay-nearmiss')?.getAttribute('data-word');
+      openAssayTarget({ word: w, tab: 'near', focusRow: true });
     });
     click('btn-nk08-clear', () => clearCubeFilter());
     click('btn-next-dig', () => R.nextDig?.action?.());

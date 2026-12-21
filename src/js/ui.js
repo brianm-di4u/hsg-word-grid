@@ -999,9 +999,20 @@ export function createUiController(o = {}) {
     txt('assay-best-note', !ro && p.bestNote ? p.bestNote : ''); hide('assay-best-note', ro || !p.bestNote);
     const nm = p.nearMiss && p.nearMiss.pointsToNext > 0 && p.nearMiss.nextRankLabel ? p.nearMiss : null;
     if (nm) {
+      const rem = nm.remainingAfter !== undefined ? nm.remainingAfter : Math.max(0, nm.pointsToNext - (nm.wordPoints || 0));
+      const suf = nm.sufficient !== undefined ? Boolean(nm.sufficient) : (Boolean(nm.word) && (nm.wordPoints || 0) >= nm.pointsToNext);
+      const grossTag = nm.isRivalMode ? ' (gross)' : '';
+      const rivNote = nm.isRivalWord ? ', rival found' : '';
       txt('assay-nearmiss-text', nm.word
-        ? `Just ${nm.pointsToNext} pts to ${nm.nextRankLabel} — trace ${nm.word} (+${nm.wordPoints})`
-        : `Just ${nm.pointsToNext} pts to ${nm.nextRankLabel} — inspect Near-Miss words`);
+        ? (suf
+          ? `Just ${nm.pointsToNext} pts to ${nm.nextRankLabel}${grossTag} — ${nm.word} (+${nm.wordPoints}${rivNote}) reaches it`
+          : `Just ${nm.pointsToNext} pts to ${nm.nextRankLabel}${grossTag} — e.g. ${nm.word} (+${nm.wordPoints}${rivNote} leaves ${rem} more)`)
+        : `Just ${nm.pointsToNext} pts to ${nm.nextRankLabel}${grossTag} — inspect Near-Miss words`);
+      const nmIco = $('assay-nearmiss-ico') || $('btn-assay-nearmiss')?.querySelector?.('use');
+      if (nmIco) {
+        const cls = p.ruleset === 'classic';
+        nmIco.setAttribute('href', !cls && nm.isBridge ? '#ico-bridge' : !cls && nm.veinHits === 1 ? '#ico-vein' : nm.isSpecimen ? '#ico-specimen' : '#ico-crystal-seal');
+      }
       atr('btn-assay-nearmiss', 'data-word', nm.word || '');
       hide('btn-assay-nearmiss', false);
     } else {
@@ -1017,7 +1028,7 @@ export function createUiController(o = {}) {
     return res;
   }
 
-  function toggleAssayView(target = null) {
+  function toggleAssayView(target = null, opts = {}) {
     const cur = layoutHud.getScreen(), ls = $('assay-word-list');
     if (cur === S.S11_ASSAY_BEAT3_FORENSICS && ls) snap.scrollTop = ls.scrollTop || 0;
     const nxt = target || (cur === S.S10_ASSAY_BEAT1_2_SUMMARY ? S.S11_ASSAY_BEAT3_FORENSICS : S.S10_ASSAY_BEAT1_2_SUMMARY);
@@ -1026,7 +1037,7 @@ export function createUiController(o = {}) {
     if (nxt === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = snap.scrollTop || 0;
     const out = { screen: nxt, snapshot: { ...snap } };
     cb.onAssayViewToggle?.(nxt, out.snapshot);
-    if (nxt !== cur) safeFocus(nxt === S.S11_ASSAY_BEAT3_FORENSICS ? $('ftab-' + snap.forensicsTab) : $('assay-heading'));
+    if (nxt !== cur && !opts.preserveFocus) safeFocus(nxt === S.S11_ASSAY_BEAT3_FORENSICS ? $('ftab-' + snap.forensicsTab) : $('assay-heading'));
     return out;
   }
 
@@ -1160,7 +1171,7 @@ export function createUiController(o = {}) {
       ['btn-pause', () => cb.onPauseClick?.()], ['btn-mute', () => cb.onMuteClick?.()],
       ['btn-rotate-ccw', () => cb.onRotateClick?.(-1)], ['btn-rotate-cw', () => cb.onRotateClick?.(1)],
       ['btn-assay-rotate', () => cb.onRotateClick?.(1)], ['btn-glint', () => cb.onGlintClick?.()],
-      ['btn-assay-toggle', () => { cb.onUiClick?.('btn-assay-toggle'); toggleAssayView(); }], ['btn-s10-inspect', () => { cb.onUiClick?.('btn-s10-inspect'); toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); }],
+      ['btn-assay-toggle', () => { cb.onUiClick?.('btn-assay-toggle'); toggleAssayView(); }], ['btn-s10-inspect', () => { cb.onUiClick?.('btn-s10-inspect'); if (cb.onInspectClick) cb.onInspectClick(); else toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); }],
       ['btn-beat1-skip', () => { cb.onUiClick?.('btn-beat1-skip'); ceremony.skipBeat1(); }],
       ['btn-assay-replay', () => { if (ceremony.canTriggerReplay().allowed) { cancelAllCeremonies(); cb.onReplayClick?.(); } }],
     ]) { const e = $(id); if (e) unbinds.push(bindTouchDedupButton(e, fn, { clock: clk })); }
