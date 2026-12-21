@@ -1077,6 +1077,95 @@ function drawTwoPassTealSeam(ctx, pts, opts = {}) {
   ctx.restore();
 }
 
+export function computePathEdgeTicks(path, drawnPos, thetaRad = 0) {
+  if (!Array.isArray(path) || path.length < 2 || !drawnPos) return [];
+  const cos = Math.cos(thetaRad), sin = Math.sin(thetaRad), cut = MICRO_ANATOMY.chamferRatio;
+  const edgeDist = (w, h, ux, uy) => {
+    const hw = Math.max(1, w * 0.5), hh = Math.max(1, h * 0.5);
+    const lx = ux * cos + uy * sin, ly = -ux * sin + uy * cos;
+    const ax = Math.abs(lx) / hw, ay = Math.abs(ly) / hh;
+    return 1 / Math.max(1e-4, ax, ay, (ax + ay) / (2 - 2 * cut));
+  };
+  const out = [];
+  for (let k = 0; k < path.length - 1; k++) {
+    const a = path[k], b = path[k + 1], pa = drawnPos[a], pb = drawnPos[b];
+    if (!pa || !pb) continue;
+    const dx = pb.cubeDrawX - pa.cubeDrawX, dy = pb.cubeDrawY - pa.cubeDrawY;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-3) continue;
+    const ux = dx / len, uy = dy / len;
+    const dA = edgeDist(pa.drawW, pa.drawH, ux, uy);
+    const dB = edgeDist(pb.drawW, pb.drawH, -ux, -uy);
+    out.push({
+      from: a, to: b, ux, uy,
+      fromOuter: { x: pa.cubeDrawX + ux * dA * 0.96, y: pa.cubeDrawY + uy * dA * 0.96 },
+      fromInner: { x: pa.cubeDrawX + ux * dA * 0.78, y: pa.cubeDrawY + uy * dA * 0.78 },
+      toOuter: { x: pb.cubeDrawX - ux * dB * 0.96, y: pb.cubeDrawY - uy * dB * 0.96 },
+      toInner: { x: pb.cubeDrawX - ux * dB * 0.78, y: pb.cubeDrawY - uy * dB * 0.78 },
+      span: Math.min(pa.drawW, pa.drawH, pb.drawW, pb.drawH),
+    });
+  }
+  return out;
+}
+
+function drawPathJoinTicksAndHead(ctx, path, drawnPos, thetaRad, opts, recordColor) {
+  if (!Array.isArray(path) || !path.length) return;
+  const isAssay = Boolean(opts.isAssay);
+  const isBridge = Boolean(opts.isBridge);
+  const col = isAssay && opts.isSpecimen ? ON_QUARTZ_SIGNALS.specimenOuterBevelPulse : ON_QUARTZ_SIGNALS.activeHeadCollar;
+  const ticks = computePathEdgeTicks(path, drawnPos, thetaRad);
+  ctx.save();
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+  if (ticks.length) {
+    for (let k = 0; k < ticks.length; k++) {
+      const t = ticks[k], px = -t.uy, py = t.ux;
+      const bw = Math.max(4.5, t.span * (isBridge ? 0.12 : 0.095));
+      const drawEnd = (o, inn, dir) => {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(o.x + px * bw, o.y + py * bw);
+        ctx.lineTo(o.x - px * bw, o.y - py * bw);
+        ctx.lineTo(inn.x - px * bw * 0.45, inn.y - py * bw * 0.45);
+        ctx.lineTo(inn.x - dir * t.ux * 1.4, inn.y - dir * t.uy * 1.4);
+        ctx.lineTo(inn.x + px * bw * 0.45, inn.y + py * bw * 0.45);
+        ctx.closePath();
+        ctx.fill();
+        if (isBridge) {
+          ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.bridgeCore;
+          ctx.lineWidth = Math.max(1.2, t.span * 0.022);
+          ctx.beginPath();
+          ctx.moveTo(o.x, o.y);
+          ctx.lineTo(inn.x, inn.y);
+          ctx.stroke();
+        }
+      };
+      drawEnd(t.fromOuter, t.fromInner, 1);
+      drawEnd(t.toOuter, t.toInner, -1);
+    }
+    recordColor(col);
+  }
+  if (!isAssay) {
+    const hd = drawnPos[path[path.length - 1]];
+    if (hd) {
+      const minS = Math.min(hd.drawW, hd.drawH);
+      ctx.strokeStyle = ON_QUARTZ_SIGNALS.activeHeadCollar;
+      ctx.lineWidth = Math.max(2, minS * 0.04);
+      const verts = traceScaledOctagon(ctx, hd.cubeDrawX, hd.cubeDrawY, hd.drawW * 0.88, hd.drawH * 0.88, thetaRad);
+      ctx.stroke();
+      ctx.fillStyle = ON_QUARTZ_SIGNALS.activeHeadCollar;
+      const pr = Math.max(2, minS * 0.036);
+      for (let v = 0; v < 8; v += 2) {
+        const mx = (verts[v].x + verts[(v + 7) & 7].x) * 0.5;
+        const my = (verts[v].y + verts[(v + 7) & 7].y) * 0.5;
+        ctx.beginPath(); ctx.arc(mx, my, pr, 0, Math.PI * 2); ctx.fill();
+      }
+      recordColor(ON_QUARTZ_SIGNALS.activeHeadCollar);
+    }
+  }
+  ctx.restore();
+}
+
 function drawAssayDirectionalPath(ctx, pts, opts = {}) {
   if (pts.length < 2) return;
   const scale = opts.gridScale || 1;
@@ -2864,6 +2953,14 @@ export function createTrayRenderer(options = {}) {
           { pose, isPairedVeinFocus, isGlintCell, isHovered },
           recordOnQuartzColor,
         );
+      }
+    }
+
+    if (!tumble.active) {
+      if (!isAssay && activePath.length) {
+        drawPathJoinTicksAndHead(ctx, activePath, drawnPos, thetaRad, { isAssay: false, isBridge: activeVeinHits >= 2 }, recordOnQuartzColor);
+      } else if (isAssay && assayPath.length >= 2) {
+        drawPathJoinTicksAndHead(ctx, assayPath, drawnPos, thetaRad, { isAssay: true, isBridge: assayVeinHits >= 2, isSpecimen: assayIsSpecimen }, recordOnQuartzColor);
       }
     }
 

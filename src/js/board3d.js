@@ -2742,6 +2742,22 @@ export function computeAssayStepDirection(fromIdx, toIdx, gridSize = 4, baseRot 
   return { dx, dy, ux: dx / len, uy: dy / len, angleRad: Math.atan2(dy, dx) };
 }
 
+export function computePathJoinDirs(cubeIdx, path, gridSize = 4, baseRot = 0) {
+  if (!Array.isArray(path) || path.length < 2) return [];
+  const pos = path.indexOf(cubeIdx);
+  if (pos < 0) return [];
+  const out = [];
+  if (pos > 0) {
+    const d = computeAssayStepDirection(cubeIdx, path[pos - 1], gridSize, baseRot);
+    if (d) out.push(d);
+  }
+  if (pos < path.length - 1) {
+    const d = computeAssayStepDirection(cubeIdx, path[pos + 1], gridSize, baseRot);
+    if (d) out.push(d);
+  }
+  return out;
+}
+
 export function resolve3DCubeState({
   isAssay = false,
   assayHit = false,
@@ -2869,8 +2885,12 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
     if (isTopCrown) {
       traceOctagonSlot(ctx, x0 + inset, y0 + inset, cellPx - inset * 2, 0.115);
       ctx.stroke();
+      ctx.fillStyle = ON_QUARTZ_SIGNALS.activeHeadCollar;
+      const pr = Math.max(2.5, cellPx * 0.03), cOff = cellPx * 0.405;
+      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        ctx.beginPath(); ctx.arc(cx + sx * cOff, cy + sy * cOff, pr, 0, Math.PI * 2); ctx.fill();
+      }
       if (isBridgeHead) {
-        // Distinct crisp head anchor highlight separating the active cursor head from bridge_3x body tiles
         const innerInset = cellPx * 0.118;
         ctx.strokeStyle = ON_QUARTZ_SIGNALS.activeHeadCollarAlt; // #1F5F6B
         ctx.lineWidth = Math.max(1.5, cellPx * 0.018);
@@ -2915,9 +2935,9 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
     microDeboss: spec.microDeboss !== false && !isDim && !spec.isAssay,
   });
 
-  // Counter-rotate corner badges inside the top-face canvas so ◇2 / ◇ 2x and Assay Step numbers
-  // always sit upright in visual screen space even when the cube letter is rotated 90/180/270 deg!
-  if (spec.veinLabel || spec.stepLabel) {
+  // Counter-rotate corner badges & bevel join ticks inside the top-face canvas so ◇2 / ◇ 2x,
+  // paired join ticks, and Assay Step numbers align cleanly in visual screen space!
+  if (spec.veinLabel || spec.stepLabel || (spec.joinDirs && spec.joinDirs.length)) {
     const counterRad = ((normalizeOrientationAngle(spec.badgeCounterDeg || 0)) * Math.PI) / 180;
     ctx.save();
     ctx.translate(cx, cy);
@@ -2925,6 +2945,35 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
     const half = cellPx * 0.5;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+
+    if (spec.joinDirs && spec.joinDirs.length && isTopCrown) {
+      const jCol = spec.joinIsSpecimen ? ON_QUARTZ_SIGNALS.specimenOuterBevelPulse : ON_QUARTZ_SIGNALS.activeHeadCollar;
+      const bw = Math.max(5, cellPx * (spec.joinIsBridge ? 0.095 : 0.075));
+      const rOut = half * 0.97, rIn = half * 0.80;
+      for (let k = 0; k < spec.joinDirs.length; k++) {
+        const d = spec.joinDirs[k];
+        const ax = Math.abs(d.ux), ay = Math.abs(d.uy);
+        const edge = 1 / Math.max(1e-4, ax, ay, (ax + ay) / 1.77);
+        const ox = d.ux * rOut * edge, oy = d.uy * rOut * edge;
+        const ix = d.ux * rIn * edge, iy = d.uy * rIn * edge;
+        const px = -d.uy, py = d.ux;
+        ctx.fillStyle = jCol;
+        ctx.beginPath();
+        ctx.moveTo(ox + px * bw, oy + py * bw);
+        ctx.lineTo(ox - px * bw, oy - py * bw);
+        ctx.lineTo(ix - px * bw * 0.45, iy - py * bw * 0.45);
+        ctx.lineTo(ix - d.ux * 2, iy - d.uy * 2);
+        ctx.lineTo(ix + px * bw * 0.45, iy + py * bw * 0.45);
+        ctx.closePath();
+        ctx.fill();
+        if (spec.joinIsBridge) {
+          ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.bridgeCore;
+          ctx.lineWidth = Math.max(1.5, cellPx * 0.018);
+          ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ix, iy); ctx.stroke();
+        }
+      }
+      if (rec) rec(jCol);
+    }
 
     if (spec.veinLabel) {
       const crown = compute3DTopCrownLayout(cellPx, {
@@ -2951,7 +3000,6 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
       const badgeBg = spec.stepIsSpecimen
         ? SEMANTIC_CHANNELS.novaculiteRose.pillBg // #7A3B34
         : SEMANTIC_CHANNELS.thermalTeal.pillBg; // #174A54
-      // W6-S4-12: High-contrast outgoing directional caret pointing toward step i+1 on non-terminal badges
       if (!spec.stepIsEnd && spec.stepOutDir && Number.isFinite(spec.stepOutDir.ux) && Number.isFinite(spec.stepOutDir.uy)) {
         const { ux, uy } = spec.stepOutDir;
         const px = -uy;
@@ -2964,7 +3012,7 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
         ctx.lineTo(scx + ux * baseR + px * wing, scy + uy * baseR + py * wing);
         ctx.lineTo(scx + ux * baseR - px * wing, scy + uy * baseR - py * wing);
         ctx.closePath();
-        ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5 crisp micro-halo
+        ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
         ctx.lineWidth = Math.max(1.2, cellPx * 0.014);
         ctx.stroke();
         ctx.fillStyle = badgeBg;
@@ -2978,7 +3026,6 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
       } else if (spec.stepIsEnd) {
         ctx.beginPath();
         if (twoDigits) {
-          // Elongated chamfered pill-diamond / octagon with full horizontal lane for 2-digit labels (W6-S4-06)
           const cut = Math.min(sw, sh) * 0.30;
           ctx.moveTo(sx + cut, sy);
           ctx.lineTo(sx + sw - cut, sy);
@@ -3007,7 +3054,13 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
       ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
       const fpx = Math.max(8, Math.round(sh * (twoDigits ? 0.56 : 0.64)));
       ctx.font = `800 ${fpx}px ${GLYPH_FONT_STACK}`;
-      ctx.fillText(spec.stepLabel, scx, scy + 0.5);
+      if (spec.stepTextCounterRad) {
+        ctx.save(); ctx.translate(scx, scy); ctx.rotate(-spec.stepTextCounterRad);
+        ctx.fillText(spec.stepLabel, 0, 0.5);
+        ctx.restore();
+      } else {
+        ctx.fillText(spec.stepLabel, scx, scy + 0.5);
+      }
     }
 
     ctx.restore();
@@ -5037,13 +5090,20 @@ export function createBoard3DRenderer(options = {}) {
       const stepDirKey = stepOutDir ? `${stepOutDir.dx},${stepOutDir.dy}` : '';
       const showUnderline = needsOrientationUnderline(face, state.orientationMode);
       const effAngleDeg = effectiveCubeAngle(i, baseRot, state.orientationMode, state.cubeOrientations);
+      const joinPath = isAssay ? assayPath : activePath;
+      const joinDirs = !tumble.active ? computePathJoinDirs(i, joinPath, state.gridSize, baseRot) : [];
+      const joinIsBridge = isAssay ? (assayVeinHits >= 2 && !state.assayPathIsSpecimen) : activeVeinHits >= 2;
+      const joinIsSpecimen = isAssay && Boolean(state.assayPathIsSpecimen);
+      const joinKey = joinDirs.length ? `${joinIsBridge ? 1 : 0}:${joinIsSpecimen ? 1 : 0}:${joinDirs.map((d) => `${d.dx},${d.dy}`).join(';')}` : '';
+      const midDelta = state.orientationMode === 'random' ? (trayAngleRad - baseRot * Math.PI * 0.5) : 0;
+      const stepTextCounterRad = stepLabel && Math.abs(midDelta) > 0.01 ? Math.round(midDelta * 57.3) / 57.3 : 0;
       const rimColor = pose?.rimSignal?.color || '';
       const rimKind = pose?.rimSignal?.kind || '';
       if (rimColor) recordOnQuartzColor(rimColor);
 
       const estCubePx = Math.min(viewW, viewH) / Math.max(4, state.gridSize) * 0.72;
       const allowMicroDeboss = !isAssay && estCubePx >= KINEMATICS.microDebossMinCubePx;
-      const slotKey = `${shoulder}|${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${allowMicroDeboss ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}`;
+      const slotKey = `${shoulder}|${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${allowMicroDeboss ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}|${joinKey}|${stepTextCounterRad}`;
       if (topSlotKeys[i] !== slotKey) {
         topSlotKeys[i] = slotKey;
         const col = i % topAtlasSpec.cols;
@@ -5061,6 +5121,10 @@ export function createBoard3DRenderer(options = {}) {
           stepIsEnd,
           stepOutDir,
           stepIsSpecimen: state.assayPathIsSpecimen,
+          stepTextCounterRad,
+          joinDirs,
+          joinIsBridge,
+          joinIsSpecimen,
           badgeCounterDeg: effAngleDeg,
           rimColor,
           rimKind,
