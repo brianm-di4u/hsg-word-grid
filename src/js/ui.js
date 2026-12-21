@@ -8,7 +8,7 @@ import {
 import { gameClock } from './clock.js';
 import { resolveCubeOrientationMode } from './board.js';
 import { computeTrayLayout } from './render.js';
-import { RIVAL_META, SHARED_CLAIM_TIE_LABEL } from './rivals.js';
+import { RIVAL_META, SHARED_CLAIM_TIE_LABEL, getRivalTacticalCue } from './rivals.js';
 import { bindTouchDedupButton } from './input.js';
 import { bindRovingGroup, createFocusManager, safeFocus } from './focus.js';
 import { formatTracePreviewAriaLabel } from './aria-grid.js';
@@ -201,7 +201,7 @@ export function formatSlot4Telemetry(o = {}) {
   }
   if (m === 'relaxed') {
     const rem = Math.max(0, Math.floor(Number(o.glintsRemaining ?? RELAXED_CONFIG.maxGlints))), done = rem <= 0 || Boolean(o.allCommonFound);
-    return Object.freeze({ kind: 'glint', visible: true, compact: c, maxWidthPx: c ? LAYOUT.portraitSlot4GlintMaxPx : 140, disabled: done, ariaLabel: done && o.allCommonFound ? 'All everyday words found!' : `Vein Glint, ${rem} remaining`, countText: c ? String(rem) : `(${rem})`, prefixText: 'Glint ' });
+    return Object.freeze({ kind: 'glint', visible: true, compact: c, maxWidthPx: c ? LAYOUT.portraitSlot4GlintMaxPx : 140, disabled: done, ariaLabel: done && o.allCommonFound ? 'All everyday words found!' : `${rs === 'classic' ? 'Glint' : 'Vein Glint'}, ${rem} remaining`, countText: c ? String(rem) : `(${rem})`, prefixText: 'Glint ' });
   }
   return Object.freeze({ kind: rs === 'classic' ? 'classic_plate' : 'empty', visible: rs === 'classic', compact: c, maxWidthPx: 120, ariaLabel: rs === 'classic' ? 'Clear Quartz Pure Classic' : '', countText: '', prefixText: '' });
 }
@@ -266,13 +266,13 @@ export function formatS06PreStartModel(o = {}) {
   });
 }
 
-export function formatRivalDrawerCard(id, rec = {}) {
+export function formatRivalDrawerCard(id, rec = {}, opts = {}) {
   const p = RIVALS[id] || RIVALS.boone, m = RIVAL_META[p.id] || RIVAL_META.boone;
   const w = Math.max(0, Math.floor(Number(rec.wins) || 0)), bm = Number.isFinite(rec.bestMargin) ? Math.round(rec.bestMargin) : 0;
   return Object.freeze({
     id: p.id, tier: p.tier, name: p.name, role: p.role, monogram: MONO[p.id] || 'QS',
     metaLine: w > 0 ? `✓ Defeated · Best ${bm >= 0 ? '+' : ''}${bm}` : `Tier ${p.tier} · ${p.role}`, defeated: w > 0,
-    fieldTagLine1: `${p.name} — Tier ${p.tier} ${p.role}`, fieldTagLine2: m.tacticalCue || m.traits.join(' · '), boast: m.boast,
+    fieldTagLine1: `${p.name} — Tier ${p.tier} ${p.role}`, fieldTagLine2: getRivalTacticalCue(p.id, opts) || m.traits.join(' · '), boast: m.boast,
   });
 }
 
@@ -784,19 +784,23 @@ export function createUiController(o = {}) {
     return m;
   }
 
-  function renderRivalTag(id, recs = {}) {
-    const c = formatRivalDrawerCard(id, recs[id] || {});
+  let drawerRecs = {};
+  function renderRivalTag(id, recs = drawerRecs) {
+    const c = formatRivalDrawerCard(id, recs[id] || {}, { ruleset: setup.ruleset, gridSize: setup.gridSize });
     txt('s03-rival-tag', `${c.fieldTagLine1} · ${c.fieldTagLine2}`); txt('s03-rival-boast', `"${c.boast}"`);
     return c;
   }
 
-  function syncDrawer(recs = {}) {
-    const t = setup.mode;
+  function syncDrawer(recs = drawerRecs) {
+    const t = setup.mode, cls = setup.ruleset === 'classic';
     setGrp('s03-mode-tabs', 'data-mode-tab', t);
     hide('s03-rival-section', t !== 'rival'); hide('s03-daily-section', t !== 'daily'); hide('s03-relaxed-section', t !== 'relaxed');
     hide('s03-grid-section', t === 'daily'); hide('s03-dur-section', t === 'relaxed' || t === 'daily');
     setGrp('s03-grid-section', 'data-grid', setup.gridSize); setGrp('s03-dur-section', 'data-dur', setup.durationSec);
-    atr('btn-s03-classic', 'aria-checked', setup.ruleset === 'classic' ? 'true' : 'false');
+    atr('btn-s03-classic', 'aria-checked', cls ? 'true' : 'false');
+    txt('s03-contested-rule', cls ? 'Words you both find cancel to 0 pts — hunt unique long words!' : 'Words you both find cancel to 0 pts — hunt unique 5+ letter veins!');
+    txt('opt-grid-5', cls ? '5×5 Clear Quartz (4+ letters)' : '5×5 Big Vein (4+ letters)');
+    txt('s03-relaxed-note', cls ? 'Untimed study tray with 3 Glints. Finish & Assay whenever you’ve claimed at least 1 word.' : 'Untimed study tray with 3 Vein Glints. Finish & Assay whenever you’ve claimed at least 1 word.');
     setGrp('s03-orient-group', 'data-orient-val', setup.cubeOrientation);
     txt('s03-orient-hint', formatCubeOrientationHint(setup.cubeOrientation, { mode: t, rivalId: setup.rivalId }));
     txt('btn-s03-launch-label', t === 'rival' ? `Challenge ${formatRivalShortName(setup.rivalId)} · Open Sluice` : 'Shake & Open Sluice');
@@ -826,11 +830,11 @@ export function createUiController(o = {}) {
     if (p.durationSec) setup.durationSec = p.durationSec;
     if (p.ruleset === 'classic' || p.ruleset === 'quartz') setup.ruleset = p.ruleset;
     if (CUBE_ORIENTATION.modes.includes(p.cubeOrientation)) setup.cubeOrientation = p.cubeOrientation;
-    const recs = p.rivalRecords || {}, ls = $('s03-rival-list');
+    const recs = drawerRecs = p.rivalRecords || {}, ls = $('s03-rival-list');
     if (ls && doc?.createElement) {
       if (ls.replaceChildren) ls.replaceChildren(); else ls.textContent = '';
       for (const id of RIVAL_IDS) {
-        const c = formatRivalDrawerCard(id, recs[id] || {}), on = setup.rivalId === id;
+        const c = formatRivalDrawerCard(id, recs[id] || {}, { ruleset: setup.ruleset, gridSize: setup.gridSize }), on = setup.rivalId === id;
         const b = mk('button', 'rival-card'); b.type = 'button'; b.id = `rival-opt-${id}`;
         b.setAttribute('role', 'radio'); b.setAttribute('data-rival-id', id);
         b.setAttribute('aria-checked', on ? 'true' : 'false'); b.setAttribute('tabindex', on ? '0' : '-1');
@@ -941,6 +945,11 @@ export function createUiController(o = {}) {
         if (surf) surf.textContent = lbl;
       }
     }
+    const minL = p.gridSize === 5 ? 4 : 3;
+    txt('prule-trace', `Trace ${minL}+ connected letters in all 8 directions (Qu counts as 2 letters).`);
+    txt('prule-score', p.ruleset === 'classic'
+      ? 'Pure Classic (1× clear quartz): no Vein multipliers — longer words score sharply more.'
+      : 'Glowing Quartz Veins double a word (◇ 2x); bridging both triples it (◇—◇ 3x).');
     updatePauseSaveStatus(p);
     safeFocus($('btn-pause-resume-rail'));
   }
@@ -992,6 +1001,7 @@ export function createUiController(o = {}) {
     txt('btn-s10-inspect-label', res.inspectCtaLabel);
     txt('btn-assay-replay-label', p.mode === 'rival' ? 'Rematch' : p.mode === 'daily' ? (p.dailyDate ? `Practice ${p.dailyDate} Tray` : 'Practice Today’s Tray') : 'Tumble Again');
     hide('btn-copy-daily', p.mode !== 'daily');
+    hide('ftab-veins', p.ruleset === 'classic');
     $('assay-rank-fill')?.style?.setProperty?.('--rank-ratio', Math.max(0, Math.min(1, Number(p.rankRatio) || 0)).toFixed(4));
     if (p.rankMetaText) txt('assay-rank-meta', p.rankMetaText);
     const ha = p.autoBankedPoints > 0, ro = snap.newerVersionBlocked || snap.statelessReadOnly;

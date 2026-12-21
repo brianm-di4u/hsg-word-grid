@@ -1425,6 +1425,8 @@ export function createGameController(opts = {}) {
     const st = storage.getStatus();
     return {
       mode: R.mode,
+      gridSize: R.gridSize,
+      ruleset: R.ruleset,
       isPracticeDaily: Boolean(R.isPracticeDaily),
       remainingMs: R.mode === 'relaxed' ? 0 : scheduler.getRemainingMs(),
       newerVersionBlocked: st.newerVersionBlocked,
@@ -2412,7 +2414,7 @@ export function createGameController(opts = {}) {
     const rLbl = R.ruleset === 'classic' ? 'Classic' : 'Quartz';
     const badge = R.mode === 'daily' ? `${R.dailyDate} · ${R.ruleset === 'classic' ? 'Pure Classic' : 'Quartz'}${R.isPracticeDaily ? ' · Practice' : ''}`
       : R.mode === 'relaxed' ? `${R.gridSize}×${R.gridSize} · Relaxed · ${rLbl}`
-      : R.mode === 'rival' ? `${R.gridSize}×${R.gridSize} · ${Math.round(R.durationSec / 60)}m · vs ${formatRivalShortName(R.rivalId)}`
+      : R.mode === 'rival' ? `${R.gridSize}×${R.gridSize} · ${Math.round(R.durationSec / 60)}m · vs ${formatRivalShortName(R.rivalId)}${R.ruleset === 'classic' ? ' · Classic' : ''}`
       : `${R.gridSize}×${R.gridSize} · ${Math.round(R.durationSec / 60)}m · ${rLbl}`;
     const res = ui.openAssay({
       mode: R.mode, ruleset: R.ruleset, rank: R.rankInfo.currentRank || { id: 'unranked', label: 'Prospector', shortLabel: 'Prospector' },
@@ -2429,7 +2431,7 @@ export function createGameController(opts = {}) {
     const trayVis = res.initialScreen === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A';
     input.setAssayMode(true); input.setVeiled(!trayVis);
 
-    // W6-S2-02: State-aware Next-Dig progression honoring CD-WF6-07 (direct S07 Rival launch across all tiers)
+    const cls = R.ruleset === 'classic';
     const todayStr = getLocalDateString(clk.epochNow());
     const dailyDone = storage.getDailyStatus(todayStr).completed;
     const rivalRecs = storage.getState().rivals || {};
@@ -2444,19 +2446,19 @@ export function createGameController(opts = {}) {
       };
     } else if (!dailyDone && R.mode !== 'daily') {
       R.nextDig = {
-        text: 'Try today’s shared 4×4 Daily Dig — 1 official shot.',
+        text: cls ? 'Try today’s shared 4×4 Pure Classic Daily Dig — 1 official shot.' : 'Try today’s shared 4×4 Daily Dig — 1 official shot.',
         label: 'Daily Dig',
         action: () => openDailyFlow({ ruleset: R.ruleset }),
       };
     } else if (R.gridSize !== 5) {
       R.nextDig = {
-        text: 'Explore 5×5 Big Vein (4+ letters) for deeper bridges.',
+        text: cls ? 'Explore 5×5 Pure Classic (4+ letters) for longer words.' : 'Explore 5×5 Big Vein (4+ letters) for deeper bridges.',
         label: 'Try 5×5',
         action: () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: R.ruleset }),
       };
     } else if (nextUndefeatedRival && !(R.mode === 'rival' && R.rivalId === nextUndefeatedRival)) {
       R.nextDig = {
-        text: `Face Tier ${RIVALS[nextUndefeatedRival].tier} ${RIVALS[nextUndefeatedRival].name} in AI Rivals.`,
+        text: `Face Tier ${RIVALS[nextUndefeatedRival].tier} ${RIVALS[nextUndefeatedRival].name} in ${cls ? 'Pure Classic ' : ''}AI Rivals.`,
         label: 'Try Rivals',
         action: () => startMode({ mode: 'rival', rivalId: nextUndefeatedRival, gridSize: 4, durationSec: 180, ruleset: R.ruleset }),
       };
@@ -2678,7 +2680,7 @@ export function createGameController(opts = {}) {
       const near = ls.filter((e) => (e.status === 'missed' || e.status === 'rival') && (e.word === nmWord || roots.has(rootStem(e.word)) || (need > 0 && e.isCommon && e.grossPoints >= need) || e.unearnedSpecimen));
       return near.length || R.filterCube >= 0 ? near : ls.filter((e) => (e.status === 'missed' || e.status === 'rival') && e.isCommon).slice(0, 30);
     }
-    if (tab === 'veins') { const v = ls.filter((e) => e.isBridge || e.veinHits >= 1); return v.length ? v : ls.slice(0, 30); }
+    if (tab === 'veins') return R.ruleset === 'classic' ? [] : ls.filter((e) => e.isBridge || e.veinHits >= 1);
     return ls;
   }
 
@@ -2701,9 +2703,11 @@ export function createGameController(opts = {}) {
       p.className = 'assay-empty-state__text';
       p.textContent = R.filterCube >= 0
         ? 'No words in this tab use that cube — clear filter or check All.'
-        : R.assayTab === 'finds'
-          ? (R.ruleset === 'classic' ? 'No finds claimed yet — check Near or All to trace words on this tray.' : 'No finds claimed yet — check Near or Veins to trace high-value words on this tray.')
-          : 'No matching words in this tab — check All tray words.';
+        : R.assayTab === 'veins' && R.ruleset === 'classic'
+          ? 'Pure Classic uses 1× clear quartz — no Glowing Veins on this tray.'
+          : R.assayTab === 'finds'
+            ? (R.ruleset === 'classic' ? 'No finds claimed yet — check Near or All to trace words on this tray.' : 'No finds claimed yet — check Near or Veins to trace high-value words on this tray.')
+            : 'No matching words in this tab — check All tray words.';
       emp.appendChild(p);
       const go = doc.createElement('button');
       go.id = R.filterCube >= 0 ? 'btn-assay-empty-clear' : R.assayTab === 'finds' ? 'btn-assay-empty-near' : 'btn-assay-empty-all';

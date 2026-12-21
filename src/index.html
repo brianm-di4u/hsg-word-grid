@@ -220,7 +220,7 @@
 <div class="setup-block"><span class="setup-label">Visual Quality</span><div id="pause-quality-group" class="seg-group seg-group--4" role="radiogroup" aria-label="Visual quality tier"><button id="pause-quality-auto" type="button" role="radio" aria-checked="true" data-quality-val="auto" class="seg-btn">Auto</button><button id="pause-quality-ultra" type="button" role="radio" aria-checked="false" data-quality-val="ultra" class="seg-btn" tabindex="-1">Ultra</button><button id="pause-quality-high" type="button" role="radio" aria-checked="false" data-quality-val="high" class="seg-btn" tabindex="-1">High</button><button id="pause-quality-25d" type="button" role="radio" aria-checked="false" data-quality-val="25d" class="seg-btn" tabindex="-1">2.5D</button></div><p id="pause-quality-status" class="setup-hint" role="status">Active: Ultra 3D Workbench</p></div>
 </div>
 <div id="ppanel-rules" class="tab-panel pause-panel" role="tabpanel" aria-labelledby="ptab-rules" hidden>
-<ul class="rules-list"><li>Trace connected letters in all 8 directions (Qu counts as 2 letters).</li><li>Glowing Quartz Veins double a word (◇ 2x); bridging both triples it (◇—◇ 3x).</li><li>Hot Springs Specimens add +5 flat points once per card and unlock permanently.</li><li>Rotate anytime with [ / ] or Alt+Arrows without breaking tap or typed chains.</li></ul>
+<ul class="rules-list"><li id="prule-trace">Trace 3+ connected letters in all 8 directions (Qu counts as 2 letters).</li><li id="prule-score">Glowing Quartz Veins double a word (◇ 2x); bridging both triples it (◇—◇ 3x).</li><li>Hot Springs Specimens add +5 flat points once per card and unlock permanently.</li><li>Rotate anytime with [ / ] or Alt+Arrows without breaking tap or typed chains.</li></ul>
 </div>
 </div>
 <div id="assay-summary" class="assay-summary" data-view="S10_ASSAY_BEAT1_2_SUMMARY" hidden>
@@ -301,7 +301,7 @@
 <p id="s03-contested-rule" class="contested-rule-note">Words you both find cancel to 0 pts — hunt unique 5+ letter veins!</p>
 </div>
 <div id="s03-daily-section" class="setup-block" hidden><p id="s03-daily-status" class="setup-note">Today’s shared 4×4 · 3 Min tray. One official ranked shot per day across Quartz or Pure Classic.</p></div>
-<div id="s03-relaxed-section" class="setup-block" hidden><p class="setup-note">Untimed study tray with 3 Vein Glints. Finish &amp; Assay whenever you’ve claimed at least 1 word.</p></div>
+<div id="s03-relaxed-section" class="setup-block" hidden><p id="s03-relaxed-note" class="setup-note">Untimed study tray with 3 Vein Glints. Finish &amp; Assay whenever you’ve claimed at least 1 word.</p></div>
 <div id="s03-grid-section" class="setup-block">
 <span class="setup-label">Tray Size</span>
 <div class="seg-group" role="radiogroup" aria-label="Tray grid size">
@@ -367,7 +367,7 @@
 <div class="howto-grid">
 <div class="howto-card"><h3>Pan &amp; Trace</h3><p>Swipe, tap cube-by-cube, or type connected letters in any of 8 directions. On rotated trays, engraved base-lines mark the bottom of letters like M, W, N, and Z. Step back to peel, tap the head or Trace Preview to claim, and rotate anytime without losing tap or typed chains.</p></div>
 <div class="howto-card"><h3>Veins &amp; Scoring</h3><p>Longer words score sharply more (Qu counts as 2 letters). One Glowing Vein doubles a word (◇ 2x); bridging both triples it (◇—◇ 3x). Hot Springs Specimens add +5 flat points once per card. Assay Ranks (Pebble to Crown) scale to each tray’s everyday-word haul, so richer trays ask for higher totals.</p></div>
-<div class="howto-card"><h3>AI Rivals &amp; Daily Dig</h3><p>Against Ouachita rivals, words you both claim cancel to 0 pts — unique long veins win clear claims. Specimens you claim still unlock permanently. Daily Dig offers one official ranked shot per day.</p></div>
+<div class="howto-card"><h3>AI Rivals &amp; Daily Dig</h3><p>Against Ouachita rivals, words you both claim cancel to 0 pts — unique long words and veins win clear claims. Specimens you claim still unlock permanently. Daily Dig offers one official ranked shot per day.</p></div>
 <div class="howto-card"><h3>Keyboard Shortcuts</h3><p>Type A–Z directly (Q matches Qu), Tab cycles alternate paths, Enter claims, Backspace peels, Esc clears or pauses, [ / ] or Alt+Arrows rotate, and Alt+M mutes.</p></div>
 </div>
 <div class="howto-actions">

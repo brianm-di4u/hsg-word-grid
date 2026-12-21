@@ -62,6 +62,20 @@ export const RIVAL_META = Object.freeze({
   }),
 });
 
+const CLASSIC_CUES = Object.freeze({
+  boone: 'Pans 3–4 letter creek finds · Low overlap · Out-assay him with 5+ letter words',
+  holloway: 'Sweeps 4–5 letter root clusters · Moderate overlap · Dodge common plurals for unique words',
+  vance: 'Targets 5–7 letter words & Specimens · High overlap · Claim unique long words early',
+  mercer: 'Hunts 6–8 letter words & rare roots · Heavy pressure · Claim unique long words early',
+});
+
+export function getRivalTacticalCue(rivalId, opts = {}) {
+  const m = RIVAL_META[rivalId] || RIVAL_META.boone;
+  const g = opts.gridSize === 5 ? 5 : 4;
+  if (m.id === 'boone' && g === 5) return 'Pans 4–5 letter creek finds · Low overlap · Out-assay him with 6+ letter words';
+  return opts.ruleset === 'classic' ? (CLASSIC_CUES[m.id] || m.tacticalCue) : m.tacticalCue;
+}
+
 export function getRivalProfile(rivalId) {
   const profile = RIVALS[rivalId];
   if (!profile) throw new Error(`Unknown AI Rival id: "${rivalId}"`);
