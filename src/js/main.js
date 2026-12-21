@@ -2402,9 +2402,7 @@ export function createGameController(opts = {}) {
     R.assayEntries = buildAssayEntries(R, specMap);
     const buried = R.assayEntries.find((e) => e.unearnedSpecimen);
     R.buriedSpec = buried ? { word: buried.word, cardId: buried.specimenCardId, habitatWhisper: cardById.get(buried.specimenCardId)?.habitatWhisper || '' } : null;
-    const finds0 = R.assayEntries.filter((e) => e.status !== 'missed' || e.unearnedSpecimen);
-    const autoW = finds0.length ? pickCuriosityWord(finds0, R.rankInfo) : null;
-    R.assayWord = autoW?.word || null; R.assayPath = autoW ? [...autoW.path] : []; R.assayTab = 'finds'; R.assayShowAll = false; R.filterCube = -1; R.filterLetter = null; R.filterCount = 0;
+    R.filterCube = -1; R.filterLetter = null; R.filterCount = 0; R.assayShowAll = false;
 
     if (R.mode === 'rival' && !storage.getState().onboarding.rivalRuleSeen) storage.updateOnboarding({ rivalRuleSeen: true });
 
@@ -2439,6 +2437,18 @@ export function createGameController(opts = {}) {
       }
     }
     R.nearMiss = nearMiss;
+
+    const finds0 = filteredAssay('finds');
+    let initList = finds0;
+    R.assayTab = 'finds';
+    if (!finds0.length && R.assayEntries.length) {
+      const near0 = filteredAssay('near');
+      R.assayTab = near0.length ? 'near' : 'all';
+      initList = near0.length ? near0 : R.assayEntries;
+    }
+    const autoW = initList.length ? pickCuriosityWord(initList, R.rankInfo) : null;
+    R.assayWord = autoW?.word || null; R.assayPath = autoW ? [...autoW.path] : [];
+    if (autoW && initList.findIndex((e) => e.word === autoW.word) >= 120) R.assayShowAll = true;
 
     ui.cancelAllCeremonies();
     rig.cancelAllCeremonies();
@@ -2523,6 +2533,11 @@ export function createGameController(opts = {}) {
       if ($('btn-next-dig-label')) $('btn-next-dig-label').textContent = R.nextDig.label;
     }
     syncLayoutAll({ immediate: true }); renderAssayList(); syncAria(); renderer.requestRender();
+    if (R.assayWord) {
+      const r0 = $(`assay-row-${R.assayWord}`);
+      r0?.scrollIntoView?.({ block: 'nearest' });
+      if (!res.summaryExpanded) r0?.focus?.({ preventScroll: true });
+    }
     defs.ensureLoaded().then(() => { if (inAssayScreen() && R.assayWord) renderAssayDefinition(R.assayWord); }).catch(() => {});
     renderAssayDefinition(R.assayWord);
     if (retired?.then) return retired.then(() => getState());
@@ -2533,8 +2548,11 @@ export function createGameController(opts = {}) {
     const hint = $('assay-hint-line');
     const w = normalizeWord(word);
     const lookupLabel = w ? `Lookup ${w}` : 'Lookup word';
-    $('btn-assay-wordcheck')?.setAttribute?.('aria-label', lookupLabel);
-    $('btn-assay-wordcheck-mini')?.setAttribute?.('aria-label', lookupLabel);
+    for (const id of ['btn-assay-wordcheck', 'btn-assay-wordcheck-mini']) {
+      const b = $(id);
+      b?.setAttribute?.('aria-label', lookupLabel);
+      b?.setAttribute?.('title', lookupLabel);
+    }
     if (!card) return;
     if (!w) {
       card.setAttribute('hidden', '');
@@ -2743,6 +2761,7 @@ export function createGameController(opts = {}) {
       emp.setAttribute('role', 'status');
       const p = doc.createElement('p');
       p.className = 'assay-empty-state__text';
+      const empDest = R.assayTab === 'finds' && filteredAssay('near').length > 0 ? 'near' : 'all';
       p.textContent = R.filterCube >= 0
         ? 'No words in this tab use that cube — clear filter or check All.'
         : R.assayTab === 'veins' && R.ruleset === 'classic'
@@ -2751,12 +2770,12 @@ export function createGameController(opts = {}) {
             ? (R.ruleset === 'classic' ? 'No finds claimed yet — check Near or All to trace words on this tray.' : 'No finds claimed yet — check Near or Veins to trace high-value words on this tray.')
             : 'No matching words in this tab — check All tray words.';
       const go = doc.createElement('button');
-      go.id = R.filterCube >= 0 ? 'btn-assay-empty-clear' : R.assayTab === 'finds' ? 'btn-assay-empty-near' : 'btn-assay-empty-all';
+      go.id = R.filterCube >= 0 ? 'btn-assay-empty-clear' : empDest === 'near' ? 'btn-assay-empty-near' : 'btn-assay-empty-all';
       go.type = 'button';
       go.className = 'btn btn--secondary btn--mini';
       const surf = doc.createElement('span');
       surf.className = 'btn__surface';
-      surf.textContent = R.filterCube >= 0 ? 'Clear Filter' : R.assayTab === 'finds' ? (R.ruleset === 'classic' ? 'Check Near' : 'Check Near & Veins') : 'Check All Words';
+      surf.textContent = R.filterCube >= 0 ? 'Clear Filter' : empDest === 'near' ? (R.ruleset === 'classic' ? 'Check Near' : 'Check Near & Veins') : 'Check All Words';
       go.appendChild(surf);
       go.addEventListener('focus', () => go.scrollIntoView?.({ block: 'nearest' }));
       go.addEventListener('click', () => {
@@ -2765,9 +2784,8 @@ export function createGameController(opts = {}) {
           clearCubeFilter();
           if (focused) $(`ftab-${R.assayTab}`)?.focus?.({ preventScroll: true });
         } else {
-          const dest = R.assayTab === 'finds' ? 'near' : 'all';
-          selectAssayTab(dest);
-          if (focused) $(`ftab-${dest}`)?.focus?.({ preventScroll: true });
+          selectAssayTab(empDest);
+          if (focused) $(`ftab-${empDest}`)?.focus?.({ preventScroll: true });
         }
       });
       emp.appendChild(go);
@@ -2776,6 +2794,21 @@ export function createGameController(opts = {}) {
       return;
     }
     const PAGE_LIMIT = 120;
+    let selIdx = R.assayWord ? items.findIndex((e) => e.word === R.assayWord) : -1;
+    if (selIdx < 0 || (!R.assayShowAll && selIdx >= PAGE_LIMIT) || R.filterCube >= 0) {
+      const inPage = selIdx >= 0 && (R.assayShowAll || selIdx < PAGE_LIMIT);
+      const target = inPage ? items[selIdx] : items[0];
+      const changed = R.assayWord !== target.word;
+      R.assayWord = target.word;
+      const view = resolveAssayRoute(target, { forSelection: true });
+      R.assayPath = [...view.path];
+      if (changed || R.filterCube >= 0) {
+        ui.setAssayForensicsMeta({ selectedWord: target.word, forensicsTab: R.assayTab, assayShowAll: R.assayShowAll });
+        rig.startAssayPathCascade(view.path, { isSpecimen: target.isSpecimen });
+        renderer.setState({ assayPath: view.path, assayPathIsSpecimen: target.isSpecimen });
+        syncAria(); renderAssayDefinition(target.word); renderer.requestRender();
+      }
+    }
     const shown = R.assayShowAll || items.length <= PAGE_LIMIT ? items : items.slice(0, PAGE_LIMIT);
     for (const it of shown) {
       const btn = doc.createElement('button'); btn.type = 'button';
@@ -2853,6 +2886,10 @@ export function createGameController(opts = {}) {
     const entry = R.assayEntries.find((e) => e.word === normalizeWord(raw));
     if (!entry) return null;
     R.assayWord = entry.word;
+    if (!R.assayShowAll && filteredAssay().findIndex((e) => e.word === entry.word) >= 120) {
+      R.assayShowAll = true;
+      renderAssayList();
+    }
     ui.setAssayForensicsMeta({ selectedWord: entry.word, forensicsTab: R.assayTab, assayShowAll: R.assayShowAll });
     const view = resolveAssayRoute(entry, { forSelection: true });
     const path = view.path;
