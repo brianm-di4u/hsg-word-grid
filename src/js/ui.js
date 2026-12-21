@@ -175,7 +175,8 @@ export function formatTracePreviewModel(i = {}) {
   if (ph === 'reject') {
     return Object.freeze({ phase: 'reject', text: formatRejectionCopy(i.reason, g), isLongWord: false, veinBadge: null, showTabChip: false, showClaimChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
   }
-  const text = i.glintActive
+  const text = i.emptyNotice ? String(i.emptyNotice)
+    : i.glintActive
     ? (Number(i.glintWordLen) >= 5 ? 'Glint: 5+ letter word starts here' : 'Glint: word starts here')
     : i.showRivalRuleCue
       ? (rs === 'classic' ? `Contested words cancel to 0 pts — find unique ${minL}+ letter words!` : `Contested words cancel to 0 pts — find unique ${minL}+ letter veins!`)

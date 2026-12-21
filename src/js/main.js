@@ -1371,6 +1371,7 @@ export function createGameController(opts = {}) {
   }
 
   function showEmptyPreview() {
+    if (R.active && R.board && input.getState().chain?.length) { syncActiveTracePreview(); return; }
     const sv = storage.getState(), ob = sv.onboarding;
     ui.updateTracePreview({
       phase: 'empty', gridSize: R.gridSize, ruleset: R.ruleset, primaryInput: R.primaryInput, tapOnly: Boolean(sv.settings.tapOnly),
@@ -2208,8 +2209,8 @@ export function createGameController(opts = {}) {
     });
     if (!res.available) {
       if (res.reason === 'all_common_found') {
-        ui.updateTracePreview({ phase: 'empty', gridSize: R.gridSize, ruleset: R.ruleset, glintActive: false });
-        if ($('trace-text')) $('trace-text').textContent = res.message;
+        if (input.getState().chain?.length) syncActiveTracePreview();
+        else ui.updateTracePreview({ phase: 'empty', gridSize: R.gridSize, ruleset: R.ruleset, glintActive: false, emptyNotice: res.message });
         syncHud(); ariaGrid.getAnnouncer().announcePolite(res.message);
       }
       return res;
@@ -2218,7 +2219,7 @@ export function createGameController(opts = {}) {
     R.glintCube = res.targetCube; R.glintLen = res.length;
     renderer.setState({ glintCellIndex: R.glintCube }); syncHud(); syncAria();
     saveCurrentActiveRun(false);
-    ui.updateTracePreview({ phase: 'empty', gridSize: R.gridSize, ruleset: R.ruleset, glintActive: true, glintWordLen: res.length });
+    syncActiveTracePreview();
     audio.playCue('relaxed_glint', { cube: res.targetCube, remaining: R.glintsLeft });
     ariaGrid.getAnnouncer().announcePolite(res.message);
     return res;
