@@ -2584,7 +2584,8 @@ export function createGameController(opts = {}) {
       badgeEl.setAttribute('data-spec', isSpec ? '1' : '0');
       if (entry) {
         const view = resolveAssayRoute(entry);
-        const stLbl = entry.status === 'claimed' ? `Claimed +${entry.points}` : entry.status === 'contested' ? `Contested · ${entry.grossPoints} gross · ✕ 0` : entry.status === 'rival' ? `Rival +${entry.rivalPoints ?? view.grossPoints}` : `Missed · +${view.grossPoints}`;
+        const rLbl = view.exploratory ? `Route +${view.grossPoints} · Rival +${entry.rivalPoints ?? view.grossPoints}` : `Rival +${entry.rivalPoints ?? view.grossPoints}`;
+        const stLbl = entry.status === 'claimed' ? `Claimed +${entry.points}` : entry.status === 'contested' ? `Contested · ${entry.grossPoints} gross · ✕ 0` : entry.status === 'rival' ? rLbl : `Missed · +${view.grossPoints}`;
         badgeEl.textContent = entry.spentSpecimen ? `✦ Card Banked · +${view.grossPoints}` : isSpec ? `✦ Specimen · ${stLbl}` : stLbl;
       } else {
         badgeEl.textContent = isSpec ? '✦ Specimen' : w.length >= 4 ? 'Valid · 4×4 & 5×5' : 'Valid · 4×4 only';
@@ -2725,41 +2726,46 @@ export function createGameController(opts = {}) {
     renderAssayDefinition(null); syncAria(); renderer.requestRender();
   }
 
-  function resolveAssayRoute(entry, { forSelection = false } = {}) {
-    if (!entry) return { path: [], grossPoints: 0, veinHits: 0, isBridge: false };
-    if ((entry.status === 'claimed' || entry.status === 'contested') && entry.path?.length) return { path: [...entry.path], grossPoints: entry.grossPoints, veinHits: entry.veinHits, isBridge: entry.isBridge };
-    if (R.filterCube < 0 && entry.status === 'rival' && entry.rivalPath?.length) return { path: [...entry.rivalPath], grossPoints: entry.grossPoints, veinHits: entry.rivalVeinHits, isBridge: entry.rivalIsBridge };
+  let fcKey = '', fcMap = null;
+  function resolveAssayRoute(e, { forSelection = false } = {}) {
+    const mk = (p, g, v, b, ex = false) => ({ path: p, grossPoints: g, veinHits: v, isBridge: b, exploratory: ex });
+    if (!e) return mk([], 0, 0, false);
+    if ((e.status === 'claimed' || e.status === 'contested') && e.path?.length) return mk([...e.path], e.grossPoints, e.veinHits, e.isBridge);
+    if (e.status === 'rival' && e.rivalPath?.length && (R.filterCube < 0 || e.rivalPath.includes(R.filterCube))) return mk([...e.rivalPath], e.grossPoints, e.rivalVeinHits, e.rivalIsBridge);
     if (R.filterCube >= 0 && R.board) {
-      const all = findWordPaths(R.board.faces, entry.word, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: R.rotation });
-      const hit = all.find((p) => p.path.includes(R.filterCube)) || all[0];
-      if (hit) {
-        const sc = scoreWord({ word: entry.word, veinHits: hit.veinHits, gridSize: R.gridSize, ruleset: R.ruleset, specimenCardId: entry.specimenCardId, awardedSpecimenCards: R.awardedSpec });
-        return { path: [...hit.path], grossPoints: sc.totalPoints, veinHits: sc.veinHits, isBridge: sc.isBridge };
-      }
+      const k = `${R.run?.id || 0}:${R.filterCube}:${R.rotation}`;
+      if (fcKey !== k) { fcKey = k; fcMap = new Map(); }
+      const h0 = fcMap.get(e.word);
+      if (h0) return h0;
+      const h = findWordPaths(R.board.faces, e.word, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: R.rotation, mustInclude: R.filterCube })[0];
+      if (!h) return mk([], 0, 0, false);
+      const sc = scoreWord({ word: e.word, veinHits: h.veinHits, gridSize: R.gridSize, ruleset: R.ruleset, specimenCardId: e.specimenCardId, awardedSpecimenCards: R.awardedSpec });
+      const out = mk([...h.path], sc.totalPoints, sc.veinHits, sc.isBridge, e.status === 'rival');
+      fcMap.set(e.word, out);
+      return out;
     }
-    if (forSelection && R.board) {
-      const best = findBestPathForWord(R.board.faces, entry.word, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: R.rotation });
-      if (best) return { path: [...best.path], grossPoints: entry.grossPoints, veinHits: entry.veinHits, isBridge: entry.isBridge };
-    }
-    return { path: [...entry.path], grossPoints: entry.grossPoints, veinHits: entry.veinHits, isBridge: entry.isBridge };
+    const b = forSelection && R.board ? findBestPathForWord(R.board.faces, e.word, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: R.rotation }) : null;
+    return mk([...(b ? b.path : e.path)], e.grossPoints, e.veinHits, e.isBridge);
   }
 
   function filteredAssay(tab = R.assayTab) {
     let ls = R.assayEntries;
-    if (R.filterCube >= 0) { const bit = 1 << R.filterCube; ls = ls.filter((e) => (e.unionMask & bit) !== 0); }
+    const fc = R.filterCube >= 0;
+    if (fc) { const bit = 1 << R.filterCube; ls = ls.filter((e) => (e.unionMask & bit) !== 0 && resolveAssayRoute(e).path.length > 0); }
+    const vOf = (e) => (fc ? resolveAssayRoute(e) : e);
     if (tab === 'finds') return ls.filter((e) => e.status !== 'missed' || e.unearnedSpecimen);
     if (tab === 'near') {
       const roots = new Set(R.claims.map((c) => rootStem(c.word)));
       const need = R.rankInfo && !R.rankInfo.isCrown ? R.rankInfo.pointsToNext : 0;
       const nmWord = R.nearMiss?.word || null;
-      const near = ls.filter((e) => (e.status === 'missed' || e.status === 'rival') && (e.word === nmWord || roots.has(rootStem(e.word)) || (need > 0 && e.isCommon && e.grossPoints >= need) || e.unearnedSpecimen));
-      return near.length || R.filterCube >= 0 ? near : ls.filter((e) => (e.status === 'missed' || e.status === 'rival') && e.isCommon).slice(0, 30);
+      const near = ls.filter((e) => (e.status === 'missed' || e.status === 'rival') && (e.word === nmWord || roots.has(rootStem(e.word)) || (need > 0 && e.isCommon && vOf(e).grossPoints >= need) || e.unearnedSpecimen));
+      return near.length || fc ? near : ls.filter((e) => (e.status === 'missed' || e.status === 'rival') && e.isCommon).slice(0, 30);
     }
-    if (tab === 'veins') return R.ruleset === 'classic' ? [] : ls.filter((e) => e.isBridge || e.veinHits >= 1);
+    if (tab === 'veins') return R.ruleset === 'classic' ? [] : ls.filter((e) => { const v = vOf(e); return v.isBridge || v.veinHits >= 1; });
     return ls;
   }
 
-  function renderAssayList() {
+  function renderAssayList({ resync = false } = {}) {
     const box = $('assay-word-list');
     for (const b of $('assay-tabs')?.querySelectorAll?.('[role="tab"]') || []) {
       const on = b.getAttribute('data-tab') === R.assayTab;
@@ -2768,7 +2774,7 @@ export function createGameController(opts = {}) {
     if (!box || !doc?.createElement) return;
     if (box.replaceChildren) box.replaceChildren(); else box.textContent = '';
     const items = filteredAssay();
-    if (R.filterCube >= 0) { R.filterCount = items.length; syncAssayBar(); }
+    if (R.filterCube >= 0) { R.filterCount = items.length; ui.setAssayForensicsMeta({ filterLetter: R.filterLetter, filterCount: R.filterCount }); syncAssayBar(); }
     if (!items.length) {
       if (R.assayWord || R.assayPath.length) clearAssaySelection();
       const emp = doc.createElement('div');
@@ -2810,19 +2816,18 @@ export function createGameController(opts = {}) {
     }
     const PAGE_LIMIT = 120;
     let selIdx = R.assayWord ? items.findIndex((e) => e.word === R.assayWord) : -1;
-    if (selIdx < 0 || (!R.assayShowAll && selIdx >= PAGE_LIMIT) || R.filterCube >= 0) {
-      const inPage = selIdx >= 0 && (R.assayShowAll || selIdx < PAGE_LIMIT);
-      const target = inPage ? items[selIdx] : items[0];
-      const changed = R.assayWord !== target.word;
-      R.assayWord = target.word;
-      const view = resolveAssayRoute(target, { forSelection: true });
-      R.assayPath = [...view.path];
-      if (changed || R.filterCube >= 0) {
-        ui.setAssayForensicsMeta({ selectedWord: target.word, forensicsTab: R.assayTab, assayShowAll: R.assayShowAll });
-        rig.startAssayPathCascade(view.path, { isSpecimen: target.isSpecimen });
-        renderer.setState({ assayPath: view.path, assayPathIsSpecimen: target.isSpecimen });
-        syncAria(); renderAssayDefinition(target.word); renderer.requestRender();
-      }
+    if (resync && selIdx >= PAGE_LIMIT) R.assayShowAll = true;
+    const inPage = selIdx >= 0 && (R.assayShowAll || selIdx < PAGE_LIMIT);
+    const target = inPage ? items[selIdx] : items[0];
+    const selView = resolveAssayRoute(target, { forSelection: true });
+    const sameSel = R.assayWord === target.word && selView.path.length === R.assayPath.length && selView.path.every((v, i) => v === R.assayPath[i]);
+    R.assayWord = target.word;
+    R.assayPath = [...selView.path];
+    if (!sameSel || resync) {
+      ui.setAssayForensicsMeta({ selectedWord: target.word, forensicsTab: R.assayTab, assayShowAll: R.assayShowAll });
+      rig.startAssayPathCascade(selView.path, { isSpecimen: target.isSpecimen });
+      renderer.setState({ assayPath: selView.path, assayPathIsSpecimen: target.isSpecimen });
+      syncAria(); renderAssayDefinition(target.word); renderer.requestRender();
     }
     const shown = R.assayShowAll || items.length <= PAGE_LIMIT ? items : items.slice(0, PAGE_LIMIT);
     for (const it of shown) {
@@ -2855,11 +2860,12 @@ export function createGameController(opts = {}) {
       }
       const isRiv = it.status === 'rival';
       const view = R.filterCube >= 0 && (it.status === 'missed' || isRiv) ? resolveAssayRoute(it) : it;
-      const vh = isRiv && R.filterCube < 0 ? it.rivalVeinHits : view.veinHits;
-      const br = isRiv && R.filterCube < 0 ? it.rivalIsBridge : view.isBridge;
+      const vh = isRiv && !view.exploratory ? it.rivalVeinHits : view.veinHits;
+      const br = isRiv && !view.exploratory ? it.rivalIsBridge : view.isBridge;
       const tags = [];
       if (br) tags.push('3×'); else if (vh === 1) tags.push('2×');
-      tags.push(it.status === 'claimed' ? `+${it.points}` : it.status === 'contested' ? `✕ 0 (${it.grossPoints} gross)` : isRiv ? `Rival +${it.rivalPoints ?? view.grossPoints}` : `(${view.grossPoints})`);
+      const rTxt = `Rival +${it.rivalPoints ?? view.grossPoints}`;
+      tags.push(it.status === 'claimed' ? `+${it.points}` : it.status === 'contested' ? `✕ 0 (${it.grossPoints} gross)` : isRiv ? (view.exploratory ? `(${view.grossPoints}) · ${rTxt}` : rTxt) : `(${view.grossPoints})`);
       const ptsSpan = doc.createElement('span');
       ptsSpan.textContent = tags.join(' · ');
       ms.appendChild(ptsSpan);
@@ -2923,16 +2929,18 @@ export function createGameController(opts = {}) {
       if (tab) selectAssayTab(tab);
       return null;
     }
-    if (R.filterCube >= 0 && (entry.unionMask & (1 << R.filterCube)) === 0) {
-      clearCubeFilter();
+    let destTab = ['finds', 'near', 'veins', 'all'].includes(tab) ? tab : 'all';
+    const needMin = tab === 'near' && R.nearMiss?.word === entry.word ? R.nearMiss.wordPoints : 0;
+    if (R.filterCube >= 0 && ((entry.unionMask & (1 << R.filterCube)) === 0 || (needMin > 0 && resolveAssayRoute(entry).grossPoints < needMin) || !filteredAssay(destTab).some((e) => e.word === entry.word))) {
+      clearCubeFilter({ announce: false });
       ariaGrid.getAnnouncer().announcePolite(`Cube filter cleared to show ${entry.word}.`);
     }
     const prevTab = R.assayTab;
-    let destTab = ['finds', 'near', 'veins', 'all'].includes(tab) ? tab : 'all';
     if (!filteredAssay(destTab).some((e) => e.word === entry.word)) destTab = 'all';
     const destItems = filteredAssay(destTab);
     const idx = destItems.findIndex((e) => e.word === entry.word);
     R.assayTab = destTab;
+    R.assayWord = entry.word;
     if (idx >= 120) R.assayShowAll = true;
     ui.setAssayForensicsMeta({ forensicsTab: destTab, selectedWord: entry.word, assayShowAll: R.assayShowAll });
     ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS, { preserveFocus: Boolean(focusRow) });
@@ -2964,17 +2972,16 @@ export function createGameController(opts = {}) {
     if (!R.board || !Number.isInteger(idx) || idx < 0 || idx >= R.board.faces.length) return { applied: false, reason: 'invalid_cube' };
     if (R.filterCube === idx) return clearCubeFilter();
     R.filterCube = idx; R.filterLetter = R.board.faces[idx]; R.assayShowAll = false;
-    const bit = 1 << idx;
-    R.filterCount = R.assayEntries.filter((e) => (e.unionMask & bit) !== 0).length;
-    ui.setAssayForensicsMeta({ filterLetter: R.filterLetter, filterCount: R.filterCount, assayShowAll: false });
     if (ui.getScreen() === S.S10_ASSAY_BEAT1_2_SUMMARY) ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS);
-    renderAssayList();
+    renderAssayList({ resync: true });
+    ariaGrid.getAnnouncer().announcePolite(`Filtered by ${R.filterLetter}, ${R.filterCount} ${R.filterCount === 1 ? 'word' : 'words'}.`);
     return { applied: true, logicalIdx: idx, letter: R.filterLetter, count: R.filterCount };
   }
 
-  function clearCubeFilter() {
+  function clearCubeFilter({ announce = true } = {}) {
     R.filterCube = -1; R.filterLetter = null; R.filterCount = 0; R.assayShowAll = false;
-    ui.setAssayForensicsMeta({ filterLetter: null, filterCount: 0, assayShowAll: false }); syncAssayBar(); renderAssayList();
+    ui.setAssayForensicsMeta({ filterLetter: null, filterCount: 0, assayShowAll: false }); syncAssayBar(); renderAssayList({ resync: true });
+    if (announce) ariaGrid.getAnnouncer().announcePolite('Cube filter cleared.');
     return { applied: false, cleared: true };
   }
 

@@ -513,6 +513,7 @@ export function findWordPaths(faces, wordOrPrefix, opts = {}) {
   const rot = normalizeRotation(opts.rotation || 0);
   const allowTrailingQ = Boolean(opts.allowTrailingQ);
   const maxPaths = opts.maxPaths ?? 128;
+  const reqBit = Number.isInteger(opts.mustInclude) && opts.mustInclude >= 0 ? 1 << opts.mustInclude : 0;
   const adj = getNeighbors(gridSize);
 
   const normFaces = faces.map(normalizeFace);
@@ -538,6 +539,7 @@ export function findWordPaths(faces, wordOrPrefix, opts = {}) {
     pathBuf[depth] = idx;
 
     if (nextPos === target.length) {
+      if (reqBit && (nextMask & reqBit) === 0) return;
       const path = new Array(depth + 1);
       for (let k = 0; k <= depth; k++) path[k] = pathBuf[k];
       const veinHits = countVeinHits(path, veinIndices);
