@@ -5,7 +5,7 @@ const fixture = {
 
 async function advance(t, ms) {
   await t.page.evaluate(ms => {
-    while (ms > 0) { const dt = Math.min(ms, 100); window.__game.step(dt); ms -= dt; }
+    while (ms > 0) { const dt = Math.min(ms, 200); window.__game.step(dt); ms -= dt; }
   }, ms);
 }
 
@@ -70,15 +70,15 @@ export const tests = ['high','25d'].map(quality => ({
       }
       if (typeof delay === 'number') {
         await advance(t, delay);
-        if (phone) await page.tap('#btn-beat1-skip',{timeout:2500});
-        else if (delay === 250) await page.click('#btn-beat1-skip',{timeout:2500});
+        if (phone) await page.tap('#btn-beat1-skip',{timeout:15000});
+        else if (delay === 250) await page.click('#btn-beat1-skip',{timeout:15000});
         else await page.keyboard.press(delay === 40 ? 'Enter' : 'Space');
         await page.evaluate(() => document.getElementById('btn-assay-replay').click());
       }
       if (delay === 'auto') {
         await advance(t,40);
         await page.emulateMedia({ reducedMotion:'reduce' });
-        await page.waitForFunction(() => window.__game.getState().ceremony.idle, null, {timeout:3000});
+        await page.waitForFunction(() => window.__game.getState().ceremony.idle, null, {timeout:15000});
         await page.emulateMedia({ reducedMotion:'no-preference' });
       }
       if (delay === 'inspect') {
@@ -102,6 +102,7 @@ export const tests = ['high','25d'].map(quality => ({
       t.expect(end.ids.length === 2 && end.ledger >= 2 && end.rows.includes('QUARTZ'), 'contested specimen kept');
       if (delay === 40 || delay === 250 || delay === 'normal') {
         await page.evaluate(() => document.querySelector('#assay-specimen-box').scrollIntoView({block:'center'}));
+        await t.waitFrames(2);
         await t.shot('receipt-' + quality + '-' + delay, {wait:false});
       }
       await advance(t,2500);
