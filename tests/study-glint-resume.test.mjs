@@ -29,6 +29,14 @@ export const tests = [
       const snaps = [];
       for (let used = 0; used <= 3; used++) {
         await t.page.evaluate(() => __game.act('pause'));
+        await t.page.waitForFunction(
+          ([k, want]) => {
+            try { return JSON.parse(localStorage.getItem(k))?.activeRun?.glintsLeft === want; }
+            catch { return false; }
+          },
+          [SAVE_KEY, 3 - used],
+          { timeout: 3000 },
+        );
         const snap = await t.page.evaluate((k) => {
           const raw = localStorage.getItem(k);
           const parsed = JSON.parse(raw);
@@ -73,7 +81,14 @@ export const tests = [
 
         if (s.expected > 0) {
           await t.page.click('#btn-glint');
-          await t.waitFrames(1);
+          await t.page.waitForFunction(
+            ([k, want]) => {
+              try { return JSON.parse(localStorage.getItem(k))?.activeRun?.glintsLeft === want; }
+              catch { return false; }
+            },
+            [SAVE_KEY, s.expected - 1],
+            { timeout: 3000 },
+          );
           const after = await t.page.evaluate((k) => ({
             rem: __game.getState().glintsRemaining,
             saved: JSON.parse(localStorage.getItem(k)).activeRun.glintsLeft,
@@ -122,7 +137,14 @@ export const tests = [
       await t.waitFrames(2);
       t.equal(await t.page.evaluate(() => __game.getState().glintsRemaining), 3, 'Legacy null glintsLeft normalizes to 3');
       await t.page.click('#btn-glint');
-      await t.waitFrames(1);
+      await t.page.waitForFunction(
+        ([k, want]) => {
+          try { return JSON.parse(localStorage.getItem(k))?.activeRun?.glintsLeft === want; }
+          catch { return false; }
+        },
+        [SAVE_KEY, 2],
+        { timeout: 3000 },
+      );
       t.equal(await t.page.evaluate(() => __game.getState().glintsRemaining), 2, 'Legacy null decrements 3 -> 2 (not 0)');
       await t.page.reload({ waitUntil: 'domcontentloaded' });
       await waitReady(t.page);
