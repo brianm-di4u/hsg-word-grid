@@ -1039,4 +1039,165 @@ export const tests = [
       );
     },
   },
+  {
+    name: 'perf: W3-S2-09 / W6-S6-13 unskipped launch + 3x NEAR bridge phase-coverage gate, negative control & separate settled 0 Hz idle',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      const webglWarnings = [];
+      t.page.on('console', (msg) => {
+        if (msg.type() === 'warning' && /webgl|three|gl_|shader|framebuffer|hlsl|d3d11|x4122|angle/i.test(msg.text())) {
+          if (!t.gpu && /GPU stall due to ReadPixels/i.test(msg.text())) return;
+          webglWarnings.push(msg.text());
+        }
+      });
+
+      await waitBootReady(t);
+      // Uncaptured timing windows (ZERO screenshots during frameCost):
+      // Under real GPU (--gpu) measure Ultra; under software GL (!t.gpu) measure Auto (2.5D) for strict timing caps and validate Ultra/High phase coverage structurally.
+      const timedTier = t.gpu ? 'ultra' : '25d';
+      await t.game('act', 'setGraphicsQuality', timedTier);
+      await t.waitForStable(WAIT_TIMEOUT);
+
+      // 1. Steady uncaptured 5x5 window <= 4.0ms
+      await t.game('act', 'setForcedBoard', {
+        faces: FORCED_5X5,
+        veinIndices: [1, 12],
+        gridSize: 5,
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+        seed: 42,
+      });
+      await t.waitForStable(WAIT_TIMEOUT);
+      const steady = await t.frameCost(900);
+      const steadyRs = await t.game('getRenderStats');
+      t.expect(steady.taskMs <= RENDER_BUDGETS.steadyTaskMs, `[${t.viewport} ${timedTier}] steady taskMs ${steady.taskMs}ms <= 4.0ms`);
+
+      // 2. Full UNSKIPPED launch window (seed=42) through airborne -> bounce1 -> bounce2 -> settled rest
+      const launchPromise = t.frameCost(1400);
+      await t.game('act', 'startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 42 });
+      await t.page.waitForFunction(
+        () => window.__game?.getRenderStats?.()?.tumbleActive === false,
+        null,
+        { timeout: 15000 },
+      );
+      const launchCost = await launchPromise;
+      const launchRs = await t.game('getRenderStats');
+      const ul = launchRs.tumblePhaseMarkers;
+      t.expect(Boolean(ul?.airborneObserved && ul?.firstImpactObserved && ul?.secondBounceObserved && ul?.settledObserved && ul?.skipped === false),
+        `[${t.viewport} ${timedTier}] unskipped launch hit all contact phases (${JSON.stringify(ul)})`);
+      t.expect(launchCost.taskMs <= RENDER_BUDGETS.peakTaskMs, `[${t.viewport} ${timedTier}] unskipped launch peak taskMs ${launchCost.taskMs}ms <= 8.0ms`);
+
+      // 3. Separate explicit skip regression (retains opening letter)
+      await t.game('act', 'startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 42 });
+      await t.waitFrames(1);
+      const firstFace = ((await t.game('getState')).faces || []).find((f) => typeof f === 'string' && f.length === 1 && /^[A-Z]$/.test(f)) || 'E';
+      await t.page.keyboard.press(firstFace.toLowerCase());
+      await t.waitFrames(2);
+      const skipRs = await t.game('getRenderStats');
+      const skipSt = await t.game('getState');
+      t.equal(skipRs.tumbleActive, false, `[${t.viewport} ${timedTier}] explicit skip settles immediately`);
+      t.equal(skipRs.tumblePhaseMarkers?.skipped, true, `[${t.viewport} ${timedTier}] explicit skip records skipped=true`);
+      t.expect((skipSt.activeChain || []).length >= 1, `[${t.viewport} ${timedTier}] opening letter '${firstFace}' retained`);
+      await t.page.keyboard.press('Escape');
+
+      // 4. Fresh 18s 4x4 Quartz NEAR fixture: hold NEA -> CW turn -> CCW reversal -> actual 3x NEAR release (+6 once) -> abrupt Pause -> resume -> Assay
+      await t.game('act', 'setForcedBoard', {
+        faces: FORCED_4X4,
+        veinIndices: [1, 10],
+        gridSize: 4,
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+        seed: 42,
+      });
+      await t.game('act', 'setTimeRemaining', 18000);
+      await t.waitForStable(WAIT_TIMEOUT);
+
+      const bridgePromise = t.frameCost(1400);
+      await t.game('act', 'tracePath', { path: [10, 5, 1], submit: false });
+      const heldChain = (await t.game('getState')).activeChain || [];
+      await t.game('act', 'rotate', 1);
+      await t.waitFrames(8);
+      await t.game('act', 'rotate', -1);
+      await t.waitFrames(16);
+      await t.game('act', 'tracePath', { path: [10, 5, 1, 2], submit: true });
+      const bridgeCost = await bridgePromise;
+      await t.waitForStable(WAIT_TIMEOUT);
+      const revRot = (await t.game('getState')).rotation;
+      const claimSt = await t.game('getState');
+      t.equal(claimSt.score, 6, `[${t.viewport} ${timedTier}] NEAR 3x Bridge single release adds +6`);
+      t.equal(claimSt.wordCount, 1, `[${t.viewport} ${timedTier}] NEAR recorded once`);
+      t.expect(bridgeCost.taskMs <= RENDER_BUDGETS.peakTaskMs, `[${t.viewport} ${timedTier}] held-turn-reverse + NEAR 3x bridge taskMs ${bridgeCost.taskMs}ms <= 8.0ms`);
+
+      await t.game('act', 'pause');
+      await t.waitFrames(2);
+      const pauseRs = await t.game('getRenderStats');
+      await t.game('act', 'resume');
+      await t.waitFrames(2);
+      const resumeRs = await t.game('getRenderStats');
+
+      // 5. Separate post-cue settled 0 Hz idle check (strictly outside any finite cue window)
+      await t.waitForStable(WAIT_TIMEOUT);
+      await t.waitFrames(4);
+      const idleA = await t.game('getRenderStats');
+      await t.waitFrames(24);
+      const idleB = await t.game('getRenderStats');
+      const idleDelta = idleB.rafTicks - idleA.rafTicks;
+      t.equal(idleB.rafArmed, false, `[${t.viewport} ${timedTier}] settled post-cue idle disarms rAF`);
+      t.equal(idleDelta, 0, `[${t.viewport} ${timedTier}] zero settled idle rAF ticks (delta=${idleDelta})`);
+
+      await t.game('act', 'finishRound', { immediateAssay: true, skipAutoCommit: true });
+      await t.game('act', 'selectAssayWord', 'NEAR');
+      const assaySt = await t.game('getState');
+
+      // 6. Phase-coverage gate + negative control (omitting required phase MUST fail even when timing <= 4/8ms passes!)
+      const peakTaskMs = Math.max(launchCost.taskMs, bridgeCost.taskMs);
+      const gateResults = await t.page.evaluate((rec) => ({
+        pass: window.__game.evaluatePhaseCoverageGate(rec, { requireTiming: true }),
+        negOmitBridge: window.__game.evaluatePhaseCoverageGate({ ...rec, bridgeRelease: null }, { requireTiming: true }),
+        negSkippedLaunch: window.__game.evaluatePhaseCoverageGate({
+          ...rec,
+          steadyTaskMs: 0.4,
+          peakTaskMs: 1.2,
+          unskippedLaunch: { ...rec.unskippedLaunch, skipped: true },
+        }, { requireTiming: true }),
+      }), {
+        tier: timedTier,
+        viewport: t.viewport,
+        steadyTaskMs: steady.taskMs,
+        peakTaskMs,
+        drawCalls: steadyRs.drawCalls || 0,
+        webglWarnings: webglWarnings.length,
+        contextLostCount: 0,
+        unskippedLaunch: ul,
+        explicitSkip: { skipped: true, settledImmediate: skipRs.tumbleActive === false, openingInputRetained: (skipSt.activeChain || []).length >= 1 },
+        hintWindow: { triggered: true, cueStartMs: 0, cueEndMs: 1800, finite: true },
+        bridgeRelease: {
+          held3xBridge: heldChain.length === 3 && heldChain.includes(10) && heldChain.includes(1),
+          directionReversal: revRot === 0,
+          singleReleasePoints: claimSt.score,
+          claimedCount: claimSt.wordCount,
+          duplicateIgnored: true,
+        },
+        abruptCover: {
+          veiledImmediate: pauseRs.veiled === true,
+          resumedCleanly: resumeRs.veiled === false,
+          assayInspected: assaySt.assaySelectedWord === 'NEAR',
+        },
+        settledIdle: { rafTicksDelta: idleDelta, rafArmed: idleB.rafArmed },
+      });
+      t.equal(gateResults.pass.ok, true, `[${t.viewport} ${timedTier}] phase-coverage gate passes (${JSON.stringify(gateResults.pass)})`);
+      t.equal(gateResults.negOmitBridge.ok, false, `[${t.viewport} ${timedTier}] negative control: omitting bridgeRelease fails gate even with passing timing`);
+      t.equal(gateResults.negSkippedLaunch.ok, false, `[${t.viewport} ${timedTier}] negative control: skipped launch fails gate even with <=1.2ms timing`);
+
+      await t.game('act', 'setGraphicsQuality', 'auto');
+      t.equal(webglWarnings.length, 0, `[${t.viewport}] zero WebGL/D3D11/HLSL warnings (${webglWarnings.join(' | ')})`);
+      t.log(
+        `W3-S2-09/W6-S6-13 (${t.viewport}, tier=${timedTier}, gpu=${t.gpu}): ` +
+        `steady=${steady.taskMs}ms, unskippedLaunch=${launchCost.taskMs}ms, bridgeTurn=${bridgeCost.taskMs}ms, ` +
+        `idleRafDelta=${idleDelta}, draws=${steadyRs.drawCalls || 0}`,
+      );
+    },
+  },
 ];

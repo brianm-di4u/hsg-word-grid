@@ -5,6 +5,7 @@
 import { AUDIO, GRAPHICS_QUALITY } from './config.js';
 import { gameClock } from './clock.js';
 import { AUDIO_MANIFEST, renderAudioOffline } from './audio.js';
+import { evaluatePhaseCoverageGate } from './rig.js';
 
 export const GAME_HOOKS_VERSION = '1.1.0-wave3';
 
@@ -144,6 +145,7 @@ export function createGameHooks(controller, options = {}) {
     act(verb, payload) {
       return controller.act(verb, payload);
     },
+    evaluatePhaseCoverageGate,
   };
 
   return hooks;

@@ -34,7 +34,7 @@ import {
 } from './board.js';
 import { createRng, deriveSeed, normalizeSeed } from './rng.js';
 import { gameClock } from './clock.js';
-import { EASING, RENDER_MODES, inverseGridPivotPoint } from './rig.js';
+import { EASING, RENDER_MODES, inverseGridPivotPoint, createTumblePhaseTracker } from './rig.js';
 import { PROP_SPRITES_25D } from './prop-sprites-data.js';
 
 export const GLYPH_FACES = Object.freeze([
@@ -2594,6 +2594,7 @@ export function createTrayRenderer(options = {}) {
     onComplete: null,
     completeFired: false,
   };
+  const tumblePhaseTracker = createTumblePhaseTracker();
 
   let trayBaseCanvas = null;
   let cubeAtlasCanvas = null;
@@ -2780,11 +2781,12 @@ export function createTrayRenderer(options = {}) {
       ctx.restore();
     }
 
-    // 2. Frosted octagonal top crown (cubeAtlasCanvas blit at rest -> preserves drawImage Z-order!)
+    // 2. Frosted octagonal top crown (pre-baked cubeAtlasCanvas blit in rest, tumble, rotation & compression -> 0 per-frame gradients!)
     const bevelSx = (pose.bevelScaleX || 1) * (tumblePose ? (tumblePose.bevelScaleX || 1) : 1);
     const bevelSy = (pose.bevelScaleY || 1) * (tumblePose ? (tumblePose.bevelScaleY || 1) : 1);
     const isCompressed = Math.abs(bevelSx - 1) > 1e-4 || Math.abs(bevelSy - 1) > 1e-4;
-    if (Math.abs(thetaRad) < 1e-5 && !isCompressed && !tumblePose && cubeAtlasCanvas && CUBE_STATE_INDEX[state] != null) {
+    const hasBakedTile = Boolean(cubeAtlasCanvas && CUBE_STATE_INDEX[state] != null);
+    if (Math.abs(thetaRad) < 1e-5 && !isCompressed && !tumblePose && hasBakedTile) {
       const stIdx = CUBE_STATE_INDEX[state];
       const sx = stIdx * bakedPlan.cubeTilePx;
       ctx.drawImage(
@@ -2798,11 +2800,22 @@ export function createTrayRenderer(options = {}) {
     } else if (drawW > 1.5 && drawH > 1.5) {
       ctx.save();
       ctx.translate(cubeDrawX, cubeDrawY);
-      const minD = Math.max(1, Math.min(drawW, drawH));
-      const scaleX = bevelSx * (drawW / minD);
-      const scaleY = bevelSy * (drawH / minD);
-      ctx.scale(scaleX, scaleY);
-      drawOctagonBevel(ctx, 0, 0, minD, thetaRad, state, { ...MATERIAL_PARAMS, outerCut:layout.outerCut });
+      if (Math.abs(thetaRad) >= 1e-5) ctx.rotate(thetaRad);
+      if (hasBakedTile) {
+        const stIdx = CUBE_STATE_INDEX[state];
+        const sx = stIdx * bakedPlan.cubeTilePx;
+        const bw = drawW * bevelSx;
+        const bh = drawH * bevelSy;
+        ctx.drawImage(
+          cubeAtlasCanvas,
+          sx, 0, bakedPlan.cubeTilePx, bakedPlan.cubeTilePx,
+          -bw * 0.5, -bh * 0.5, bw, bh,
+        );
+      } else {
+        const minD = Math.max(1, Math.min(drawW, drawH));
+        ctx.scale(bevelSx * (drawW / minD), bevelSy * (drawH / minD));
+        drawOctagonBevel(ctx, 0, 0, minD, 0, state, { ...MATERIAL_PARAMS, outerCut: layout.outerCut });
+      }
       ctx.restore();
     }
 
@@ -3238,10 +3251,13 @@ export function createTrayRenderer(options = {}) {
     if (dt <= 0) return;
 
     if (tumble.active && tumble.plan) {
+      const prevElapsed = tumble.elapsedMs;
       tumble.elapsedMs += dt;
+      tumblePhaseTracker.observe(prevElapsed, tumble.elapsedMs, clock.now());
       if (tumble.elapsedMs >= tumble.durationMs) {
         tumble.elapsedMs = tumble.durationMs;
         tumble.active = false;
+        tumblePhaseTracker.complete(clock.now(), { skipped: false, reducedMotion: false });
         const cb = tumble.onComplete;
         tumble.onComplete = null;
         if (!tumble.completeFired) {
@@ -3336,6 +3352,7 @@ export function createTrayRenderer(options = {}) {
     tumble.plan = tumblePlan;
     tumble.durationMs = tumblePlan.durationMs;
     tumble.completeFired = false;
+    tumblePhaseTracker.begin(tumblePlan, clock.now());
 
     const reduced = (opts.motionProfile || viewState.motionProfile) === 'reduced' || Boolean(opts.instant);
     if (reduced) {
@@ -3343,6 +3360,7 @@ export function createTrayRenderer(options = {}) {
       tumble.elapsedMs = tumblePlan.durationMs;
       tumble.onComplete = null;
       tumble.completeFired = true;
+      tumblePhaseTracker.complete(clock.now(), { skipped: false, reducedMotion: true });
       renderFrame();
       stopIdleRaf();
       if (typeof opts.onComplete === 'function') {
@@ -3375,6 +3393,7 @@ export function createTrayRenderer(options = {}) {
     if (!tumble.active) return false;
     tumble.elapsedMs = tumble.durationMs;
     tumble.active = false;
+    tumblePhaseTracker.complete(clock.now(), { skipped: true, reducedMotion: false });
     const cb = tumble.onComplete;
     tumble.onComplete = null;
     renderFrame();
@@ -3591,6 +3610,7 @@ export function createTrayRenderer(options = {}) {
       tumbleElapsedMs: Math.round(tumble.elapsedMs),
       tumbleDurationMs: tumble.durationMs,
       tumbleProgress: tumble.durationMs > 0 ? +(Math.min(1, Math.max(0, tumble.elapsedMs / tumble.durationMs))).toFixed(3) : 1,
+      tumblePhaseMarkers: tumblePhaseTracker.snapshot(),
       orientationMode: board.orientationMode,
       topTaper: stageMetrics.topTaper,
       tableArtLoaded: Boolean(tableArtImage),

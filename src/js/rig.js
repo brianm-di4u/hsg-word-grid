@@ -1700,3 +1700,218 @@ export function createTrayRig(options = {}) {
     getLandingTimestamps: () => [...veilAnim.landingTimestampsMs],
   };
 }
+
+// ── W3-S2-09 / W6-S6-13 Tumble Phase Telemetry & Benchmark Coverage Gate ──────
+export function createTumblePhaseTracker() {
+  let state = {
+    airborneObserved: false,
+    firstImpactObserved: false,
+    secondBounceObserved: false,
+    settledObserved: false,
+    skipped: false,
+    reducedMotion: false,
+    airborneFrameCount: 0,
+    impactFrameCount: 0,
+    bounce2FrameCount: 0,
+    launchTimestampMs: null,
+    firstImpactTimestampMs: null,
+    secondBounceTimestampMs: null,
+    settledTimestampMs: null,
+  };
+  let minStartMs = 0;
+  let minBounce1Ms = 0;
+  let minBounce2Ms = 0;
+  let maxSettleMs = 0;
+
+  function begin(plan, nowMs = 0) {
+    const cubes = Array.isArray(plan?.cubes) ? plan.cubes : [];
+    let sMin = Infinity;
+    let b1Min = Infinity;
+    let b2Min = Infinity;
+    let endMax = 0;
+    for (let i = 0; i < cubes.length; i++) {
+      const c = cubes[i];
+      const st = Number.isFinite(c.startMs) ? c.startMs : (Number.isFinite(c.delayMs) ? c.delayMs : 0);
+      const b1 = Number.isFinite(c.bounce1AtMs) ? c.bounce1AtMs : (Number.isFinite(c.landMs) ? c.landMs : 350);
+      const b2 = Number.isFinite(c.bounce2AtMs) ? c.bounce2AtMs : (b1 + 120);
+      const se = Number.isFinite(c.settleAtMs) ? c.settleAtMs : (Number.isFinite(c.settleMs) ? c.settleMs : (plan?.durationMs || 820));
+      if (st < sMin) sMin = st;
+      if (b1 < b1Min) b1Min = b1;
+      if (b2 < b2Min) b2Min = b2;
+      if (se > endMax) endMax = se;
+    }
+    minStartMs = Number.isFinite(sMin) ? sMin : 0;
+    minBounce1Ms = Number.isFinite(b1Min) ? b1Min : 300;
+    minBounce2Ms = Number.isFinite(b2Min) ? b2Min : 480;
+    maxSettleMs = endMax > 0 ? endMax : (plan?.durationMs || 820);
+    const ts = Number.isFinite(nowMs) ? Math.round(nowMs) : 0;
+    state = {
+      airborneObserved: false,
+      firstImpactObserved: false,
+      secondBounceObserved: false,
+      settledObserved: false,
+      skipped: false,
+      reducedMotion: false,
+      airborneFrameCount: 0,
+      impactFrameCount: 0,
+      bounce2FrameCount: 0,
+      launchTimestampMs: ts,
+      firstImpactTimestampMs: null,
+      secondBounceTimestampMs: null,
+      settledTimestampMs: null,
+    };
+  }
+
+  function observe(prevElapsedMs, currElapsedMs, nowMs = 0) {
+    const prev = Math.max(0, Number(prevElapsedMs) || 0);
+    const curr = Math.max(prev, Number(currElapsedMs) || 0);
+    const ts = Number.isFinite(nowMs) ? Math.round(nowMs) : 0;
+
+    // Airborne window: interval intersects (minStartMs, minBounce1Ms)
+    if (curr > minStartMs && prev < minBounce1Ms) {
+      state.airborneObserved = true;
+      state.airborneFrameCount++;
+    }
+    // First impact window: interval reaches or crosses minBounce1Ms before minBounce2Ms (or spans across minBounce1Ms)
+    if (curr >= minBounce1Ms && prev < minBounce2Ms) {
+      if (!state.firstImpactObserved) state.firstImpactTimestampMs = ts;
+      state.firstImpactObserved = true;
+      state.impactFrameCount++;
+    }
+    // Second bounce window: interval reaches or crosses minBounce2Ms before full settle
+    if (curr >= minBounce2Ms && prev < maxSettleMs) {
+      if (!state.secondBounceObserved) state.secondBounceTimestampMs = ts;
+      state.secondBounceObserved = true;
+      state.bounce2FrameCount++;
+    }
+  }
+
+  function complete(nowMs = 0, { skipped = false, reducedMotion = false } = {}) {
+    const ts = Number.isFinite(nowMs) ? Math.round(nowMs) : 0;
+    state.skipped = Boolean(skipped);
+    state.reducedMotion = Boolean(reducedMotion);
+    if (skipped) {
+      state.settledObserved = false;
+      state.settledTimestampMs = ts;
+      return;
+    }
+    state.settledObserved = true;
+    state.settledTimestampMs = ts;
+  }
+
+  function snapshot() {
+    return { ...state };
+  }
+
+  return { begin, observe, complete, snapshot };
+}
+
+export function evaluatePhaseCoverageGate(record, opts = {}) {
+  const missingPhases = [];
+  const r = record && typeof record === 'object' ? record : {};
+  const requireTiming = opts.requireTiming !== false;
+  const maxSteadyTaskMs = Number.isFinite(opts.maxSteadyTaskMs) ? opts.maxSteadyTaskMs : 4.0;
+  const maxPeakTaskMs = Number.isFinite(opts.maxPeakTaskMs) ? opts.maxPeakTaskMs : 8.0;
+  const maxActiveDraws = Number.isFinite(opts.maxActiveDraws) ? opts.maxActiveDraws : 90;
+
+  const ul = r.unskippedLaunch;
+  if (!ul || typeof ul !== 'object') {
+    missingPhases.push('unskippedLaunch');
+  } else {
+    if (!ul.airborneObserved) missingPhases.push('unskippedLaunch:airborne');
+    if (!ul.firstImpactObserved) missingPhases.push('unskippedLaunch:firstImpact');
+    if (!ul.secondBounceObserved) missingPhases.push('unskippedLaunch:secondBounce');
+    if (!ul.settledObserved) missingPhases.push('unskippedLaunch:settled');
+    if (ul.skipped !== false) missingPhases.push('unskippedLaunch:not_skipped');
+    if (
+      Number.isFinite(ul.launchTimestampMs)
+      && Number.isFinite(ul.firstImpactTimestampMs)
+      && Number.isFinite(ul.secondBounceTimestampMs)
+      && Number.isFinite(ul.settledTimestampMs)
+    ) {
+      if (
+        !(ul.launchTimestampMs <= ul.firstImpactTimestampMs
+          && ul.firstImpactTimestampMs <= ul.secondBounceTimestampMs
+          && ul.secondBounceTimestampMs <= ul.settledTimestampMs)
+      ) {
+        missingPhases.push('unskippedLaunch:timestampOrder');
+      }
+    } else {
+      missingPhases.push('unskippedLaunch:timestamps');
+    }
+  }
+
+  const es = r.explicitSkip;
+  if (!es || typeof es !== 'object') {
+    missingPhases.push('explicitSkip');
+  } else {
+    if (!es.skipped) missingPhases.push('explicitSkip:skipped');
+    if (!es.settledImmediate) missingPhases.push('explicitSkip:settledImmediate');
+    if (!es.openingInputRetained) missingPhases.push('explicitSkip:openingInputRetained');
+  }
+
+  const hw = r.hintWindow;
+  if (!hw || typeof hw !== 'object') {
+    missingPhases.push('hintWindow');
+  } else {
+    if (!hw.triggered) missingPhases.push('hintWindow:triggered');
+    if (!hw.finite) missingPhases.push('hintWindow:finite');
+    if (!(Number.isFinite(hw.cueStartMs) && Number.isFinite(hw.cueEndMs) && hw.cueEndMs >= hw.cueStartMs)) {
+      missingPhases.push('hintWindow:timestamps');
+    }
+  }
+
+  const br = r.bridgeRelease;
+  if (!br || typeof br !== 'object') {
+    missingPhases.push('bridgeRelease');
+  } else {
+    if (!br.held3xBridge) missingPhases.push('bridgeRelease:held3xBridge');
+    if (!br.directionReversal) missingPhases.push('bridgeRelease:directionReversal');
+    if (br.singleReleasePoints !== 6) missingPhases.push('bridgeRelease:singleReleasePoints');
+    if (br.claimedCount !== 1) missingPhases.push('bridgeRelease:claimedCount');
+    if (br.duplicateIgnored === false) missingPhases.push('bridgeRelease:duplicateIgnored');
+  }
+
+  const ac = r.abruptCover;
+  if (!ac || typeof ac !== 'object') {
+    missingPhases.push('abruptCover');
+  } else {
+    if (!ac.veiledImmediate) missingPhases.push('abruptCover:veiledImmediate');
+    if (!ac.resumedCleanly) missingPhases.push('abruptCover:resumedCleanly');
+    if (!ac.assayInspected) missingPhases.push('abruptCover:assayInspected');
+  }
+
+  const si = r.settledIdle;
+  if (!si || typeof si !== 'object') {
+    missingPhases.push('settledIdle');
+  } else {
+    if (si.rafTicksDelta !== 0) missingPhases.push('settledIdle:rafTicksZero');
+    if (si.rafArmed !== false) missingPhases.push('settledIdle:rafDisarmed');
+  }
+
+  const timingFailures = [];
+  if (requireTiming) {
+    if (Number.isFinite(r.steadyTaskMs) && r.steadyTaskMs > maxSteadyTaskMs) {
+      timingFailures.push(`steadyTaskMs:${r.steadyTaskMs}>${maxSteadyTaskMs}`);
+    }
+    if (Number.isFinite(r.peakTaskMs) && r.peakTaskMs > maxPeakTaskMs) {
+      timingFailures.push(`peakTaskMs:${r.peakTaskMs}>${maxPeakTaskMs}`);
+    }
+  }
+  if (Number.isFinite(r.drawCalls) && r.drawCalls > maxActiveDraws) {
+    timingFailures.push(`drawCalls:${r.drawCalls}>${maxActiveDraws}`);
+  }
+  if (Number.isFinite(r.webglWarnings) && r.webglWarnings > 0) {
+    timingFailures.push(`webglWarnings:${r.webglWarnings}`);
+  }
+  if (Number.isFinite(r.contextLostCount) && r.contextLostCount > 0) {
+    timingFailures.push(`contextLostCount:${r.contextLostCount}`);
+  }
+
+  return {
+    ok: missingPhases.length === 0 && timingFailures.length === 0,
+    missingPhases,
+    timingFailures,
+  };
+}
+

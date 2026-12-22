@@ -33,7 +33,7 @@ import {
 import { createRng, deriveSeed, normalizeSeed } from './rng.js';
 import { gameClock } from './clock.js';
 import { MOTE_PALETTE } from './particles.js';
-import { EASING, RENDER_MODES } from './rig.js';
+import { EASING, RENDER_MODES, createTumblePhaseTracker } from './rig.js';
 
 export const TUMBLE_3D_DURATION_MS = 780;
 export const VEIL_LIFT_DURATION_MS = 190;
@@ -4640,6 +4640,7 @@ export function createBoard3DRenderer(options = {}) {
     onComplete: null,
     completeFired: false,
   };
+  const tumblePhaseTracker = createTumblePhaseTracker();
 
   const rotAnim = {
     active: false,
@@ -6059,10 +6060,13 @@ export function createBoard3DRenderer(options = {}) {
     if (dt <= 0) return;
 
     if (tumble.active && tumble.plan) {
+      const prevElapsed = tumble.elapsedMs;
       tumble.elapsedMs += dt;
+      tumblePhaseTracker.observe(prevElapsed, tumble.elapsedMs, clock.now());
       if (tumble.elapsedMs >= tumble.durationMs) {
         tumble.elapsedMs = tumble.durationMs;
         tumble.active = false;
+        tumblePhaseTracker.complete(clock.now(), { skipped: false, reducedMotion: false });
         const cb = tumble.onComplete;
         tumble.onComplete = null;
         if (!tumble.completeFired) {
@@ -6175,6 +6179,7 @@ export function createBoard3DRenderer(options = {}) {
     tumble.plan = plan;
     tumble.durationMs = plan.durationMs;
     tumble.completeFired = false;
+    tumblePhaseTracker.begin(plan, clock.now());
 
     const reduced = (opts.motionProfile || state.motionProfile) === 'reduced' || Boolean(opts.instant);
     if (reduced) {
@@ -6182,6 +6187,7 @@ export function createBoard3DRenderer(options = {}) {
       tumble.elapsedMs = plan.durationMs;
       tumble.onComplete = null;
       tumble.completeFired = true;
+      tumblePhaseTracker.complete(clock.now(), { skipped: false, reducedMotion: true });
       renderFrame();
       stopIdleRaf();
       if (typeof opts.onComplete === 'function') {
@@ -6214,6 +6220,7 @@ export function createBoard3DRenderer(options = {}) {
     if (!tumble.active) return false;
     tumble.elapsedMs = tumble.durationMs;
     tumble.active = false;
+    tumblePhaseTracker.complete(clock.now(), { skipped: true, reducedMotion: false });
     const cb = tumble.onComplete;
     tumble.onComplete = null;
     renderFrame();
@@ -6973,6 +6980,7 @@ export function createBoard3DRenderer(options = {}) {
       tumbleElapsedMs: Math.round(tumble.elapsedMs),
       tumbleDurationMs: tumble.durationMs,
       tumbleProgress: tumble.durationMs > 0 ? +(clamp01(tumble.elapsedMs / tumble.durationMs)).toFixed(3) : 1,
+      tumblePhaseMarkers: tumblePhaseTracker.snapshot(),
       sideWallMode: tumble.active ? 'tumble_glyphs' : 'settled_frosted',
       rotation: rig ? rig.getRotation() : state.rotation,
       rotating: rotAnim.active || Boolean(rig && rig.isRotating()),
