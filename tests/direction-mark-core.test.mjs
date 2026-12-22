@@ -82,7 +82,7 @@ async function measureUnderlineCores(t, targets) {
       // Isolate orientation bar band (strictly below glyph body) and adjacent crown backing to its left/right
       // 3D crown spans ~0.78 of projected cell footprint; 2.5D spans full cell face.
       const vMin = tgt.engine === '3d' ? 0.14 : 0.16;
-      const vMax = tgt.engine === '3d' ? 0.24 : 0.26;
+      const vMax = tgt.engine === '3d' ? 0.24 : 0.30;
       const markLums = [];
       for (let vi = 0; vi <= 10; vi++) {
         const v = vMin + (vMax - vMin) * (vi / 10);

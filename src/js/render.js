@@ -1029,7 +1029,7 @@ export function compute25DUnderlineLayout(baseDim, opts = {}) {
   const rawH = Math.max(minCssBarH, S * (isAssay ? 0.058 : 0.056));
   const h = Math.max(2.5, Math.round(rawH * dpr) / dpr);
   const w = Math.max(6, Math.round(S * (isAssay ? 0.26 : 0.28) * dpr) / dpr);
-  const centerY = S * (isAssay ? 0.205 : 0.212);
+  const centerY = S * (isAssay ? (S >= 60 ? 0.295 : S >= 48 ? 0.278 : 0.205) : 0.212);
   const x = Math.round((-w * 0.5) * dpr) / dpr;
   const y = Math.round((centerY - h * 0.5) * dpr) / dpr;
   const glyphLift = -S * (isAssay ? 0.020 : 0.026);
