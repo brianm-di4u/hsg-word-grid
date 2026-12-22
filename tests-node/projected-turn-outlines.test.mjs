@@ -311,8 +311,17 @@ test('W3-S4-02: mid-turn draw uses single-transformed octagons, attached walls, 
 
   const ops = mainCanvas._ctx.ops;
   // 1. Verify glyphs are drawn isotropically (|scaleX| === |scaleY| on glyph transform matrix!)
-  const activeGlyphCanvas = canvases[3]; // 0=main, 1=trayBase, 2=cubeAtlas, 3=activeGlyph (or wallStrip)
-  const glyphDraws = ops.filter((o) => o.op === 'drawImage' && o.img && o.img !== canvases[1] && o.img !== canvases[2] && o.dw > 0 && o.dh > 0 && o.dw === o.dh);
+  const glyphDraws = ops.filter(
+    (o) =>
+      o.op === 'drawImage' &&
+      o.img &&
+      o.img !== canvases[1] &&
+      o.img !== canvases[2] &&
+      !(o.img.width === 48 && o.img.height === 32) &&
+      o.dw > 1 &&
+      o.dh > 1 &&
+      o.dw === o.dh,
+  );
   assert.ok(glyphDraws.length >= 16, `all 16 glyphs drawn isotropically at 45 deg (found ${glyphDraws.length})`);
   for (const gd of glyphDraws) {
     const sx = Math.hypot(gd.mat[0], gd.mat[1]);

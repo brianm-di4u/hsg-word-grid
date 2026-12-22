@@ -697,7 +697,14 @@ export function computeAtlasPlan(layout) {
   const assayGlyphAtlasH = assayGlyphPx * glyphRows;
   const assayGlyphBytes = assayGlyphAtlasW * assayGlyphAtlasH * 4;
 
-  const atlasVramBytes = cubeAtlasBytes + activeGlyphBytes + assayGlyphBytes;
+  // W3-S4-03 / W3-S2-08 / W3-S5-04: Bounded pre-baked quartz wall strip atlas
+  // (4 material classes x 3 NW lighting columns x 4px wide x 32px tall = 48x32 = 6,144 B)
+  const wallStripColW = 4;
+  const wallStripW = 4 * 3 * wallStripColW;
+  const wallStripH = 32;
+  const wallStripBytes = wallStripW * wallStripH * 4;
+
+  const atlasVramBytes = cubeAtlasBytes + activeGlyphBytes + assayGlyphBytes + wallStripBytes;
 
   let mainW;
   let mainH;
@@ -771,6 +778,10 @@ export function computeAtlasPlan(layout) {
     assayGlyphPx,
     assayGlyphAtlasW,
     assayGlyphAtlasH,
+    wallStripColW,
+    wallStripW,
+    wallStripH,
+    wallStripBytes,
     mainVramBytes,
     trayBaseVramBytes,
     cubeAtlasBytes,
@@ -2661,7 +2672,60 @@ export function bakeGlyphAtlases(activeCtx, assayCtx, plan, layout) {
   return { glyphsBaked: GLYPH_FACES.length, microDeboss };
 }
 
-// Extruded 3D quartz cube side walls + grounded SE pocket cast shadow (zero shadowBlur!)
+// W3-S4-03 / W3-S2-08 / W3-S5-04: Bounded pre-baked quartz wall strip palettes (0.00% amethyst)
+export const WALL_STRIP_PALETTES = Object.freeze([
+  // 0: clear Mount Ida quartz (idle)
+  { id: 'clear', frontTop: '#CCDCE2', frontBot: '#93A6AE', leftBevel: '#E0EDF2', rightBevel: '#7E9199', rimEdge: '#5B6D74' },
+  // 1: thermal teal vein / active / bridge
+  { id: 'vein', frontTop: '#C5E0DB', frontBot: '#8EB8B2', leftBevel: '#DDF0EC', rightBevel: '#76A09A', rimEdge: '#174A54' },
+  // 2: assay_path_lit
+  { id: 'assay_lit', frontTop: '#DCECE8', frontBot: '#AEC6C1', leftBevel: '#EDF6F4', rightBevel: '#94AEA8', rimEdge: '#516662' },
+  // 3: assay_dim (strictly flat matte)
+  { id: 'assay_dim', frontTop: '#7E837B', frontBot: '#686D66', leftBevel: '#878C84', rightBevel: '#6E736C', rimEdge: '#5B605A' },
+]);
+
+export function resolveWallStripClass(state) {
+  if (state === 'assay_dim') return 3;
+  if (state === 'assay_path_lit') return 2;
+  if (
+    state === 'vein_2x' ||
+    state === 'active_body' ||
+    state === 'active_head' ||
+    state === 'bridge_3x' ||
+    state === 'bridge_3x_head'
+  ) {
+    return 1;
+  }
+  return 0;
+}
+
+// Bake 4 surface classes x 3 NW lighting columns (sunlit / front / shaded) once during rebuildAtlases()
+export function bakeWallStripAtlas(ctx, plan) {
+  const colW = plan.wallStripColW || 4;
+  const h = plan.wallStripH || 32;
+  ctx.save();
+  ctx.clearRect(0, 0, plan.wallStripW, h);
+  for (let c = 0; c < WALL_STRIP_PALETTES.length; c++) {
+    const p = WALL_STRIP_PALETTES[c];
+    const baseX = c * 3 * colW;
+    // Column 0: NW sunlit bevel wall
+    const gSun = makeLinearGrad(ctx, 0, 0, 0, h, [[0, p.leftBevel], [0.65, p.frontTop], [1, p.rimEdge]], p.leftBevel);
+    ctx.fillStyle = gSun;
+    ctx.fillRect(baseX, 0, colW, h);
+    // Column 1: Front mineral body wall
+    const gFront = makeLinearGrad(ctx, 0, 0, 0, h, [[0, p.frontTop], [0.55, p.frontBot], [1, p.rimEdge]], p.frontTop);
+    ctx.fillStyle = gFront;
+    ctx.fillRect(baseX + colW, 0, colW, h);
+    // Column 2: SE shaded crystal depth wall
+    const gShade = makeLinearGrad(ctx, 0, 0, 0, h, [[0, p.rightBevel], [0.65, p.frontBot], [1, p.rimEdge]], p.rightBevel);
+    ctx.fillStyle = gShade;
+    ctx.fillRect(baseX + colW * 2, 0, colW, h);
+  }
+  ctx.restore();
+  return { classesBaked: WALL_STRIP_PALETTES.length, width: plan.wallStripW, height: h };
+}
+
+// Extruded 3D quartz cube side walls + grounded SE pocket cast shadow (zero shadowBlur, zero per-frame gradients!)
 function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, opts = {}) {
   const chamferX = drawW * (opts.outerCut ?? MICRO_ANATOMY.chamferRatio);
   const chamferY = drawH * (opts.outerCut ?? MICRO_ANATOMY.chamferRatio);
@@ -2670,6 +2734,9 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
   const liftOffset = Number(opts.shadowShift) || 0;
   const shAlpha = opts.shadowAlpha != null ? opts.shadowAlpha : 1;
   const topPoly = Array.isArray(opts.topPoly) && opts.topPoly.length === 8 ? opts.topPoly : null;
+  const wallStripCanvas = opts.wallStripCanvas || null;
+  const wallStripColW = opts.wallStripColW || 4;
+  const wallStripH = opts.wallStripH || 32;
 
   // 1. Soft grounded SE drop shadow in pocket well (ZERO ctx.shadowBlur; tightens crisply on landing)
   const settledTightness = Math.max(0, 1 - Math.min(1, Math.abs(liftOffset) / 6));
@@ -2700,43 +2767,13 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
 
   if (extrudeH <= 0.5) return;
 
-  // W1-S5-07: Side palette tuned per clear Mount Ida quartz / teal-vein / matte-assay-dim state (0.00% amethyst)
-  let frontTop = '#CCDCE2';
-  let frontBot = '#93A6AE';
-  let leftBevel = '#E0EDF2';
-  let rightBevel = '#7E9199';
-  let rimEdge = '#5B6D74';
+  const clsIdx = resolveWallStripClass(state);
+  const pal = WALL_STRIP_PALETTES[clsIdx];
+  const { frontTop, frontBot, leftBevel, rightBevel, rimEdge } = pal;
 
-  if (state === 'assay_dim') {
-    frontTop = '#7E837B';
-    frontBot = '#686D66';
-    leftBevel = '#878C84';
-    rightBevel = '#6E736C';
-    rimEdge = '#5B605A';
-  } else if (
-    state === 'vein_2x' ||
-    state === 'active_body' ||
-    state === 'active_head' ||
-    state === 'bridge_3x' ||
-    state === 'bridge_3x_head'
-  ) {
-    frontTop = '#C5E0DB';
-    frontBot = '#8EB8B2';
-    leftBevel = '#DDF0EC';
-    rightBevel = '#76A09A';
-    rimEdge = '#174A54';
-  } else if (state === 'assay_path_lit') {
-    frontTop = '#DCECE8';
-    frontBot = '#AEC6C1';
-    leftBevel = '#EDF6F4';
-    rightBevel = '#94AEA8';
-    rimEdge = '#516662';
-  }
-
-  // W3-S4-02: Polygon-attached camera-facing walls during rotation (analytic fixed NW light, zero floating walls!)
+  // W3-S4-02 + W3-S4-03: Polygon-attached camera-facing walls during rotation using pre-baked strip & fixed NW light
   if (topPoly) {
     const light = LIGHTING.dir;
-    const facing = [];
     for (let i = 0; i < 8; i++) {
       const p0 = topPoly[i];
       const p1 = topPoly[(i + 1) % 8];
@@ -2749,13 +2786,17 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
       const ny = -ex / elen;
       if (ny <= 0.05) continue;
       const lit = nx * light.x + ny * light.y;
-      facing.push({ p0, p1, lit, nx, ny });
-    }
-    for (let k = 0; k < facing.length; k++) {
-      const { p0, p1, lit } = facing[k];
       const b0 = { x: p0.x, y: p0.y + extrudeH };
       const b1 = { x: p1.x, y: p1.y + extrudeH };
-      if (lit > 0.25) {
+
+      if (wallStripCanvas && typeof ctx.transform === 'function') {
+        const lightCol = lit > 0.25 ? 0 : (lit < -0.25 ? 2 : 1);
+        const sx = (clsIdx * 3 + lightCol) * wallStripColW + 1;
+        ctx.save();
+        ctx.transform(p1.x - p0.x, p1.y - p0.y, 0, extrudeH, p0.x, p0.y);
+        ctx.drawImage(wallStripCanvas, sx, 0, 2, wallStripH, 0, 0, 1, 1);
+        ctx.restore();
+      } else if (lit > 0.25) {
         fillQuad(ctx, p0, p1, b1, b0, leftBevel);
       } else if (lit < -0.25) {
         fillQuad(ctx, p0, p1, b1, b0, rightBevel);
@@ -2765,6 +2806,7 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
         fillQuad(ctx, p0, p1, m1, m0, frontTop);
         fillQuad(ctx, m0, m1, b1, b0, frontBot);
       }
+
       if (state !== 'assay_dim' && extrudeH >= 3 && lit > -0.25) {
         ctx.save();
         ctx.strokeStyle = 'rgba(245, 252, 255, 0.48)';
@@ -2800,9 +2842,16 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
 
   // Left-front chamfer facet (catches NW sky light)
   fillQuad(ctx, pSWTop, pBotLeftTop, pBotLeftBot, pSWBot, leftBevel);
-  // Center front quartz body wall with translucent mineral depth gradient
-  const fg = makeLinearGrad(ctx, 0, pBotLeftTop.y, 0, pBotLeftBot.y, [[0, frontTop], [0.55, frontBot], [1, rimEdge]], frontTop);
-  fillQuad(ctx, pBotLeftTop, pBotRightTop, pBotRightBot, pBotLeftBot, fg);
+  // Center front quartz body wall: blit pre-baked wall strip (ZERO per-frame linear gradients!)
+  const frontW = Math.max(0.5, pBotRightTop.x - pBotLeftTop.x);
+  if (wallStripCanvas) {
+    const sx = (clsIdx * 3 + 1) * wallStripColW + 1;
+    ctx.drawImage(wallStripCanvas, sx, 0, 2, wallStripH, pBotLeftTop.x, pBotLeftTop.y, frontW, extrudeH);
+  } else {
+    const midY = pBotLeftTop.y + extrudeH * 0.55;
+    fillQuad(ctx, pBotLeftTop, pBotRightTop, { x: pBotRightTop.x, y: midY }, { x: pBotLeftTop.x, y: midY }, frontTop);
+    fillQuad(ctx, { x: pBotLeftTop.x, y: midY }, { x: pBotRightTop.x, y: midY }, pBotRightBot, pBotLeftBot, frontBot);
+  }
   // Right-front chamfer facet (shaded SE crystal depth)
   fillQuad(ctx, pBotRightTop, pSETop, pSEBot, pBotRightBot, rightBevel);
 
@@ -2947,6 +2996,7 @@ export function createTrayRenderer(options = {}) {
 
   let trayBaseCanvas = null;
   let cubeAtlasCanvas = null;
+  let wallStripCanvas = null;
   let activeGlyphCanvas = null;
   let assayGlyphCanvas = null;
 
@@ -2962,6 +3012,7 @@ export function createTrayRenderer(options = {}) {
     totalCanvasVramBytes: 0,
     mainVramBytes: 0,
     trayBaseVramBytes: 0,
+    wallStripVramBytes: 0,
     shadowBlurCalls: 0,
     rafTicks: 0,
     renderFrames: 0,
@@ -3003,6 +3054,7 @@ export function createTrayRenderer(options = {}) {
     }
     disposeCanvas(trayBaseCanvas);
     disposeCanvas(cubeAtlasCanvas);
+    disposeCanvas(wallStripCanvas);
     disposeCanvas(activeGlyphCanvas);
     disposeCanvas(assayGlyphCanvas);
 
@@ -3027,6 +3079,9 @@ export function createTrayRenderer(options = {}) {
     cubeAtlasCanvas = createCanvas(plan.cubeAtlasW, plan.cubeAtlasH);
     bakeCubeAtlas(cubeAtlasCanvas.getContext('2d'), plan, layout);
 
+    wallStripCanvas = createCanvas(plan.wallStripW, plan.wallStripH);
+    bakeWallStripAtlas(wallStripCanvas.getContext('2d'), plan);
+
     activeGlyphCanvas = createCanvas(plan.activeGlyphAtlasW, plan.activeGlyphAtlasH);
     assayGlyphCanvas = createCanvas(plan.assayGlyphAtlasW, plan.assayGlyphAtlasH);
     bakeGlyphAtlases(
@@ -3038,6 +3093,7 @@ export function createTrayRenderer(options = {}) {
 
     stats.mainVramBytes = plan.mainVramBytes;
     stats.trayBaseVramBytes = plan.trayBaseVramBytes;
+    stats.wallStripVramBytes = plan.wallStripBytes;
     stats.atlasVramBytes = plan.atlasVramBytes;
     stats.totalCanvasVramBytes = plan.totalCanvasVramBytes;
     stats.atlasRebuilds++;
@@ -3110,6 +3166,9 @@ export function createTrayRenderer(options = {}) {
       shadowShift,
       shadowAlpha,
       topPoly: drawTopPoly,
+      wallStripCanvas,
+      wallStripColW: bakedPlan.wallStripColW,
+      wallStripH: bakedPlan.wallStripH,
     });
 
     // 1B. Projected rotating adjacent quartz side face along the shared flip edge (W4-S1-03)
@@ -3879,6 +3938,9 @@ export function createTrayRenderer(options = {}) {
     }
 
     renderFrame();
+    if (!layoutChangedFromBaked) {
+      return layout;
+    }
     if (resizeTimerId !== null) {
       clock.clearTimeout(resizeTimerId);
     }
@@ -3987,6 +4049,7 @@ export function createTrayRenderer(options = {}) {
       totalCanvasVramBytes: stats.totalCanvasVramBytes,
       mainVramBytes: stats.mainVramBytes,
       trayBaseVramBytes: stats.trayBaseVramBytes,
+      wallStripVramBytes: stats.wallStripVramBytes,
       shadowBlurCalls: stats.shadowBlurCalls,
       activeMotes: particles ? particles.getActiveCount() : 0,
       rafTicks: stats.rafTicks,
@@ -4027,10 +4090,12 @@ export function createTrayRenderer(options = {}) {
     }
     disposeCanvas(trayBaseCanvas);
     disposeCanvas(cubeAtlasCanvas);
+    disposeCanvas(wallStripCanvas);
     disposeCanvas(activeGlyphCanvas);
     disposeCanvas(assayGlyphCanvas);
     trayBaseCanvas = null;
     cubeAtlasCanvas = null;
+    wallStripCanvas = null;
     activeGlyphCanvas = null;
     assayGlyphCanvas = null;
   }

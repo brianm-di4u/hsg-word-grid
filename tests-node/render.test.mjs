@@ -457,6 +457,16 @@ function makeMockCanvasFactory(sharedLog) {
       set globalCompositeOperation(v) { comp = v; sharedLog.compositeOps.add(v); },
       get shadowBlur() { return 0; },
       set shadowBlur(v) { sharedLog.shadowBlurWrites++; ops.push({ op: 'shadowBlur', v }); },
+      createLinearGradient() {
+        sharedLog.linearGradWrites = (sharedLog.linearGradWrites || 0) + 1;
+        ops.push({ op: 'createLinearGradient' });
+        return { addColorStop() {} };
+      },
+      createRadialGradient() {
+        sharedLog.radialGradWrites = (sharedLog.radialGradWrites || 0) + 1;
+        ops.push({ op: 'createRadialGradient' });
+        return { addColorStop() {} };
+      },
       save() { ops.push({ op: 'save' }); },
       restore() { ops.push({ op: 'restore' }); },
       setTransform(...a) { ops.push({ op: 'setTransform', a }); },
@@ -586,7 +596,7 @@ test('W3-S2-01: renderer enforces 0 shadowBlur, 0 high smoothing, 0-leak Veil, d
   const pool = createParticlePool({ clock, seed: 5 });
   const rig = createTrayRig({ clock, particles: pool, gridSize: 5, cubeSize: 58, veinIndices: [0, 12] });
 
-  const sharedLog = { shadowBlurWrites: 0, highSmoothingWrites: 0, drawImages: 0, compositeOps: new Set(), texts: [] };
+  const sharedLog = { shadowBlurWrites: 0, highSmoothingWrites: 0, linearGradWrites: 0, radialGradWrites: 0, drawImages: 0, compositeOps: new Set(), texts: [] };
   const { createCanvas } = makeMockCanvasFactory(sharedLog);
   const mainCanvas = createCanvas(1, 1);
 
@@ -614,6 +624,10 @@ test('W3-S2-01: renderer enforces 0 shadowBlur, 0 high smoothing, 0-leak Veil, d
     faces: Array.from({ length: 25 }, (_, i) => (i === 0 ? 'Qu' : String.fromCharCode(65 + (i % 26)))),
   });
 
+  // Reset post-warm-up gradient counters (W3-S5-04: 0 hot-path gradient allocations after atlas bake)
+  sharedLog.linearGradWrites = 0;
+  sharedLog.radialGradWrites = 0;
+
   // Idle requestRender draws synchronously without arming rAF (0 Hz idle!)
   renderer.requestRender();
   let st = renderer.getRenderStats();
@@ -621,6 +635,8 @@ test('W3-S2-01: renderer enforces 0 shadowBlur, 0 high smoothing, 0-leak Veil, d
   assert.equal(st.shadowBlurCalls, 0);
   assert.equal(sharedLog.shadowBlurWrites, 0);
   assert.equal(sharedLog.highSmoothingWrites, 0);
+  assert.equal(sharedLog.linearGradWrites, 0, 'idle render allocates 0 linear gradients');
+  assert.equal(sharedLog.radialGradWrites, 0, 'idle render allocates 0 radial gradients');
   assert.equal(st.rafTicks, 0, 'idle render does not spin rAF (0 Hz)');
   assert.equal(st.rafArmed, false);
   assert.ok(st.atlasVramBytes <= RENDER_BUDGETS.maxAtlasVramBytes);
@@ -644,6 +660,8 @@ test('W3-S2-01: renderer enforces 0 shadowBlur, 0 high smoothing, 0-leak Veil, d
   assert.ok(st.rafTicks >= 10 && st.rafTicks <= 15, `rotation completes cleanly in ~10 frames (got ${st.rafTicks})`);
   assert.equal(st.rafArmed, false, 'rAF sleeps back to 0 Hz once rotation finishes');
   assert.equal(rig.getRotation(), 1);
+  assert.equal(sharedLog.linearGradWrites, 0, 'rotation frames allocate 0 linear gradients');
+  assert.equal(sharedLog.radialGradWrites, 0, 'rotation frames allocate 0 radial gradients');
 
   // Hard Zero-Leak Veil Gate: 0 cube draws & 0 glyph draws when veiled (including across resize!)
   rig.snapVeilClosed();
@@ -652,6 +670,8 @@ test('W3-S2-01: renderer enforces 0 shadowBlur, 0 high smoothing, 0-leak Veil, d
   assert.equal(st.lastFrameVeiled, true);
   assert.equal(st.lastFrameCubeDraws, 0, '0 cube pixels drawn when veiled (CD-WF1-13)');
   assert.equal(st.lastFrameGlyphDraws, 0, '0 glyph pixels drawn when veiled (CD-WF1-13)');
+  assert.equal(sharedLog.linearGradWrites, 0, 'veil frame allocates 0 linear gradients');
+  assert.equal(sharedLog.radialGradWrites, 0, 'veil frame allocates 0 radial gradients');
 
   // Debounced 100ms resize atlas rebuild (using deterministic clock)
   const detClock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
