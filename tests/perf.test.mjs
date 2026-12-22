@@ -686,7 +686,10 @@ export const tests = [
         t.equal(boot.renderStats.envMapActive, true, 'file:// builds offline CubeUV studio reflection probe');
         t.equal(boot.renderStats.tableArtLoaded, true, 'W6-S6-04: file:// uploads untainted bg-table-cedar into WebGL');
         t.equal(boot.renderStats.pbrTexturesLoaded, true, 'W6-S6-04: file:// hydrates Cycles PBR textures');
-        t.equal(boot.renderStats.pbrTextureCount, 18, 'W6-S6-04: file:// hydrates all 18 Cycles PBR textures');
+        const expectedPbr = t.viewport === 'desktop' ? 18 : 10;
+        t.equal(boot.renderStats.pbrTextureCount, expectedPbr, `W6-S6-04 / W3-S4-04: file:// hydrates ${expectedPbr} visible Cycles PBR textures on ${t.viewport}`);
+        t.equal(boot.renderStats.pbrCatalogCount, 18, 'W3-S4-04: file:// preserves complete 18-map PBR catalog');
+        t.equal(boot.renderStats.pbrDeferredCount, 18 - expectedPbr, `W3-S4-04: file:// defers ${18 - expectedPbr} hidden prop PBR maps on ${t.viewport}`);
         t.equal(boot.renderStats.artDataBundleActive, true, 'W6-S6-04: window.__HSG_ART_DATA loaded under file://');
         t.equal(boot.renderStats.meshesDataBundleActive, true, 'W6-S6-04: window.__HSG_MESHES_DATA loaded under file://');
         t.equal(boot.renderStats.resolvedQualityTier, t.viewport === 'desktop' ? 'ultra' : 'high', 'file:// Auto resolves expected GPU tier');

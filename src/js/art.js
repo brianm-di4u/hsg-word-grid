@@ -75,6 +75,54 @@ export function indexArtManifest(manifest) {
   return Object.freeze({ all, byId, byFile, byRivalId, byTrayId, boot, rivals, vignettes, pbr, pbrById });
 }
 
+// W3-S4-04: Explicit material-consumer ownership for every Cycles PBR map in assets/manifest.json.
+// Core maps (10) cover the workbench, cedar sluice, brass hardware/loupe, and compass medallion;
+// notebook (4) and quartz (4) prop maps decode and upload strictly when those props are visible.
+export const PBR_CONSUMER_MAP = Object.freeze({
+  'desk-albedo': Object.freeze(['core']),
+  'desk-normal': Object.freeze(['core']),
+  'desk-orm': Object.freeze(['core']),
+  'cedar-albedo': Object.freeze(['core']),
+  'cedar-normal': Object.freeze(['core']),
+  'cedar-orm': Object.freeze(['core']),
+  'brass-albedo': Object.freeze(['core', 'loupe']),
+  'brass-normal': Object.freeze(['core', 'loupe']),
+  'brass-orm': Object.freeze(['core', 'loupe']),
+  'compass-dial-albedo': Object.freeze(['core']),
+  'leather-albedo': Object.freeze(['notebook']),
+  'leather-normal': Object.freeze(['notebook']),
+  'leather-orm': Object.freeze(['notebook']),
+  'journal-cover-albedo': Object.freeze(['notebook']),
+  'shale-albedo': Object.freeze(['quartz']),
+  'shale-normal': Object.freeze(['quartz']),
+  'shale-orm': Object.freeze(['quartz']),
+  'quartz-normal': Object.freeze(['quartz']),
+});
+
+export function getPbrIdsForConsumers(consumers, pbrEntries = []) {
+  const list = Array.isArray(pbrEntries) ? pbrEntries : [];
+  if (consumers === undefined || consumers === null) {
+    return list.map((e) => e.id);
+  }
+  const active = new Set();
+  for (const c of consumers) {
+    if (c) active.add(String(c));
+  }
+  if (active.size === 0) return [];
+  const out = [];
+  for (const entry of list) {
+    if (!entry || !entry.id) continue;
+    const owners = PBR_CONSUMER_MAP[entry.id] || ['core'];
+    for (let i = 0; i < owners.length; i++) {
+      if (active.has(owners[i])) {
+        out.push(entry.id);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 export function isArtDisabled(win, manifest) {
   try {
     if (/(?:^|[?&])art=0(?:&|$)/.test(win?.location?.search || '')) return true;
@@ -162,8 +210,11 @@ export function createArtLoader(opts = {}) {
   let bootArtPromise = null;
   let pbrRequested = false;
   let pbrSettled = artOff || idx.pbr.length === 0;
-  let pbrPromise = null;
   let pbrImages = null;
+  const pbrRequestedIds = new Set();
+  const pbrDecodedImages = Object.create(null);
+  const pbrFailedIds = new Set();
+  let pbrActiveRequests = 0;
   let artMode = artOff || idx.boot.length === 0 ? 'procedural' : 'pending';
   let pendingDecodes = 0;
   let destroyed = false;
@@ -398,15 +449,19 @@ export function createArtLoader(opts = {}) {
   }
 
   // Manifest-gated Image().decode() preloader (zero fetch(), 100% file://-safe, 3s error-safe timeout)
-  function decodeManifestEntry(entry) {
+  function decodeManifestEntry(entry, decodeOpts = {}) {
     if (!entry) return Promise.resolve({ id: null, loaded: false, skipped: true });
+    const allowRetry = Boolean(decodeOpts && decodeOpts.allowRetry);
     const targetSrc = resolveEntrySrc(entry);
     if (destroyed || artOff) {
       return Promise.resolve({ id: entry.id, file: entry.file, src: entry.src, resolvedSrc: targetSrc, loaded: false, skipped: true });
     }
 
     const existing = cache.get(entry.id);
-    if (existing) return existing.promise;
+    if (existing) {
+      if (!(allowRetry && existing.status === 'error')) return existing.promise;
+      cache.delete(entry.id);
+    }
 
     if (!ImgCtor) {
       const res = { id: entry.id, file: entry.file, src: entry.src, resolvedSrc: targetSrc, loaded: false, skipped: true, error: 'no_image_ctor' };
@@ -444,7 +499,10 @@ export function createArtLoader(opts = {}) {
         });
       };
 
-      timerId = addTimer(() => finish(false, 'image_timeout'), settleTimeoutMs);
+      timerId = addTimer(() => {
+        if (pre.complete && Number(pre.naturalWidth) > 0) finish(true, null);
+        else finish(false, 'image_timeout');
+      }, settleTimeoutMs);
       pre.onerror = () => finish(false, 'image_load_error');
 
       const useDecode = typeof pre.decode === 'function';
@@ -632,40 +690,116 @@ export function createArtLoader(opts = {}) {
     return bootArtPromise;
   }
 
-  // OD-W6-01 / W6-S4-01 / W6-S6-04: Decode manifest.pbrFiles (assets/pbr/*.webp or data URIs on file://) via Image().decode() with zero fetch()
-  function loadPbrTextures() {
-    if (pbrPromise) return pbrPromise;
+  // OD-W6-01 / W6-S4-01 / W6-S6-04 / W3-S4-04: Decode manifest.pbrFiles (assets/pbr/*.webp or data URIs on file://)
+  // strictly for requested visible consumers via Image().decode() with zero fetch(), monotonic accumulation,
+  // per-identity in-flight deduplication, and transient failure recovery.
+  function loadPbrTextures(reqOpts = {}) {
     pbrRequested = true;
-    if (destroyed || artOff || idx.pbr.length === 0) {
-      pbrSettled = true;
-      pbrPromise = Promise.resolve({ loadedCount: 0, total: idx.pbr.length, images: null });
-      return pbrPromise;
+    const total = idx.pbr.length;
+    const generation = reqOpts && reqOpts.generation !== undefined ? reqOpts.generation : null;
+    if (destroyed || artOff || total === 0) {
+      if (pbrActiveRequests === 0) pbrSettled = true;
+      const loadedCount = Object.keys(pbrDecodedImages).length;
+      return Promise.resolve({
+        loadedCount,
+        batchLoadedCount: 0,
+        total,
+        requestedCount: 0,
+        deferredCount: Math.max(0, total - loadedCount),
+        images: pbrImages,
+        batchImages: null,
+        failedIds: [...pbrFailedIds],
+        generation,
+      });
     }
 
-    pbrPromise = ensureFileDataBundles().then(() => {
+    let targetEntries = idx.pbr;
+    if (reqOpts && Array.isArray(reqOpts.ids)) {
+      const wantSet = new Set(reqOpts.ids.map((id) => String(id)));
+      targetEntries = idx.pbr.filter((e) => wantSet.has(e.id));
+    } else if (reqOpts && reqOpts.consumers !== undefined && reqOpts.consumers !== null) {
+      const wantIds = new Set(getPbrIdsForConsumers(reqOpts.consumers, idx.pbr));
+      targetEntries = idx.pbr.filter((e) => wantIds.has(e.id));
+    }
+
+    if (targetEntries.length === 0) {
+      if (pbrActiveRequests === 0) pbrSettled = true;
+      const loadedCount = Object.keys(pbrDecodedImages).length;
+      return Promise.resolve({
+        loadedCount,
+        batchLoadedCount: 0,
+        total,
+        requestedCount: 0,
+        deferredCount: Math.max(0, total - loadedCount),
+        images: pbrImages,
+        batchImages: null,
+        failedIds: [...pbrFailedIds],
+        generation,
+      });
+    }
+
+    for (const e of targetEntries) pbrRequestedIds.add(e.id);
+    pbrActiveRequests++;
+    pbrSettled = false;
+
+    return ensureFileDataBundles().then(() => {
       if (destroyed) {
-        pbrSettled = true;
-        return { loadedCount: 0, total: idx.pbr.length, images: null };
+        pbrActiveRequests = Math.max(0, pbrActiveRequests - 1);
+        if (pbrActiveRequests === 0) pbrSettled = true;
+        const loadedCount = Object.keys(pbrDecodedImages).length;
+        return {
+          loadedCount,
+          batchLoadedCount: 0,
+          total,
+          requestedCount: targetEntries.length,
+          deferredCount: Math.max(0, total - loadedCount),
+          images: pbrImages,
+          batchImages: null,
+          failedIds: [...pbrFailedIds],
+          generation,
+        };
       }
-      return Promise.all(idx.pbr.map((entry) => decodeManifestEntry(entry))).then((results) => {
-        const map = {};
-        let loadedCount = 0;
+      return Promise.all(targetEntries.map((entry) => decodeManifestEntry(entry, { allowRetry: true }))).then((results) => {
+        const batchImages = {};
+        let batchLoadedCount = 0;
         for (const r of results) {
-          const untainted = !isFileOrigin || String(r?.resolvedSrc || '').startsWith('data:');
-          if (r && r.loaded && r.image && untainted) {
-            map[r.id] = r.image;
-            loadedCount++;
+          if (!r || !r.id) continue;
+          const untainted = !isFileOrigin || String(r.resolvedSrc || '').startsWith('data:');
+          if (r.loaded && r.image && untainted) {
+            pbrDecodedImages[r.id] = r.image;
+            batchImages[r.id] = r.image;
+            pbrFailedIds.delete(r.id);
+            batchLoadedCount++;
+          } else if (!r.skipped) {
+            pbrFailedIds.add(r.id);
           }
         }
-        pbrSettled = true;
-        pbrImages = loadedCount > 0 ? map : null;
-        if (!destroyed && pbrImages && onPbrTexturesLoaded) {
-          try { onPbrTexturesLoaded(pbrImages); } catch {}
+        const loadedCount = Object.keys(pbrDecodedImages).length;
+        pbrImages = loadedCount > 0 ? { ...pbrDecodedImages } : null;
+        pbrActiveRequests = Math.max(0, pbrActiveRequests - 1);
+        if (pbrActiveRequests === 0) pbrSettled = true;
+        if (!destroyed && pbrImages && onPbrTexturesLoaded && !(reqOpts && reqOpts.silent)) {
+          try {
+            onPbrTexturesLoaded(pbrImages, {
+              batchImages: batchLoadedCount > 0 ? batchImages : null,
+              requestedIds: targetEntries.map((e) => e.id),
+              generation,
+            });
+          } catch {}
         }
-        return { loadedCount, total: idx.pbr.length, images: pbrImages };
+        return {
+          loadedCount,
+          batchLoadedCount,
+          total,
+          requestedCount: targetEntries.length,
+          deferredCount: Math.max(0, total - loadedCount),
+          images: pbrImages,
+          batchImages: batchLoadedCount > 0 ? batchImages : null,
+          failedIds: [...pbrFailedIds],
+          generation,
+        };
       });
     });
-    return pbrPromise;
   }
 
   // Targeted non-focus-stealing rival portrait mount (CD-WF3-12)
@@ -804,28 +938,38 @@ export function createArtLoader(opts = {}) {
     isIdle: () => fontSettled && bootArtSettled && pbrSettled && pendingDecodes === 0,
     getManifestEntry: (key) => idx.byId.get(key) || idx.byFile.get(key) || idx.byRivalId.get(key) || idx.byTrayId.get(key) || idx.pbrById.get(key) || null,
     getPbrImages: () => pbrImages,
-    getState: () => ({
-      artDisabled: artOff,
-      artMode,
-      manifestCount: idx.all.length,
-      pbrManifestCount: idx.pbr.length,
-      fontHref,
-      fontRequested,
-      fontLoaded,
-      fontSettled,
-      fontError,
-      bootArtRequested,
-      bootArtSettled,
-      pbrRequested,
-      pbrSettled,
-      pbrLoadedCount: pbrImages ? Object.keys(pbrImages).length : 0,
-      isFileOrigin,
-      fileArtDataReady,
-      fileMeshesDataReady,
-      pendingDecodes,
-      loadedIds: getLoadedIds(),
-      failedIds: getFailedIds(),
-    }),
+    getState: () => {
+      const pbrDecodedIds = Object.keys(pbrDecodedImages);
+      return {
+        artDisabled: artOff,
+        artMode,
+        manifestCount: idx.all.length,
+        pbrManifestCount: idx.pbr.length,
+        pbrCatalogCount: idx.pbr.length,
+        bootDecodedCount: idx.boot.filter((e) => cache.get(e.id)?.status === 'loaded').length,
+        fontHref,
+        fontRequested,
+        fontLoaded,
+        fontSettled,
+        fontError,
+        bootArtRequested,
+        bootArtSettled,
+        pbrRequested,
+        pbrSettled,
+        pbrLoadedCount: pbrDecodedIds.length,
+        pbrDecodedCount: pbrDecodedIds.length,
+        pbrDeferredCount: Math.max(0, idx.pbr.length - pbrDecodedIds.length),
+        pbrRequestedIds: [...pbrRequestedIds],
+        pbrDecodedIds,
+        pbrFailedIds: [...pbrFailedIds],
+        isFileOrigin,
+        fileArtDataReady,
+        fileMeshesDataReady,
+        pendingDecodes,
+        loadedIds: getLoadedIds(),
+        failedIds: getFailedIds(),
+      };
+    },
     getLinkElement: () => linkEl,
     getTableArtElement: () => {
       const el = $('art-bg-table');

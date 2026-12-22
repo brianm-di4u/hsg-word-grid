@@ -30,7 +30,7 @@ export const tests = [
   {
     name: 'projected-turn-outlines: W3-S4-02 2.5D mid-turn 45 deg zero-overlap polygons, NEAR CW 9,6,7,11, hit/ARIA parity, reduced-motion & instant pause cover',
     viewports: ['desktop', 'mobile'],
-    query: '?gl=0',
+    url: 'index.html?gl=0',
     async run(t) {
       await waitReady(t);
 

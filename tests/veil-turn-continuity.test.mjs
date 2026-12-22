@@ -21,7 +21,7 @@ export const tests = [
   {
     name: 'veil-turn-continuity: W3-S3-07 desktop prop margin continuity, 4-quarter turned lid, Daily upright date, pause/resize/resume ledger',
     viewports: ['desktop', 'mobile'],
-    query: '?gl=0',
+    url: 'index.html?gl=0',
     async run(t) {
       await waitReady(t);
       if (t.viewport === 'desktop') {
@@ -150,7 +150,7 @@ export const tests = [
   {
     name: 'veil-turn-continuity: W3-S3-07 ?art=0 procedural margins persist cleanly across pause at rot=1',
     viewports: ['desktop'],
-    query: '?gl=0&art=0',
+    url: 'index.html?gl=0&art=0',
     async run(t) {
       await waitReady(t);
       await t.game('act', 'setMotion', 'reduced');

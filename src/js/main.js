@@ -156,26 +156,31 @@ export function createGameController(opts = {}) {
   let resolveDict = null;
   const dictPromise = dictReady ? Promise.resolve(dict) : new Promise((res) => { resolveDict = res; });
 
-  // OD-W6-01 / W6-S6-04: Both http:// and file:// (via classic-script assets/art-data.js data URIs)
-  // deliver untainted table & Cycles PBR images directly to WebGL/2.5D with 1:1 parity.
+  // OD-W6-01 / W6-S6-04 / W3-S4-04: Both http:// and file:// (via classic-script assets/art-data.js data URIs)
+  // deliver untainted table & Cycles PBR images directly to WebGL/2.5D with 1:1 parity, scheduled strictly
+  // for visible material consumers.
   let tableArtImg = null;
   let pbrImages = null;
-  const deferPbrUntilDict = !dictReady && typeof dictB64 === 'string' && dictB64.length > 0;
+  let rendererPbrOwnerToken = 0;
   const art = createArtLoader({
     document: doc,
     window: win,
     manifest: artManifest,
     Image: opts.Image,
-    deferPbr: deferPbrUntilDict,
+    deferPbr: true,
     onTableArtLoaded: (imgEl) => {
       if (!imgEl) return;
       tableArtImg = imgEl;
       if (dictReady && rendererInitialized) renderer?.setTableArtImage?.(imgEl);
     },
-    onPbrTexturesLoaded: (imgs) => {
+    onPbrTexturesLoaded: (imgs, meta = {}) => {
       if (!imgs) return;
-      pbrImages = imgs;
-      if (dictReady && rendererInitialized) renderer?.setPbrImages?.(imgs);
+      pbrImages = pbrImages ? { ...pbrImages, ...imgs } : { ...imgs };
+      if (meta && meta.generation !== undefined && meta.generation !== null && meta.generation !== rendererPbrOwnerToken) return;
+      if (!destroyed && dictReady && rendererInitialized && activeRendererType === 'webgl3d') {
+        const b3Gen = activeRenderer?.getPbrGeneration?.() ?? null;
+        activeRenderer?.setPbrImages?.(pbrImages, { generation: b3Gen });
+      }
     },
   });
   const artOff = art.isArtDisabled();
@@ -599,6 +604,7 @@ export function createGameController(opts = {}) {
       preserveDrawingBuffer: true,
       tableArtImage: tableArtImg,
       pbrImages,
+      pbrCatalogCount: art.getState().pbrCatalogCount,
       ...stage,
       dpr: ui.getLayout().dpr,
       gridSize: lastBoardSpec.gridSize,
@@ -621,6 +627,40 @@ export function createGameController(opts = {}) {
         downgradeTo25D('context_lost');
         syncQualityStatusUi();
       },
+      onContextRestored: () => {
+        syncVisiblePbrConsumers();
+      },
+    });
+  }
+
+  // W3-S4-04 / W6-S6-11: Schedule Cycles PBR map decoding strictly for currently visible
+  // material consumers (0 maps on 2.5D fallback, 10 core maps on compact mobile 3D, up to 18 on wide desktop),
+  // ignoring any stale async completion after renderer swap or context invalidation.
+  function syncVisiblePbrConsumers() {
+    if (destroyed || artOff) return;
+    if (!dictReady) return;
+    if (!rendererInitialized) {
+      if (computeQualityPlan().rendererType === 'canvas25d') {
+        art.loadPbrTextures({ consumers: [], silent: true });
+      }
+      return;
+    }
+    if (activeRendererType !== 'webgl3d') {
+      art.loadPbrTextures({ consumers: [], silent: true });
+      return;
+    }
+    const consumers = activeRenderer?.getVisiblePbrConsumers?.() || ['core'];
+    const ownerToken = rendererPbrOwnerToken;
+    const b3Gen = activeRenderer?.getPbrGeneration?.() ?? null;
+    if (pbrImages) {
+      activeRenderer?.setPbrImages?.(pbrImages, { generation: b3Gen });
+    }
+    art.loadPbrTextures({ consumers, generation: ownerToken, silent: true }).then((res) => {
+      if (destroyed || ownerToken !== rendererPbrOwnerToken || activeRendererType !== 'webgl3d') return;
+      if (res && res.images) {
+        pbrImages = pbrImages ? { ...pbrImages, ...res.images } : { ...res.images };
+        activeRenderer?.setPbrImages?.(pbrImages, { generation: b3Gen });
+      }
     });
   }
 
@@ -635,6 +675,7 @@ export function createGameController(opts = {}) {
   }
 
   function rehydrateSwappedRenderer(wasVeiled) {
+    rendererPbrOwnerToken++;
     activeRenderer.setBoard({ ...lastBoardSpec, rotation: R.rotation, orientationMode: R.orientationMode });
     activeRenderer.setState({ ...lastViewState, veiled: wasVeiled, orientationMode: R.orientationMode, motionProfile: getMotion() });
     if (wasVeiled) activeRenderer.snapVeilClosed();
@@ -653,6 +694,7 @@ export function createGameController(opts = {}) {
       else if (R.board) syncAria();
       else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
     }
+    syncVisiblePbrConsumers();
   }
 
   function clearDeferredWarmup() {
@@ -712,6 +754,7 @@ export function createGameController(opts = {}) {
     if (destroyed) return activeRendererType;
     if (rendererInitialized && activeRenderer) return activeRendererType;
     clearDeferredWarmup();
+    rendererPbrOwnerToken++;
     initActiveRenderer();
     rendererInitialized = true;
     if (activeRenderer) {
@@ -736,6 +779,7 @@ export function createGameController(opts = {}) {
       }
       if (typeof syncQualityStatusUi === 'function') syncQualityStatusUi();
     }
+    syncVisiblePbrConsumers();
     return activeRendererType;
   }
 
@@ -993,18 +1037,29 @@ export function createGameController(opts = {}) {
 
   function buildRenderStatsSnapshot() {
     const base = activeRenderer?.getRenderStats?.() || {};
+    const artSt = art.getState();
     const setting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
     const resolvedTier = rendererInitialized ? getResolvedQualityTier() : computeQualityPlan(setting).qualityTier;
+    const is3d = rendererInitialized && activeRendererType === 'webgl3d';
     return {
       renderer: activeRendererType,
       rendererInitialized,
       rendererDeferredAtBoot: deferRendererInit,
       fallbackReason,
       probeResult: { ...webglProbeResult },
-      blenderMeshesLoaded: rendererInitialized && activeRendererType === 'webgl3d' ? Boolean(base.blenderMeshesLoaded) : false,
-      meshPieceCount: rendererInitialized && activeRendererType === 'webgl3d' ? (Number(base.meshPieceCount) || 0) : 0,
-      envMapActive: rendererInitialized && activeRendererType === 'webgl3d' ? Boolean(base.envMapActive) : false,
+      blenderMeshesLoaded: is3d ? Boolean(base.blenderMeshesLoaded) : false,
+      meshPieceCount: is3d ? (Number(base.meshPieceCount) || 0) : 0,
+      envMapActive: is3d ? Boolean(base.envMapActive) : false,
       ...base,
+      pbrCatalogCount: base.pbrCatalogCount ?? artSt.pbrCatalogCount,
+      pbrDecodedCount: artSt.pbrDecodedCount,
+      pbrLiveBoundCount: is3d ? (base.pbrLiveBoundCount ?? 0) : 0,
+      pbrDeferredCount: artSt.pbrDeferredCount,
+      pbrTextureCount: is3d ? (base.pbrTextureCount ?? 0) : 0,
+      pbrTexturesLoaded: is3d ? Boolean(base.pbrTexturesLoaded) : false,
+      pbrRequestedIds: artSt.pbrRequestedIds,
+      pbrDecodedIds: artSt.pbrDecodedIds,
+      pbrFailedIds: artSt.pbrFailedIds,
       graphicsQualitySetting: setting,
       resolvedQualityTier: resolvedTier,
       qualityTier: resolvedTier,
@@ -1062,6 +1117,7 @@ export function createGameController(opts = {}) {
       return buildRenderStatsSnapshot();
     },
     destroy: () => {
+      rendererPbrOwnerToken++;
       clearDeferredWarmup();
       activeRenderer?.destroy?.();
     },
@@ -1389,6 +1445,7 @@ export function createGameController(opts = {}) {
       dpr: lay.dpr,
       immediate: Boolean(opt.immediate),
     });
+    if (activeRendererType === 'webgl3d') syncVisiblePbrConsumers();
     input.setLayout(tl);
     if (rig.isVeiled()) ariaGrid.stripForVeil();
     else if (R.board) syncAria();
@@ -3753,9 +3810,12 @@ export function createGameController(opts = {}) {
     if (destroyed) return;
     if (rendererInitialized) {
       if (tableArtImg) renderer?.setTableArtImage?.(tableArtImg);
-      if (pbrImages) renderer?.setPbrImages?.(pbrImages);
+      if (pbrImages && activeRendererType === 'webgl3d') {
+        const b3Gen = activeRenderer?.getPbrGeneration?.() ?? null;
+        activeRenderer?.setPbrImages?.(pbrImages, { generation: b3Gen });
+      }
     }
-    if (deferPbrUntilDict) art.loadPbrTextures();
+    syncVisiblePbrConsumers();
   }
 
   function finishBoot(loaded) {
@@ -3783,6 +3843,7 @@ export function createGameController(opts = {}) {
     if (typeof globalThis.setTimeout === 'function' && !opts.syncBoot) globalThis.setTimeout(go, 0);
     else Promise.resolve().then(go);
   } else if (dictReady) {
+    flushPendingArtToRenderer();
     const cp = storage.resolveDailyCheckpointOnLoad(getLocalDateString(clk.epochNow()), clk.epochNow());
     if (cp.action === 'finalize_stale' && cp.checkpoint) { finalizeStaleDaily(cp.checkpoint); refreshTitle(); }
     if (deferRendererInit && !rendererInitialized) scheduleDeferredRendererWarmup();

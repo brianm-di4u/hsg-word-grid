@@ -33,7 +33,7 @@ export const tests = [
   {
     name: 'canvas-wall-cache: W3-S4-03 0 hot-path gradients across 4x4/5x5 states, bounded wallStrip VRAM, 0 Hz idle & <=4ms/8ms frameCost',
     viewports: ['desktop', 'mobile'],
-    query: '?gl=0',
+    url: 'index.html?gl=0',
     async run(t) {
       await waitReady(t);
 

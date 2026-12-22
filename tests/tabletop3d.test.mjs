@@ -653,6 +653,8 @@ export const tests = [
           tableArtLoaded: rs.tableArtLoaded,
           pbrTexturesLoaded: rs.pbrTexturesLoaded,
           pbrTextureCount: rs.pbrTextureCount,
+          pbrCatalogCount: rs.pbrCatalogCount,
+          pbrDeferredCount: rs.pbrDeferredCount,
           artDataBundleActive: rs.artDataBundleActive,
           meshesDataBundleActive: rs.meshesDataBundleActive,
           estimatedTotalGpuVramBytes: rs.estimatedTotalGpuVramBytes,
@@ -667,7 +669,10 @@ export const tests = [
         t.equal(audit.renderer, 'webgl3d', 'file:// runs real-GPU WebGL 3D without falling back');
         t.equal(audit.tableArtLoaded, true, 'W6-S6-04: file:// uploads untainted bg-table-cedar into WebGL');
         t.equal(audit.pbrTexturesLoaded, true, 'W6-S6-04: file:// hydrates Cycles PBR textures into WebGL');
-        t.equal(audit.pbrTextureCount, 18, 'W6-S6-04: file:// hydrates all 18 Cycles PBR textures');
+        const expectedPbr = t.viewport === 'desktop' ? 18 : 10;
+        t.equal(audit.pbrTextureCount, expectedPbr, `W6-S6-04 / W3-S4-04: file:// hydrates ${expectedPbr} visible Cycles PBR textures on ${t.viewport}`);
+        t.equal(audit.pbrCatalogCount, 18, 'W3-S4-04: file:// preserves complete 18-map PBR catalog');
+        t.equal(audit.pbrDeferredCount, 18 - expectedPbr, `W3-S4-04: file:// defers ${18 - expectedPbr} hidden prop PBR maps on ${t.viewport}`);
         t.equal(audit.artDataBundleActive, true, 'W6-S6-04: window.__HSG_ART_DATA active under file://');
         t.equal(audit.meshesDataBundleActive, true, 'W6-S6-04: window.__HSG_MESHES_DATA active under file://');
         const gpuCap = t.viewport === 'desktop' ? 48 * 1024 * 1024 : 32 * 1024 * 1024;

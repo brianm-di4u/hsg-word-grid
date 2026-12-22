@@ -4689,6 +4689,12 @@ export function createBoard3DRenderer(options = {}) {
   let reclaimedHiddenTextureCount = 0;
   let cachedPbrMap = null;
   let deskPbrLoaded = false;
+  let pbrCatalogCount = Number.isFinite(options.pbrCatalogCount) && options.pbrCatalogCount > 0 ? Math.round(options.pbrCatalogCount) : 18;
+  let pbrGeneration = 1;
+  let pbrUploadCount = 0;
+  let pbrReleaseCount = 0;
+  let pbrStaleIgnoredCount = 0;
+  const boundPbrRecords = new Map();
   const stats = {
     renderFrames: 0,
     rafTicks: 0,
@@ -4761,14 +4767,18 @@ export function createBoard3DRenderer(options = {}) {
   const handleContextLost = (e) => {
     try { e.preventDefault(); } catch {}
     if (destroyed) return;
+    pbrGeneration++;
     if (onContextLost) onContextLost(e);
   };
   const handleContextRestored = (e) => {
     if (destroyed) return;
+    pbrGeneration++;
+    boundPbrRecords.clear();
     allocateCompactShadowMap(keyLight, getQualityConfig().shadowMapSize);
     for (const tex of anisoTextures) tex.needsUpdate = true;
     studioEnvTex.needsUpdate = true;
     applyAreaAwareBackingBudget({ forceResize: true });
+    if (cachedPbrMap) setPbrImages(cachedPbrMap, { generation: pbrGeneration });
     renderFrame();
     if (onContextRestored) onContextRestored(e);
   };
@@ -6494,10 +6504,79 @@ export function createBoard3DRenderer(options = {}) {
     }
   }
 
-  // W6-S4-01 / OD-W6-01: Hydrate Cycles-baked seamless PBR maps (Albedo, Normal, packed ORM [R=AO, G=Rough, B=Metal])
-  // directly onto all tabletop materials, cleanly disposing replaced procedural placeholders (zero GPU leaks!).
-  function setPbrImages(pbrMap) {
-    if (destroyed || !pbrMap || typeof pbrMap !== 'object') return false;
+  // W3-S4-04 / W6-S6-11: Visible PBR material-consumer list for this renderer instance.
+  function getVisiblePbrConsumers() {
+    const consumers = ['core'];
+    if (propsVisibility.loupe) consumers.push('loupe');
+    if (propsVisibility.notebook) consumers.push('notebook');
+    if (propsVisibility.quartz) consumers.push('quartz');
+    return consumers;
+  }
+
+  function getPbrGeneration() {
+    return pbrGeneration;
+  }
+
+  function pbrSamplerSig(opts, aniso) {
+    return `${opts.srgb ? 'srgb' : 'lin'}:${opts.repeatX ?? 1}x${opts.repeatY ?? 1}:${opts.clampEdge ? 'clamp' : 'rep'}:${aniso}`;
+  }
+
+  function bindOrReusePbr(pbrId, img, opts, aniso, retireFn, consumer = 'core') {
+    if (!img) return null;
+    const sig = pbrSamplerSig(opts, aniso);
+    const prev = boundPbrRecords.get(pbrId);
+    if (prev && prev.img === img && prev.samplerSig === sig && prev.tex) {
+      return { tex: prev.tex, reused: true };
+    }
+    const tex = trackTex(makeImagePbrTexture(img, renderer, { ...opts, anisoCap: aniso }));
+    if (!tex) return null;
+    if (prev && prev.tex && prev.tex !== tex) {
+      retireFn(prev.tex);
+      pbrReleaseCount++;
+    }
+    boundPbrRecords.set(pbrId, { img, samplerSig: sig, tex, consumer });
+    pbrUploadCount++;
+    return { tex, reused: false };
+  }
+
+  function releaseBoundPbr(pbrId, retireFn) {
+    const prev = boundPbrRecords.get(pbrId);
+    if (!prev) return false;
+    boundPbrRecords.delete(pbrId);
+    if (prev.tex) {
+      retireFn(prev.tex);
+      pbrReleaseCount++;
+    }
+    return true;
+  }
+
+  function refreshPbrCounters() {
+    const hiddenPropSlots = (!propsVisibility.notebook ? 4 : 0) + (!propsVisibility.quartz ? 4 : 0);
+    reclaimedHiddenTextureCount = hiddenPropSlots
+      + (!floorBumpTex ? 1 : 0)
+      + (!portraitFeatherTex ? 1 : 0)
+      + (!veilDailyPlateMat.map ? 1 : 0);
+    activeGpuPbrTextureCount = boundPbrRecords.size;
+    pbrTextureCount = boundPbrRecords.size;
+    pbrTexturesLoaded = boundPbrRecords.size > 0;
+  }
+
+  // W6-S4-01 / OD-W6-01 / W3-S4-04 / W6-S6-11: Hydrate Cycles-baked seamless PBR maps
+  // with monotonic generation guard, core-preserving accumulation, sampler-keyed reuse (0 duplicate uploads),
+  // and clean disposal of replaced placeholders.
+  function setPbrImages(pbrMap, meta = {}) {
+    if (destroyed) {
+      pbrStaleIgnoredCount++;
+      return false;
+    }
+    if (meta && meta.generation !== undefined && meta.generation !== null && meta.generation !== pbrGeneration) {
+      pbrStaleIgnoredCount++;
+      return false;
+    }
+    if (!pbrMap || typeof pbrMap !== 'object') return false;
+
+    // Accumulate monotonically so partial prop arrivals never overwrite/drop core images.
+    cachedPbrMap = cachedPbrMap ? { ...cachedPbrMap, ...pbrMap } : { ...pbrMap };
     const aniso = currentAniso();
     const toDispose = new Set();
     const retire = (oldTex) => {
@@ -6506,73 +6585,79 @@ export function createBoard3DRenderer(options = {}) {
         toDispose.add(oldTex);
       }
     };
-    const bindNew = (img, opts) => (img ? trackTex(makeImagePbrTexture(img, renderer, { ...opts, anisoCap: aniso })) : null);
-    let appliedCount = 0;
+    let changed = false;
 
     // 1. Deep hand-planed Ouachita aged walnut workbench planks (desk-albedo / desk-normal / desk-orm)
-    const deskAlb = bindNew(pbrMap['desk-albedo'], { srgb: true, repeatX: 2.2, repeatY: 2.4 });
-    const deskNrm = bindNew(pbrMap['desk-normal'], { srgb: false, repeatX: 2.2, repeatY: 2.4 });
-    const deskOrm = bindNew(pbrMap['desk-orm'], { srgb: false, repeatX: 2.2, repeatY: 2.4 });
-    if (deskAlb) {
-      retire(tableMat.map);
-      tableMat.map = deskAlb;
+    const deskAlb = bindOrReusePbr('desk-albedo', cachedPbrMap['desk-albedo'], { srgb: true, repeatX: 2.2, repeatY: 2.4 }, aniso, retire, 'core');
+    const deskNrm = bindOrReusePbr('desk-normal', cachedPbrMap['desk-normal'], { srgb: false, repeatX: 2.2, repeatY: 2.4 }, aniso, retire, 'core');
+    const deskOrm = bindOrReusePbr('desk-orm', cachedPbrMap['desk-orm'], { srgb: false, repeatX: 2.2, repeatY: 2.4 }, aniso, retire, 'core');
+    let deskDirty = false;
+    if (deskAlb && (!deskAlb.reused || tableMat.map !== deskAlb.tex)) {
+      if (tableMat.map && tableMat.map !== deskAlb.tex) retire(tableMat.map);
+      tableMat.map = deskAlb.tex;
       tableMat.color.setHex(0xffffff);
       deskPbrLoaded = true;
       tableArtLoaded = true;
-      appliedCount++;
+      deskDirty = true;
+      changed = true;
     }
-    if (deskNrm) {
-      retire(tableMat.normalMap);
-      tableMat.normalMap = deskNrm;
+    if (deskNrm && (!deskNrm.reused || tableMat.normalMap !== deskNrm.tex)) {
+      if (tableMat.normalMap && tableMat.normalMap !== deskNrm.tex) retire(tableMat.normalMap);
+      tableMat.normalMap = deskNrm.tex;
       tableMat.normalScale.set(0.95, 0.95);
       tableMat.bumpMap = null;
-      appliedCount++;
+      deskDirty = true;
+      changed = true;
     }
-    if (deskOrm) {
-      if (tableMat.roughnessMap && tableMat.roughnessMap !== cedarRoughTex) retire(tableMat.roughnessMap);
-      tableMat.roughnessMap = deskOrm;
-      tableMat.aoMap = deskOrm;
+    if (deskOrm && (!deskOrm.reused || tableMat.roughnessMap !== deskOrm.tex)) {
+      if (tableMat.roughnessMap && tableMat.roughnessMap !== cedarRoughTex && tableMat.roughnessMap !== deskOrm.tex) retire(tableMat.roughnessMap);
+      tableMat.roughnessMap = deskOrm.tex;
+      tableMat.aoMap = deskOrm.tex;
       tableMat.aoMapIntensity = 0.72;
       tableMat.roughness = 1.0;
-      appliedCount++;
+      deskDirty = true;
+      changed = true;
     }
-    if (deskAlb || deskNrm || deskOrm) tableMat.needsUpdate = true;
+    if (deskDirty) tableMat.needsUpdate = true;
 
     // 2. Warm oiled aromatic red-cedar (sluice frame, lip, dividers & low-key dark Veil lid/frame)
-    const cedarAlb = bindNew(pbrMap['cedar-albedo'], { srgb: true, repeatX: 2, repeatY: 1 });
-    const cedarNrm = bindNew(pbrMap['cedar-normal'], { srgb: false, repeatX: 2, repeatY: 1 });
-    const cedarOrm = bindNew(pbrMap['cedar-orm'], { srgb: false, repeatX: 2, repeatY: 1 });
-    if (cedarAlb) {
-      retire(cedarWallTex);
-      retire(veilTopMat.map);
-      cedarWallTex = cedarAlb;
-      cedarFrameMat.map = cedarAlb;
-      cedarLipMat.map = cedarAlb;
-      cedarDividerMat.map = cedarAlb;
-      cedarDividerLipMat.map = cedarAlb;
-      veilFrameMat.map = cedarAlb;
+    const cedarAlb = bindOrReusePbr('cedar-albedo', cachedPbrMap['cedar-albedo'], { srgb: true, repeatX: 2, repeatY: 1 }, aniso, retire, 'core');
+    const cedarNrm = bindOrReusePbr('cedar-normal', cachedPbrMap['cedar-normal'], { srgb: false, repeatX: 2, repeatY: 1 }, aniso, retire, 'core');
+    const cedarOrm = bindOrReusePbr('cedar-orm', cachedPbrMap['cedar-orm'], { srgb: false, repeatX: 2, repeatY: 1 }, aniso, retire, 'core');
+    const cedarMats = [cedarFrameMat, cedarLipMat, cedarDividerMat, cedarDividerLipMat, veilFrameMat, veilTopMat];
+    let cedarDirty = false;
+    if (cedarAlb && (!cedarAlb.reused || cedarFrameMat.map !== cedarAlb.tex)) {
+      if (cedarWallTex && cedarWallTex !== cedarAlb.tex) retire(cedarWallTex);
+      if (veilTopMat.map && veilTopMat.map !== cedarAlb.tex) retire(veilTopMat.map);
+      cedarWallTex = cedarAlb.tex;
+      cedarFrameMat.map = cedarAlb.tex;
+      cedarLipMat.map = cedarAlb.tex;
+      cedarDividerMat.map = cedarAlb.tex;
+      cedarDividerLipMat.map = cedarAlb.tex;
+      veilFrameMat.map = cedarAlb.tex;
       veilFrameMat.color.setHex(0x6e5948); // low-key dark Pause Veil frame (maxGray < 110)
-      veilTopMat.map = cedarAlb;
+      veilTopMat.map = cedarAlb.tex;
       veilTopMat.color.setHex(0x745f4d);   // low-key dark Pause Veil slats (maxGray < 110)
-      appliedCount++;
+      cedarDirty = true;
+      changed = true;
     }
-    if (cedarNrm) {
-      retire(cedarBumpTex);
-      cedarBumpTex = null;
-      for (const m of [cedarFrameMat, cedarLipMat, cedarDividerMat, cedarDividerLipMat, veilFrameMat, veilTopMat]) {
-        if (m.normalMap && m.normalMap !== cedarNrm) retire(m.normalMap);
-        m.normalMap = cedarNrm;
+    if (cedarNrm && (!cedarNrm.reused || cedarFrameMat.normalMap !== cedarNrm.tex)) {
+      if (cedarBumpTex) { retire(cedarBumpTex); cedarBumpTex = null; }
+      for (const m of cedarMats) {
+        if (m.normalMap && m.normalMap !== cedarNrm.tex) retire(m.normalMap);
+        m.normalMap = cedarNrm.tex;
         m.normalScale.set(0.86, 0.86);
         m.bumpMap = null;
       }
-      appliedCount++;
+      cedarDirty = true;
+      changed = true;
     }
-    if (cedarOrm) {
-      retire(cedarRoughTex);
-      cedarRoughTex = cedarOrm;
-      for (const m of [cedarFrameMat, cedarLipMat, cedarDividerMat, cedarDividerLipMat, veilFrameMat, veilTopMat]) {
-        m.roughnessMap = cedarOrm;
-        m.aoMap = cedarOrm;
+    if (cedarOrm && (!cedarOrm.reused || cedarFrameMat.roughnessMap !== cedarOrm.tex)) {
+      if (cedarRoughTex && cedarRoughTex !== cedarOrm.tex) retire(cedarRoughTex);
+      cedarRoughTex = cedarOrm.tex;
+      for (const m of cedarMats) {
+        m.roughnessMap = cedarOrm.tex;
+        m.aoMap = cedarOrm.tex;
         m.aoMapIntensity = 0.55;
       }
       cedarFrameMat.roughness = 0.92;
@@ -6581,74 +6666,61 @@ export function createBoard3DRenderer(options = {}) {
       cedarDividerLipMat.roughness = 0.88;
       veilFrameMat.roughness = 0.96;
       veilTopMat.roughness = 0.96;
-      appliedCount++;
+      cedarDirty = true;
+      changed = true;
     }
-    if (cedarAlb || cedarNrm || cedarOrm) {
-      for (const m of [cedarFrameMat, cedarLipMat, cedarDividerMat, cedarDividerLipMat, veilFrameMat, veilTopMat]) {
-        m.needsUpdate = true;
-      }
+    if (cedarDirty) {
+      for (const m of cedarMats) m.needsUpdate = true;
     }
 
     // 3. Directional lathe-brushed antique brass (tray hardware, loupe barrel/casing & low-key Veil brass)
-    const brassAlb = bindNew(pbrMap['brass-albedo'], { srgb: true, repeatX: 2, repeatY: 1 });
-    const brassNrm = bindNew(pbrMap['brass-normal'], { srgb: false, repeatX: 2, repeatY: 1 });
-    const brassOrm = bindNew(pbrMap['brass-orm'], { srgb: false, repeatX: 2, repeatY: 1 });
-    if (brassAlb) {
-      retire(brassTex);
-      brassTex = brassAlb;
-      brassMat.map = brassAlb;
-      brassEscutcheonMat.map = brassAlb;
-      loupeBrassMat.map = brassAlb;
-      veilBrassMat.map = brassAlb;
-      veilDailyFrameMat.map = brassAlb;
-      appliedCount++;
+    const brassAlb = bindOrReusePbr('brass-albedo', cachedPbrMap['brass-albedo'], { srgb: true, repeatX: 2, repeatY: 1 }, aniso, retire, 'core');
+    const brassNrm = bindOrReusePbr('brass-normal', cachedPbrMap['brass-normal'], { srgb: false, repeatX: 2, repeatY: 1 }, aniso, retire, 'core');
+    const brassOrm = bindOrReusePbr('brass-orm', cachedPbrMap['brass-orm'], { srgb: false, repeatX: 2, repeatY: 1 }, aniso, retire, 'core');
+    const brassMats = [brassMat, brassEscutcheonMat, loupeBrassMat, veilBrassMat, veilDailyFrameMat];
+    let brassDirty = false;
+    if (brassAlb && (!brassAlb.reused || brassMat.map !== brassAlb.tex)) {
+      if (brassTex && brassTex !== brassAlb.tex) retire(brassTex);
+      brassTex = brassAlb.tex;
+      for (const m of brassMats) m.map = brassAlb.tex;
+      brassDirty = true;
+      changed = true;
     }
-    if (brassNrm) {
-      for (const m of [brassMat, brassEscutcheonMat, loupeBrassMat, veilBrassMat, veilDailyFrameMat]) {
-        if (m.normalMap && m.normalMap !== brassNrm) retire(m.normalMap);
-        m.normalMap = brassNrm;
+    if (brassNrm && (!brassNrm.reused || brassMat.normalMap !== brassNrm.tex)) {
+      for (const m of brassMats) {
+        if (m.normalMap && m.normalMap !== brassNrm.tex) retire(m.normalMap);
+        m.normalMap = brassNrm.tex;
         m.normalScale.set(0.68, 0.68);
       }
-      appliedCount++;
+      brassDirty = true;
+      changed = true;
     }
-    if (brassOrm) {
-      retire(brassRoughTex);
-      brassRoughTex = brassOrm;
+    if (brassOrm && (!brassOrm.reused || brassMat.roughnessMap !== brassOrm.tex)) {
+      if (brassRoughTex && brassRoughTex !== brassOrm.tex) retire(brassRoughTex);
+      brassRoughTex = brassOrm.tex;
       for (const m of [brassMat, brassEscutcheonMat, loupeBrassMat]) {
-        m.roughnessMap = brassOrm;
-        m.metalnessMap = brassOrm;
-        m.aoMap = brassOrm;
+        m.roughnessMap = brassOrm.tex;
+        m.metalnessMap = brassOrm.tex;
+        m.aoMap = brassOrm.tex;
         m.aoMapIntensity = 0.50;
         m.roughness = 1.0;
         m.metalness = 1.0;
       }
-      appliedCount++;
+      brassDirty = true;
+      changed = true;
     }
-    if (brassAlb || brassNrm || brassOrm) {
-      for (const m of [brassMat, brassEscutcheonMat, loupeBrassMat, veilBrassMat, veilDailyFrameMat]) {
-        m.needsUpdate = true;
-      }
+    if (brassDirty) {
+      for (const m of brassMats) m.needsUpdate = true;
     }
 
     // 4. Glazed warm-ivory antique surveyor's compass dial (North rail medallion)
-    const dialAlb = bindNew(pbrMap['compass-dial-albedo'], { srgb: true, clampEdge: true });
-    if (dialAlb) {
-      retire(compassDialTex);
-      compassDialTex = dialAlb;
-      compassDialMat.map = dialAlb;
+    const dialAlb = bindOrReusePbr('compass-dial-albedo', cachedPbrMap['compass-dial-albedo'], { srgb: true, clampEdge: true }, aniso, retire, 'core');
+    if (dialAlb && (!dialAlb.reused || compassDialMat.map !== dialAlb.tex)) {
+      if (compassDialTex && compassDialTex !== dialAlb.tex) retire(compassDialTex);
+      compassDialTex = dialAlb.tex;
+      compassDialMat.map = dialAlb.tex;
       compassDialMat.needsUpdate = true;
-      appliedCount++;
-    }
-
-    // 5..7. Workbench prop PBR textures (journal/leather + shale/quartz) are hydrated ONLY while
-    // their parent prop group is visible, reclaiming up to 4.67 MiB on narrow/mobile viewports!
-    cachedPbrMap = { ...pbrMap };
-    const propKeys = [
-      'leather-albedo', 'leather-normal', 'leather-orm', 'journal-cover-albedo',
-      'shale-albedo', 'shale-normal', 'shale-orm', 'quartz-normal',
-    ];
-    for (const k of propKeys) {
-      if (pbrMap[k]) appliedCount++;
+      changed = true;
     }
 
     // Dispose all replaced procedural placeholder textures cleanly once
@@ -6658,12 +6730,10 @@ export function createBoard3DRenderer(options = {}) {
       }
     }
 
-    syncVisiblePropPbrTextures();
+    const propChanged = syncVisiblePropPbrTextures();
     applyAreaAwareBackingBudget({ forceResize: false });
 
-    if (appliedCount > 0) {
-      pbrTexturesLoaded = true;
-      pbrTextureCount = appliedCount;
+    if (changed || propChanged || boundPbrRecords.size > 0) {
       requestRender();
       return true;
     }
@@ -6671,7 +6741,7 @@ export function createBoard3DRenderer(options = {}) {
   }
 
   function syncVisiblePropPbrTextures() {
-    if (destroyed) return;
+    if (destroyed) return false;
     const aniso = currentAniso();
     const toDispose = new Set();
     const retire = (oldTex) => {
@@ -6680,59 +6750,67 @@ export function createBoard3DRenderer(options = {}) {
         toDispose.add(oldTex);
       }
     };
-    const bindNew = (img, opts) => (img ? trackTex(makeImagePbrTexture(img, renderer, { ...opts, anisoCap: aniso })) : null);
-    let reclaimedProps = 0;
+    let changed = false;
 
-    // Group 5: Field journal leather + gold-foil cover (only uploaded while propsVisibility.notebook === true)
+    // Group 5: Field journal leather + gold-foil cover (uploaded strictly while propsVisibility.notebook === true)
     if (propsVisibility.notebook) {
       if (cachedPbrMap) {
-        if (!journalLeatherMat.map && cachedPbrMap['leather-albedo']) {
-          journalLeatherMat.map = bindNew(cachedPbrMap['leather-albedo'], { srgb: true, repeatX: 2, repeatY: 2 });
+        const leaAlb = bindOrReusePbr('leather-albedo', cachedPbrMap['leather-albedo'], { srgb: true, repeatX: 2, repeatY: 2 }, aniso, retire, 'notebook');
+        if (leaAlb && (!leaAlb.reused || journalLeatherMat.map !== leaAlb.tex)) {
+          if (journalLeatherMat.map && journalLeatherMat.map !== leaAlb.tex) retire(journalLeatherMat.map);
+          journalLeatherMat.map = leaAlb.tex;
           journalLeatherMat.color.setHex(0xffffff);
           journalLeatherMat.needsUpdate = true;
+          changed = true;
         }
-        if ((!journalTopMat.map || journalTopMat.map === notebookCoverTex) && cachedPbrMap['journal-cover-albedo']) {
-          if (notebookCoverTex && notebookCoverTex.image !== cachedPbrMap['journal-cover-albedo']) {
-            retire(notebookCoverTex);
-            notebookCoverTex = null;
-          }
-          if (!journalTopMat.map) {
-            const covAlb = bindNew(cachedPbrMap['journal-cover-albedo'], { srgb: true, clampEdge: true });
-            notebookCoverTex = covAlb;
-            journalTopMat.map = covAlb;
-            journalTopMat.color.setHex(0xffffff);
-            journalTopMat.needsUpdate = true;
-          }
+        const covAlb = bindOrReusePbr('journal-cover-albedo', cachedPbrMap['journal-cover-albedo'], { srgb: true, clampEdge: true }, aniso, retire, 'notebook');
+        if (covAlb && (!covAlb.reused || journalTopMat.map !== covAlb.tex)) {
+          if (notebookCoverTex && notebookCoverTex !== covAlb.tex) retire(notebookCoverTex);
+          if (journalTopMat.map && journalTopMat.map !== covAlb.tex) retire(journalTopMat.map);
+          notebookCoverTex = covAlb.tex;
+          journalTopMat.map = covAlb.tex;
+          journalTopMat.color.setHex(0xffffff);
+          journalTopMat.needsUpdate = true;
+          changed = true;
         }
-        if (!journalLeatherMat.normalMap && cachedPbrMap['leather-normal']) {
-          retire(leatherBumpTex);
-          leatherBumpTex = null;
-          const leaNrm = bindNew(cachedPbrMap['leather-normal'], { srgb: false, repeatX: 2, repeatY: 2 });
+        const leaNrm = bindOrReusePbr('leather-normal', cachedPbrMap['leather-normal'], { srgb: false, repeatX: 2, repeatY: 2 }, aniso, retire, 'notebook');
+        if (leaNrm && (!leaNrm.reused || journalLeatherMat.normalMap !== leaNrm.tex)) {
+          if (leatherBumpTex) { retire(leatherBumpTex); leatherBumpTex = null; }
           for (const m of [journalLeatherMat, journalTopMat]) {
-            m.normalMap = leaNrm;
+            if (m.normalMap && m.normalMap !== leaNrm.tex) retire(m.normalMap);
+            m.normalMap = leaNrm.tex;
             m.normalScale.set(0.75, 0.75);
             m.bumpMap = null;
             m.needsUpdate = true;
           }
+          changed = true;
         }
-        if (!journalLeatherMat.roughnessMap && cachedPbrMap['leather-orm']) {
-          const leaOrm = bindNew(cachedPbrMap['leather-orm'], { srgb: false, repeatX: 2, repeatY: 2 });
+        const leaOrm = bindOrReusePbr('leather-orm', cachedPbrMap['leather-orm'], { srgb: false, repeatX: 2, repeatY: 2 }, aniso, retire, 'notebook');
+        if (leaOrm && (!leaOrm.reused || journalLeatherMat.roughnessMap !== leaOrm.tex)) {
           for (const m of [journalLeatherMat, journalTopMat]) {
-            m.roughnessMap = leaOrm;
-            m.aoMap = leaOrm;
+            if (m.roughnessMap && m.roughnessMap !== leaOrm.tex) retire(m.roughnessMap);
+            m.roughnessMap = leaOrm.tex;
+            m.aoMap = leaOrm.tex;
             m.aoMapIntensity = 0.55;
             m.roughness = 1.0;
             m.needsUpdate = true;
           }
+          changed = true;
         }
       } else if (!journalTopMat.map) {
         notebookCoverTex = trackTex(buildNotebookCoverTex(doc, renderer, aniso));
         journalTopMat.map = notebookCoverTex;
         journalTopMat.needsUpdate = true;
+        changed = true;
       }
     } else {
-      if (journalLeatherMat.map) { retire(journalLeatherMat.map); journalLeatherMat.map = null; journalLeatherMat.needsUpdate = true; reclaimedProps++; }
-      if (journalTopMat.map) { retire(journalTopMat.map); journalTopMat.map = null; journalTopMat.needsUpdate = true; reclaimedProps++; }
+      const relAlb = releaseBoundPbr('leather-albedo', retire);
+      const relCov = releaseBoundPbr('journal-cover-albedo', retire);
+      const relNrm = releaseBoundPbr('leather-normal', retire);
+      const relOrm = releaseBoundPbr('leather-orm', retire);
+      if (relAlb || relCov || relNrm || relOrm) changed = true;
+      if (journalLeatherMat.map) { retire(journalLeatherMat.map); journalLeatherMat.map = null; journalLeatherMat.needsUpdate = true; changed = true; }
+      if (journalTopMat.map) { retire(journalTopMat.map); journalTopMat.map = null; journalTopMat.needsUpdate = true; changed = true; }
       if (notebookCoverTex) { retire(notebookCoverTex); notebookCoverTex = null; }
       if (journalLeatherMat.normalMap || journalTopMat.normalMap) {
         retire(journalLeatherMat.normalMap);
@@ -6741,7 +6819,7 @@ export function createBoard3DRenderer(options = {}) {
         journalTopMat.normalMap = null;
         journalLeatherMat.needsUpdate = true;
         journalTopMat.needsUpdate = true;
-        reclaimedProps++;
+        changed = true;
       }
       if (journalLeatherMat.roughnessMap || journalTopMat.roughnessMap) {
         retire(journalLeatherMat.roughnessMap);
@@ -6752,7 +6830,7 @@ export function createBoard3DRenderer(options = {}) {
         journalTopMat.aoMap = null;
         journalLeatherMat.needsUpdate = true;
         journalTopMat.needsUpdate = true;
-        reclaimedProps++;
+        changed = true;
       }
       if (leatherBumpTex) {
         retire(leatherBumpTex);
@@ -6763,49 +6841,65 @@ export function createBoard3DRenderer(options = {}) {
       }
     }
 
-    // Groups 6 & 7: Quartz cluster + Bigfork Chert shale matrix (only uploaded while propsVisibility.quartz === true)
+    // Groups 6 & 7: Quartz cluster + Bigfork Chert shale matrix (uploaded strictly while propsVisibility.quartz === true)
     if (propsVisibility.quartz) {
       if (cachedPbrMap) {
-        if (!shaleMatrixMat.map && cachedPbrMap['shale-albedo']) {
-          shaleMatrixMat.map = bindNew(cachedPbrMap['shale-albedo'], { srgb: true, repeatX: 2, repeatY: 2 });
+        const shAlb = bindOrReusePbr('shale-albedo', cachedPbrMap['shale-albedo'], { srgb: true, repeatX: 2, repeatY: 2 }, aniso, retire, 'quartz');
+        if (shAlb && (!shAlb.reused || shaleMatrixMat.map !== shAlb.tex)) {
+          if (shaleMatrixMat.map && shaleMatrixMat.map !== shAlb.tex) retire(shaleMatrixMat.map);
+          shaleMatrixMat.map = shAlb.tex;
           shaleMatrixMat.color.setHex(0xffffff);
           shaleMatrixMat.needsUpdate = true;
+          changed = true;
         }
-        if (!shaleMatrixMat.normalMap && cachedPbrMap['shale-normal']) {
-          shaleMatrixMat.normalMap = bindNew(cachedPbrMap['shale-normal'], { srgb: false, repeatX: 2, repeatY: 2 });
+        const shNrm = bindOrReusePbr('shale-normal', cachedPbrMap['shale-normal'], { srgb: false, repeatX: 2, repeatY: 2 }, aniso, retire, 'quartz');
+        if (shNrm && (!shNrm.reused || shaleMatrixMat.normalMap !== shNrm.tex)) {
+          if (shaleMatrixMat.normalMap && shaleMatrixMat.normalMap !== shNrm.tex) retire(shaleMatrixMat.normalMap);
+          shaleMatrixMat.normalMap = shNrm.tex;
           shaleMatrixMat.normalScale.set(1.15, 1.15);
           shaleMatrixMat.bumpMap = null;
           shaleMatrixMat.needsUpdate = true;
+          changed = true;
         }
-        if (!shaleMatrixMat.roughnessMap && cachedPbrMap['shale-orm']) {
-          const shOrm = bindNew(cachedPbrMap['shale-orm'], { srgb: false, repeatX: 2, repeatY: 2 });
-          shaleMatrixMat.roughnessMap = shOrm;
-          shaleMatrixMat.aoMap = shOrm;
+        const shOrm = bindOrReusePbr('shale-orm', cachedPbrMap['shale-orm'], { srgb: false, repeatX: 2, repeatY: 2 }, aniso, retire, 'quartz');
+        if (shOrm && (!shOrm.reused || shaleMatrixMat.roughnessMap !== shOrm.tex)) {
+          if (shaleMatrixMat.roughnessMap && shaleMatrixMat.roughnessMap !== shOrm.tex) retire(shaleMatrixMat.roughnessMap);
+          shaleMatrixMat.roughnessMap = shOrm.tex;
+          shaleMatrixMat.aoMap = shOrm.tex;
           shaleMatrixMat.aoMapIntensity = 0.65;
           shaleMatrixMat.roughness = 1.0;
           shaleMatrixMat.needsUpdate = true;
+          changed = true;
         }
-        if (!clearQuartzCrystalMat.normalMap && cachedPbrMap['quartz-normal']) {
-          clearQuartzCrystalMat.normalMap = bindNew(cachedPbrMap['quartz-normal'], { srgb: false, repeatX: 1, repeatY: 2 });
+        const qNrm = bindOrReusePbr('quartz-normal', cachedPbrMap['quartz-normal'], { srgb: false, repeatX: 1, repeatY: 2 }, aniso, retire, 'quartz');
+        if (qNrm && (!qNrm.reused || clearQuartzCrystalMat.normalMap !== qNrm.tex)) {
+          if (clearQuartzCrystalMat.normalMap && clearQuartzCrystalMat.normalMap !== qNrm.tex) retire(clearQuartzCrystalMat.normalMap);
+          clearQuartzCrystalMat.normalMap = qNrm.tex;
           clearQuartzCrystalMat.normalScale.set(0.26, 0.26);
           clearQuartzCrystalMat.needsUpdate = true;
+          changed = true;
         }
       }
     } else {
-      if (shaleMatrixMat.map) { retire(shaleMatrixMat.map); shaleMatrixMat.map = null; shaleMatrixMat.needsUpdate = true; reclaimedProps++; }
-      if (shaleMatrixMat.normalMap) { retire(shaleMatrixMat.normalMap); shaleMatrixMat.normalMap = null; shaleMatrixMat.needsUpdate = true; reclaimedProps++; }
+      const relShAlb = releaseBoundPbr('shale-albedo', retire);
+      const relShNrm = releaseBoundPbr('shale-normal', retire);
+      const relShOrm = releaseBoundPbr('shale-orm', retire);
+      const relQNrm = releaseBoundPbr('quartz-normal', retire);
+      if (relShAlb || relShNrm || relShOrm || relQNrm) changed = true;
+      if (shaleMatrixMat.map) { retire(shaleMatrixMat.map); shaleMatrixMat.map = null; shaleMatrixMat.needsUpdate = true; changed = true; }
+      if (shaleMatrixMat.normalMap) { retire(shaleMatrixMat.normalMap); shaleMatrixMat.normalMap = null; shaleMatrixMat.needsUpdate = true; changed = true; }
       if (shaleMatrixMat.roughnessMap) {
         retire(shaleMatrixMat.roughnessMap);
         shaleMatrixMat.roughnessMap = null;
         shaleMatrixMat.aoMap = null;
         shaleMatrixMat.needsUpdate = true;
-        reclaimedProps++;
+        changed = true;
       }
       if (clearQuartzCrystalMat.normalMap) {
         retire(clearQuartzCrystalMat.normalMap);
         clearQuartzCrystalMat.normalMap = null;
         clearQuartzCrystalMat.needsUpdate = true;
-        reclaimedProps++;
+        changed = true;
       }
     }
 
@@ -6815,15 +6909,8 @@ export function createBoard3DRenderer(options = {}) {
       }
     }
 
-    // Track live GPU PBR count & reclaimed hidden resources
-    const hiddenPropImgs = (!propsVisibility.notebook ? 4 : 0) + (!propsVisibility.quartz ? 4 : 0);
-    reclaimedHiddenTextureCount = (cachedPbrMap ? hiddenPropImgs : reclaimedProps)
-      + (!floorBumpTex ? 1 : 0)
-      + (!portraitFeatherTex ? 1 : 0)
-      + (!veilDailyPlateMat.map ? 1 : 0);
-    activeGpuPbrTextureCount = cachedPbrMap
-      ? Math.max(0, Object.keys(cachedPbrMap).filter((k) => Boolean(cachedPbrMap[k])).length - hiddenPropImgs)
-      : 0;
+    refreshPbrCounters();
+    return changed;
   }
 
   function getLayout() {
@@ -7002,6 +7089,15 @@ export function createBoard3DRenderer(options = {}) {
       tableArtLoaded,
       pbrTexturesLoaded,
       pbrTextureCount,
+      pbrCatalogCount,
+      pbrDecodedCount: cachedPbrMap ? Object.keys(cachedPbrMap).filter((k) => Boolean(cachedPbrMap[k])).length : 0,
+      pbrLiveBoundCount: boundPbrRecords.size,
+      pbrDeferredCount: Math.max(0, pbrCatalogCount - (cachedPbrMap ? Object.keys(cachedPbrMap).filter((k) => Boolean(cachedPbrMap[k])).length : 0)),
+      pbrUploadCount,
+      pbrReleaseCount,
+      pbrStaleIgnoredCount,
+      pbrGeneration,
+      visiblePbrConsumers: getVisiblePbrConsumers(),
       artDataBundleActive: Boolean(typeof window !== 'undefined' && window.__HSG_ART_DATA),
       meshesDataBundleActive: Boolean(getMeshCatalog()),
       propsVisible: { ...propsVisibility },
@@ -7030,6 +7126,9 @@ export function createBoard3DRenderer(options = {}) {
   function destroy(opts = {}) {
     if (destroyed) return;
     destroyed = true;
+    pbrGeneration++;
+    pbrReleaseCount += boundPbrRecords.size;
+    boundPbrRecords.clear();
     if (rafId !== null) {
       cancelRaf(rafId);
       rafId = null;
@@ -7157,10 +7256,10 @@ export function createBoard3DRenderer(options = {}) {
     }
   }
 
-  // Initial setup, optional constructor PBR hydration & first frame
-  if (options.pbrImages) setPbrImages(options.pbrImages);
+  // Initial setup, layout/props visibility determination, then optional constructor PBR hydration
   rebuildGridGeometry();
   resize({ width: viewW, height: viewH, dpr: rawDpr, gridSize: state.gridSize, immediate: true });
+  if (options.pbrImages) setPbrImages(options.pbrImages, { generation: pbrGeneration });
 
   return {
     ok: true,
@@ -7176,6 +7275,8 @@ export function createBoard3DRenderer(options = {}) {
     setState,
     setTableArtImage,
     setPbrImages,
+    getVisiblePbrConsumers,
+    getPbrGeneration,
     startTumble,
     skipTumble,
     snapVeilClosed,
