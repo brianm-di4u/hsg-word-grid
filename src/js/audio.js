@@ -1351,12 +1351,17 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
       }
     }
 
-    // Phase 3: Secondary micro-bounces & wooden pocket settle taps (+55..135 ms after landings)
-    const settleSteps = Math.min(6, rawTs.length);
+    // Phase 3: Secondary micro-bounces & wooden pocket settle taps anchored on actual bounce2TimestampsMs (W3-S5-03)
+    const rawBounce2 = Array.isArray(opts.bounce2TimestampsMs) && opts.bounce2TimestampsMs.length
+      ? opts.bounce2TimestampsMs.filter((v) => Number.isFinite(v) && v >= 0).sort((a, b) => a - b)
+      : null;
+    const settleSteps = rawBounce2 ? Math.min(6, rawBounce2.length) : Math.min(6, rawTs.length);
     for (let i = 0; i < settleSteps; i++) {
       const baseIdx = Math.min(rawTs.length - 1, Math.round((i * (rawTs.length - 1)) / Math.max(1, settleSteps - 1)));
-      const bounceDelayMs = 56 + i * 13 + tumbleRng.next() * 14;
-      const at = t + (rawTs[baseIdx] + bounceDelayMs) / 1000;
+      const hitMs = rawBounce2
+        ? rawBounce2[Math.min(rawBounce2.length - 1, i)]
+        : rawTs[baseIdx] + 56 + i * 13 + tumbleRng.next() * 14;
+      const at = t + hitMs / 1000;
       const fade = Math.max(0.20, 0.52 - i * 0.065);
       const cp = ((baseIdx / Math.max(1, rawTs.length - 1)) * 2 - 1) * 0.30;
       cubeClack(at, fade, cp);

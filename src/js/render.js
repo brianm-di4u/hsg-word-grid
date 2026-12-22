@@ -436,6 +436,7 @@ export function create25DTumblePlan(opts = {}) {
   const lidOpenEndMs = Math.round(durationMs * 0.28);
   const cubes = new Array(count);
   const rawLandings = [];
+  const rawBounce2 = [];
 
   for (let i = 0; i < count; i++) {
     const r = Math.floor(i / gridSize);
@@ -447,7 +448,9 @@ export function create25DTumblePlan(opts = {}) {
     const bounce1Ms = Math.round(maxRem * 0.21);
     const bounce2Ms = Math.max(24, maxRem - airMs - bounce1Ms);
     const landMs = delayMs + airMs;
+    const bounce2AtMs = landMs + bounce1Ms;
     rawLandings.push(landMs);
+    rawBounce2.push(bounce2AtMs);
 
     cubes[i] = Object.freeze({
       delayMs,
@@ -455,7 +458,8 @@ export function create25DTumblePlan(opts = {}) {
       bounce1Ms,
       bounce2Ms,
       landMs,
-      settleMs: delayMs + airMs + bounce1Ms + bounce2Ms,
+      bounce2AtMs,
+      settleMs: bounce2AtMs + bounce2Ms,
       peakLiftRatio: rng.float(0.52, 0.72),
       startOffsetX: rng.float(-0.22, 0.22),
       startOffsetY: rng.float(-0.20, 0.16),
@@ -467,11 +471,21 @@ export function create25DTumblePlan(opts = {}) {
   }
 
   rawLandings.sort((a, b) => a - b);
-  const landingTimestampsMs = [];
-  const stride = Math.max(1, Math.floor(rawLandings.length / 8));
-  for (let k = 0; k < rawLandings.length && landingTimestampsMs.length < 8; k += stride) {
-    landingTimestampsMs.push(rawLandings[k]);
-  }
+  rawBounce2.sort((a, b) => a - b);
+  const pickSpan = (arr, cap) => {
+    const out = [];
+    if (arr.length <= cap) {
+      for (let k = 0; k < arr.length; k++) out.push(arr[k]);
+    } else {
+      for (let j = 0; j < cap; j++) {
+        const idx = Math.round((j * (arr.length - 1)) / (cap - 1));
+        out.push(arr[idx]);
+      }
+    }
+    return out;
+  };
+  const landingTimestampsMs = pickSpan(rawLandings, 8);
+  const bounce2TimestampsMs = pickSpan(rawBounce2, 6);
 
   return Object.freeze({
     gridSize,
@@ -480,7 +494,15 @@ export function create25DTumblePlan(opts = {}) {
     lidOpenEndMs,
     cubes,
     landingTimestampsMs,
+    bounce2TimestampsMs,
   });
+}
+
+function resolve25DSiblingFace(halfTurnIdx, cube, siblingFaces, finalFace) {
+  if (!siblingFaces || halfTurnIdx >= cube.flipHalfTurns) return finalFace;
+  if (siblingFaces.length <= 1) return finalFace;
+  const sibIdx = 1 + ((halfTurnIdx + cube.siblingStride) % (siblingFaces.length - 1));
+  return normalizeFace(siblingFaces[sibIdx] || finalFace);
 }
 
 export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
@@ -497,6 +519,11 @@ export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
       zLift: 0,
       scaleX: 1,
       scaleY: 1,
+      bevelScaleX: 1,
+      bevelScaleY: 1,
+      cosFlip: 1,
+      sinFlip: 0,
+      flipAxis: cube ? cube.flipAxis : 'x',
       angleDeg: targetAngleDeg,
       face: finalFace,
       shadowShift: 0,
@@ -505,17 +532,23 @@ export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
     };
   }
 
+  // Shared launch keypose (u = 0) guarantees exact C0 continuity across elapsedMs === cube.delayMs
   if (elapsedMs <= cube.delayMs) {
     return {
-      offsetX: cube.startOffsetX * cubeSize * 0.45,
-      offsetY: cube.startOffsetY * cubeSize * 0.45,
-      zLift: cubeSize * 0.08,
-      scaleX: 0.96,
-      scaleY: 0.96,
-      angleDeg: targetAngleDeg + cube.spinStartDeg * 0.6,
-      face: siblingFaces ? normalizeFace(siblingFaces[cube.siblingStride % siblingFaces.length]) : finalFace,
-      shadowShift: 2,
-      shadowAlpha: 0.9,
+      offsetX: cube.startOffsetX * cubeSize,
+      offsetY: cube.startOffsetY * cubeSize,
+      zLift: 0,
+      scaleX: 1,
+      scaleY: 1,
+      bevelScaleX: 1,
+      bevelScaleY: 1,
+      cosFlip: 1,
+      sinFlip: 0,
+      flipAxis: cube.flipAxis,
+      angleDeg: targetAngleDeg + cube.spinStartDeg,
+      face: resolve25DSiblingFace(0, cube, siblingFaces, finalFace),
+      shadowShift: 0,
+      shadowAlpha: 1,
       settled: false,
     };
   }
@@ -530,19 +563,16 @@ export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
     const offsetX = cube.startOffsetX * cubeSize * (1 - easePos);
     const offsetY = cube.startOffsetY * cubeSize * (1 - easePos);
 
-    // 2.5D tumbling foreshortening + authentic sibling-face swaps across zero crossings
+    // Rigid perspective foreshortening around shared edge + edge-on sibling face handoff at cosFlip === 0
     const flipPhase = u * cube.flipHalfTurns * Math.PI;
     const cosFlip = Math.cos(flipPhase);
-    const absCos = Math.max(0.24, Math.abs(cosFlip));
-    const scaleX = cube.flipAxis === 'x' ? absCos : 1 + 0.06 * arc;
-    const scaleY = cube.flipAxis === 'y' ? absCos : 1 + 0.06 * arc;
+    const sinFlip = Math.sin(flipPhase);
+    const absCos = Math.abs(cosFlip);
+    const scaleX = cube.flipAxis === 'x' ? absCos : 1;
+    const scaleY = cube.flipAxis === 'y' ? absCos : 1;
 
-    const halfTurnIdx = Math.floor((u * cube.flipHalfTurns) + 0.5);
-    let face = finalFace;
-    if (siblingFaces && halfTurnIdx < cube.flipHalfTurns) {
-      const sibIdx = 1 + ((halfTurnIdx + cube.siblingStride) % Math.max(1, siblingFaces.length - 1));
-      face = normalizeFace(siblingFaces[sibIdx] || finalFace);
-    }
+    const halfTurnIdx = Math.floor(u * cube.flipHalfTurns + 0.5);
+    const face = resolve25DSiblingFace(halfTurnIdx, cube, siblingFaces, finalFace);
 
     const angleDeg = targetAngleDeg + cube.spinStartDeg * (1 - EASING.easeOutQuart(u));
     return {
@@ -551,6 +581,11 @@ export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
       zLift,
       scaleX,
       scaleY,
+      bevelScaleX: 1,
+      bevelScaleY: 1,
+      cosFlip,
+      sinFlip,
+      flipAxis: cube.flipAxis,
       angleDeg,
       face,
       shadowShift: zLift * 0.28,
@@ -559,40 +594,52 @@ export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
     };
   }
 
+  const recoilSign = cube.spinStartDeg >= 0 ? -1 : 1;
   const b1 = local - cube.airMs;
   if (b1 < cube.bounce1Ms) {
     const u = clamp(b1 / cube.bounce1Ms, 0, 1);
-    const hop = Math.sin(Math.PI * u);
+    const hop = 4 * u * (1 - u);
     const zLift = hop * 0.16 * cubeSize;
-    const squash = u < 0.25 ? (1 - u / 0.25) * 0.03 : 0;
+    // Bevel-only micro-response strictly <= 3.0% (CD-WF4-01), continuous 0 -> 0.028 -> 0, 0% glyph squeeze
+    const bevelComp = u < 0.22 ? Math.sin((u / 0.22) * Math.PI) * 0.028 : 0;
     return {
       offsetX: 0,
       offsetY: 0,
       zLift,
-      scaleX: 1 + squash,
-      scaleY: 1 - squash,
-      angleDeg: targetAngleDeg + (1 - u) * 3.5,
+      scaleX: 1,
+      scaleY: 1,
+      bevelScaleX: 1 + bevelComp,
+      bevelScaleY: 1 - bevelComp,
+      cosFlip: 1,
+      sinFlip: 0,
+      flipAxis: cube.flipAxis,
+      angleDeg: targetAngleDeg + recoilSign * 2.4 * Math.sin(Math.PI * u),
       face: finalFace,
-      shadowShift: zLift * 0.24,
-      shadowAlpha: 0.92,
+      shadowShift: zLift * 0.28,
+      shadowAlpha: clamp(1 - hop * 0.14, 0.86, 1),
       settled: false,
     };
   }
 
   const b2 = b1 - cube.bounce1Ms;
   const u = clamp(b2 / Math.max(1, cube.bounce2Ms), 0, 1);
-  const hop = Math.sin(Math.PI * u);
-  const zLift = hop * 0.04 * cubeSize;
+  const hop = 4 * u * (1 - u);
+  const zLift = hop * 0.045 * cubeSize;
   return {
     offsetX: 0,
     offsetY: 0,
     zLift,
     scaleX: 1,
     scaleY: 1,
-    angleDeg: targetAngleDeg,
+    bevelScaleX: 1,
+    bevelScaleY: 1,
+    cosFlip: 1,
+    sinFlip: 0,
+    flipAxis: cube.flipAxis,
+    angleDeg: targetAngleDeg - recoilSign * 0.8 * Math.sin(Math.PI * u),
     face: finalFace,
-    shadowShift: zLift * 0.2,
-    shadowAlpha: 0.98,
+    shadowShift: zLift * 0.28,
+    shadowAlpha: clamp(1 - hop * 0.05, 0.95, 1),
     settled: false,
   };
 }
@@ -2691,13 +2738,52 @@ export function createTrayRenderer(options = {}) {
     const shadowAlpha = tumblePose ? tumblePose.shadowAlpha : (pose.shadowAlpha ?? 1);
 
     // 1. Extruded 3D beveled quartz front/side walls + grounded SE pocket cast shadow
-    drawCubeExtrusionAndShadow(ctx, cubeDrawX, cubeDrawY, drawW, drawH, extrudeH, state, {
+    const baseSideW = Math.max(4, drawW);
+    const baseSideH = Math.max(4, drawH);
+    drawCubeExtrusionAndShadow(ctx, cubeDrawX, cubeDrawY, baseSideW, baseSideH, extrudeH, state, {
       outerCut:layout.outerCut, shadowShift,
       shadowAlpha,
     });
 
+    // 1B. Projected rotating adjacent quartz side face along the shared flip edge (W4-S1-03)
+    const sinFlip = tumblePose ? (tumblePose.sinFlip || 0) : 0;
+    const absSin = Math.abs(sinFlip);
+    if (tumblePose && absSin > 0.06) {
+      const slabDepth = Math.max(2, Math.min(cellProj.width, cellProj.height) * 0.20 * absSin);
+      const sideSign = sinFlip >= 0 ? 1 : -1;
+      const cut = Math.min(layout.outerCut * 0.85, slabDepth * 0.45, Math.min(drawW, drawH) * 0.14);
+      ctx.save();
+      ctx.fillStyle = '#D5E0E4';
+      ctx.strokeStyle = '#9AA9B0';
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      if (tumblePose.flipAxis === 'x') {
+        const edgeX = cubeDrawX + sideSign * Math.max(0, drawW * 0.5 - layout.outerCut * 0.35);
+        const outerX = edgeX + sideSign * slabDepth;
+        const halfH = drawH * 0.46;
+        ctx.moveTo(edgeX, cubeDrawY - halfH);
+        ctx.lineTo(outerX, cubeDrawY - halfH + cut);
+        ctx.lineTo(outerX, cubeDrawY + halfH - cut);
+        ctx.lineTo(edgeX, cubeDrawY + halfH);
+      } else {
+        const edgeY = cubeDrawY + sideSign * Math.max(0, drawH * 0.5 - layout.outerCut * 0.35);
+        const outerY = edgeY + sideSign * slabDepth;
+        const halfW = drawW * 0.46;
+        ctx.moveTo(cubeDrawX - halfW, edgeY);
+        ctx.lineTo(cubeDrawX - halfW + cut, outerY);
+        ctx.lineTo(cubeDrawX + halfW - cut, outerY);
+        ctx.lineTo(cubeDrawX + halfW, edgeY);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // 2. Frosted octagonal top crown (cubeAtlasCanvas blit at rest -> preserves drawImage Z-order!)
-    const isCompressed = Math.abs(pose.bevelScaleX - 1) > 1e-4 || Math.abs(pose.bevelScaleY - 1) > 1e-4;
+    const bevelSx = (pose.bevelScaleX || 1) * (tumblePose ? (tumblePose.bevelScaleX || 1) : 1);
+    const bevelSy = (pose.bevelScaleY || 1) * (tumblePose ? (tumblePose.bevelScaleY || 1) : 1);
+    const isCompressed = Math.abs(bevelSx - 1) > 1e-4 || Math.abs(bevelSy - 1) > 1e-4;
     if (Math.abs(thetaRad) < 1e-5 && !isCompressed && !tumblePose && cubeAtlasCanvas && CUBE_STATE_INDEX[state] != null) {
       const stIdx = CUBE_STATE_INDEX[state];
       const sx = stIdx * bakedPlan.cubeTilePx;
@@ -2709,20 +2795,25 @@ export function createTrayRenderer(options = {}) {
         drawW,
         drawH,
       );
-    } else {
+    } else if (drawW > 1.5 && drawH > 1.5) {
       ctx.save();
       ctx.translate(cubeDrawX, cubeDrawY);
-      const scaleX = (isCompressed ? pose.bevelScaleX : 1) * (drawW / Math.max(1, Math.min(drawW, drawH)));
-      const scaleY = (isCompressed ? pose.bevelScaleY : 1) * (drawH / Math.max(1, Math.min(drawW, drawH)));
+      const minD = Math.max(1, Math.min(drawW, drawH));
+      const scaleX = bevelSx * (drawW / minD);
+      const scaleY = bevelSy * (drawH / minD);
       ctx.scale(scaleX, scaleY);
-      drawOctagonBevel(ctx, 0, 0, Math.min(drawW, drawH), thetaRad, state, { ...MATERIAL_PARAMS, outerCut:layout.outerCut });
+      drawOctagonBevel(ctx, 0, 0, minD, thetaRad, state, { ...MATERIAL_PARAMS, outerCut:layout.outerCut });
       ctx.restore();
     }
 
-    drawInclusionOverlay(ctx, cubeDrawX, cubeDrawY, Math.min(drawW, drawH), thetaRad, inclusions[logicalIdx] || 0, isDimmed);
+    if (drawW > 4 && drawH > 4) {
+      drawInclusionOverlay(ctx, cubeDrawX, cubeDrawY, Math.min(drawW, drawH), thetaRad, inclusions[logicalIdx] || 0, isDimmed);
+    }
     stats.lastFrameCubeDraws++;
 
     // 3. Z-Layer 4: GlyphMount honoring Aligned vs Random (0/90/180/270 deg) + engraved underlines
+    // Hide ink cleanly at edge-on passage (|cosFlip| <= 0.08) and keep 0% non-perspective glyph squeeze!
+    const faceVisible = !tumblePose || Math.min(tumblePose.scaleX, tumblePose.scaleY) > 0.08;
     const gCanvas = isAssay ? assayGlyphCanvas : activeGlyphCanvas;
     const gCellPx = isAssay ? bakedPlan.assayGlyphPx : bakedPlan.activeGlyphPx;
     const gSpanRatio = isAssay ? 0.56 : 0.72;
@@ -2737,8 +2828,8 @@ export function createTrayRenderer(options = {}) {
     const glyphRad = (glyphDeg * Math.PI) / 180;
     const showUnderline = needsOrientationUnderline(face, board.orientationMode);
 
-    if (gCanvas) {
-      if (Math.abs(glyphRad) < 1e-5 && !showUnderline) {
+    if (gCanvas && faceVisible) {
+      if (Math.abs(glyphRad) < 1e-5 && !showUnderline && (!tumblePose || (tumblePose.scaleX === 1 && tumblePose.scaleY === 1))) {
         ctx.drawImage(
           gCanvas,
           col * gCellPx,
@@ -2753,8 +2844,12 @@ export function createTrayRenderer(options = {}) {
       } else {
         ctx.save();
         ctx.translate(cubeDrawX, cubeDrawY);
+        if (tumblePose && (tumblePose.scaleX < 0.999 || tumblePose.scaleY < 0.999)) {
+          // Pure perspective projection along flip axis only (orthogonal axis stays 1.0)
+          ctx.scale(tumblePose.scaleX, tumblePose.scaleY);
+        }
         if (Math.abs(glyphRad) >= 1e-5) ctx.rotate(glyphRad);
-        const gSize = Math.min(gDrawW, gDrawH);
+        const gSize = Math.min(cellProj.width, cellProj.height) * gSpanRatio;
         ctx.drawImage(
           gCanvas,
           col * gCellPx,
@@ -2768,9 +2863,10 @@ export function createTrayRenderer(options = {}) {
         );
         // Engraved mineral orientation base-line strictly under ambiguous letters in Random mode
         if (showUnderline) {
-          const lineW = Math.min(drawW, drawH) * 0.34;
-          const lineH = Math.max(2.2, Math.min(drawW, drawH) * 0.048);
-          const lineY = Math.min(drawW, drawH) * 0.345;
+          const baseDim = Math.min(cellProj.width, cellProj.height);
+          const lineW = baseDim * 0.34;
+          const lineH = Math.max(2.2, baseDim * 0.048);
+          const lineY = baseDim * 0.345;
           ctx.fillStyle = isAssay ? QUARTZ_STATES.assay_dim.glyphInk : QUARTZ_STATES.idle.glyphInk;
           ctx.fillRect(-lineW * 0.5, lineY - lineH * 0.5, lineW, lineH);
         }
@@ -2779,7 +2875,7 @@ export function createTrayRenderer(options = {}) {
     }
     stats.lastFrameGlyphDraws++;
 
-    return { cubeDrawX, cubeDrawY, drawW, drawH };
+    return { cubeDrawX, cubeDrawY, drawW: baseSideW, drawH: baseSideH };
   }
 
   function renderFrame() {
@@ -3182,7 +3278,7 @@ export function createTrayRenderer(options = {}) {
 
     const rawDt = lastRafTs === null ? 16.67 : ts - lastRafTs;
     lastRafTs = ts;
-    const frameDt = clock.clampFrameDt(rawDt);
+    const frameDt = clock.clampSimDt(rawDt);
 
     if (frameDt > 0) {
       step(frameDt);
@@ -3250,9 +3346,18 @@ export function createTrayRenderer(options = {}) {
       renderFrame();
       stopIdleRaf();
       if (typeof opts.onComplete === 'function') {
-        opts.onComplete({ skipped: false, instant: true, landingTimestampsMs: [...tumblePlan.landingTimestampsMs] });
+        opts.onComplete({
+          skipped: false,
+          instant: true,
+          landingTimestampsMs: [...tumblePlan.landingTimestampsMs],
+          bounce2TimestampsMs: [...(tumblePlan.bounce2TimestampsMs || [])],
+        });
       }
-      return { durationMs: 0, landingTimestampsMs: [...tumblePlan.landingTimestampsMs] };
+      return {
+        durationMs: 0,
+        landingTimestampsMs: [...tumblePlan.landingTimestampsMs],
+        bounce2TimestampsMs: [...(tumblePlan.bounce2TimestampsMs || [])],
+      };
     }
 
     tumble.active = true;
@@ -3262,6 +3367,7 @@ export function createTrayRenderer(options = {}) {
     return {
       durationMs: tumblePlan.durationMs,
       landingTimestampsMs: [...tumblePlan.landingTimestampsMs],
+      bounce2TimestampsMs: [...(tumblePlan.bounce2TimestampsMs || [])],
     };
   }
 

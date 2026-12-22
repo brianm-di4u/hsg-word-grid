@@ -1474,7 +1474,7 @@ export function shouldShowVeinCollar({
 function computeCameraSafeApexY(cell, spec, maxScatter, camera, topMargin = TUMBLE_CONSTRAINTS.topFrustumMargin) {
   const rowFrac = cell.r / Math.max(1, spec.gridSize - 1);
   // Default row-tapered physical ceiling (back row stays lower to clear top viewport edge)
-  const defaultCap = spec.restCenterY + 1.14 + rowFrac * 0.42;
+  const defaultCap = spec.restCenterY + 1.56 + rowFrac * 0.36;
   if (!camera || typeof camera.updateMatrixWorld !== 'function') return defaultCap;
 
   const cubeRadius = Math.hypot(spec.cubeSpan, spec.cubeHeight, spec.cubeSpan) * 0.5;
@@ -1500,6 +1500,126 @@ function computeCameraSafeApexY(cell, spec, maxScatter, camera, topMargin = TUMB
   return lo;
 }
 
+const _cubeHullCache = new Map();
+
+function getQuartzCubeHullVerts(cubeSpan, cubeHeight) {
+  const hasCatalog = Boolean(getMeshCatalog()?.quartz_cube);
+  const key = `${hasCatalog ? 'm' : 'f'}:${cubeSpan.toFixed(4)}:${cubeHeight.toFixed(4)}`;
+  const cached = _cubeHullCache.get(key);
+  if (cached) return cached;
+
+  const verts = [];
+  if (hasCatalog) {
+    const geo = createBlenderQuartzCubeGeometry(cubeSpan, cubeHeight);
+    const pos = geo.attributes.position;
+    const seen = new Set();
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const k = `${Math.round(vx * 2000)},${Math.round(vy * 2000)},${Math.round(vz * 2000)}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        verts.push(vx, vy, vz);
+      }
+    }
+    geo.dispose();
+  } else {
+    // Exact 8-corner bounding fallback when Blender mesh payload is not yet attached
+    const hx = cubeSpan * 0.5;
+    const hy = cubeHeight * 0.5;
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          verts.push(sx * hx, sy * hy, sz * hx);
+        }
+      }
+    }
+  }
+  const arr = new Float32Array(verts);
+  _cubeHullCache.set(key, arr);
+  return arr;
+}
+
+export function computeOrientedCubeBounds(qx, qy, qz, qw, cubeSpan, cubeHeight) {
+  const hull = getQuartzCubeHullVerts(cubeSpan, cubeHeight);
+  const xx = qx * qx, yy = qy * qy, zz = qz * qz;
+  const xy = qx * qy, xz = qx * qz, yz = qy * qz;
+  const wx = qw * qx, wy = qw * qy, wz = qw * qz;
+  const r00 = 1 - 2 * (yy + zz), r01 = 2 * (xy - wz), r02 = 2 * (xz + wy);
+  const r10 = 2 * (xy + wz), r11 = 1 - 2 * (xx + zz), r12 = 2 * (yz - wx);
+  const r20 = 2 * (xz - wy), r21 = 2 * (yz + wx), r22 = 1 - 2 * (xx + yy);
+
+  let supportDown = cubeHeight * 0.5;
+  let halfExtX = cubeSpan * 0.5;
+  let halfExtZ = cubeSpan * 0.5;
+  let minY = Infinity;
+  let maxAbsX = 0;
+  let maxAbsZ = 0;
+  for (let i = 0; i < hull.length; i += 3) {
+    const vx = hull[i];
+    const vy = hull[i + 1];
+    const vz = hull[i + 2];
+    const px = r00 * vx + r01 * vy + r02 * vz;
+    const py = r10 * vx + r11 * vy + r12 * vz;
+    const pz = r20 * vx + r21 * vy + r22 * vz;
+    if (py < minY) minY = py;
+    const ax = Math.abs(px);
+    const az = Math.abs(pz);
+    if (ax > maxAbsX) maxAbsX = ax;
+    if (az > maxAbsZ) maxAbsZ = az;
+  }
+  if (Number.isFinite(minY)) supportDown = -minY;
+  if (maxAbsX > 0) halfExtX = maxAbsX;
+  if (maxAbsZ > 0) halfExtZ = maxAbsZ;
+  return { supportDown, halfExtX, halfExtZ };
+}
+
+function obbPairOverlap(poseA, halfX, halfY, halfZ, poseB, margin = 0.002) {
+  const ax = poseA.qx, ay = poseA.qy, az = poseA.qz, aw = poseA.qw;
+  const bx = poseB.qx, by = poseB.qy, bz = poseB.qz, bw = poseB.qw;
+  const a00 = 1 - 2 * (ay * ay + az * az), a01 = 2 * (ax * ay - aw * az), a02 = 2 * (ax * az + aw * ay);
+  const a10 = 2 * (ax * ay + aw * az), a11 = 1 - 2 * (ax * ax + az * az), a12 = 2 * (ay * az - aw * ax);
+  const a20 = 2 * (ax * az - aw * ay), a21 = 2 * (ay * az + aw * ax), a22 = 1 - 2 * (ax * ax + ay * ay);
+  const b00 = 1 - 2 * (by * by + bz * bz), b01 = 2 * (bx * by - bw * bz), b02 = 2 * (bx * bz + bw * by);
+  const b10 = 2 * (bx * by + bw * bz), b11 = 1 - 2 * (bx * bx + bz * bz), b12 = 2 * (by * bz - bw * bx);
+  const b20 = 2 * (bx * bz - bw * by), b21 = 2 * (by * bz + bw * bx), b22 = 1 - 2 * (bx * bx + by * by);
+
+  const axesA = [[a00, a10, a20], [a01, a11, a21], [a02, a12, a22]];
+  const axesB = [[b00, b10, b20], [b01, b11, b21], [b02, b12, b22]];
+  const dx = poseB.x - poseA.x;
+  const dy = poseB.y - poseA.y;
+  const dz = poseB.z - poseA.z;
+
+  const overlapOn = (ux, uy, uz) => {
+    const len = Math.hypot(ux, uy, uz);
+    if (len < 1e-6) return true;
+    const inv = 1 / len;
+    const nx = ux * inv, ny = uy * inv, nz = uz * inv;
+    const dist = Math.abs(dx * nx + dy * ny + dz * nz);
+    const rA = halfX * Math.abs(axesA[0][0] * nx + axesA[0][1] * ny + axesA[0][2] * nz)
+      + halfY * Math.abs(axesA[1][0] * nx + axesA[1][1] * ny + axesA[1][2] * nz)
+      + halfZ * Math.abs(axesA[2][0] * nx + axesA[2][1] * ny + axesA[2][2] * nz);
+    const rB = halfX * Math.abs(axesB[0][0] * nx + axesB[0][1] * ny + axesB[0][2] * nz)
+      + halfY * Math.abs(axesB[1][0] * nx + axesB[1][1] * ny + axesB[1][2] * nz)
+      + halfZ * Math.abs(axesB[2][0] * nx + axesB[2][1] * ny + axesB[2][2] * nz);
+    return dist < (rA + rB + margin);
+  };
+
+  for (let i = 0; i < 3; i++) if (!overlapOn(axesA[i][0], axesA[i][1], axesA[i][2])) return false;
+  for (let j = 0; j < 3; j++) if (!overlapOn(axesB[j][0], axesB[j][1], axesB[j][2])) return false;
+  for (let i = 0; i < 3; i++) {
+    const u = axesA[i];
+    for (let j = 0; j < 3; j++) {
+      const v = axesB[j];
+      if (!overlapOn(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function createTumblePlan(opts = {}) {
   const gridSize = opts.gridSize === 5 ? 5 : 4;
   const spec = computeTray3DGridSpec(gridSize);
@@ -1511,7 +1631,8 @@ export function createTumblePlan(opts = {}) {
   const veinSet = new Set(opts.ruleset === 'classic' ? [] : (opts.veinIndices || []));
   const count = gridSize * gridSize;
   const maxDiag = (gridSize - 1) * 2;
-  const wallLimit = spec.innerSpan * 0.5 - spec.cubeSpan * 0.52;
+  const halfInner = spec.innerSpan * 0.5;
+  const wallLimit = halfInner - spec.cubeSpan * 0.52;
   const maxScatter = spec.cellSpan * TUMBLE_CONSTRAINTS.maxScatterRatio;
   const topMargin = Number.isFinite(opts.topFrustumMargin)
     ? opts.topFrustumMargin
@@ -1519,10 +1640,12 @@ export function createTumblePlan(opts = {}) {
   const cam = opts.camera || null;
   if (cam && typeof cam.updateMatrixWorld === 'function') cam.updateMatrixWorld(true);
 
+  const maxOrientedHalf = Math.hypot(spec.cubeSpan, spec.cubeHeight) * 0.54;
   const cubes = new Array(count);
-  const maxApexCaps = new Float32Array(count);
-  const minApexFloors = new Float32Array(count);
+  const maxClearCaps = new Float32Array(count);
+  const minClearFloors = new Float32Array(count);
   const rawLandings = [];
+  const rawBounce2 = [];
 
   for (let i = 0; i < count; i++) {
     const cell = spec.cells[i];
@@ -1531,48 +1654,64 @@ export function createTumblePlan(opts = {}) {
     const parity = (cell.r + cell.c) & 1;
     const isVein = veinSet.has(i);
 
-    // Checkerboard-staggered launch, flight & arc heights keep odd-parity arcs cleanly above even-parity arcs on both ascent & descent
-    const startMs = Math.round(22 + diagFrac * 42 + (parity ? 26 : 0) + rng.float(0, 14) + (isVein ? 10 : 0));
-    const flightDurMs = Math.round((parity ? 366 : 318) + rng.float(0, 28));
+    // Odd-parity cubes launch first into a higher, longer canopy arc while even-parity cubes hop cleanly underneath
+    // (strictly nested flight window -> adjacent vertical parabolas never cross on ascent or descent).
+    const startMs = Math.round((parity ? 16 : 96) + diagFrac * 24 + rng.float(0, 8) + (isVein ? 5 : 0));
+    const flightDurMs = Math.round((parity ? 388 : 258) + rng.float(0, 20));
     const bounce1AtMs = startMs + flightDurMs;
-    const bounce1DurMs = Math.round(130 + rng.float(0, 32));
+    const bounce1DurMs = Math.round(130 + rng.float(0, 28));
     const bounce2AtMs = bounce1AtMs + bounce1DurMs;
-    const bounce2DurMs = Math.round(76 + rng.float(0, 22));
+    const bounce2DurMs = Math.round(76 + rng.float(0, 20));
     const settleAtMs = Math.min(durationMs, bounce2AtMs + bounce2DurMs);
 
-    // W6-S4-07: Tight horizontal scatter strictly <= +/-0.16 * cellSpan inside cedar walls
-    const launchX = clamp(cell.x + rng.float(-maxScatter, maxScatter), -wallLimit, wallLimit);
-    const launchZ = clamp(cell.z + rng.float(-maxScatter, maxScatter), -wallLimit, wallLimit);
-    const midX = clamp(cell.x + rng.float(-maxScatter * 0.65, maxScatter * 0.65), -wallLimit, wallLimit);
-    const midZ = clamp(cell.z + rng.float(-maxScatter * 0.65, maxScatter * 0.65), -wallLimit, wallLimit);
+    // Pocket-safe launch (t <= startMs) sits flush at (targetX, targetZ); horizontal scatter occurs only above dividers
+    const launchX = cell.x;
+    const launchZ = cell.z;
+    const midX = clamp(cell.x + rng.float(-maxScatter * 0.55, maxScatter * 0.55), -wallLimit, wallLimit);
+    const midZ = clamp(cell.z + rng.float(-maxScatter * 0.55, maxScatter * 0.55), -wallLimit, wallLimit);
 
     const safeCapY = computeCameraSafeApexY(cell, spec, maxScatter, cam, topMargin);
-    maxApexCaps[i] = safeCapY;
-    minApexFloors[i] = spec.restCenterY + 0.48 + rng.float(0, 0.05);
-    const desiredRise = parity
-      ? 1.06 + rowFrac * 0.20 + rng.float(0, 0.14) + (isVein ? 0.05 : 0)
-      : 0.62 + rowFrac * 0.12 + rng.float(0, 0.14) + (isVein ? 0.04 : 0);
-    const peakY = Math.min(safeCapY, spec.restCenterY + desiredRise);
-    const bounce1PeakY = spec.restCenterY + 0.28 + rng.float(0, 0.16);
-    const bounce2PeakY = spec.restCenterY + 0.07 + rng.float(0, 0.05);
+    const maxClearY = Math.max(0.44, safeCapY - spec.floorY - maxOrientedHalf);
+    maxClearCaps[i] = maxClearY;
+    minClearFloors[i] = 0.27 + rng.float(0, 0.02);
 
-    // Multi-axis 3D spin showing multiple sibling faces before slerping onto exact rolled face
-    const spinTurnsX = (rng.randInt(2) === 0 ? 1 : -1) * (1.25 + rng.float(0.35, 1.35));
-    const spinTurnsY = (rng.randInt(2) === 0 ? 1 : -1) * (0.75 + rng.float(0.25, 1.15));
-    const spinTurnsZ = (rng.randInt(2) === 0 ? 1 : -1) * (1.0 + rng.float(0.25, 1.15));
-    const initPitch = rng.float(-Math.PI, Math.PI);
-    const initYaw = rng.float(-Math.PI, Math.PI);
-    const initRoll = rng.float(-Math.PI, Math.PI);
+    const desiredClear = parity
+      ? 1.08 + rowFrac * 0.14 + rng.float(0, 0.10) + (isVein ? 0.04 : 0)
+      : 0.36 + rowFrac * 0.08 + rng.float(0, 0.05) + (isVein ? 0.02 : 0);
+    const flightApexClear = Math.min(maxClearY, desiredClear);
+    const peakY = Math.min(safeCapY, spec.floorY + maxOrientedHalf + flightApexClear);
+    const bounce1Clear = 0.17 + rng.float(0, 0.06);
+    const bounce2Clear = 0.045 + rng.float(0, 0.022);
+    const bounce1PeakY = spec.restCenterY + bounce1Clear;
+    const bounce2PeakY = spec.restCenterY + bounce2Clear;
+
+    // Orthogonal checkerboard tumble axes: even-parity cubes pitch (X) while odd-parity neighbors roll (Z),
+    // keeping adjacent combined horizontal envelopes strictly < cellSpan on both 4x4 and 5x5 while showing sibling faces.
+    const spinTurns = (rng.randInt(2) === 0 ? 1 : -1) * (1 + rng.randInt(2));
+    const spinTurnsX = parity === 0 ? spinTurns : 0;
+    const spinTurnsY = 0;
+    const spinTurnsZ = parity === 1 ? spinTurns : 0;
+    const rockDirX = rng.randInt(2) === 0 ? 1 : -1;
+    const rockDirZ = rng.randInt(2) === 0 ? 1 : -1;
 
     cubes[i] = {
       idx: i,
+      gridSize,
       targetX: cell.x,
       targetZ: cell.z,
       restY: spec.restCenterY,
+      floorY: spec.floorY,
+      cubeSpan: spec.cubeSpan,
+      cubeHeight: spec.cubeHeight,
+      cellSpan: spec.cellSpan,
+      dividerHeight: spec.dividerHeight,
+      wallHeight: spec.wallHeight,
+      halfInner,
       wallLimit,
       maxScatter,
       startMs,
-      landMs: bounce1AtMs, // exact socket-seat timestamp for deferred vein_collar & settled side-wall swap
+      landMs: bounce1AtMs, // exact first-contact timestamp
+      seatMs: settleAtMs,  // exact final pocket-seat timestamp (collar & side-frost swap)
       bounce1AtMs,
       bounce2AtMs,
       settleAtMs,
@@ -1583,87 +1722,101 @@ export function createTumblePlan(opts = {}) {
       launchZ,
       midX,
       midZ,
+      flightApexClear,
+      bounce1Clear,
+      bounce2Clear,
       peakY,
       bounce1PeakY,
       bounce2PeakY,
       spinRadX: spinTurnsX * Math.PI * 2,
       spinRadY: spinTurnsY * Math.PI * 2,
       spinRadZ: spinTurnsZ * Math.PI * 2,
-      initPitch,
-      initYaw,
-      initRoll,
+      rockDirX,
+      rockDirZ,
+      initPitch: 0,
+      initYaw: 0,
+      initRoll: 0,
     };
-    rawLandings.push(bounce1AtMs);
   }
 
-  // Deterministic pairwise 3D relaxation pass (W6-S4-07): enforce >= 1.15 * cubeSpan separation across airborne arcs
+  // Deterministic pairwise 3D OBB SAT + airborne clearance relaxation (W6-S4-07 & W3-S5-03)
   const minSep = spec.cubeSpan * TUMBLE_CONSTRAINTS.minPairwiseClearanceRatio;
   const minSepSq = minSep * minSep;
-  const sampleTimes = [110, 135, 160, 185, 210, 235, 250, 275, 300, 325, 350, 375, 400];
+  const halfX = spec.cubeSpan * 0.5;
+  const halfY = spec.cubeHeight * 0.5;
+  const sampleTimes = [];
+  for (let t = 30; t <= 600; t += 10) sampleTimes.push(t);
 
-  const evalPosAt = (item, t) => {
-    if (t <= item.startMs) return { x: item.launchX, y: item.restY, z: item.launchZ, air: false };
-    if (t < item.bounce1AtMs) {
-      const u = clamp01((t - item.startMs) / Math.max(1, item.flightDurMs));
-      const arc = 4 * u * (1 - u);
-      const hb = EASING.easeOutQuad(u);
-      const y = item.restY + (item.peakY - item.restY) * arc;
-      return {
-        x: clamp(item.launchX + (item.midX - item.launchX) * hb, -item.wallLimit, item.wallLimit),
-        y,
-        z: clamp(item.launchZ + (item.midZ - item.launchZ) * hb, -item.wallLimit, item.wallLimit),
-        air: y > item.restY + 0.16,
-      };
-    }
-    return { x: item.targetX, y: item.restY, z: item.targetZ, air: false };
-  };
-
-  for (let iter = 0; iter < 18; iter++) {
+  for (let iter = 0; iter < 36; iter++) {
     let anyAdjusted = false;
+    const damp = iter < 16 ? 1 : 0.5;
     for (let s = 0; s < sampleTimes.length; s++) {
       const t = sampleTimes[s];
+      const poses = new Array(count);
+      for (let i = 0; i < count; i++) poses[i] = evaluateTumbleCube(cubes[i], t, 0);
+
       for (let i = 0; i < count; i++) {
         const ci = cubes[i];
-        const pi = evalPosAt(ci, t);
-        if (!pi.air) continue;
+        const pi = poses[i];
+        const iAir = t > ci.startMs && t < ci.bounce1AtMs;
         for (let j = i + 1; j < count; j++) {
           const cj = cubes[j];
-          const pj = evalPosAt(cj, t);
-          if (!pj.air) continue;
+          const pj = poses[j];
+          const jAir = t > cj.startMs && t < cj.bounce1AtMs;
+          if (!iAir && !jAir) continue;
+
           const dx = pj.x - pi.x;
           const dy = pj.y - pi.y;
           const dz = pj.z - pi.z;
           const dSq = dx * dx + dy * dy + dz * dz;
-          if (dSq >= minSepSq) continue;
+          const bothHigh = pi.y > ci.restY + 0.22 && pj.y > cj.restY + 0.22;
+          const needAirSep = bothHigh && dSq < minSepSq;
+          const obbHit = dSq < (spec.cubeSpan * 2.2) * (spec.cubeSpan * 2.2)
+            && obbPairOverlap(pi, halfX, halfY, halfX, pj, 0.004);
+          if (!needAirSep && !obbHit) continue;
+
           anyAdjusted = true;
           const dist = Math.sqrt(dSq) || 1e-4;
-          const push = (minSep - dist) * 0.62;
-          // Push horizontally away along XZ (clamped strictly to <= +/-0.16 * cellSpan)
+          const push = Math.max(0.032, (minSep - dist) * 0.6) * damp;
+
+          // Push airborne horizontal midpoints apart within <= +/-0.16 * cellSpan
           const hLen = Math.hypot(dx, dz);
           if (hLen > 1e-4) {
-            const nx = (dx / hLen) * push * 0.85;
-            const nz = (dz / hLen) * push * 0.85;
-            ci.launchX = clamp(ci.launchX - nx, Math.max(-wallLimit, ci.targetX - maxScatter), Math.min(wallLimit, ci.targetX + maxScatter));
-            ci.launchZ = clamp(ci.launchZ - nz, Math.max(-wallLimit, ci.targetZ - maxScatter), Math.min(wallLimit, ci.targetZ + maxScatter));
-            ci.midX = clamp(ci.midX - nx * 0.85, Math.max(-wallLimit, ci.targetX - maxScatter), Math.min(wallLimit, ci.targetX + maxScatter));
-            ci.midZ = clamp(ci.midZ - nz * 0.85, Math.max(-wallLimit, ci.targetZ - maxScatter), Math.min(wallLimit, ci.targetZ + maxScatter));
-            cj.launchX = clamp(cj.launchX + nx, Math.max(-wallLimit, cj.targetX - maxScatter), Math.min(wallLimit, cj.targetX + maxScatter));
-            cj.launchZ = clamp(cj.launchZ + nz, Math.max(-wallLimit, cj.targetZ - maxScatter), Math.min(wallLimit, cj.targetZ + maxScatter));
-            cj.midX = clamp(cj.midX + nx * 0.85, Math.max(-wallLimit, cj.targetX - maxScatter), Math.min(wallLimit, cj.targetX + maxScatter));
-            cj.midZ = clamp(cj.midZ + nz * 0.85, Math.max(-wallLimit, cj.targetZ - maxScatter), Math.min(wallLimit, cj.targetZ + maxScatter));
+            const nx = (dx / hLen) * push * 0.65;
+            const nz = (dz / hLen) * push * 0.65;
+            ci.midX = clamp(ci.midX - nx, Math.max(-wallLimit, ci.targetX - maxScatter), Math.min(wallLimit, ci.targetX + maxScatter));
+            ci.midZ = clamp(ci.midZ - nz, Math.max(-wallLimit, ci.targetZ - maxScatter), Math.min(wallLimit, ci.targetZ + maxScatter));
+            cj.midX = clamp(cj.midX + nx, Math.max(-wallLimit, cj.targetX - maxScatter), Math.min(wallLimit, cj.targetX + maxScatter));
+            cj.midZ = clamp(cj.midZ + nz, Math.max(-wallLimit, cj.targetZ - maxScatter), Math.min(wallLimit, cj.targetZ + maxScatter));
           }
-          // Prefer lifting the higher cube upward first (preserving seed-specific lower-cube peaks)
-          const yPush = push * 0.55;
-          if (ci.peakY <= cj.peakY) {
-            const nextHigh = Math.min(maxApexCaps[j], cj.peakY + yPush);
-            const rem = yPush - (nextHigh - cj.peakY);
-            cj.peakY = nextHigh;
-            if (rem > 0) ci.peakY = Math.max(minApexFloors[i], ci.peakY - rem * 0.5);
-          } else {
-            const nextHigh = Math.min(maxApexCaps[i], ci.peakY + yPush);
-            const rem = yPush - (nextHigh - ci.peakY);
-            ci.peakY = nextHigh;
-            if (rem > 0) cj.peakY = Math.max(minApexFloors[j], cj.peakY - rem * 0.5);
+
+          // Separate vertical flight arcs (lifting higher cube first within camera top-frustum cap)
+          const yPush = Math.max(0.045, push * 0.85);
+          const lowIdx = ci.flightApexClear <= cj.flightApexClear ? i : j;
+          const highIdx = lowIdx === i ? j : i;
+          const cLow = cubes[lowIdx];
+          const cHigh = cubes[highIdx];
+          const nextHigh = Math.min(maxClearCaps[highIdx], cHigh.flightApexClear + yPush);
+          const rem = yPush - (nextHigh - cHigh.flightApexClear);
+          cHigh.flightApexClear = nextHigh;
+          cHigh.peakY = Math.min(maxClearCaps[highIdx] + spec.floorY + maxOrientedHalf, spec.floorY + maxOrientedHalf + cHigh.flightApexClear);
+          if (rem > 0.005) {
+            cLow.flightApexClear = Math.max(minClearFloors[lowIdx], cLow.flightApexClear - rem * 0.75);
+            cLow.peakY = Math.min(maxClearCaps[lowIdx] + spec.floorY + maxOrientedHalf, spec.floorY + maxOrientedHalf + cLow.flightApexClear);
+            if (obbHit && cLow.flightDurMs > 200) {
+              const midT = (cLow.startMs + cLow.bounce1AtMs) * 0.5;
+              if (t < midT) {
+                cLow.startMs += 4;
+                cLow.flightDurMs -= 4;
+              } else {
+                cLow.flightDurMs -= 4;
+                cLow.bounce1AtMs = cLow.startMs + cLow.flightDurMs;
+                cLow.landMs = cLow.bounce1AtMs;
+                cLow.bounce2AtMs = cLow.bounce1AtMs + cLow.bounce1DurMs;
+                cLow.settleAtMs = Math.min(durationMs, cLow.bounce2AtMs + cLow.bounce2DurMs);
+                cLow.seatMs = cLow.settleAtMs;
+              }
+            }
           }
         }
       }
@@ -1671,18 +1824,27 @@ export function createTumblePlan(opts = {}) {
     if (!anyAdjusted) break;
   }
 
-  rawLandings.sort((a, b) => a - b);
-  const maxClatters = 8;
-  const landingTimestampsMs = [];
-  if (rawLandings.length <= maxClatters) {
-    for (let k = 0; k < rawLandings.length; k++) landingTimestampsMs.push(rawLandings[k]);
-  } else {
-    // Span inclusively from first to last touchdown so audio Vein chime anchors after every cube lands (W6-S5-04)
-    for (let j = 0; j < maxClatters; j++) {
-      const idx = Math.round((j * (rawLandings.length - 1)) / (maxClatters - 1));
-      landingTimestampsMs.push(rawLandings[idx]);
-    }
+  for (let i = 0; i < count; i++) {
+    rawLandings.push(cubes[i].bounce1AtMs);
+    rawBounce2.push(cubes[i].bounce2AtMs);
   }
+  rawLandings.sort((a, b) => a - b);
+  rawBounce2.sort((a, b) => a - b);
+  const maxClatters = 8;
+  const pickSpan = (arr, cap) => {
+    const out = [];
+    if (arr.length <= cap) {
+      for (let k = 0; k < arr.length; k++) out.push(arr[k]);
+    } else {
+      for (let j = 0; j < cap; j++) {
+        const idx = Math.round((j * (arr.length - 1)) / (cap - 1));
+        out.push(arr[idx]);
+      }
+    }
+    return out;
+  };
+  const landingTimestampsMs = pickSpan(rawLandings, maxClatters);
+  const bounce2TimestampsMs = pickSpan(rawBounce2, 6);
 
   return {
     gridSize,
@@ -1693,6 +1855,7 @@ export function createTumblePlan(opts = {}) {
     minClearance: minSep,
     cubes,
     landingTimestampsMs,
+    bounce2TimestampsMs,
   };
 }
 
@@ -1703,22 +1866,27 @@ const _tmpQOut = new THREE.Quaternion();
 
 export function evaluateTumbleCube(item, elapsedMs, targetAngleDeg = 0) {
   const targetQ = _tmpQTarget.copy(computeTargetCubeQuaternion(targetAngleDeg));
+  const floorY = Number.isFinite(item.floorY) ? item.floorY : TRAY_3D_METRICS.floorY;
+  const cubeSpan = Number.isFinite(item.cubeSpan) ? item.cubeSpan : 0.905;
+  const cubeHeight = Number.isFinite(item.cubeHeight) ? item.cubeHeight : 0.56;
+  const dividerHeight = Number.isFinite(item.dividerHeight) ? item.dividerHeight : TRAY_3D_METRICS.dividerHeight;
+  const wallHeight = Number.isFinite(item.wallHeight) ? item.wallHeight : TRAY_3D_METRICS.wallHeight;
+  const halfInner = Number.isFinite(item.halfInner) ? item.halfInner : TRAY_3D_METRICS.innerSpan * 0.5;
 
   if (elapsedMs <= item.startMs) {
-    // Before launch: tucked beneath lifting shaker cover inside pocket at initial tumbled tilt
-    _tmpEuler.set(item.initPitch * 0.25, item.initYaw, item.initRoll * 0.25, 'YXZ');
-    _tmpQOut.setFromEuler(_tmpEuler);
+    // Pocket-seated launch pose beneath lifting shaker lid (C0 continuous with u=0 of flight, 0 floor/divider penetration)
     return {
-      x: item.launchX,
+      x: item.targetX,
       y: item.restY,
-      z: item.launchZ,
-      qx: _tmpQOut.x,
-      qy: _tmpQOut.y,
-      qz: _tmpQOut.z,
-      qw: _tmpQOut.w,
+      z: item.targetZ,
+      qx: targetQ.x,
+      qy: targetQ.y,
+      qz: targetQ.z,
+      qw: targetQ.w,
       landed: false,
       settled: false,
       bounceCount: 0,
+      clearHeight: 0,
     };
   }
 
@@ -1734,61 +1902,81 @@ export function evaluateTumbleCube(item, elapsedMs, targetAngleDeg = 0) {
       landed: true,
       settled: true,
       bounceCount: 2,
+      clearHeight: 0,
     };
   }
 
   let x = item.targetX;
-  let y = item.restY;
   let z = item.targetZ;
+  let clearHeight = 0;
   let bounceCount = 0;
-  let spinDecay = 1;
-  let alignBlend = 0;
 
   if (elapsedMs < item.bounce1AtMs) {
-    // Airborne parabolic launch & multi-axis spin
+    // Airborne parabolic launch with oriented-hull floor support & divider-clear C1 multi-axis spin
     const u = clamp01((elapsedMs - item.startMs) / Math.max(1, item.flightDurMs));
-    const arc = 4 * u * (1 - u); // 0 -> 1 -> 0 smooth ballistic arc
-    y = item.restY + (item.peakY - item.restY) * arc;
-    const hBlend = EASING.easeOutQuad(u);
-    x = clamp(item.launchX + (item.midX - item.launchX) * hBlend, -item.wallLimit, item.wallLimit);
-    z = clamp(item.launchZ + (item.midZ - item.launchZ) * hBlend, -item.wallLimit, item.wallLimit);
-    spinDecay = u;
-    alignBlend = u > 0.72 ? EASING.easeInQuad((u - 0.72) / 0.28) * 0.55 : 0;
+    const arc = 4 * u * (1 - u);
+    const apexClear = Number.isFinite(item.flightApexClear)
+      ? item.flightApexClear
+      : Math.max(0.45, item.peakY - item.restY);
+    clearHeight = apexClear * arc;
+
+    // Spin & scatter only while lowest vertex clears the pocket dividers (minVertexY > floorY + dividerHeight)
+    const divRatio = clamp01((dividerHeight + 0.015) / Math.max(0.25, apexClear));
+    const uClear = 0.5 * (1 - Math.sqrt(Math.max(0, 1 - divRatio)));
+    const uSpinStart = Math.min(0.45, Math.max(0.08, uClear + 0.02));
+    const uSpinEnd = 1 - uSpinStart;
+
+    if (u > uSpinStart && u < uSpinEnd) {
+      const s = (u - uSpinStart) / Math.max(1e-4, uSpinEnd - uSpinStart);
+      const p = s * s * (3 - 2 * s); // C1 Hermite 0 -> 1 with zero end slopes
+      _tmpEuler.set(item.spinRadX * p, item.spinRadY * p, item.spinRadZ * p, 'YXZ');
+      _tmpQSpin.setFromEuler(_tmpEuler);
+      _tmpQOut.copy(_tmpQSpin).multiply(targetQ);
+
+      const hBell = Math.sin(Math.PI * s);
+      x = item.targetX + (item.midX - item.targetX) * hBell;
+      z = item.targetZ + (item.midZ - item.targetZ) * hBell;
+    } else {
+      _tmpQOut.copy(targetQ);
+    }
   } else if (elapsedMs < item.bounce2AtMs) {
-    // First quartz bounce inside cedar pocket walls
+    // First diminishing pocket hop with pocket-safe micro-rock (<= 2.2 deg)
     bounceCount = 1;
     const u = clamp01((elapsedMs - item.bounce1AtMs) / Math.max(1, item.bounce1DurMs));
-    const arc = 4 * u * (1 - u);
-    y = item.restY + (item.bounce1PeakY - item.restY) * arc;
-    const hBlend = EASING.easeOutCubic(u);
-    x = clamp(item.midX + (item.targetX - item.midX) * hBlend, -item.wallLimit, item.wallLimit);
-    z = clamp(item.midZ + (item.targetZ - item.midZ) * hBlend, -item.wallLimit, item.wallLimit);
-    spinDecay = 1 + u * 0.22;
-    alignBlend = 0.55 + 0.37 * EASING.easeOutQuad(u);
+    const b1Clear = Number.isFinite(item.bounce1Clear) ? item.bounce1Clear : Math.max(0.14, item.bounce1PeakY - item.restY);
+    clearHeight = b1Clear * 4 * u * (1 - u);
+    const rock = Math.sin(Math.PI * u) * 0.036; // <= 2.06 deg fits strictly inside 5x5 pocket gap
+    _tmpEuler.set((item.rockDirX || 1) * rock, 0, (item.rockDirZ || 1) * rock * 0.7, 'YXZ');
+    _tmpQSpin.setFromEuler(_tmpEuler);
+    _tmpQOut.copy(_tmpQSpin).multiply(targetQ);
   } else {
-    // Final damped micro-chatter drop locking onto exact pocket & target orientation
+    // Second diminishing micro-chatter hop locking cleanly onto exact pocket & target orientation
     bounceCount = 2;
     const u = clamp01((elapsedMs - item.bounce2AtMs) / Math.max(1, item.bounce2DurMs));
-    const arc = Math.sin(Math.PI * u);
-    y = item.restY + (item.bounce2PeakY - item.restY) * arc;
-    x = item.targetX;
-    z = item.targetZ;
-    spinDecay = 1.22 + u * 0.04;
-    alignBlend = 0.92 + 0.08 * EASING.easeOutCubic(u);
+    const b2Clear = Number.isFinite(item.bounce2Clear) ? item.bounce2Clear : Math.max(0.04, item.bounce2PeakY - item.restY);
+    clearHeight = b2Clear * 4 * u * (1 - u);
+    const rock = Math.sin(Math.PI * u) * 0.015; // <= 0.86 deg damped counter-rock
+    _tmpEuler.set(-(item.rockDirX || 1) * rock, 0, -(item.rockDirZ || 1) * rock * 0.6, 'YXZ');
+    _tmpQSpin.setFromEuler(_tmpEuler);
+    _tmpQOut.copy(_tmpQSpin).multiply(targetQ);
   }
 
-  _tmpEuler.set(
-    item.initPitch + item.spinRadX * spinDecay,
-    item.initYaw + item.spinRadY * spinDecay,
-    item.initRoll + item.spinRadZ * spinDecay,
-    'YXZ',
-  );
-  _tmpQSpin.setFromEuler(_tmpEuler);
-  _tmpQOut.copy(_tmpQSpin).slerp(targetQ, clamp01(alignBlend));
+  const bounds = computeOrientedCubeBounds(_tmpQOut.x, _tmpQOut.y, _tmpQOut.z, _tmpQOut.w, cubeSpan, cubeHeight);
+  // Clamp horizontally whenever lowest vertex is below the outer cedar rail top
+  if (clearHeight < wallHeight) {
+    const railMaxX = Math.max(0, halfInner - bounds.halfExtX - 0.002);
+    const railMaxZ = Math.max(0, halfInner - bounds.halfExtZ - 0.002);
+    x = clamp(x, -railMaxX, railMaxX);
+    z = clamp(z, -railMaxZ, railMaxZ);
+  } else {
+    x = clamp(x, -item.wallLimit, item.wallLimit);
+    z = clamp(z, -item.wallLimit, item.wallLimit);
+  }
 
+  const y = floorY + bounds.supportDown + clearHeight;
   return {
     x,
-    y: Math.max(item.restY, y),
+    y,
     z,
     qx: _tmpQOut.x,
     qy: _tmpQOut.y,
@@ -1797,6 +1985,7 @@ export function evaluateTumbleCube(item, elapsedMs, targetAngleDeg = 0) {
     landed: bounceCount >= 1,
     settled: false,
     bounceCount,
+    clearHeight,
   };
 }
 
@@ -5538,15 +5727,15 @@ export function createBoard3DRenderer(options = {}) {
       }
 
       const isDimCube = cubeState === 'assay_dim';
-      const cubeLandMs = tumble.plan?.cubes?.[i]?.landMs ?? 0;
-      const cubeLanded = !tumble.active || (tumble.plan && tumble.elapsedMs >= cubeLandMs);
+      const cubeSeatMs = tumble.plan?.cubes?.[i]?.seatMs ?? tumble.plan?.cubes?.[i]?.landMs ?? 0;
+      const cubeLanded = !tumble.active || (tumble.plan && tumble.elapsedMs >= cubeSeatMs);
       const sideMode = selectSideWallMode({ tumbleActive: tumble.active, cubeLanded, isAssayDim: isDimCube });
       const showCollar = shouldShowVeinCollar({
         hasVein,
         ruleset: state.ruleset,
         tumbleActive: tumble.active,
         elapsedMs: tumble.elapsedMs,
-        cubeLandMs,
+        cubeLandMs: cubeSeatMs,
       });
 
       // Local cube orientation inside trayGroup:
@@ -5921,7 +6110,7 @@ export function createBoard3DRenderer(options = {}) {
     const rawDt = lastRafTs === null ? 16.67 : ts - lastRafTs;
     lastRafTs = ts;
     if (rawDt > 0 && rawDt < 500) watchdog.noteInterval(rawDt);
-    const frameDt = clock.clampFrameDt(rawDt);
+    const frameDt = clock.clampSimDt(rawDt);
 
     if (frameDt > 0) {
       step(frameDt);
@@ -5996,9 +6185,18 @@ export function createBoard3DRenderer(options = {}) {
       renderFrame();
       stopIdleRaf();
       if (typeof opts.onComplete === 'function') {
-        opts.onComplete({ skipped: false, instant: true, landingTimestampsMs: [...plan.landingTimestampsMs] });
+        opts.onComplete({
+          skipped: false,
+          instant: true,
+          landingTimestampsMs: [...plan.landingTimestampsMs],
+          bounce2TimestampsMs: [...(plan.bounce2TimestampsMs || [])],
+        });
       }
-      return { durationMs: 0, landingTimestampsMs: [...plan.landingTimestampsMs] };
+      return {
+        durationMs: 0,
+        landingTimestampsMs: [...plan.landingTimestampsMs],
+        bounce2TimestampsMs: [...(plan.bounce2TimestampsMs || [])],
+      };
     }
 
     tumble.active = true;
@@ -6008,6 +6206,7 @@ export function createBoard3DRenderer(options = {}) {
     return {
       durationMs: plan.durationMs,
       landingTimestampsMs: [...plan.landingTimestampsMs],
+      bounce2TimestampsMs: [...(plan.bounce2TimestampsMs || [])],
     };
   }
 

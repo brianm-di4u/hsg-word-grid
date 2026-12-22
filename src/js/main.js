@@ -2036,7 +2036,13 @@ export function createGameController(opts = {}) {
       });
       if (tRes.durationMs > 0) {
         scheduler.pause();
-        audio.playCue('tray_tumble', { landingTimestampsMs: tRes.landingTimestampsMs, ruleset: R.ruleset, durationMs: tRes.durationMs, seed: R.board.baseSeed });
+        audio.playCue('tray_tumble', {
+          landingTimestampsMs: tRes.landingTimestampsMs,
+          bounce2TimestampsMs: tRes.bounce2TimestampsMs,
+          ruleset: R.ruleset,
+          durationMs: tRes.durationMs,
+          seed: R.board.baseSeed,
+        });
       }
     }
     showEmptyPreview();
