@@ -359,14 +359,24 @@ const SIDE_ATLAS_W = SIDE_ATLAS_COLS * SIDE_ATLAS_CELL; // 512
 const SIDE_ATLAS_H = SIDE_ATLAS_ROWS * SIDE_ATLAS_CELL; // 256 (0.50 MiB)
 const SIDE_ATLAS_BYTES = SIDE_ATLAS_W * SIDE_ATLAS_H * 4;
 
-// Dynamically size top face atlas per (gridSize, cubeSize, dpr, isAssay) strictly within CD-WF3-10 <= 2.0 MiB
+// Dynamically size top face atlases (rigid crown base + masked ink + upright badges) per (gridSize, cubeSize, dpr, isAssay)
+// strictly within CD-WF3-10 <= 2.0 MiB (W3-S1-01)
 export function computeTopAtlasSpec(gridSize = 4, estCubePx = 72, dpr = 1, isAssay = false) {
   const cols = gridSize === 5 ? 5 : 4;
   const rows = cols;
-  const maxTopBytes = Math.max(262144, RENDER_BUDGETS.maxAtlasVramBytes - SIDE_ATLAS_BYTES);
+  const crownBaseCellPx = isAssay ? 40 : 48;
+  const badgeCellPx = isAssay ? (cols === 5 ? 60 : 64) : (cols === 5 ? 64 : 72);
+  const crownBaseWidth = cols * crownBaseCellPx;
+  const crownBaseHeight = rows * crownBaseCellPx;
+  const crownBaseBytes = crownBaseWidth * crownBaseHeight * 4;
+  const badgeWidth = cols * badgeCellPx;
+  const badgeHeight = rows * badgeCellPx;
+  const badgeBytes = badgeWidth * badgeHeight * 4;
+  const fixedOverlayBytes = SIDE_ATLAS_BYTES + crownBaseBytes + badgeBytes;
+  const maxTopBytes = Math.max(262144, RENDER_BUDGETS.maxAtlasVramBytes - fixedOverlayBytes);
   const maxSidePx = Math.floor(Math.sqrt(maxTopBytes / 4));
   const maxCell = Math.max(48, Math.floor(maxSidePx / cols / 4) * 4);
-  const assayCap = cols === 5 ? 96 : 124;
+  const assayCap = cols === 5 ? 84 : 108;
   const ceiling = isAssay ? Math.min(maxCell, assayCap) : maxCell;
   const floorCell = isAssay ? 48 : 56;
   const rawCell = Math.round((Math.max(36, estCubePx) * Math.max(1, dpr) * (isAssay ? 0.88 : 1.12)) / 4) * 4;
@@ -375,20 +385,29 @@ export function computeTopAtlasSpec(gridSize = 4, estCubePx = 72, dpr = 1, isAss
   if (cols === 4 && cellPx % 5 === 0) cellPx = Math.max(52, cellPx - 4);
   let width = cols * cellPx;
   let height = rows * cellPx;
-  while (width * height * 4 + SIDE_ATLAS_BYTES > RENDER_BUDGETS.maxAtlasVramBytes && cellPx > 48) {
+  while (width * height * 4 + fixedOverlayBytes > RENDER_BUDGETS.maxAtlasVramBytes && cellPx > 48) {
     cellPx -= 4;
     if (cols === 4 && cellPx % 5 === 0) cellPx -= 4;
     width = cols * cellPx;
     height = rows * cellPx;
   }
+  const bytes = width * height * 4;
   return Object.freeze({
     cols,
     rows,
     cellPx,
     width,
     height,
-    bytes: width * height * 4,
-    totalAtlasBytes: width * height * 4 + SIDE_ATLAS_BYTES,
+    bytes,
+    crownBaseCellPx,
+    crownBaseWidth,
+    crownBaseHeight,
+    crownBaseBytes,
+    badgeCellPx,
+    badgeWidth,
+    badgeHeight,
+    badgeBytes,
+    totalAtlasBytes: bytes + fixedOverlayBytes,
   });
 }
 
@@ -1129,6 +1148,192 @@ function computeTopAtlasUvRect(slotIndex, topSpec) {
   return [u1 - u0, v1 - v0, u0, v0];
 }
 
+function computeGridSlotUvRect(slotIndex, cols, cellPx, width, height) {
+  const col = slotIndex % cols;
+  const row = Math.floor(slotIndex / cols);
+  const pad = Math.max(1, cellPx * 0.008);
+  const u0 = (col * cellPx + pad) / width;
+  const u1 = ((col + 1) * cellPx - pad) / width;
+  const v1 = 1 - (row * cellPx + pad) / height;
+  const v0 = 1 - ((row + 1) * cellPx - pad) / height;
+  return [u1 - u0, v1 - v0, u0, v0];
+}
+
+// W3-S1-01: Keep physical 3D stone bodies, bevels, crowns & vein collars strictly rigid in their tray pockets.
+// Aligned stones stay axis-aligned (0 rad); Random stones stay at their seeded 90-deg multiple (-deg).
+export function computeCubeRigidBodyYawRad(orientationMode = 'aligned', cubeOrientationDeg = 0) {
+  if (orientationMode === 'random') {
+    const deg = normalizeOrientationAngle(cubeOrientationDeg || 0);
+    return deg === 0 ? 0 : -(deg * Math.PI) / 180;
+  }
+  return 0;
+}
+
+// W3-S1-01: Compute screen-upright masked ink and badge UV counter-rotation angles against rigid stone bodies.
+// Returns clockwise screen-space UV angles relative to the rigid stone's local crown:
+//   - Aligned: ink & badges both counter-rotate by +trayAngleRad (staying 0 deg upright in screen space).
+//   - Random: ink stays 0 relative to the stone face (rotating smoothly with the tray), while badges
+//     counter-rotate by trayAngleRad - bodyYawRad to stay 0 deg upright in screen space.
+export function computeCubeInkAndBadgeAngles(orientationMode = 'aligned', trayAngleRad = 0, cubeOrientationDeg = 0) {
+  const bodyYawRad = computeCubeRigidBodyYawRad(orientationMode, cubeOrientationDeg);
+  const inkUvCwRad = orientationMode === 'aligned' ? trayAngleRad : 0;
+  const badgeUvCwRad = trayAngleRad - bodyYawRad;
+  const badgeMidScale = rotationScale(trayAngleRad);
+  return {
+    bodyYawRad,
+    inkUvCwRad,
+    badgeUvCwRad,
+    badgeMidScale,
+  };
+}
+
+function convexHull2D(points) {
+  if (points.length <= 3) return points;
+  const pts = points.slice().sort((a, b) => (a.x !== b.x ? a.x - b.x : a.z - b.z));
+  const cross = (o, a, b) => (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x);
+  const lower = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function satSignedDistance2D(polyA, polyB) {
+  let maxSep = -Infinity;
+  const testAxes = (poly) => {
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const ex = b.x - a.x;
+      const ez = b.z - a.z;
+      const len = Math.hypot(ex, ez);
+      if (len < 1e-9) continue;
+      const nx = -ez / len;
+      const nz = ex / len;
+      let minA = Infinity;
+      let maxA = -Infinity;
+      for (const p of polyA) {
+        const d = p.x * nx + p.z * nz;
+        if (d < minA) minA = d;
+        if (d > maxA) maxA = d;
+      }
+      let minB = Infinity;
+      let maxB = -Infinity;
+      for (const p of polyB) {
+        const d = p.x * nx + p.z * nz;
+        if (d < minB) minB = d;
+        if (d > maxB) maxB = d;
+      }
+      const sep = Math.max(minB - maxA, minA - maxB);
+      if (sep > maxSep) maxSep = sep;
+    }
+  };
+  testAxes(polyA);
+  testAxes(polyB);
+  return maxSep;
+}
+
+const _rigidHullCache = new Map();
+function getLocalStoneFootprintHull(gridSize, includeVeinCollar) {
+  const key = `${gridSize}:${includeVeinCollar ? 1 : 0}`;
+  if (_rigidHullCache.has(key)) return _rigidHullCache.get(key);
+  const spec = computeTray3DGridSpec(gridSize);
+  const sub = createBlenderQuartzCubeSubGeometries(spec.cubeSpan, spec.cubeHeight);
+  const pts = [];
+  const collectGeo = (geo) => {
+    const pos = geo?.attributes?.position;
+    if (!pos) return;
+    for (let i = 0; i < pos.count; i++) {
+      pts.push({ x: pos.getX(i), z: pos.getZ(i) });
+    }
+  };
+  collectGeo(sub.sidesGeo);
+  collectGeo(sub.bevelGeo);
+  collectGeo(sub.topGeo);
+  sub.sidesGeo?.dispose();
+  sub.bevelGeo?.dispose();
+  sub.topGeo?.dispose();
+  if (includeVeinCollar) {
+    const vc = buildScaledVeinCollarGeos(spec);
+    for (const g of Object.values(vc)) {
+      collectGeo(g);
+      g?.dispose();
+    }
+  }
+  const hull = convexHull2D(pts);
+  _rigidHullCache.set(key, { spec, hull });
+  return { spec, hull };
+}
+
+// W3-S1-01: Test transformed decoded quartz_cube (+ optional vein_collar) footprints across
+// adjacent tray pockets at any turn angle (deg). Supports legacyInverseBodyTurn: true as a
+// negative control reproducing the original Aligned 45-deg overlap (0.16386 on 4x4, 0.12887 on 5x5).
+export function evaluateRigid3DTurnClearance(gridSize = 4, angleDeg = 45, opts = {}) {
+  const n = gridSize === 5 ? 5 : 4;
+  const orientationMode = opts.orientationMode === 'random' ? 'random' : 'aligned';
+  const legacyInverse = Boolean(opts.legacyInverseBodyTurn);
+  const includeVeinCollar = Boolean(opts.includeVeinCollar);
+  const trayAngleRad = (angleDeg * Math.PI) / 180;
+  const { spec, hull } = getLocalStoneFootprintHull(n, includeVeinCollar);
+
+  const count = n * n;
+  const worldHulls = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const cell = spec.cells[i];
+    const seedDeg = ((i * 90) % 360);
+    const bodyYawRad = legacyInverse && orientationMode === 'aligned'
+      ? trayAngleRad
+      : computeCubeRigidBodyYawRad(orientationMode, seedDeg);
+    const cos = Math.cos(bodyYawRad);
+    const sin = Math.sin(bodyYawRad);
+    worldHulls[i] = hull.map((p) => ({
+      x: cell.x + p.x * cos + p.z * sin,
+      z: cell.z - p.x * sin + p.z * cos,
+    }));
+  }
+
+  let overlapPairs = 0;
+  let maxOverlap = 0;
+  let minClearance = Infinity;
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      const idx = r * n + c;
+      const neighbors = [];
+      if (c + 1 < n) neighbors.push(r * n + (c + 1));
+      if (r + 1 < n) neighbors.push((r + 1) * n + c);
+      if (r + 1 < n && c + 1 < n) neighbors.push((r + 1) * n + (c + 1));
+      if (r + 1 < n && c - 1 >= 0) neighbors.push((r + 1) * n + (c - 1));
+      for (const nb of neighbors) {
+        const sep = satSignedDistance2D(worldHulls[idx], worldHulls[nb]);
+        if (sep < -1e-6) {
+          overlapPairs++;
+          const pen = -sep;
+          if (pen > maxOverlap) maxOverlap = pen;
+        }
+        if (sep < minClearance) minClearance = sep;
+      }
+    }
+  }
+  return {
+    gridSize: n,
+    angleDeg,
+    orientationMode,
+    legacyInverseBodyTurn: legacyInverse,
+    overlapPairs,
+    maxOverlap: +maxOverlap.toFixed(6),
+    minClearance: +Math.max(0, minClearance).toFixed(6),
+  };
+}
+
 function applyInstancedTopUvShader(mat, cacheKey) {
   mat.customProgramCacheKey = () => cacheKey;
   mat.onBeforeCompile = (shader) => {
@@ -1142,6 +1347,49 @@ function applyInstancedTopUvShader(mat, cacheKey) {
         #endif
         #ifdef USE_EMISSIVEMAP
           vEmissiveMapUv = vEmissiveMapUv * aUvRect.xy + aUvRect.zw;
+        #endif`,
+      );
+  };
+  return mat;
+}
+
+// W3-S1-01: Instanced masked top-crown overlay shader for separated ink & upright badges.
+// Samples an atlas slot rotated around (0.5, 0.5) by aUvRot = vec2(cos*invS, sin*invS)
+// while physically masked to the rigid octagonal stone crown geometry.
+function applyInstancedRotatedOverlayShader(mat, cacheKey) {
+  mat.customProgramCacheKey = () => cacheKey;
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute vec4 aUvRect;\nattribute vec2 aUvRot;\nvarying vec2 vLocalCrownUv;\nvarying vec4 vCrownUvRect;\nvarying vec2 vCrownUvRot;',
+      )
+      .replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        vLocalCrownUv = uv;
+        vCrownUvRect = aUvRect;
+        vCrownUvRot = aUvRot;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec2 vLocalCrownUv;\nvarying vec4 vCrownUvRect;\nvarying vec2 vCrownUvRot;',
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          vec2 crownP = vLocalCrownUv - 0.5;
+          vec2 crownRotUv = vec2(
+            crownP.x * vCrownUvRot.x + crownP.y * vCrownUvRot.y,
+            -crownP.x * vCrownUvRot.y + crownP.y * vCrownUvRot.x
+          ) + 0.5;
+          vec2 atlasUv = clamp(crownRotUv, 0.0, 1.0) * vCrownUvRect.xy + vCrownUvRect.zw;
+          vec4 sampledDiffuseColor = texture2D( map, atlasUv );
+          if (crownRotUv.x < 0.0 || crownRotUv.x > 1.0 || crownRotUv.y < 0.0 || crownRotUv.y > 1.0) {
+            discard;
+          }
+          diffuseColor *= sampledDiffuseColor;
         #endif`,
       );
   };
@@ -3219,13 +3467,15 @@ export function resolve3DCubeState({
   return hasVein ? 'vein_2x' : 'idle';
 }
 
-export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
+// W3-S1-01: Paint ONLY the rigid stone crown base (matte fill, NW catch-light, prism rings,
+// active collars, rim signals & bevel join ticks) — never glyph ink or screen-upright badges.
+export function paintQuartzCrownBaseSlot(ctx, x0, y0, cellPx, spec) {
   const state = QUARTZ_STATES[spec.state] ? spec.state : 'idle';
   const mat = QUARTZ_STATES[state];
   const cx = x0 + cellPx * 0.5;
   const cy = y0 + cellPx * 0.5;
   const isDim = state === 'assay_dim';
-  const isTopCrown = Boolean(spec.isTopCrown);
+  const isTopCrown = spec.isTopCrown !== false;
 
   ctx.save();
   ctx.beginPath();
@@ -3366,53 +3616,93 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
     if (rec) rec(spec.rimColor);
   }
 
-  // Paint the bold upright glyph (+ engraved orientation underline when Random mode + ambiguous letter)
+  // Paired bevel join ticks belong to the rigid pocket geometry (directed toward physical neighbors)
+  if (spec.joinDirs && spec.joinDirs.length && isTopCrown) {
+    const joinDeg = normalizeOrientationAngle(spec.joinCounterDeg ?? spec.badgeCounterDeg ?? 0);
+    const joinRad = (joinDeg * Math.PI) / 180;
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (joinRad !== 0) ctx.rotate(-joinRad);
+    const half = cellPx * 0.5;
+    const jCol = spec.joinIsSpecimen ? ON_QUARTZ_SIGNALS.specimenOuterBevelPulse : ON_QUARTZ_SIGNALS.activeHeadCollar;
+    const bw = Math.max(4, cellPx * (spec.joinIsBridge ? 0.095 : 0.075));
+    const rOut = half * 0.97, rIn = half * 0.80;
+    for (let k = 0; k < spec.joinDirs.length; k++) {
+      const d = spec.joinDirs[k];
+      const ax = Math.abs(d.ux), ay = Math.abs(d.uy);
+      const edge = 1 / Math.max(1e-4, ax, ay, (ax + ay) / 1.77);
+      const ox = d.ux * rOut * edge, oy = d.uy * rOut * edge;
+      const ix = d.ux * rIn * edge, iy = d.uy * rIn * edge;
+      const px = -d.uy, py = d.ux;
+      ctx.fillStyle = jCol;
+      ctx.beginPath();
+      ctx.moveTo(ox + px * bw, oy + py * bw);
+      ctx.lineTo(ox - px * bw, oy - py * bw);
+      ctx.lineTo(ix - px * bw * 0.45, iy - py * bw * 0.45);
+      ctx.lineTo(ix - d.ux * 2, iy - d.uy * 2);
+      ctx.lineTo(ix + px * bw * 0.45, iy + py * bw * 0.45);
+      ctx.closePath();
+      ctx.fill();
+      if (spec.joinIsBridge) {
+        ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.bridgeCore;
+        ctx.lineWidth = Math.max(1.2, cellPx * 0.018);
+        ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ix, iy); ctx.stroke();
+      }
+    }
+    if (rec) rec(jCol);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+// W3-S1-01: Paint ONLY the transparent glyph ink + orientation base-line slot (rotated independently in Aligned mode).
+export function paintQuartzInkSlot(ctx, x0, y0, cellPx, spec) {
+  const state = QUARTZ_STATES[spec.state] ? spec.state : 'idle';
+  const mat = QUARTZ_STATES[state];
+  const isDim = state === 'assay_dim';
+  const cx = x0 + cellPx * 0.5;
+  const cy = y0 + cellPx * 0.5;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, y0, cellPx, cellPx);
+  ctx.clip();
+  if (spec.clearSlot !== false && typeof ctx.clearRect === 'function') {
+    ctx.clearRect(x0, y0, cellPx, cellPx);
+  }
   paintGlyphAndUnderline(ctx, spec.face, cx, cy, cellPx * (spec.mountScale || 1), {
     isAssay: Boolean(spec.isAssay),
     showUnderline: Boolean(spec.showUnderline),
     glyphInk: mat.glyphInk,
     microDeboss: spec.microDeboss !== false && !isDim && !spec.isAssay,
+    projectedCubePx: spec.projectedCubePx,
+    renderDpr: spec.renderDpr,
   });
+  ctx.restore();
+}
 
-  // Counter-rotate corner badges & bevel join ticks inside the top-face canvas so ◇2 / ◇ 2x,
-  // paired join ticks, and Assay Step numbers align cleanly in visual screen space!
-  if (spec.veinLabel || spec.stepLabel || (spec.joinDirs && spec.joinDirs.length)) {
+// W3-S1-01: Paint ONLY the transparent upright screen badges (vein multiplier pill + Assay step pill/caret).
+export function paintQuartzBadgeSlot(ctx, x0, y0, cellPx, spec) {
+  const isTopCrown = spec.isTopCrown !== false;
+  const cx = x0 + cellPx * 0.5;
+  const cy = y0 + cellPx * 0.5;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, y0, cellPx, cellPx);
+  ctx.clip();
+  if (spec.clearSlot !== false && typeof ctx.clearRect === 'function') {
+    ctx.clearRect(x0, y0, cellPx, cellPx);
+  }
+
+  if (spec.veinLabel || spec.stepLabel) {
     const counterRad = ((normalizeOrientationAngle(spec.badgeCounterDeg || 0)) * Math.PI) / 180;
     ctx.save();
     ctx.translate(cx, cy);
     if (counterRad !== 0) ctx.rotate(-counterRad);
-    const half = cellPx * 0.5;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-
-    if (spec.joinDirs && spec.joinDirs.length && isTopCrown) {
-      const jCol = spec.joinIsSpecimen ? ON_QUARTZ_SIGNALS.specimenOuterBevelPulse : ON_QUARTZ_SIGNALS.activeHeadCollar;
-      const bw = Math.max(5, cellPx * (spec.joinIsBridge ? 0.095 : 0.075));
-      const rOut = half * 0.97, rIn = half * 0.80;
-      for (let k = 0; k < spec.joinDirs.length; k++) {
-        const d = spec.joinDirs[k];
-        const ax = Math.abs(d.ux), ay = Math.abs(d.uy);
-        const edge = 1 / Math.max(1e-4, ax, ay, (ax + ay) / 1.77);
-        const ox = d.ux * rOut * edge, oy = d.uy * rOut * edge;
-        const ix = d.ux * rIn * edge, iy = d.uy * rIn * edge;
-        const px = -d.uy, py = d.ux;
-        ctx.fillStyle = jCol;
-        ctx.beginPath();
-        ctx.moveTo(ox + px * bw, oy + py * bw);
-        ctx.lineTo(ox - px * bw, oy - py * bw);
-        ctx.lineTo(ix - px * bw * 0.45, iy - py * bw * 0.45);
-        ctx.lineTo(ix - d.ux * 2, iy - d.uy * 2);
-        ctx.lineTo(ix + px * bw * 0.45, iy + py * bw * 0.45);
-        ctx.closePath();
-        ctx.fill();
-        if (spec.joinIsBridge) {
-          ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.bridgeCore;
-          ctx.lineWidth = Math.max(1.5, cellPx * 0.018);
-          ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ix, iy); ctx.stroke();
-        }
-      }
-      if (rec) rec(jCol);
-    }
 
     if (spec.veinLabel) {
       const crown = compute3DTopCrownLayout(cellPx, {
@@ -3519,6 +3809,12 @@ export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
   }
 
   ctx.restore();
+}
+
+export function paintQuartzFaceSlot(ctx, x0, y0, cellPx, spec) {
+  paintQuartzCrownBaseSlot(ctx, x0, y0, cellPx, spec);
+  paintQuartzInkSlot(ctx, x0, y0, cellPx, { ...spec, clearSlot: false });
+  paintQuartzBadgeSlot(ctx, x0, y0, cellPx, { ...spec, clearSlot: false });
 }
 
 // Remap repacked 6-face UVs onto (sideAtlas for 5 side faces) and (topAtlas slot for +Y top face)
@@ -4436,9 +4732,17 @@ export function createBoard3DRenderer(options = {}) {
   const initDpr = computeQualityDpr(rawDpr);
 
   let topAtlasSpec = computeTopAtlasSpec(initGridSize, 72, initDpr, false);
+  let crownBaseCanvas = makeCanvas(doc, topAtlasSpec.crownBaseWidth, topAtlasSpec.crownBaseHeight);
+  let crownBaseCtx = crownBaseCanvas.getContext('2d');
+  let crownBaseTex = trackTex(makeTexture(crownBaseCanvas, renderer, true, aniso0));
+
   let topAtlasCanvas = makeCanvas(doc, topAtlasSpec.width, topAtlasSpec.height);
   let topAtlasCtx = topAtlasCanvas.getContext('2d');
   let topAtlasTex = trackTex(makeTexture(topAtlasCanvas, renderer, true, aniso0));
+
+  let badgeAtlasCanvas = makeCanvas(doc, topAtlasSpec.badgeWidth, topAtlasSpec.badgeHeight);
+  let badgeAtlasCtx = badgeAtlasCanvas.getContext('2d');
+  let badgeAtlasTex = trackTex(makeTexture(badgeAtlasCanvas, renderer, true, aniso0));
 
   // Blender `quartz_cube` 3-material-slot setup (W6-S6-01 instanced with per-instance atlas UV shaders):
   // [0] quartz_sides (full 6-face sibling letters mid-tumble -> frosted translucent quartz once seated per W6-S1-04)
@@ -4511,13 +4815,13 @@ export function createBoard3DRenderer(options = {}) {
     envMap: studioEnvTex,
     envMapIntensity: ENV_INTENSITIES.matteDim,
   });
-  // Ruling 21: quartz_top flat letter crown envMapIntensity <= 0.10 (0.08) -> zero glare washout, >= 11.5:1 ink contrast!
+  // Ruling 21 + W3-S1-01: quartz_top rigid crown base (envMapIntensity <= 0.10 -> zero glare washout)
   const topQuartzMat = applyInstancedTopUvShader(
     registerEnvMat(
       new THREE.MeshPhysicalMaterial({
-        map: topAtlasTex,
+        map: crownBaseTex,
         emissive: 0xffffff,
-        emissiveMap: topAtlasTex,
+        emissiveMap: crownBaseTex,
         emissiveIntensity: 0.28,
         roughness: 0.66,
         metalness: 0.0,
@@ -4529,13 +4833,54 @@ export function createBoard3DRenderer(options = {}) {
     ),
     'hsg-inst-top-active-uv-v1',
   );
-  // Flat-matte 100%-opaque #969B93 inactive Assay top face (CD-WF2-03, exact rgb(150,155,147), no vertex AO tint)
+  // Flat-matte 100%-opaque #969B93 inactive Assay top crown base (CD-WF2-03, exact rgb(150,155,147))
   const topQuartzDimMat = applyInstancedTopUvShader(
     new THREE.MeshBasicMaterial({
-      map: topAtlasTex,
+      map: crownBaseTex,
       toneMapped: false,
     }),
     'hsg-inst-top-dim-uv-v1',
+  );
+  // W3-S1-01: Separated masked ink layer (glyph + orientation underline) rotated independently in Aligned mode
+  const topInkActiveMat = applyInstancedRotatedOverlayShader(
+    new THREE.MeshBasicMaterial({
+      map: topAtlasTex,
+      transparent: true,
+      alphaTest: 0.01,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      toneMapped: false,
+    }),
+    'hsg-inst-top-ink-active-v1',
+  );
+  const topInkDimMat = applyInstancedRotatedOverlayShader(
+    new THREE.MeshBasicMaterial({
+      map: topAtlasTex,
+      transparent: true,
+      alphaTest: 0.01,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      toneMapped: false,
+    }),
+    'hsg-inst-top-ink-dim-v1',
+  );
+  // W3-S1-01: Separated masked screen-upright badge layer (vein multiplier + Assay step pills)
+  const topBadgeMat = applyInstancedRotatedOverlayShader(
+    new THREE.MeshBasicMaterial({
+      map: badgeAtlasTex,
+      transparent: true,
+      alphaTest: 0.01,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+      toneMapped: false,
+    }),
+    'hsg-inst-top-badge-v1',
   );
 
   // Piece 2 (`vein_collar`) PBR Materials: faceted translucent-sheen mineral-jade bezel (#174A54 warm-light compensated, IOR 1.544, >= 4.5:1) + brilliant corner pips
@@ -4601,8 +4946,17 @@ export function createBoard3DRenderer(options = {}) {
   };
 
   let sideAtlasUnderlineMode = null;
+  const crownSlotKeys = new Array(25).fill('');
   const topSlotKeys = new Array(25).fill('');
+  const badgeSlotKeys = new Array(25).fill('');
+  const crownUvRects = Array.from({ length: 25 }, () => [0.2, 0.2, 0, 0]);
   const topUvRects = Array.from({ length: 25 }, () => [0.2, 0.2, 0, 0]);
+  const badgeUvRects = Array.from({ length: 25 }, () => [0.2, 0.2, 0, 0]);
+  const clearAllTopSlotKeys = () => {
+    crownSlotKeys.fill('');
+    topSlotKeys.fill('');
+    badgeSlotKeys.fill('');
+  };
   const cubeSideSlotTable = Array.from({ length: 25 }, () => [0, 0, 0, 0, 0]);
   const MAX_CUBES = 25;
   const MAX_VEINS = 4;
@@ -4610,9 +4964,18 @@ export function createBoard3DRenderer(options = {}) {
   let cubeSubGeos = null;
   let cubeTopActiveGeo = null;
   let cubeTopDimGeo = null;
+  let cubeInkActiveGeo = null;
+  let cubeInkDimGeo = null;
+  let cubeBadgeGeo = null;
   let cubeSidesTumbleGeo = null;
   let cubeTopActiveUvAttr = null;
   let cubeTopDimUvAttr = null;
+  let cubeInkActiveUvAttr = null;
+  let cubeInkActiveRotAttr = null;
+  let cubeInkDimUvAttr = null;
+  let cubeInkDimRotAttr = null;
+  let cubeBadgeUvAttr = null;
+  let cubeBadgeRotAttr = null;
   let cubeSidesTumbleSlotsA = null;
   let cubeSidesTumbleSlotB = null;
   let cubeSidesSettledInst = null;
@@ -4622,6 +4985,9 @@ export function createBoard3DRenderer(options = {}) {
   let cubeBevelDimInst = null;
   let cubeTopActiveInst = null;
   let cubeTopDimInst = null;
+  let cubeInkActiveInst = null;
+  let cubeInkDimInst = null;
+  let cubeBadgeInst = null;
   let veinRingActiveInst = null;
   let veinRingDimInst = null;
   let veinPipInst = null;
@@ -4743,8 +5109,8 @@ export function createBoard3DRenderer(options = {}) {
       rawDpr,
       tier: currentQualityTier,
       textures: [...anisoTextures, studioEnvTex],
-      atlasTextures: [topAtlasTex, sideAtlasTex],
-      canvasAtlasVramBytes: topAtlasSpec.bytes + SIDE_ATLAS_BYTES,
+      atlasTextures: [crownBaseTex, topAtlasTex, badgeAtlasTex, sideAtlasTex],
+      canvasAtlasVramBytes: topAtlasSpec.totalAtlasBytes,
       shadowMapSize: smSize,
       shadowColorFormat: liveShadowColorFormat,
       shadowDepthBits: 24,
@@ -4795,23 +5161,40 @@ export function createBoard3DRenderer(options = {}) {
     if (destroyed) return false;
     const atlasDpr = computeQualityDpr(rawDpr);
     const nextSpec = computeTopAtlasSpec(state.gridSize, estimateCubePx(state.gridSize, viewW, viewH), atlasDpr, state.isAssay);
-    const sig = `${shoulder}|${state.gridSize}|${viewW}x${viewH}|${atlasDpr}|${state.isAssay ? 1 : 0}|${nextSpec.width}x${nextSpec.height}`;
+    const sig = `${shoulder}|${state.gridSize}|${viewW}x${viewH}|${atlasDpr}|${state.isAssay ? 1 : 0}|${nextSpec.width}x${nextSpec.height}|${nextSpec.crownBaseWidth}|${nextSpec.badgeWidth}`;
     if (!force && sig === bakedAtlasSig) return false;
 
+    const oldCrownTex = crownBaseTex;
     const oldTex = topAtlasTex;
+    const oldBadgeTex = badgeAtlasTex;
     topAtlasSpec = nextSpec;
+
+    crownBaseCanvas = makeCanvas(doc, nextSpec.crownBaseWidth, nextSpec.crownBaseHeight);
+    crownBaseCtx = crownBaseCanvas.getContext('2d');
+    crownBaseTex = swapTex(oldCrownTex, makeTexture(crownBaseCanvas, renderer, true, currentAniso()));
+
     topAtlasCanvas = makeCanvas(doc, nextSpec.width, nextSpec.height);
     topAtlasCtx = topAtlasCanvas.getContext('2d');
     topAtlasTex = swapTex(oldTex, makeTexture(topAtlasCanvas, renderer, true, currentAniso()));
 
-    topQuartzMat.map = topAtlasTex;
-    topQuartzMat.emissiveMap = topAtlasTex;
+    badgeAtlasCanvas = makeCanvas(doc, nextSpec.badgeWidth, nextSpec.badgeHeight);
+    badgeAtlasCtx = badgeAtlasCanvas.getContext('2d');
+    badgeAtlasTex = swapTex(oldBadgeTex, makeTexture(badgeAtlasCanvas, renderer, true, currentAniso()));
+
+    topQuartzMat.map = crownBaseTex;
+    topQuartzMat.emissiveMap = crownBaseTex;
     topQuartzMat.needsUpdate = true;
-    topQuartzDimMat.map = topAtlasTex;
+    topQuartzDimMat.map = crownBaseTex;
     topQuartzDimMat.needsUpdate = true;
+    topInkActiveMat.map = topAtlasTex;
+    topInkActiveMat.needsUpdate = true;
+    topInkDimMat.map = topAtlasTex;
+    topInkDimMat.needsUpdate = true;
+    topBadgeMat.map = badgeAtlasTex;
+    topBadgeMat.needsUpdate = true;
 
     bakedAtlasSig = sig;
-    topSlotKeys.fill('');
+    clearAllTopSlotKeys();
     stats.atlasRebuilds++;
     syncCubeFaceUvs();
     return true;
@@ -4866,6 +5249,9 @@ export function createBoard3DRenderer(options = {}) {
     rmInst(cubesGroup, cubeBevelDimInst);
     rmInst(cubesGroup, cubeTopActiveInst);
     rmInst(cubesGroup, cubeTopDimInst);
+    rmInst(cubesGroup, cubeInkActiveInst);
+    rmInst(cubesGroup, cubeInkDimInst);
+    rmInst(cubesGroup, cubeBadgeInst);
     rmInst(cubesGroup, veinRingActiveInst);
     rmInst(cubesGroup, veinRingDimInst);
     rmInst(cubesGroup, veinPipInst);
@@ -4876,18 +5262,33 @@ export function createBoard3DRenderer(options = {}) {
     cubeBevelDimInst = null;
     cubeTopActiveInst = null;
     cubeTopDimInst = null;
+    cubeInkActiveInst = null;
+    cubeInkDimInst = null;
+    cubeBadgeInst = null;
     veinRingActiveInst = null;
     veinRingDimInst = null;
     veinPipInst = null;
 
     cubeTopActiveGeo?.dispose();
     cubeTopDimGeo?.dispose();
+    cubeInkActiveGeo?.dispose();
+    cubeInkDimGeo?.dispose();
+    cubeBadgeGeo?.dispose();
     cubeSidesTumbleGeo?.dispose();
     cubeTopActiveGeo = null;
     cubeTopDimGeo = null;
+    cubeInkActiveGeo = null;
+    cubeInkDimGeo = null;
+    cubeBadgeGeo = null;
     cubeSidesTumbleGeo = null;
     cubeTopActiveUvAttr = null;
     cubeTopDimUvAttr = null;
+    cubeInkActiveUvAttr = null;
+    cubeInkActiveRotAttr = null;
+    cubeInkDimUvAttr = null;
+    cubeInkDimRotAttr = null;
+    cubeBadgeUvAttr = null;
+    cubeBadgeRotAttr = null;
     cubeSidesTumbleSlotsA = null;
     cubeSidesTumbleSlotB = null;
 
@@ -4991,19 +5392,48 @@ export function createBoard3DRenderer(options = {}) {
     cubeTopDimUvAttr = makeInstancedAttr(new Float32Array(MAX_CUBES * 4), 4);
     cubeTopDimGeo.setAttribute('aUvRect', cubeTopDimUvAttr);
 
+    const cloneLiftedCrown = (yLift) => {
+      const g = cubeSubGeos.topGeo.clone();
+      const pos = g.attributes.position;
+      for (let vi = 0; vi < pos.count; vi++) {
+        pos.setY(vi, pos.getY(vi) + yLift);
+      }
+      pos.needsUpdate = true;
+      return g;
+    };
+
+    cubeInkActiveGeo = cloneLiftedCrown(0.0022);
+    cubeInkActiveUvAttr = makeInstancedAttr(new Float32Array(MAX_CUBES * 4), 4);
+    cubeInkActiveRotAttr = makeInstancedAttr(new Float32Array(MAX_CUBES * 2), 2);
+    cubeInkActiveGeo.setAttribute('aUvRect', cubeInkActiveUvAttr);
+    cubeInkActiveGeo.setAttribute('aUvRot', cubeInkActiveRotAttr);
+
+    cubeInkDimGeo = cloneLiftedCrown(0.0022);
+    cubeInkDimUvAttr = makeInstancedAttr(new Float32Array(MAX_CUBES * 4), 4);
+    cubeInkDimRotAttr = makeInstancedAttr(new Float32Array(MAX_CUBES * 2), 2);
+    cubeInkDimGeo.setAttribute('aUvRect', cubeInkDimUvAttr);
+    cubeInkDimGeo.setAttribute('aUvRot', cubeInkDimRotAttr);
+
+    cubeBadgeGeo = cloneLiftedCrown(0.0040);
+    cubeBadgeUvAttr = makeInstancedAttr(new Float32Array(MAX_CUBES * 4), 4);
+    cubeBadgeRotAttr = makeInstancedAttr(new Float32Array(MAX_CUBES * 2), 2);
+    cubeBadgeGeo.setAttribute('aUvRect', cubeBadgeUvAttr);
+    cubeBadgeGeo.setAttribute('aUvRot', cubeBadgeRotAttr);
+
     cubeSidesTumbleGeo = cubeSubGeos.sidesGeo.clone();
     cubeSidesTumbleSlotsA = makeInstancedAttr(new Float32Array(MAX_CUBES * 4), 4);
     cubeSidesTumbleSlotB = makeInstancedAttr(new Float32Array(MAX_CUBES), 1);
     cubeSidesTumbleGeo.setAttribute('aSideSlotsA', cubeSidesTumbleSlotsA);
     cubeSidesTumbleGeo.setAttribute('aSideSlotB', cubeSidesTumbleSlotB);
 
-    const makeCubeInst = (geo, mat, cap, castShadow, receiveShadow) => {
+    const makeCubeInst = (geo, mat, cap, castShadow, receiveShadow, renderOrder = 0) => {
       const im = new THREE.InstancedMesh(geo, mat, cap);
       im.count = 0;
       im.visible = false;
       im.castShadow = castShadow;
       im.receiveShadow = receiveShadow;
       im.frustumCulled = false;
+      if (renderOrder) im.renderOrder = renderOrder;
       cubesGroup.add(im);
       return im;
     };
@@ -5016,11 +5446,14 @@ export function createBoard3DRenderer(options = {}) {
     cubeBevelDimInst = makeCubeInst(cubeSubGeos.bevelGeo, bevelQuartzDimMat, MAX_CUBES, true, true);
     cubeTopActiveInst = makeCubeInst(cubeTopActiveGeo, topQuartzMat, MAX_CUBES, false, true);
     cubeTopDimInst = makeCubeInst(cubeTopDimGeo, topQuartzDimMat, MAX_CUBES, false, false);
+    cubeInkActiveInst = makeCubeInst(cubeInkActiveGeo, topInkActiveMat, MAX_CUBES, false, false, 2);
+    cubeInkDimInst = makeCubeInst(cubeInkDimGeo, topInkDimMat, MAX_CUBES, false, false, 2);
+    cubeBadgeInst = makeCubeInst(cubeBadgeGeo, topBadgeMat, MAX_CUBES, false, false, 3);
     veinRingActiveInst = makeCubeInst(veinCollarGeos.vein_mineral, veinMineralMat, MAX_VEINS, isUltra, true);
     veinRingDimInst = makeCubeInst(veinCollarGeos.vein_mineral, veinMineralDimMat, MAX_VEINS, isUltra, true);
     veinPipInst = makeCubeInst(veinCollarGeos.vein_pip, veinPipMat, MAX_VEINS, isUltra, true);
 
-    topSlotKeys.fill('');
+    clearAllTopSlotKeys();
     repaintSideAtlas(state.orientationMode === 'random');
     syncCubeFaceUvs();
     lastConduitKey = '';
@@ -5057,7 +5490,9 @@ export function createBoard3DRenderer(options = {}) {
     ensureBoardArrays();
     const count = state.gridSize * state.gridSize;
     for (let i = 0; i < count; i++) {
+      crownUvRects[i] = computeGridSlotUvRect(i, topAtlasSpec.cols, topAtlasSpec.crownBaseCellPx, topAtlasSpec.crownBaseWidth, topAtlasSpec.crownBaseHeight);
       topUvRects[i] = computeTopAtlasUvRect(i, topAtlasSpec);
+      badgeUvRects[i] = computeGridSlotUvRect(i, topAtlasSpec.cols, topAtlasSpec.badgeCellPx, topAtlasSpec.badgeWidth, topAtlasSpec.badgeHeight);
       const six = state.cubeFaces[i];
       const slots = cubeSideSlotTable[i];
       for (let f = 0; f < 5; f++) {
@@ -5092,8 +5527,9 @@ export function createBoard3DRenderer(options = {}) {
       // The mineral ring and studs share the same sculpt. Leaving them at
       // the old radius cuts straight through the text on the enlarged crown.
       for (const geometry of [cubeSubGeos.sidesGeo,cubeSubGeos.bevelGeo,cubeSubGeos.topGeo,
-        cubeTopActiveGeo,cubeTopDimGeo,cubeSidesTumbleGeo,veinCollarGeos.vein_mineral,veinCollarGeos.vein_pip]) {
-        const crown = geometry === cubeSubGeos.topGeo || geometry === cubeTopActiveGeo || geometry === cubeTopDimGeo;
+        cubeTopActiveGeo,cubeTopDimGeo,cubeInkActiveGeo,cubeInkDimGeo,cubeBadgeGeo,cubeSidesTumbleGeo,veinCollarGeos.vein_mineral,veinCollarGeos.vein_pip]) {
+        const crown = geometry === cubeSubGeos.topGeo || geometry === cubeTopActiveGeo || geometry === cubeTopDimGeo ||
+          geometry === cubeInkActiveGeo || geometry === cubeInkDimGeo || geometry === cubeBadgeGeo;
         shoulder = fitQuartzShoulder(geometry,state.spec,side,crown);
       }
     }
@@ -5642,8 +6078,10 @@ export function createBoard3DRenderer(options = {}) {
     }
     stats.ghostTraceVisible = ghostVisible;
 
-    // 3. Update each 6-sided 3D Quartz Cube (top-atlas slot repaint if dirty + instanced 3D transforms!)
+    // 3. Update each 6-sided 3D Quartz Cube (rigid crown base + separated masked ink + upright badges; W3-S1-01)
+    let crownAtlasDirty = false;
     let topAtlasDirty = false;
+    let badgeAtlasDirty = false;
     const echoIndices = [];
     const onQuartzSet = new Set();
     const recordOnQuartzColor = (col) => { if (col) onQuartzSet.add(String(col).toUpperCase()); };
@@ -5655,13 +6093,23 @@ export function createBoard3DRenderer(options = {}) {
     let bevelDimN = 0;
     let topActN = 0;
     let topDimN = 0;
+    let inkActN = 0;
+    let inkDimN = 0;
+    let badgeN = 0;
     let veinRingActN = 0;
     let veinRingDimN = 0;
     let veinPipN = 0;
     let peakVeinGleam = 0;
+    let maxBodyYawErr = 0;
     const showFullPips = getQualityConfig().veinCollarDetail === 'full';
     const topActUvArr = cubeTopActiveUvAttr ? cubeTopActiveUvAttr.array : null;
     const topDimUvArr = cubeTopDimUvAttr ? cubeTopDimUvAttr.array : null;
+    const inkActUvArr = cubeInkActiveUvAttr ? cubeInkActiveUvAttr.array : null;
+    const inkActRotArr = cubeInkActiveRotAttr ? cubeInkActiveRotAttr.array : null;
+    const inkDimUvArr = cubeInkDimUvAttr ? cubeInkDimUvAttr.array : null;
+    const inkDimRotArr = cubeInkDimRotAttr ? cubeInkDimRotAttr.array : null;
+    const badgeUvArr = cubeBadgeUvAttr ? cubeBadgeUvAttr.array : null;
+    const badgeRotArr = cubeBadgeRotAttr ? cubeBadgeRotAttr.array : null;
     const sideSlotsAArr = cubeSidesTumbleSlotsA ? cubeSidesTumbleSlotsA.array : null;
     const sideSlotBArr = cubeSidesTumbleSlotB ? cubeSidesTumbleSlotB.array : null;
 
@@ -5702,48 +6150,99 @@ export function createBoard3DRenderer(options = {}) {
       const stepLabel = stepNum != null ? String(stepNum) : '';
       const stepDirKey = stepOutDir ? `${stepOutDir.dx},${stepOutDir.dy}` : '';
       const showUnderline = needsOrientationUnderline(face, state.orientationMode);
-      const effAngleDeg = effectiveCubeAngle(i, baseRot, state.orientationMode, state.cubeOrientations);
+      const crownScreenDeg = normalizeOrientationAngle(
+        (state.orientationMode === 'random' ? (state.cubeOrientations[i] || 0) : 0) + baseRot * 90,
+      );
       const joinPath = isAssay ? assayPath : activePath;
       const joinDirs = !tumble.active ? computePathJoinDirs(i, joinPath, state.gridSize, baseRot) : [];
       const joinIsBridge = isAssay ? (assayVeinHits >= 2 && !state.assayPathIsSpecimen) : activeVeinHits >= 2;
       const joinIsSpecimen = isAssay && Boolean(state.assayPathIsSpecimen);
       const joinKey = joinDirs.length ? `${joinIsBridge ? 1 : 0}:${joinIsSpecimen ? 1 : 0}:${joinDirs.map((d) => `${d.dx},${d.dy}`).join(';')}` : '';
-      const midDelta = state.orientationMode === 'random' ? (trayAngleRad - baseRot * Math.PI * 0.5) : 0;
-      const stepTextCounterRad = stepLabel && Math.abs(midDelta) > 0.01 ? Math.round(midDelta * 57.3) / 57.3 : 0;
       const rimColor = pose?.rimSignal?.color || '';
       const rimKind = pose?.rimSignal?.kind || '';
       if (rimColor) recordOnQuartzColor(rimColor);
 
       const allowMicroDeboss = !isAssay && estCubePx >= KINEMATICS.microDebossMinCubePx;
-      const slotKey = `${shoulder}|${face}|${cubeState}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${allowMicroDeboss ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${effAngleDeg}|${rimColor}|${rimKind}|${joinKey}|${stepTextCounterRad}|${projBucket}`;
-      if (topSlotKeys[i] !== slotKey) {
-        topSlotKeys[i] = slotKey;
-        const col = i % topAtlasSpec.cols;
-        const row = Math.floor(i / topAtlasSpec.cols);
-        paintQuartzFaceSlot(topAtlasCtx, col * topAtlasSpec.cellPx, row * topAtlasSpec.cellPx, topAtlasSpec.cellPx, {
-          face,
-          state: cubeState,
-          isAssay,
-          microDeboss: allowMicroDeboss,
-          isTopCrown: true, mountScale:1 / (1 + .226 * shoulder),
-          showUnderline,
-          veinLabel,
-          projectedCubePx: projBucket,
-          stepLabel,
-          stepNum,
-          stepIsEnd,
-          stepOutDir,
-          stepIsSpecimen: state.assayPathIsSpecimen,
-          stepTextCounterRad,
-          joinDirs,
-          joinIsBridge,
-          joinIsSpecimen,
-          badgeCounterDeg: effAngleDeg,
-          rimColor,
-          rimKind,
-          recordColor: recordOnQuartzColor,
-        });
+      const col = i % topAtlasSpec.cols;
+      const row = Math.floor(i / topAtlasSpec.cols);
+
+      // 3A. Rigid stone crown base slot (only repaints when cube state/rim/joins change)
+      const crownKey = `${cubeState}|${rimColor}|${rimKind}|${joinKey}|${crownScreenDeg}`;
+      if (crownSlotKeys[i] !== crownKey) {
+        crownSlotKeys[i] = crownKey;
+        paintQuartzCrownBaseSlot(
+          crownBaseCtx,
+          col * topAtlasSpec.crownBaseCellPx,
+          row * topAtlasSpec.crownBaseCellPx,
+          topAtlasSpec.crownBaseCellPx,
+          {
+            state: cubeState,
+            isTopCrown: true,
+            joinDirs,
+            joinIsBridge,
+            joinIsSpecimen,
+            joinCounterDeg: crownScreenDeg,
+            rimColor,
+            rimKind,
+            recordColor: recordOnQuartzColor,
+          },
+        );
+        crownAtlasDirty = true;
+      }
+
+      // 3B. Transparent glyph ink + orientation base-line slot (zero repaints during turns!)
+      const inkKey = `${shoulder}|${face}|${cubeState === 'assay_dim' ? 1 : 0}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${allowMicroDeboss ? 1 : 0}|${projBucket}|${Math.round(viewDpr * 10)}`;
+      if (topSlotKeys[i] !== inkKey) {
+        topSlotKeys[i] = inkKey;
+        paintQuartzInkSlot(
+          topAtlasCtx,
+          col * topAtlasSpec.cellPx,
+          row * topAtlasSpec.cellPx,
+          topAtlasSpec.cellPx,
+          {
+            face,
+            state: cubeState,
+            isAssay,
+            microDeboss: allowMicroDeboss,
+            mountScale: 1 / (1 + 0.226 * shoulder),
+            showUnderline,
+            projectedCubePx: projBucket || Math.round(estCubePx),
+            renderDpr: viewDpr,
+          },
+        );
         topAtlasDirty = true;
+      }
+
+      // 3C. Transparent screen-upright badge slot (vein pill + Assay step pill/caret)
+      const hasBadge = Boolean(veinLabel || stepLabel);
+      const badgeKey = hasBadge
+        ? `${face}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${projBucket}`
+        : '';
+      if (badgeSlotKeys[i] !== badgeKey) {
+        badgeSlotKeys[i] = badgeKey;
+        if (hasBadge) {
+          paintQuartzBadgeSlot(
+            badgeAtlasCtx,
+            col * topAtlasSpec.badgeCellPx,
+            row * topAtlasSpec.badgeCellPx,
+            topAtlasSpec.badgeCellPx,
+            {
+              face,
+              isAssay,
+              isTopCrown: true,
+              showUnderline,
+              veinLabel,
+              projectedCubePx: projBucket,
+              stepLabel,
+              stepNum,
+              stepIsEnd,
+              stepOutDir,
+              stepIsSpecimen: state.assayPathIsSpecimen,
+              badgeCounterDeg: 0,
+            },
+          );
+          badgeAtlasDirty = true;
+        }
       }
 
       const isDimCube = cubeState === 'assay_dim';
@@ -5758,12 +6257,12 @@ export function createBoard3DRenderer(options = {}) {
         cubeLandMs: cubeSeatMs,
       });
 
-      // Local cube orientation inside trayGroup:
-      // - 'random': cube sits at its own physical seeded orientation -cubeOrientations[i], rotating with trayGroup!
-      // - 'aligned': cube counter-rotates by +trayAngleRad so letters stay upright facing the player!
-      const restLocalAngleDeg = state.orientationMode === 'random'
-        ? normalizeOrientationAngle(state.cubeOrientations[i] || 0)
-        : normalizeOrientationAngle(-baseRot * 90);
+      // W3-S1-01: Keep physical stone body, bevel, crown & vein collar strictly rigid in the tray!
+      //   - 'random': body sits at seeded 90-deg multiple (-cubeOrientations[i]), rotating with trayGroup.
+      //   - 'aligned': body stays axis-aligned (0 rad) in its pocket; only the masked ink & badge layers counter-rotate!
+      const cubeOrientDeg = normalizeOrientationAngle(state.cubeOrientations[i] || 0);
+      const restLocalAngleDeg = state.orientationMode === 'random' ? cubeOrientDeg : 0;
+      const layerAngles = computeCubeInkAndBadgeAngles(state.orientationMode, trayAngleRad, cubeOrientDeg);
 
       if (tumble.active && tumble.plan) {
         const tb = evaluateTumbleCube(tumble.plan.cubes[i], tumble.elapsedMs, restLocalAngleDeg);
@@ -5803,9 +6302,9 @@ export function createBoard3DRenderer(options = {}) {
         }
 
         _instPos.set(cell.x + ox, spec.restCenterY + liftY, cell.z + oz);
-        const localYawRad = state.orientationMode === 'aligned'
-          ? trayAngleRad
-          : -(restLocalAngleDeg * Math.PI) / 180;
+        const localYawRad = layerAngles.bodyYawRad;
+        const quarterErr = Math.abs(localYawRad - Math.round(localYawRad / (Math.PI * 0.5)) * (Math.PI * 0.5));
+        if (quarterErr > maxBodyYawErr) maxBodyYawErr = quarterErr;
         _tmpEuler.set(tiltX, localYawRad, 0, 'YXZ');
         _instQuat.setFromEuler(_tmpEuler);
         _instScale.set(sx, sy, sx);
@@ -5813,19 +6312,35 @@ export function createBoard3DRenderer(options = {}) {
 
       _instMat4.compose(_instPos, _instQuat, _instScale);
 
-      // Route cube i into shared InstancedMesh pools (W6-S6-01: 25 cubes -> 3 draw calls active / 6 mixed Assay!)
-      const uvR = topUvRects[i];
+      // Route cube i into shared InstancedMesh pools (rigid crown + masked ink + screen-upright badges)
+      const crownUvR = crownUvRects[i];
+      const inkUvR = topUvRects[i];
+      const inkCos = Math.cos(layerAngles.inkUvCwRad);
+      const inkSin = Math.sin(layerAngles.inkUvCwRad);
+
       if (isDimCube) {
         if (cubeSidesDimInst) cubeSidesDimInst.setMatrixAt(sideDimN++, _instMat4);
         if (cubeBevelDimInst) cubeBevelDimInst.setMatrixAt(bevelDimN++, _instMat4);
         if (cubeTopDimInst && topDimUvArr) {
           cubeTopDimInst.setMatrixAt(topDimN, _instMat4);
           const o = topDimN * 4;
-          topDimUvArr[o] = uvR[0];
-          topDimUvArr[o + 1] = uvR[1];
-          topDimUvArr[o + 2] = uvR[2];
-          topDimUvArr[o + 3] = uvR[3];
+          topDimUvArr[o] = crownUvR[0];
+          topDimUvArr[o + 1] = crownUvR[1];
+          topDimUvArr[o + 2] = crownUvR[2];
+          topDimUvArr[o + 3] = crownUvR[3];
           topDimN++;
+        }
+        if (cubeInkDimInst && inkDimUvArr && inkDimRotArr) {
+          cubeInkDimInst.setMatrixAt(inkDimN, _instMat4);
+          const o = inkDimN * 4;
+          inkDimUvArr[o] = inkUvR[0];
+          inkDimUvArr[o + 1] = inkUvR[1];
+          inkDimUvArr[o + 2] = inkUvR[2];
+          inkDimUvArr[o + 3] = inkUvR[3];
+          const r2 = inkDimN * 2;
+          inkDimRotArr[r2] = inkCos;
+          inkDimRotArr[r2 + 1] = inkSin;
+          inkDimN++;
         }
       } else {
         if (sideMode === 'tumble_glyphs') {
@@ -5847,12 +6362,39 @@ export function createBoard3DRenderer(options = {}) {
         if (cubeTopActiveInst && topActUvArr) {
           cubeTopActiveInst.setMatrixAt(topActN, _instMat4);
           const o = topActN * 4;
-          topActUvArr[o] = uvR[0];
-          topActUvArr[o + 1] = uvR[1];
-          topActUvArr[o + 2] = uvR[2];
-          topActUvArr[o + 3] = uvR[3];
+          topActUvArr[o] = crownUvR[0];
+          topActUvArr[o + 1] = crownUvR[1];
+          topActUvArr[o + 2] = crownUvR[2];
+          topActUvArr[o + 3] = crownUvR[3];
           topActN++;
         }
+        if (cubeInkActiveInst && inkActUvArr && inkActRotArr) {
+          cubeInkActiveInst.setMatrixAt(inkActN, _instMat4);
+          const o = inkActN * 4;
+          inkActUvArr[o] = inkUvR[0];
+          inkActUvArr[o + 1] = inkUvR[1];
+          inkActUvArr[o + 2] = inkUvR[2];
+          inkActUvArr[o + 3] = inkUvR[3];
+          const r2 = inkActN * 2;
+          inkActRotArr[r2] = inkCos;
+          inkActRotArr[r2 + 1] = inkSin;
+          inkActN++;
+        }
+      }
+
+      if (hasBadge && cubeBadgeInst && badgeUvArr && badgeRotArr) {
+        const bUvR = badgeUvRects[i];
+        const invBadgeS = 1 / Math.max(0.5, layerAngles.badgeMidScale);
+        cubeBadgeInst.setMatrixAt(badgeN, _instMat4);
+        const o = badgeN * 4;
+        badgeUvArr[o] = bUvR[0];
+        badgeUvArr[o + 1] = bUvR[1];
+        badgeUvArr[o + 2] = bUvR[2];
+        badgeUvArr[o + 3] = bUvR[3];
+        const r2 = badgeN * 2;
+        badgeRotArr[r2] = Math.cos(layerAngles.badgeUvCwRad) * invBadgeS;
+        badgeRotArr[r2 + 1] = Math.sin(layerAngles.badgeUvCwRad) * invBadgeS;
+        badgeN++;
       }
 
       if (showCollar) {
@@ -5878,19 +6420,35 @@ export function createBoard3DRenderer(options = {}) {
     commitInst(cubeBevelDimInst, bevelDimN);
     commitInst(cubeTopActiveInst, topActN);
     commitInst(cubeTopDimInst, topDimN);
+    commitInst(cubeInkActiveInst, inkActN);
+    commitInst(cubeInkDimInst, inkDimN);
+    commitInst(cubeBadgeInst, badgeN);
     commitInst(veinRingActiveInst, veinRingActN);
     commitInst(veinRingDimInst, veinRingDimN);
     commitInst(veinPipInst, veinPipN);
     if (topActN > 0 && cubeTopActiveUvAttr) cubeTopActiveUvAttr.needsUpdate = true;
     if (topDimN > 0 && cubeTopDimUvAttr) cubeTopDimUvAttr.needsUpdate = true;
+    if (inkActN > 0 && cubeInkActiveUvAttr && cubeInkActiveRotAttr) {
+      cubeInkActiveUvAttr.needsUpdate = true;
+      cubeInkActiveRotAttr.needsUpdate = true;
+    }
+    if (inkDimN > 0 && cubeInkDimUvAttr && cubeInkDimRotAttr) {
+      cubeInkDimUvAttr.needsUpdate = true;
+      cubeInkDimRotAttr.needsUpdate = true;
+    }
+    if (badgeN > 0 && cubeBadgeUvAttr && cubeBadgeRotAttr) {
+      cubeBadgeUvAttr.needsUpdate = true;
+      cubeBadgeRotAttr.needsUpdate = true;
+    }
     if (sideTumbleN > 0 && cubeSidesTumbleSlotsA && cubeSidesTumbleSlotB) {
       cubeSidesTumbleSlotsA.needsUpdate = true;
       cubeSidesTumbleSlotB.needsUpdate = true;
     }
 
-    if (topAtlasDirty) {
-      topAtlasTex.needsUpdate = true;
-    }
+    if (crownAtlasDirty) crownBaseTex.needsUpdate = true;
+    if (topAtlasDirty) topAtlasTex.needsUpdate = true;
+    if (badgeAtlasDirty) badgeAtlasTex.needsUpdate = true;
+    stats.lastTurnBodyMaxYawErrorRad = +maxBodyYawErr.toFixed(6);
 
     stats.lastFrameCubeDraws = count;
     stats.lastFrameGlyphDraws = count;
@@ -6447,7 +7005,7 @@ export function createBoard3DRenderer(options = {}) {
     } else {
       repaintSideAtlas(state.orientationMode === 'random');
       syncCubeFaceUvs();
-      topSlotKeys.fill('');
+      clearAllTopSlotKeys();
       if (plateChanged) applyAreaAwareBackingBudget({ forceResize: false });
     }
     requestRender();
@@ -6482,7 +7040,7 @@ export function createBoard3DRenderer(options = {}) {
       if (state.orientationMode !== next.orientationMode) {
         state.orientationMode = next.orientationMode;
         repaintSideAtlas(state.orientationMode === 'random');
-        topSlotKeys.fill('');
+        clearAllTopSlotKeys();
       }
     }
     if (state.isAssay !== prevAssay) {
@@ -6991,9 +7549,7 @@ export function createBoard3DRenderer(options = {}) {
   function getRenderStats() {
     const mem = renderer.info?.memory || { textures: 0, geometries: 0 };
     const ren = renderer.info?.render || { calls: 0, triangles: 0 };
-    const topAtlasBytes = topAtlasSpec.bytes;
-    const sideAtlasBytes = SIDE_ATLAS_BYTES;
-    const canvasAtlasVramBytes = topAtlasBytes + sideAtlasBytes;
+    const canvasAtlasVramBytes = topAtlasSpec.totalAtlasBytes;
     const drawW = Math.max(1, Math.round(viewW * viewDpr));
     const drawH = Math.max(1, Math.round(viewH * viewDpr));
     const mainBytes = drawW * drawH * 4;
@@ -7006,7 +7562,7 @@ export function createBoard3DRenderer(options = {}) {
       : RENDER_BUDGETS.maxGpuVramDesktopUltraBytes;
     const gpuVram = estimateWebglGpuVram({
       textures: [...anisoTextures, studioEnvTex],
-      atlasTextures: [topAtlasTex, sideAtlasTex],
+      atlasTextures: [crownBaseTex, topAtlasTex, badgeAtlasTex, sideAtlasTex],
       shadowMapSize: smSize,
       shadowColorFormat: liveShadowColorFormat,
       shadowDepthBits: 24,
@@ -7069,6 +7625,8 @@ export function createBoard3DRenderer(options = {}) {
       ghostTraceVisible: stats.ghostTraceVisible,
       lastFrameVeinGleamPeak: stats.lastFrameVeinGleamPeak,
       lastFrameBrassGleamPeak: stats.lastFrameBrassGleamPeak,
+      alignedBodyRigid: true,
+      lastTurnBodyMaxYawErrorRad: stats.lastTurnBodyMaxYawErrorRad || 0,
       veiled: isCurrentlyVeiled(),
       veilVisible: veilGroup.visible,
       veilRotation: normalizeRotation(rig ? rig.getRotation() : state.rotation),
@@ -7198,6 +7756,9 @@ export function createBoard3DRenderer(options = {}) {
     collectMat(bevelQuartzDimMat);
     collectMat(topQuartzMat);
     collectMat(topQuartzDimMat);
+    collectMat(topInkActiveMat);
+    collectMat(topInkDimMat);
+    collectMat(topBadgeMat);
     collectMat(veinMineralMat);
     collectMat(veinMineralDimMat);
     collectMat(veinPipMat);
