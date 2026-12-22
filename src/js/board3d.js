@@ -1955,6 +1955,129 @@ export function estimateWebglGpuVram({
   };
 }
 
+// W3-S4-08 / W3-S5-02: Shared area-aware backing-store & transmission solver.
+// Scales background transmission cost first, then solves exact integer backing dimensions so
+// BOTH estimatedTotalGpuVramBytes (<= 48/32 MiB) AND totalCanvasVramBytes (<= 8 MiB) hold
+// before WebGL allocates or resizes any buffer, while preserving native CSS layout & hit boxes.
+export function solveAreaAwareRenderScale({
+  viewW = 360,
+  viewH = 360,
+  rawDpr = 1,
+  tier = 'ultra',
+  textures = [],
+  atlasTextures = [],
+  canvasAtlasVramBytes = 0,
+  shadowMapSize = 0,
+  shadowColorFormat = 'R8',
+  shadowDepthBits = 24,
+  hasTransmission = true,
+  baseTransmissionScale = null,
+  minTransmissionScale = 0.16,
+  transmissionSamples = 4,
+  transmissionHalfFloat = true,
+  gpuBudgetBytes = null,
+  canvasBudgetBytes = RENDER_BUDGETS.maxTotalCanvasVramBytes,
+} = {}) {
+  const normTier = tier === 'high' ? 'high' : 'ultra';
+  const tierCfg = QUALITY_TIERS[normTier];
+  const w = Math.max(120, Math.round(Number(viewW) || 360));
+  const h = Math.max(120, Math.round(Number(viewH) || 360));
+  const requestedDpr = Math.min(getEffectiveDpr(rawDpr), tierCfg.dprCap);
+  const gpuCap = Number.isFinite(Number(gpuBudgetBytes)) && gpuBudgetBytes > 0
+    ? Number(gpuBudgetBytes)
+    : (normTier === 'high'
+      ? RENDER_BUDGETS.maxGpuVramMobileHighBytes
+      : RENDER_BUDGETS.maxGpuVramDesktopUltraBytes);
+  const canvasCap = Number.isFinite(Number(canvasBudgetBytes)) && canvasBudgetBytes > 0
+    ? Number(canvasBudgetBytes)
+    : RENDER_BUDGETS.maxTotalCanvasVramBytes;
+  const atlasCanvasBytes = Math.max(0, Math.round(Number(canvasAtlasVramBytes) || 0));
+  const baseTScale = hasTransmission
+    ? Math.max(minTransmissionScale, Number(baseTransmissionScale) || (normTier === 'ultra' ? 0.28 : 0.24))
+    : 0;
+  const minTScale = hasTransmission ? Math.min(baseTScale, Math.max(0.12, Number(minTransmissionScale) || 0.16)) : 0;
+
+  const evalCandidate = (candDpr, candTScale) => {
+    const dw = Math.max(1, Math.round(w * candDpr));
+    const dh = Math.max(1, Math.round(h * candDpr));
+    const vram = estimateWebglGpuVram({
+      textures,
+      atlasTextures,
+      shadowMapSize,
+      shadowColorFormat,
+      shadowDepthBits,
+      drawingWidth: dw,
+      drawingHeight: dh,
+      transmissionScale: candTScale,
+      transmissionSamples,
+      transmissionHalfFloat,
+    });
+    const canvasTotal = atlasCanvasBytes + dw * dh * 4;
+    const fits = vram.estimatedTotalGpuVramBytes <= gpuCap && canvasTotal <= canvasCap;
+    return {
+      dpr: candDpr,
+      requestedDpr,
+      budgetCappedDpr: candDpr < requestedDpr - 1e-4,
+      transmissionScale: candTScale,
+      drawingWidth: dw,
+      drawingHeight: dh,
+      gpuBudgetBytes: gpuCap,
+      gpuBudgetHeadroomBytes: gpuCap - vram.estimatedTotalGpuVramBytes,
+      totalCanvasVramBytes: canvasTotal,
+      vram,
+      fits,
+    };
+  };
+
+  // 1. Check native requestedDpr at full baseTransmissionScale first
+  const nativeHit = evalCandidate(requestedDpr, baseTScale);
+  if (nativeHit.fits) return nativeHit;
+
+  // 2. Scale background transmission cost first before trimming backing DPR
+  if (hasTransmission) {
+    const steps = [0.24, 0.20, 0.18, minTScale].filter((s) => s < baseTScale - 1e-4 && s >= minTScale - 1e-4);
+    for (let i = 0; i < steps.length; i++) {
+      const hit = evalCandidate(requestedDpr, steps[i]);
+      if (hit.fits) return hit;
+    }
+  }
+
+  // 3. Analytical area-aware solve for backing DPR at minTScale, then exact integer verification
+  const fixedVram = estimateWebglGpuVram({
+    textures,
+    atlasTextures,
+    shadowMapSize,
+    shadowColorFormat,
+    shadowDepthBits,
+    drawingWidth: 0,
+    drawingHeight: 0,
+    transmissionScale: 0,
+    transmissionSamples,
+    transmissionHalfFloat,
+  });
+  const fixedGpuBytes = fixedVram.estimatedTotalGpuVramBytes;
+  const tColorBpp = transmissionHalfFloat === false ? 4 : 8;
+  const tSamples = Math.max(0, Math.round(Number(transmissionSamples) ?? 4));
+  const txPerDrawPx = minTScale > 0
+    ? (minTScale * minTScale) * (tColorBpp * (4 / 3) + tSamples * (tColorBpp + 4))
+    : 0;
+  const gpuBpp = 12 + txPerDrawPx;
+  const remGpu = Math.max(65536, gpuCap - fixedGpuBytes);
+  const remCanvas = Math.max(65536, canvasCap - atlasCanvasBytes);
+  const maxPixels = Math.min(remGpu / gpuBpp, remCanvas / 4);
+  const rawSolvedDpr = Math.min(requestedDpr, Math.sqrt(Math.max(1, maxPixels) / Math.max(1, w * h)));
+  let dpr = Math.max(0.25, Math.min(requestedDpr, Math.floor(rawSolvedDpr * 200) / 200));
+
+  let res = evalCandidate(dpr, minTScale);
+  let guard = 0;
+  while (!res.fits && dpr > 0.25 && guard < 200) {
+    dpr = Math.max(0.25, +(dpr - 0.005).toFixed(3));
+    res = evalCandidate(dpr, minTScale);
+    guard++;
+  }
+  return res;
+}
+
 function makeTexture(canvas, renderer, srgb = true, maxAnisoCap = 16) {
   const t = new THREE.CanvasTexture(canvas);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
@@ -4388,6 +4511,54 @@ export function createBoard3DRenderer(options = {}) {
     if (id !== null && win && typeof win.cancelAnimationFrame === 'function') win.cancelAnimationFrame(id);
   };
 
+  function getLiveTransmissionConfig() {
+    const hasTransmission = Boolean(
+      (clearQuartzCrystalMat && clearQuartzCrystalMat.transmission > 0)
+      || (loupeGlassMat && loupeGlassMat.transmission > 0)
+      || (bevelQuartzMat && bevelQuartzMat.transmission > 0)
+      || (sideQuartzSettledMat && sideQuartzSettledMat.transmission > 0),
+    );
+    const hasMsaaRtt = Boolean(renderer.extensions?.has?.('WEBGL_multisampled_render_to_texture'));
+    const transmissionSamples = hasMsaaRtt ? 0 : Math.max(4, Number(renderer.capabilities?.samples) || 4);
+    const transmissionHalfFloat = Boolean(
+      renderer.extensions?.has?.('EXT_color_buffer_half_float')
+      || renderer.extensions?.has?.('EXT_color_buffer_float')
+      || true,
+    );
+    return { hasTransmission, transmissionSamples, transmissionHalfFloat };
+  }
+
+  function applyAreaAwareBackingBudget({ forceResize = false } = {}) {
+    if (destroyed) return null;
+    const smSize = keyLight.shadow?.mapSize?.x || getQualityConfig().shadowMapSize;
+    const liveShadowColorFormat = keyLight.shadow?.map?.texture?.format === THREE.RedFormat ? 'R8' : 'RGBA8';
+    const txCfg = getLiveTransmissionConfig();
+    const solved = solveAreaAwareRenderScale({
+      viewW,
+      viewH,
+      rawDpr,
+      tier: currentQualityTier,
+      textures: [...anisoTextures, studioEnvTex],
+      atlasTextures: [topAtlasTex, sideAtlasTex],
+      canvasAtlasVramBytes: topAtlasSpec.bytes + SIDE_ATLAS_BYTES,
+      shadowMapSize: smSize,
+      shadowColorFormat: liveShadowColorFormat,
+      shadowDepthBits: 24,
+      hasTransmission: txCfg.hasTransmission,
+      baseTransmissionScale: baseTransmissionScaleForTier(currentQualityTier),
+      transmissionSamples: txCfg.transmissionSamples,
+      transmissionHalfFloat: txCfg.transmissionHalfFloat,
+    });
+    const dprChanged = Math.abs(solved.dpr - viewDpr) > 1e-4;
+    viewDpr = solved.dpr;
+    renderer.transmissionResolutionScale = solved.transmissionScale;
+    if (forceResize || dprChanged || canvas.width !== solved.drawingWidth || canvas.height !== solved.drawingHeight) {
+      renderer.setPixelRatio(viewDpr);
+      renderer.setSize(viewW, viewH, false);
+    }
+    return solved;
+  }
+
   // WebGL Context Loss/Restore Guards
   const handleContextLost = (e) => {
     try { e.preventDefault(); } catch {}
@@ -4399,6 +4570,7 @@ export function createBoard3DRenderer(options = {}) {
     allocateCompactShadowMap(keyLight, getQualityConfig().shadowMapSize);
     for (const tex of anisoTextures) tex.needsUpdate = true;
     studioEnvTex.needsUpdate = true;
+    applyAreaAwareBackingBudget({ forceResize: true });
     renderFrame();
     if (onContextRestored) onContextRestored(e);
   };
@@ -4413,8 +4585,9 @@ export function createBoard3DRenderer(options = {}) {
 
   function rebuildTopAtlas(force = false) {
     if (destroyed) return false;
-    const nextSpec = computeTopAtlasSpec(state.gridSize, estimateCubePx(state.gridSize, viewW, viewH), viewDpr, state.isAssay);
-    const sig = `${shoulder}|${state.gridSize}|${viewW}x${viewH}|${viewDpr}|${state.isAssay ? 1 : 0}|${nextSpec.width}x${nextSpec.height}`;
+    const atlasDpr = computeQualityDpr(rawDpr);
+    const nextSpec = computeTopAtlasSpec(state.gridSize, estimateCubePx(state.gridSize, viewW, viewH), atlasDpr, state.isAssay);
+    const sig = `${shoulder}|${state.gridSize}|${viewW}x${viewH}|${atlasDpr}|${state.isAssay ? 1 : 0}|${nextSpec.width}x${nextSpec.height}`;
     if (!force && sig === bakedAtlasSig) return false;
 
     const oldTex = topAtlasTex;
@@ -5906,16 +6079,12 @@ export function createBoard3DRenderer(options = {}) {
       const nextRaw = Number(next.dpr);
       if (Number.isFinite(nextRaw) && nextRaw > 0) rawDpr = nextRaw;
     }
-    const dpr = computeQualityDpr(rawDpr);
     const gridChanged = (next.gridSize === 4 || next.gridSize === 5) && next.gridSize !== state.gridSize;
     if (gridChanged) state.gridSize = next.gridSize;
 
     viewW = w;
     viewH = h;
     playTray = next.playTray ?? playTray;
-    viewDpr = dpr;
-    renderer.setPixelRatio(dpr);
-    renderer.setSize(w, h, false);
     if (canvas.style) {
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
@@ -5929,10 +6098,12 @@ export function createBoard3DRenderer(options = {}) {
         resizeTimerId = null;
       }
       rebuildTopAtlas(gridChanged);
+      applyAreaAwareBackingBudget({ forceResize: true });
       renderFrame();
       return getLayout();
     }
 
+    applyAreaAwareBackingBudget({ forceResize: true });
     renderFrame();
     if (resizeTimerId !== null) {
       clock.clearTimeout(resizeTimerId);
@@ -5941,6 +6112,7 @@ export function createBoard3DRenderer(options = {}) {
       resizeTimerId = null;
       if (destroyed) return;
       rebuildTopAtlas(true);
+      applyAreaAwareBackingBudget({ forceResize: false });
       renderFrame();
     }, RENDER_BUDGETS.resizeAtlasDebounceMs);
     return getLayout();
@@ -5954,7 +6126,6 @@ export function createBoard3DRenderer(options = {}) {
 
     currentQualityTier = nextTier;
     const qCfg = getQualityConfig();
-    renderer.transmissionResolutionScale = baseTransmissionScaleForTier(currentQualityTier);
 
     // 1. Live compact R8+Depth24 shadow map switch (disposes old color + depthTexture cleanly -> zero GPU leaks!)
     if (keyLight.shadow.mapSize.x !== qCfg.shadowMapSize || keyLight.shadow.mapSize.y !== qCfg.shadowMapSize || !keyLight.shadow.map) {
@@ -5969,23 +6140,14 @@ export function createBoard3DRenderer(options = {}) {
       tex.needsUpdate = true;
     }
 
-    // 3. DPR cap (2.0 Ultra vs 1.5 High) & top atlas sizing
-    const nextDpr = computeQualityDpr(rawDpr);
-    if (nextDpr !== viewDpr) {
-      viewDpr = nextDpr;
-      renderer.setPixelRatio(viewDpr);
-      renderer.setSize(viewW, viewH, false);
-      rebuildTopAtlas(false);
-    }
-
-    // 4. Studio reflection probe intensity scaling across all registered PBR materials
+    // 3. Studio reflection probe intensity scaling across all registered PBR materials
     scene.environmentIntensity = qCfg.envScale;
     for (let i = 0; i < envMaterialBindings.length; i++) {
       const b = envMaterialBindings[i];
       b.mat.envMapIntensity = b.baseEnv * qCfg.envScale;
     }
 
-    // 5. Procedural bump maps toggle & hidden floorBumpTex reclamation
+    // 4. Procedural bump maps toggle & hidden floorBumpTex reclamation (before area-aware budget solve!)
     if (qCfg.useBumpMaps) {
       if (!floorBumpTex) {
         floorBumpTex = trackTex(buildPocketFloorBumpTex(doc, renderer, state.gridSize, aniso));
@@ -6002,6 +6164,10 @@ export function createBoard3DRenderer(options = {}) {
         b.mat.needsUpdate = true;
       }
     }
+
+    // 5. Top atlas sizing & shared area-aware backing-store budget solve (W3-S4-08)
+    rebuildTopAtlas(false);
+    applyAreaAwareBackingBudget({ forceResize: true });
 
     // 6. Sculpted vein_collar detail (full crystal corner pips + shadows on Ultra; clean ring on High)
     applyVeinCollarQuality();
@@ -6034,6 +6200,7 @@ export function createBoard3DRenderer(options = {}) {
       rotAnim.active = false;
       rotAnim.currentAngle = state.rotation * (Math.PI * 0.5);
     }
+    let plateChanged = false;
     if (typeof next.dailyDateStr === 'string' && next.dailyDateStr !== state.dailyDateStr) {
       state.dailyDateStr = next.dailyDateStr;
       // W6-S4-04 / W3-P-N02: allocate Daily lid plate texture ONLY while Daily Dig is active; reclaim otherwise!
@@ -6045,15 +6212,18 @@ export function createBoard3DRenderer(options = {}) {
       veilDailyPlateMat.needsUpdate = true;
       if (lidDailyPlateMesh) lidDailyPlateMesh.visible = showPlate;
       if (lidDailyFrameMesh) lidDailyFrameMesh.visible = showPlate;
+      plateChanged = true;
     }
 
     if (gridChanged || !cubeSubGeos) {
       rebuildTopAtlas(true);
       rebuildGridGeometry();
+      applyAreaAwareBackingBudget({ forceResize: false });
     } else {
       repaintSideAtlas(state.orientationMode === 'random');
       syncCubeFaceUvs();
       topSlotKeys.fill('');
+      if (plateChanged) applyAreaAwareBackingBudget({ forceResize: false });
     }
     requestRender();
   }
@@ -6092,6 +6262,7 @@ export function createBoard3DRenderer(options = {}) {
     }
     if (state.isAssay !== prevAssay) {
       rebuildTopAtlas(false);
+      applyAreaAwareBackingBudget({ forceResize: false });
     }
     requestRender();
   }
@@ -6103,6 +6274,7 @@ export function createBoard3DRenderer(options = {}) {
     if (!deskPbrLoaded) {
       tableMat.map = swapTex(tableMat.map, buildCedarTableDiffuse(doc, renderer, img, currentAniso()));
       tableMat.needsUpdate = true;
+      applyAreaAwareBackingBudget({ forceResize: false });
       requestRender();
     }
   }
@@ -6272,6 +6444,7 @@ export function createBoard3DRenderer(options = {}) {
     }
 
     syncVisiblePropPbrTextures();
+    applyAreaAwareBackingBudget({ forceResize: false });
 
     if (appliedCount > 0) {
       pbrTexturesLoaded = true;
@@ -6524,19 +6697,11 @@ export function createBoard3DRenderer(options = {}) {
     const mainBytes = drawW * drawH * 4;
     const smSize = keyLight.shadow?.mapSize?.x || getQualityConfig().shadowMapSize;
     const liveShadowColorFormat = keyLight.shadow?.map?.texture?.format === THREE.RedFormat ? 'R8' : 'RGBA8';
-    const hasTransmission = Boolean(
-      (clearQuartzCrystalMat && clearQuartzCrystalMat.transmission > 0)
-      || (loupeGlassMat && loupeGlassMat.transmission > 0)
-      || (bevelQuartzMat && bevelQuartzMat.transmission > 0)
-      || (sideQuartzSettledMat && sideQuartzSettledMat.transmission > 0),
-    );
-    const hasMsaaRtt = Boolean(renderer.extensions?.has?.('WEBGL_multisampled_render_to_texture'));
-    const transmissionSamples = hasMsaaRtt ? 0 : Math.max(4, Number(renderer.capabilities?.samples) || 4);
-    const transmissionHalfFloat = Boolean(
-      renderer.extensions?.has?.('EXT_color_buffer_half_float')
-      || renderer.extensions?.has?.('EXT_color_buffer_float')
-      || true,
-    );
+    const txCfg = getLiveTransmissionConfig();
+    const requestedDpr = computeQualityDpr(rawDpr);
+    const gpuBudgetBytes = currentQualityTier === 'high'
+      ? RENDER_BUDGETS.maxGpuVramMobileHighBytes
+      : RENDER_BUDGETS.maxGpuVramDesktopUltraBytes;
     const gpuVram = estimateWebglGpuVram({
       textures: [...anisoTextures, studioEnvTex],
       atlasTextures: [topAtlasTex, sideAtlasTex],
@@ -6545,14 +6710,16 @@ export function createBoard3DRenderer(options = {}) {
       shadowDepthBits: 24,
       drawingWidth: drawW,
       drawingHeight: drawH,
-      transmissionScale: hasTransmission ? (renderer.transmissionResolutionScale ?? 1) : 0,
-      transmissionSamples,
-      transmissionHalfFloat,
+      transmissionScale: txCfg.hasTransmission ? (renderer.transmissionResolutionScale ?? 1) : 0,
+      transmissionSamples: txCfg.transmissionSamples,
+      transmissionHalfFloat: txCfg.transmissionHalfFloat,
     });
     return {
       renderer: 'webgl3d',
       webglRendererName: probeResult.name || '',
       dpr: viewDpr,
+      requestedDpr,
+      budgetCappedDpr: viewDpr < requestedDpr - 1e-4,
       width: viewW,
       height: viewH,
       drawingWidth: drawW,
@@ -6576,6 +6743,8 @@ export function createBoard3DRenderer(options = {}) {
       transmissionVramBytes: gpuVram.transmissionVramBytes,
       transmissionResolutionScale: +(renderer.transmissionResolutionScale ?? 0).toFixed(3),
       gpuAttachments: gpuVram.attachments,
+      gpuBudgetBytes,
+      gpuBudgetHeadroomBytes: gpuBudgetBytes - gpuVram.estimatedTotalGpuVramBytes,
       estimatedTotalGpuVramBytes: gpuVram.estimatedTotalGpuVramBytes,
       trackedTextureCount: gpuVram.trackedTextureCount,
       activeGpuPbrTextureCount,
