@@ -15,11 +15,13 @@ import {
   BRASS_DECORATIVE,
   CEDAR,
   CUBE_STATES,
+  LIGHTING,
   MATERIAL_PARAMS,
   ON_QUARTZ_SIGNALS,
   QUARTZ_STATES,
   SEMANTIC_CHANNELS,
   drawOctagonBevel,
+  drawProjectedOctagonBevel,
   octagonVertices,
   rotationScale,
 } from './materials.js';
@@ -312,16 +314,38 @@ function projectSingleCell25D(vr, vc, layout, rotation, rotTransform, metrics) {
   const cSW = mapPt(lx0, ly1);
   const center = mapPt(lcx, lcy);
 
+  const outerCut = layout.outerCut ?? MICRO_ANATOMY.chamferRatio;
+  const topScale = Math.max(MICRO_ANATOMY.glyphSafeZoneRatio, 1 - 2 * MICRO_ANATOMY.chamferRatio);
+  const localOuter = octagonVertices(0, 0, layout.cubeSize, 0, outerCut);
+  const localInner = octagonVertices(0, 0, layout.cubeSize * topScale, 0, MICRO_ANATOMY.chamferRatio);
+  const topPoly = new Array(8);
+  const innerPoly = new Array(8);
+  for (let k = 0; k < 8; k++) {
+    const op = mapPt(lcx + localOuter[k].x, lcy + localOuter[k].y);
+    topPoly[k] = { x: op.x, y: op.y };
+    const ip = mapPt(lcx + localInner[k].x, lcy + localInner[k].y);
+    innerPoly[k] = { x: ip.x, y: ip.y };
+  }
+
   const topSpanX = Math.hypot(cNE.x - cNW.x, cNE.y - cNW.y);
   const botSpanX = Math.hypot(cSE.x - cSW.x, cSE.y - cSW.y);
+  const leftSpanY = Math.hypot(cSW.x - cNW.x, cSW.y - cNW.y);
+  const rightSpanY = Math.hypot(cSE.x - cNE.x, cSE.y - cNE.y);
+  const sideU = Math.max(1, (topSpanX + botSpanX) * 0.5);
+  const sideV = Math.max(1, (leftSpanY + rightSpanY) * 0.5);
   const minY = Math.min(cNW.y, cNE.y, cSE.y, cSW.y);
   const maxY = Math.max(cNW.y, cNE.y, cSE.y, cSW.y);
-  const width = Math.max(1, (topSpanX + botSpanX) * 0.5);
   const rawHeight = Math.max(1, maxY - minY);
-  const height = Math.max(1, rawHeight * (0.97 + 0.015 * (layout.tight || 0)));
+  const width = sideU;
+  const height = hasRot
+    ? sideV
+    : Math.max(1, rawHeight * (0.97 + 0.015 * (layout.tight || 0)));
   const cx = snapPx(center.x, layout.dpr);
   const x = cx - width * 0.5;
-  const y = snapPx(center.y - rawHeight * 0.012, layout.dpr) - height * 0.5;
+  const cy = hasRot
+    ? snapPx(center.y, layout.dpr)
+    : snapPx(center.y - rawHeight * 0.012, layout.dpr);
+  const y = cy - height * 0.5;
 
   return {
     vr,
@@ -334,8 +358,10 @@ function projectSingleCell25D(vr, vc, layout, rotation, rotTransform, metrics) {
     height,
     size: Math.min(width, height),
     cx,
-    cy: y + height * 0.5,
+    cy,
     rowScale: center.rowScale,
+    topPoly,
+    innerPoly,
     corners: [
       { x: cNW.x, y: cNW.y },
       { x: cNE.x, y: cNE.y },
@@ -811,7 +837,49 @@ export function drawInclusionOverlay(ctx, cx, cy, size, thetaRad, variantId, isD
   ctx.restore();
 }
 
-// Pure geometric verifier proving 0px outer clip & 0px cube-on-cube overlap at any rotation angle thetaRad.
+function satConvexPenetration(polyA, polyB) {
+  let minOverlap = Infinity;
+  let maxSeparation = -Infinity;
+  const testAxes = (poly) => {
+    for (let i = 0; i < poly.length; i++) {
+      const p0 = poly[i];
+      const p1 = poly[(i + 1) % poly.length];
+      const ex = p1.x - p0.x;
+      const ey = p1.y - p0.y;
+      const len = Math.hypot(ex, ey);
+      if (len < 1e-9) continue;
+      const ax = ey / len;
+      const ay = -ex / len;
+      let minA = Infinity;
+      let maxA = -Infinity;
+      for (let k = 0; k < polyA.length; k++) {
+        const d = polyA[k].x * ax + polyA[k].y * ay;
+        if (d < minA) minA = d;
+        if (d > maxA) maxA = d;
+      }
+      let minB = Infinity;
+      let maxB = -Infinity;
+      for (let k = 0; k < polyB.length; k++) {
+        const d = polyB[k].x * ax + polyB[k].y * ay;
+        if (d < minB) minB = d;
+        if (d > maxB) maxB = d;
+      }
+      const sep = Math.max(minA - maxB, minB - maxA);
+      if (sep > maxSeparation) maxSeparation = sep;
+      if (sep >= 0) return true;
+      const ov = -sep;
+      if (ov < minOverlap) minOverlap = ov;
+    }
+    return false;
+  };
+  if (testAxes(polyA) || testAxes(polyB)) {
+    return { separated: true, gapPx: Math.max(0, maxSeparation), penetrationPx: 0 };
+  }
+  return { separated: false, gapPx: -minOverlap, penetrationPx: minOverlap };
+}
+
+// Pure geometric verifier proving 0px outer clip & 0px cube-on-cube overlap at any rotation angle thetaRad
+// in BOTH flat lattice space AND actual 2.5D projected screen-space octagons (W3-S4-02).
 export function verifyRotationNoOverlap(layout, thetaRad = Math.PI / 4) {
   const n = layout.gridSize;
   const s = rotationScale(thetaRad);
@@ -831,7 +899,7 @@ export function verifyRotationNoOverlap(layout, thetaRad = Math.PI / 4) {
       const rx = layout.pivotX + s * (bx * cos - by * sin);
       const ry = layout.pivotY + s * (bx * sin + by * cos);
       centers[vr * n + vc] = { x: rx, y: ry };
-      const verts = octagonVertices(rx, ry, scaledS, thetaRad, MICRO_ANATOMY.chamferRatio);
+      const verts = octagonVertices(rx, ry, scaledS, thetaRad, layout.outerCut ?? MICRO_ANATOMY.chamferRatio);
       for (let k = 0; k < verts.length; k++) {
         const vx = verts[k].x;
         const vy = verts[k].y;
@@ -860,6 +928,51 @@ export function verifyRotationNoOverlap(layout, thetaRad = Math.PI / 4) {
     }
   }
 
+  // Verify actual 2.5D projected top-face octagons against every distinct stone and inner cavity edges
+  const rotTransform = Math.abs(thetaRad) > 1e-5 ? { thetaRad, gridScale: s } : null;
+  const projCells = projectCellRects25D(layout, 0, rotTransform);
+  const m = compute25DStageMetrics(layout);
+  const cavity = [
+    project25DPoint(layout.bezelPx, layout.bezelPx, layout, m.cubeTopZ, m),
+    project25DPoint(layout.outerPx - layout.bezelPx, layout.bezelPx, layout, m.cubeTopZ, m),
+    project25DPoint(layout.outerPx - layout.bezelPx, layout.outerPx - layout.bezelPx, layout, m.cubeTopZ, m),
+    project25DPoint(layout.bezelPx, layout.outerPx - layout.bezelPx, layout, m.cubeTopZ, m),
+  ];
+
+  let projectedOverlapPairs = 0;
+  let maxProjectedPenetrationPx = 0;
+  let minProjectedGapPx = Infinity;
+  let maxProjectedOuterClipPx = 0;
+
+  for (let i = 0; i < projCells.length; i++) {
+    const polyA = projCells[i].topPoly;
+    for (let v = 0; v < polyA.length; v++) {
+      const pt = polyA[v];
+      for (let e = 0; e < 4; e++) {
+        const a = cavity[e];
+        const b = cavity[(e + 1) % 4];
+        const ex = b.x - a.x;
+        const ey = b.y - a.y;
+        const len = Math.hypot(ex, ey) || 1;
+        // Signed inward distance for clockwise cavity in Y-down space
+        const distIn = (ex * (pt.y - a.y) - ey * (pt.x - a.x)) / len;
+        if (distIn < -1e-4) {
+          maxProjectedOuterClipPx = Math.max(maxProjectedOuterClipPx, -distIn);
+        }
+      }
+    }
+    for (let j = i + 1; j < projCells.length; j++) {
+      const res = satConvexPenetration(polyA, projCells[j].topPoly);
+      if (!res.separated && res.penetrationPx > 1e-4) {
+        projectedOverlapPairs++;
+        if (res.penetrationPx > maxProjectedPenetrationPx) {
+          maxProjectedPenetrationPx = res.penetrationPx;
+        }
+      }
+      if (res.gapPx < minProjectedGapPx) minProjectedGapPx = res.gapPx;
+    }
+  }
+
   return {
     thetaRad,
     scale: s,
@@ -867,7 +980,15 @@ export function verifyRotationNoOverlap(layout, thetaRad = Math.PI / 4) {
     maxOuterClipPx: +maxOuterClipPx.toFixed(4),
     minAdjacentGapPx: +minAdjacentGapPx.toFixed(4),
     overlapPx: minAdjacentGapPx < 0 ? +(-minAdjacentGapPx).toFixed(4) : 0,
-    ok: maxOuterClipPx <= 0.01 && minAdjacentGapPx > 0,
+    projectedOverlapPairs,
+    maxProjectedPenetrationPx: +maxProjectedPenetrationPx.toFixed(4),
+    minProjectedGapPx: +minProjectedGapPx.toFixed(4),
+    maxProjectedOuterClipPx: +maxProjectedOuterClipPx.toFixed(4),
+    ok:
+      maxOuterClipPx <= 0.01 &&
+      minAdjacentGapPx > 0 &&
+      projectedOverlapPairs === 0 &&
+      maxProjectedOuterClipPx <= 0.01,
   };
 }
 
@@ -1124,11 +1245,56 @@ function drawTwoPassTealSeam(ctx, pts, opts = {}) {
   ctx.restore();
 }
 
+function rayPolyDist(poly, cx, cy, ux, uy) {
+  if (!Array.isArray(poly) || poly.length < 3) return null;
+  let bestT = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const denom = ux * ey - uy * ex;
+    if (Math.abs(denom) < 1e-9) continue;
+    const rx = a.x - cx;
+    const ry = a.y - cy;
+    const t = (rx * ey - ry * ex) / denom;
+    const u = (rx * uy - ry * ux) / denom;
+    if (t > 1e-4 && u >= -1e-4 && u <= 1 + 1e-4 && t < bestT) {
+      bestT = t;
+    }
+  }
+  return Number.isFinite(bestT) ? bestT : null;
+}
+
+function shiftScalePoly(poly, cx, cy, dx, dy, sx = 1, sy = 1) {
+  const out = new Array(poly.length);
+  for (let i = 0; i < poly.length; i++) {
+    out[i] = {
+      x: cx + dx + (poly[i].x - cx) * sx,
+      y: cy + dy + (poly[i].y - cy) * sy,
+    };
+  }
+  return out;
+}
+
+function tracePolyScaled(ctx, poly, cx, cy, scale = 1) {
+  const pts = scale === 1 ? poly : shiftScalePoly(poly, cx, cy, 0, 0, scale, scale);
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.closePath();
+  return pts;
+}
+
 export function computePathEdgeTicks(path, drawnPos, thetaRad = 0) {
   if (!Array.isArray(path) || path.length < 2 || !drawnPos) return [];
   const cos = Math.cos(thetaRad), sin = Math.sin(thetaRad), cut = MICRO_ANATOMY.chamferRatio;
-  const edgeDist = (w, h, ux, uy) => {
-    const hw = Math.max(1, w * 0.5), hh = Math.max(1, h * 0.5);
+  const edgeDist = (p, ux, uy) => {
+    if (Array.isArray(p.topPoly) && p.topPoly.length === 8) {
+      const hit = rayPolyDist(p.topPoly, p.cubeDrawX, p.cubeDrawY, ux, uy);
+      if (hit !== null) return hit;
+    }
+    const hw = Math.max(1, p.drawW * 0.5), hh = Math.max(1, p.drawH * 0.5);
     const lx = ux * cos + uy * sin, ly = -ux * sin + uy * cos;
     const ax = Math.abs(lx) / hw, ay = Math.abs(ly) / hh;
     return 1 / Math.max(1e-4, ax, ay, (ax + ay) / (2 - 2 * cut));
@@ -1141,8 +1307,8 @@ export function computePathEdgeTicks(path, drawnPos, thetaRad = 0) {
     const len = Math.hypot(dx, dy);
     if (len < 1e-3) continue;
     const ux = dx / len, uy = dy / len;
-    const dA = edgeDist(pa.drawW, pa.drawH, ux, uy);
-    const dB = edgeDist(pb.drawW, pb.drawH, -ux, -uy);
+    const dA = edgeDist(pa, ux, uy);
+    const dB = edgeDist(pb, -ux, -uy);
     out.push({
       from: a, to: b, ux, uy,
       fromOuter: { x: pa.cubeDrawX + ux * dA * 0.96, y: pa.cubeDrawY + uy * dA * 0.96 },
@@ -1198,7 +1364,9 @@ function drawPathJoinTicksAndHead(ctx, path, drawnPos, thetaRad, opts, recordCol
       const minS = Math.min(hd.drawW, hd.drawH);
       ctx.strokeStyle = ON_QUARTZ_SIGNALS.activeHeadCollar;
       ctx.lineWidth = Math.max(2, minS * 0.04);
-      const verts = traceScaledOctagon(ctx, hd.cubeDrawX, hd.cubeDrawY, hd.drawW * 0.88, hd.drawH * 0.88, thetaRad);
+      const verts = Array.isArray(hd.topPoly) && hd.topPoly.length === 8 && Math.abs(thetaRad) >= 1e-5
+        ? tracePolyScaled(ctx, hd.topPoly, hd.cubeDrawX, hd.cubeDrawY, 0.88)
+        : traceScaledOctagon(ctx, hd.cubeDrawX, hd.cubeDrawY, hd.drawW * 0.88, hd.drawH * 0.88, thetaRad);
       ctx.stroke();
       ctx.fillStyle = ON_QUARTZ_SIGNALS.activeHeadCollar;
       const pr = Math.max(2, minS * 0.036);
@@ -1307,15 +1475,21 @@ function traceScaledOctagon(ctx, cx, cy, w, h, thetaRad) {
 }
 
 function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordColor) {
-  const { pose, isPairedVeinFocus, isGlintCell, isHovered } = opts;
+  const { pose, isPairedVeinFocus, isGlintCell, isHovered, topPoly } = opts;
   const minS = Math.min(drawW, drawH);
+  const usePoly = Array.isArray(topPoly) && topPoly.length === 8 && Math.abs(thetaRad) >= 1e-5;
+  const traceRim = (scale) => (
+    usePoly
+      ? tracePolyScaled(ctx, topPoly, cx, cy, scale)
+      : traceScaledOctagon(ctx, cx, cy, drawW * scale, drawH * scale, thetaRad)
+  );
 
   ctx.save();
   if (isHovered) {
     const col = ON_QUARTZ_SIGNALS.veinInnerPrismRingAlt;
     ctx.strokeStyle = col;
     ctx.lineWidth = Math.max(1.5, minS * 0.03);
-    traceScaledOctagon(ctx, cx, cy, drawW * 0.94, drawH * 0.94, thetaRad);
+    traceRim(0.94);
     ctx.stroke();
     recordColor(col);
   }
@@ -1324,7 +1498,7 @@ function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordCo
     const col = ON_QUARTZ_SIGNALS.veinInnerPrismRingAlt;
     ctx.strokeStyle = col;
     ctx.lineWidth = Math.max(1.5, minS * 0.032);
-    traceScaledOctagon(ctx, cx, cy, drawW * 0.9, drawH * 0.9, thetaRad);
+    traceRim(0.9);
     ctx.stroke();
     recordColor(col);
   }
@@ -1334,7 +1508,7 @@ function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordCo
     ctx.strokeStyle = col;
     ctx.lineWidth = Math.max(1.25, minS * 0.025);
     ctx.setLineDash([4, 3]);
-    traceScaledOctagon(ctx, cx, cy, drawW * 0.94, drawH * 0.94, thetaRad);
+    traceRim(0.94);
     ctx.stroke();
     ctx.setLineDash([]);
     recordColor(col);
@@ -1347,38 +1521,38 @@ function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordCo
       const col = ON_QUARTZ_SIGNALS.alreadyClaimedInnerOutline;
       ctx.strokeStyle = col;
       ctx.lineWidth = Math.max(1.5, minS * 0.03);
-      traceScaledOctagon(ctx, cx, cy, drawW * 0.88, drawH * 0.88, thetaRad);
+      traceRim(0.88);
       ctx.stroke();
       ctx.lineWidth = Math.max(1.0, minS * 0.02);
-      traceScaledOctagon(ctx, cx, cy, drawW * 0.78, drawH * 0.78, thetaRad);
+      traceRim(0.78);
       ctx.stroke();
       recordColor(col);
     } else if (sig.kind === 'specimen_rim') {
       const col = ON_QUARTZ_SIGNALS.specimenOuterBevelPulse;
       ctx.strokeStyle = col;
       ctx.lineWidth = Math.max(2.0, minS * 0.042);
-      traceScaledOctagon(ctx, cx, cy, drawW * 0.93, drawH * 0.93, thetaRad);
+      traceRim(0.93);
       ctx.stroke();
       recordColor(col);
     } else if (sig.kind === 'too_short_rim') {
       const col = ON_QUARTZ_SIGNALS.tooShortReducedMotionRim;
       ctx.strokeStyle = col;
       ctx.lineWidth = Math.max(2.0, minS * 0.04);
-      traceScaledOctagon(ctx, cx, cy, drawW * 0.92, drawH * 0.92, thetaRad);
+      traceRim(0.92);
       ctx.stroke();
       recordColor(col);
     } else if (sig.kind === 'reduced_claim_inner') {
       const col = ON_QUARTZ_SIGNALS.reducedMotionClaimInnerBevel;
       ctx.strokeStyle = col;
       ctx.lineWidth = Math.max(2.0, minS * 0.042);
-      traceScaledOctagon(ctx, cx, cy, drawW * 0.84, drawH * 0.84, thetaRad);
+      traceRim(0.84);
       ctx.stroke();
       recordColor(col);
     } else if (sig.kind === 'off_dict_rim') {
       const col = SEMANTIC_CHANNELS.offDictShale.seamColor;
       ctx.strokeStyle = col;
       ctx.lineWidth = Math.max(1.75, minS * 0.036);
-      traceScaledOctagon(ctx, cx, cy, drawW * 0.92, drawH * 0.92, thetaRad);
+      traceRim(0.92);
       ctx.stroke();
       recordColor(col);
     }
@@ -1387,7 +1561,7 @@ function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordCo
   if (pose && pose.veinGleamProgress >= 0 && pose.veinGleamProgress < 1) {
     const u = pose.veinGleamProgress;
     const gleamAlpha = Math.sin(Math.PI * u) * 0.85;
-    const verts = traceScaledOctagon(ctx, cx, cy, drawW * 0.96, drawH * 0.96, thetaRad);
+    const verts = traceRim(0.96);
     ctx.globalAlpha = gleamAlpha;
     ctx.strokeStyle = ON_QUARTZ_SIGNALS.veinInnerPrismRing;
     ctx.lineWidth = Math.max(1.5, minS * 0.035);
@@ -2384,6 +2558,7 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
   const hh = drawH * 0.5;
   const liftOffset = Number(opts.shadowShift) || 0;
   const shAlpha = opts.shadowAlpha != null ? opts.shadowAlpha : 1;
+  const topPoly = Array.isArray(opts.topPoly) && opts.topPoly.length === 8 ? opts.topPoly : null;
 
   // 1. Soft grounded SE drop shadow in pocket well (ZERO ctx.shadowBlur; tightens crisply on landing)
   const settledTightness = Math.max(0, 1 - Math.min(1, Math.abs(liftOffset) / 6));
@@ -2393,14 +2568,21 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
   ctx.globalAlpha = (0.38 + 0.12 * settledTightness) * shAlpha;
   ctx.fillStyle = CEDAR.pocketShadow;
   ctx.beginPath();
-  ctx.moveTo(cx - hw + chamferX + shDx, cy - hh + shDy);
-  ctx.lineTo(cx + hw - chamferX + shDx, cy - hh + shDy);
-  ctx.lineTo(cx + hw + shDx, cy - hh + chamferY + shDy);
-  ctx.lineTo(cx + hw + shDx, cy + hh - chamferY + shDy);
-  ctx.lineTo(cx + hw - chamferX + shDx, cy + hh + shDy);
-  ctx.lineTo(cx - hw + chamferX + shDx, cy + hh + shDy);
-  ctx.lineTo(cx - hw + shDx, cy + hh - chamferY + shDy);
-  ctx.lineTo(cx - hw + shDx, cy - hh + chamferY + shDy);
+  if (topPoly) {
+    ctx.moveTo(topPoly[0].x + shDx, topPoly[0].y + shDy);
+    for (let i = 1; i < 8; i++) {
+      ctx.lineTo(topPoly[i].x + shDx, topPoly[i].y + shDy);
+    }
+  } else {
+    ctx.moveTo(cx - hw + chamferX + shDx, cy - hh + shDy);
+    ctx.lineTo(cx + hw - chamferX + shDx, cy - hh + shDy);
+    ctx.lineTo(cx + hw + shDx, cy - hh + chamferY + shDy);
+    ctx.lineTo(cx + hw + shDx, cy + hh - chamferY + shDy);
+    ctx.lineTo(cx + hw - chamferX + shDx, cy + hh + shDy);
+    ctx.lineTo(cx - hw + chamferX + shDx, cy + hh + shDy);
+    ctx.lineTo(cx - hw + shDx, cy + hh - chamferY + shDy);
+    ctx.lineTo(cx - hw + shDx, cy - hh + chamferY + shDy);
+  }
   ctx.closePath();
   ctx.fill();
   ctx.restore();
@@ -2438,6 +2620,60 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
     leftBevel = '#EDF6F4';
     rightBevel = '#94AEA8';
     rimEdge = '#516662';
+  }
+
+  // W3-S4-02: Polygon-attached camera-facing walls during rotation (analytic fixed NW light, zero floating walls!)
+  if (topPoly) {
+    const light = LIGHTING.dir;
+    const facing = [];
+    for (let i = 0; i < 8; i++) {
+      const p0 = topPoly[i];
+      const p1 = topPoly[(i + 1) % 8];
+      const ex = p1.x - p0.x;
+      const ey = p1.y - p0.y;
+      const elen = Math.hypot(ex, ey);
+      if (elen < 1e-4) continue;
+      // Clockwise Y-down polygon: outward normal is (ey, -ex) / elen; ny > 0 faces front/camera (+Y)
+      const nx = ey / elen;
+      const ny = -ex / elen;
+      if (ny <= 0.05) continue;
+      const lit = nx * light.x + ny * light.y;
+      facing.push({ p0, p1, lit, nx, ny });
+    }
+    for (let k = 0; k < facing.length; k++) {
+      const { p0, p1, lit } = facing[k];
+      const b0 = { x: p0.x, y: p0.y + extrudeH };
+      const b1 = { x: p1.x, y: p1.y + extrudeH };
+      if (lit > 0.25) {
+        fillQuad(ctx, p0, p1, b1, b0, leftBevel);
+      } else if (lit < -0.25) {
+        fillQuad(ctx, p0, p1, b1, b0, rightBevel);
+      } else {
+        const m0 = { x: p0.x, y: p0.y + extrudeH * 0.55 };
+        const m1 = { x: p1.x, y: p1.y + extrudeH * 0.55 };
+        fillQuad(ctx, p0, p1, m1, m0, frontTop);
+        fillQuad(ctx, m0, m1, b1, b0, frontBot);
+      }
+      if (state !== 'assay_dim' && extrudeH >= 3 && lit > -0.25) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(245, 252, 255, 0.48)';
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y + 0.5);
+        ctx.lineTo(p1.x, p1.y + 0.5);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.strokeStyle = rimEdge;
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(b0.x, b0.y);
+      ctx.lineTo(b1.x, b1.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+    return;
   }
 
   // Lower 3 beveled segments of the octagon extruded downward by extrudeH
@@ -2718,6 +2954,7 @@ export function createTrayRenderer(options = {}) {
     const face = tumblePose ? tumblePose.face : normalizeFace(board.faces[logicalIdx] || 'A');
     const glyphIdx = GLYPH_INDEX[face] ?? 0;
     const isDimmed = state === 'assay_dim';
+    const isRotating = Math.abs(thetaRad) >= 1e-5;
 
     const hoverLift = isHovered && !isDimmed && !tumblePose ? PERSPECTIVE_25D.hoverLiftPx : 0;
     const extraLift = (pose.zLift || 0) + (tumblePose ? tumblePose.zLift : 0) + hoverLift;
@@ -2738,12 +2975,27 @@ export function createTrayRenderer(options = {}) {
     const shadowShift = (pose.shadowOffsetX || 0) + (tumblePose ? tumblePose.shadowShift : extraLift * 0.25);
     const shadowAlpha = tumblePose ? tumblePose.shadowAlpha : (pose.shadowAlpha ?? 1);
 
+    const bevelSx = (pose.bevelScaleX || 1) * (tumblePose ? (tumblePose.bevelScaleX || 1) : 1);
+    const bevelSy = (pose.bevelScaleY || 1) * (tumblePose ? (tumblePose.bevelScaleY || 1) : 1);
+    const isCompressed = Math.abs(bevelSx - 1) > 1e-4 || Math.abs(bevelSy - 1) > 1e-4;
+
+    const shiftDx = cubeDrawX - cellProj.cx;
+    const shiftDy = cubeDrawY - cellProj.cy;
+    const drawTopPoly = isRotating && Array.isArray(cellProj.topPoly) && cellProj.topPoly.length === 8
+      ? shiftScalePoly(cellProj.topPoly, cellProj.cx, cellProj.cy, shiftDx, shiftDy, bevelSx, bevelSy)
+      : null;
+    const drawInnerPoly = isRotating && Array.isArray(cellProj.innerPoly) && cellProj.innerPoly.length === 8
+      ? shiftScalePoly(cellProj.innerPoly, cellProj.cx, cellProj.cy, shiftDx, shiftDy, bevelSx, bevelSy)
+      : null;
+
     // 1. Extruded 3D beveled quartz front/side walls + grounded SE pocket cast shadow
     const baseSideW = Math.max(4, drawW);
     const baseSideH = Math.max(4, drawH);
     drawCubeExtrusionAndShadow(ctx, cubeDrawX, cubeDrawY, baseSideW, baseSideH, extrudeH, state, {
-      outerCut:layout.outerCut, shadowShift,
+      outerCut: layout.outerCut,
+      shadowShift,
       shadowAlpha,
+      topPoly: drawTopPoly,
     });
 
     // 1B. Projected rotating adjacent quartz side face along the shared flip edge (W4-S1-03)
@@ -2781,12 +3033,18 @@ export function createTrayRenderer(options = {}) {
       ctx.restore();
     }
 
-    // 2. Frosted octagonal top crown (pre-baked cubeAtlasCanvas blit in rest, tumble, rotation & compression -> 0 per-frame gradients!)
-    const bevelSx = (pose.bevelScaleX || 1) * (tumblePose ? (tumblePose.bevelScaleX || 1) : 1);
-    const bevelSy = (pose.bevelScaleY || 1) * (tumblePose ? (tumblePose.bevelScaleY || 1) : 1);
-    const isCompressed = Math.abs(bevelSx - 1) > 1e-4 || Math.abs(bevelSy - 1) > 1e-4;
+    // 2. Frosted octagonal top crown:
+    //   - Mid-turn: single-transformed projected polygon with screen-fixed NW analytic lighting (W3-S4-02, 0 overlap!)
+    //   - Rest / tumble / compression: pre-baked cubeAtlasCanvas blit (0 per-frame gradients!)
     const hasBakedTile = Boolean(cubeAtlasCanvas && CUBE_STATE_INDEX[state] != null);
-    if (Math.abs(thetaRad) < 1e-5 && !isCompressed && !tumblePose && hasBakedTile) {
+    if (drawTopPoly && drawInnerPoly && drawW > 1.5 && drawH > 1.5) {
+      drawProjectedOctagonBevel(ctx, drawTopPoly, drawInnerPoly, state, {
+        ...MATERIAL_PARAMS,
+        cx: cubeDrawX,
+        cy: cubeDrawY,
+        refSize: Math.min(drawW, drawH),
+      });
+    } else if (!isRotating && !isCompressed && !tumblePose && hasBakedTile) {
       const stIdx = CUBE_STATE_INDEX[state];
       const sx = stIdx * bakedPlan.cubeTilePx;
       ctx.drawImage(
@@ -2800,7 +3058,7 @@ export function createTrayRenderer(options = {}) {
     } else if (drawW > 1.5 && drawH > 1.5) {
       ctx.save();
       ctx.translate(cubeDrawX, cubeDrawY);
-      if (Math.abs(thetaRad) >= 1e-5) ctx.rotate(thetaRad);
+      if (isRotating) ctx.rotate(thetaRad);
       if (hasBakedTile) {
         const stIdx = CUBE_STATE_INDEX[state];
         const sx = stIdx * bakedPlan.cubeTilePx;
@@ -2824,8 +3082,8 @@ export function createTrayRenderer(options = {}) {
     }
     stats.lastFrameCubeDraws++;
 
-    // 3. Z-Layer 4: GlyphMount honoring Aligned vs Random (0/90/180/270 deg) + engraved underlines
-    // Hide ink cleanly at edge-on passage (|cosFlip| <= 0.08) and keep 0% non-perspective glyph squeeze!
+    // 3. Z-Layer 4: GlyphMount honoring Aligned vs Random (0/90/180/270 deg + continuous thetaRad in Random) + engraved underlines
+    // Hide ink cleanly at edge-on passage (|cosFlip| <= 0.08) and keep glyph scale strictly isotropic during turns!
     const faceVisible = !tumblePose || Math.min(tumblePose.scaleX, tumblePose.scaleY) > 0.08;
     const gCanvas = isAssay ? assayGlyphCanvas : activeGlyphCanvas;
     const gCellPx = isAssay ? bakedPlan.assayGlyphPx : bakedPlan.activeGlyphPx;
@@ -2838,11 +3096,11 @@ export function createTrayRenderer(options = {}) {
     const glyphDeg = tumblePose
       ? tumblePose.angleDeg
       : effectiveCubeAngle(logicalIdx, trayRot, board.orientationMode, board.cubeOrientations);
-    const glyphRad = (glyphDeg * Math.PI) / 180;
+    const glyphRad = (glyphDeg * Math.PI) / 180 + (!tumblePose && board.orientationMode === 'random' ? thetaRad : 0);
     const showUnderline = needsOrientationUnderline(face, board.orientationMode);
 
     if (gCanvas && faceVisible) {
-      if (Math.abs(glyphRad) < 1e-5 && !showUnderline && (!tumblePose || (tumblePose.scaleX === 1 && tumblePose.scaleY === 1))) {
+      if (!isRotating && Math.abs(glyphRad) < 1e-5 && !showUnderline && (!tumblePose || (tumblePose.scaleX === 1 && tumblePose.scaleY === 1))) {
         ctx.drawImage(
           gCanvas,
           col * gCellPx,
@@ -2888,7 +3146,7 @@ export function createTrayRenderer(options = {}) {
     }
     stats.lastFrameGlyphDraws++;
 
-    return { cubeDrawX, cubeDrawY, drawW: baseSideW, drawH: baseSideH };
+    return { cubeDrawX, cubeDrawY, drawW: baseSideW, drawH: baseSideH, topPoly: drawTopPoly };
   }
 
   function renderFrame() {
@@ -3074,7 +3332,12 @@ export function createTrayRenderer(options = {}) {
             const cPt = floorCenters[rPath[k]];
             const pr = byLogical[rPath[k]];
             if (!cPt || !pr) continue;
-            traceScaledOctagon(ctx, cPt.x, cPt.y, pr.width + 3 * seamScale, pr.height + 3 * seamScale, thetaRad);
+            if (Math.abs(thetaRad) >= 1e-5 && Array.isArray(pr.topPoly) && pr.topPoly.length === 8) {
+              const shifted = shiftScalePoly(pr.topPoly, pr.cx, pr.cy, cPt.x - pr.cx, cPt.y - pr.cy, 1.05, 1.05);
+              tracePolyScaled(ctx, shifted, cPt.x, cPt.y, 1);
+            } else {
+              traceScaledOctagon(ctx, cPt.x, cPt.y, pr.width + 3 * seamScale, pr.height + 3 * seamScale, thetaRad);
+            }
             ctx.stroke();
           }
           ctx.restore();
@@ -3164,7 +3427,7 @@ export function createTrayRenderer(options = {}) {
           drawn.drawW,
           drawn.drawH,
           thetaRad,
-          { pose, isPairedVeinFocus, isGlintCell, isHovered },
+          { pose, isPairedVeinFocus, isGlintCell, isHovered, topPoly: drawn.topPoly },
           recordOnQuartzColor,
         );
       }

@@ -367,20 +367,43 @@ function tracePoly(ctx, pts) {
   ctx.closePath();
 }
 
-// ── Single Pure Analytic Rotation Bevel Renderer (WF-3 §2B, CD-WF3-03) ───────
-// Used identically for theta=0 cubeCache baking AND theta∈(0, π/2) rotation frames,
-// guaranteeing 0-RGB handoff delta and fixed screen-space 315° NW lighting.
-export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', params = MATERIAL_PARAMS) {
+function scalePolyFromCenter(poly, cx, cy, factor) {
+  const out = new Array(poly.length);
+  for (let i = 0; i < poly.length; i++) {
+    out[i] = {
+      x: cx + (poly[i].x - cx) * factor,
+      y: cy + (poly[i].y - cy) * factor,
+    };
+  }
+  return out;
+}
+
+// ── Single Pure Analytic Rotation Bevel Renderer (WF-3 §2B, CD-WF3-03, W3-S4-02) ─
+// Shades an already-projected 8-vertex convex outer/inner octagon pair against
+// fixed screen-space 315° NW light (used identically for atlas baking and mid-turn draws).
+export function drawProjectedOctagonBevel(ctx, outer, inner, state = 'idle', params = MATERIAL_PARAMS) {
   const spec = (params.QUARTZ_STATES && params.QUARTZ_STATES[state]) || QUARTZ_STATES.idle;
   const light = (params.LIGHTING && params.LIGHTING.dir) || LIGHTING.dir;
-  const chamferRatio = params.chamferRatio != null ? params.chamferRatio : MICRO_ANATOMY.chamferRatio;
-  const safeRatio = params.glyphSafeZoneRatio != null ? params.glyphSafeZoneRatio : MICRO_ANATOMY.glyphSafeZoneRatio;
   const signals = params.ON_QUARTZ_SIGNALS || ON_QUARTZ_SIGNALS;
 
-  const outer = octagonVertices(cx, cy, size, theta, params.outerCut ?? chamferRatio);
-  // Inner top-table spans >= 72% flat safe zone (outer 12% rim on each side -> 76% top table)
-  const topScale = Math.max(safeRatio, 1 - 2 * chamferRatio);
-  const inner = octagonVertices(cx, cy, size * topScale, theta, chamferRatio);
+  let cx = params.cx;
+  let cy = params.cy;
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    let sx = 0;
+    let sy = 0;
+    for (let i = 0; i < outer.length; i++) {
+      sx += outer[i].x;
+      sy += outer[i].y;
+    }
+    cx = sx / outer.length;
+    cy = sy / outer.length;
+  }
+  let refSize = params.refSize;
+  if (!Number.isFinite(refSize) || refSize <= 0) {
+    const spanA = Math.hypot(outer[2].x - outer[7].x, outer[2].y - outer[7].y);
+    const spanB = Math.hypot(outer[4].x - outer[1].x, outer[4].y - outer[1].y);
+    refSize = Math.max(1, Math.min(spanA, spanB));
+  }
 
   ctx.save();
   ctx.globalAlpha = spec.globalAlpha != null ? spec.globalAlpha : 1.0;
@@ -421,7 +444,7 @@ export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', p
       if (t > 0.32) {
         // Broken cool mountain-sky specular catch on NW-facing bevel shoulder
         ctx.strokeStyle = 'rgba(244, 251, 255, 0.72)';
-        ctx.lineWidth = Math.max(0.9, size * 0.022);
+        ctx.lineWidth = Math.max(0.9, refSize * 0.022);
         ctx.beginPath();
         ctx.moveTo(outer[i].x, outer[i].y);
         ctx.lineTo(outer[j].x, outer[j].y);
@@ -429,7 +452,7 @@ export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', p
       } else {
         // Deeper pine/internal refraction fold hugging the outer bevel crease
         ctx.strokeStyle = t < -0.18 ? 'rgba(74, 52, 34, 0.26)' : 'rgba(28, 46, 52, 0.26)';
-        ctx.lineWidth = Math.max(0.85, size * 0.020);
+        ctx.lineWidth = Math.max(0.85, refSize * 0.020);
         ctx.beginPath();
         ctx.moveTo(outer[i].x, outer[i].y);
         ctx.lineTo(outer[j].x, outer[j].y);
@@ -438,7 +461,7 @@ export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', p
       if (t < 0.15) {
         // Subtle inner-bevel crystal depth return strictly along bevel-to-crown crease (outside 72% safe zone)
         ctx.strokeStyle = 'rgba(26, 44, 50, 0.22)';
-        ctx.lineWidth = Math.max(0.75, size * 0.014);
+        ctx.lineWidth = Math.max(0.75, refSize * 0.014);
         ctx.beginPath();
         ctx.moveTo(inner[i].x, inner[i].y);
         ctx.lineTo(inner[j].x, inner[j].y);
@@ -454,13 +477,13 @@ export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', p
 
   // Glowing 2x Vein & 3x Bridge: dark mineral inner prism ring + 4 diagonal corner ticks (ERR-02)
   if (state === 'vein_2x' || state === 'bridge_3x' || state === 'bridge_3x_head') {
-    const prismOuter = octagonVertices(cx, cy, size * 0.84, theta, chamferRatio);
-    const prismInner = octagonVertices(cx, cy, size * 0.76, theta, chamferRatio);
+    const prismOuter = params.prismOuter || scalePolyFromCenter(outer, cx, cy, 0.84);
+    const prismInner = params.prismInner || scalePolyFromCenter(outer, cx, cy, 0.76);
     ctx.strokeStyle = signals.veinInnerPrismRing;
-    ctx.lineWidth = Math.max(1, size * 0.024);
+    ctx.lineWidth = Math.max(1, refSize * 0.024);
     tracePoly(ctx, prismOuter);
     ctx.stroke();
-    ctx.lineWidth = Math.max(1, size * 0.016);
+    ctx.lineWidth = Math.max(1, refSize * 0.016);
     tracePoly(ctx, prismInner);
     ctx.stroke();
 
@@ -481,8 +504,8 @@ export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', p
   // Active-Head (including composite 3x Bridge Head): strictly inset 2px dark mineral collar inside outer chamfer rim (RC-03, ERR-02, W6-S4-13)
   if (state === 'active_head' || state === 'bridge_3x_head') {
     const collarWidth = signals.activeHeadCollarWidthPx || 2;
-    const insetSize = Math.max(0, size - collarWidth);
-    const collarPoly = octagonVertices(cx, cy, insetSize, theta, chamferRatio);
+    const insetFrac = refSize > 0 ? Math.max(0, (refSize - collarWidth) / refSize) : 0.94;
+    const collarPoly = params.collarPoly || scalePolyFromCenter(outer, cx, cy, insetFrac);
     ctx.strokeStyle = signals.activeHeadCollar;
     ctx.lineWidth = collarWidth;
     tracePoly(ctx, collarPoly);
@@ -491,4 +514,25 @@ export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', p
 
   ctx.restore();
   return { state, face: spec.face, facetColors, outer, inner };
+}
+
+export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', params = MATERIAL_PARAMS) {
+  const chamferRatio = params.chamferRatio != null ? params.chamferRatio : MICRO_ANATOMY.chamferRatio;
+  const safeRatio = params.glyphSafeZoneRatio != null ? params.glyphSafeZoneRatio : MICRO_ANATOMY.glyphSafeZoneRatio;
+  const signals = params.ON_QUARTZ_SIGNALS || ON_QUARTZ_SIGNALS;
+  const outer = octagonVertices(cx, cy, size, theta, params.outerCut ?? chamferRatio);
+  // Inner top-table spans >= 72% flat safe zone (outer 12% rim on each side -> 76% top table)
+  const topScale = Math.max(safeRatio, 1 - 2 * chamferRatio);
+  const inner = octagonVertices(cx, cy, size * topScale, theta, chamferRatio);
+  const collarWidth = signals.activeHeadCollarWidthPx || 2;
+  const insetSize = Math.max(0, size - collarWidth);
+  return drawProjectedOctagonBevel(ctx, outer, inner, state, {
+    ...params,
+    cx,
+    cy,
+    refSize: size,
+    prismOuter: octagonVertices(cx, cy, size * 0.84, theta, chamferRatio),
+    prismInner: octagonVertices(cx, cy, size * 0.76, theta, chamferRatio),
+    collarPoly: octagonVertices(cx, cy, insetSize, theta, chamferRatio),
+  });
 }
