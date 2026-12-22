@@ -2669,11 +2669,19 @@ export function createGameController(opts = {}) {
       return;
     }
     const def = defs.lookup(w);
-    const senses = def?.senses?.length ? orderContextualSenses(w, def.senses, { isSpecimen: isSpec }) : [];
+    const specCard = isSpec ? cardById.get(specMap.get(w)) : null;
+    const specEarned = Boolean(specCard && (R.awardedSpec.has(specCard.id) || R.unlockedSpecs.some((s) => s.cardId === specCard.id)));
+    const senses = def?.senses?.length ? orderContextualSenses(w, def.senses, { isSpecimen: isSpec, lemma: def.lemma }) : [];
     if (senses.length > 0) {
       if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
       const s0 = senses[0];
       if (doc?.createElement) {
+        if (specEarned) {
+          const spEl = doc.createElement('span');
+          spEl.className = 'assay-def-card__spec';
+          spEl.textContent = `Field Note · ${specCard.title}`;
+          bodyEl.appendChild(spEl);
+        }
         const pos = doc.createElement('span');
         pos.className = 'assay-def-card__pos';
         pos.textContent = s0.pos;
@@ -2681,10 +2689,11 @@ export function createGameController(opts = {}) {
         const prefix = def.inflectionNote ? `(${def.inflectionNote}) ` : '';
         bodyEl.appendChild(doc.createTextNode(`${prefix}${s0.gloss}`));
       } else {
-        bodyEl.textContent = `${s0.pos}. ${s0.gloss}`;
+        const spPrefix = specEarned ? `Field Note: ${specCard.title} — ` : '';
+        bodyEl.textContent = `${spPrefix}${s0.pos}. ${s0.gloss}`;
       }
     } else {
-      bodyEl.textContent = 'Valid word in Quartz Scramble’s word list.';
+      bodyEl.textContent = specEarned ? `Field Note: ${specCard.title} — Valid word in Quartz Scramble’s word list.` : 'Valid word in Quartz Scramble’s word list.';
     }
   }
 

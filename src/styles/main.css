@@ -371,6 +371,7 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .assay-def-card__btn:hover{background:var(--ch-h)}
 .assay-def-card__body{margin:0;font-size:12.5px;line-height:1.3;color:var(--ink)}
 .assay-def-card__pos{display:inline-block;margin-right:4px;padding:0 4px;border-radius:3px;background:var(--folio);color:var(--bd1);font-size:11px;font-weight:700}
+.assay-def-card__spec{display:inline-block;margin-right:6px;margin-bottom:2px;padding:0 5px;border-radius:3px;background:var(--spec);color:var(--ink0);font-size:11px;font-weight:700}
 .assay-def-mini-btn{display:none}
 @media (max-height: 599px){.assay-def-card{display:none}.assay-def-mini-btn{display:inline-flex}}
 .wc-body{max-width:620px;margin:0 auto;width:100%}
