@@ -1016,6 +1016,25 @@ function boxSignedGap2D(a, b) {
   return Math.hypot(dx, dy);
 }
 
+// W3-S2-06: Single-source 2.5D Canvas orientation base-line sizing by final output pixels & DPR.
+// Snaps to device pixels for a >= 7:1 unblended core, suppresses micro-deboss strictly below 68px,
+// and keeps the mark clear of glyphs, compact ◇3/◇2 badges, and step pills across all 4 rotations.
+export function compute25DUnderlineLayout(baseDim, opts = {}) {
+  const S = Math.max(16, Number(baseDim) || 44.8);
+  const isAssay = Boolean(opts.isAssay);
+  const dpr = Math.max(1, Number(opts.dpr) || 1);
+  const microDeboss = !isAssay && opts.microDeboss !== false && S >= KINEMATICS.microDebossMinCubePx;
+  const minCssBarH = Math.max(2.6, 3.0 / dpr);
+  const rawH = Math.max(minCssBarH, S * (isAssay ? 0.058 : 0.056));
+  const h = Math.max(2.5, Math.round(rawH * dpr) / dpr);
+  const w = Math.max(6, Math.round(S * (isAssay ? 0.26 : 0.28) * dpr) / dpr);
+  const centerY = S * (isAssay ? 0.205 : 0.212);
+  const x = Math.round((-w * 0.5) * dpr) / dpr;
+  const y = Math.round((centerY - h * 0.5) * dpr) / dpr;
+  const glyphLift = -S * (isAssay ? 0.020 : 0.026);
+  return { x, y, w, h, glyphLift, microDeboss };
+}
+
 export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
   const S = Math.max(24, Number(cubeSize) || 58);
   const isAssay = Boolean(opts.isAssay);
@@ -3323,6 +3342,11 @@ export function createTrayRenderer(options = {}) {
         }
         if (Math.abs(glyphRad) >= 1e-5) ctx.rotate(glyphRad);
         const gSize = Math.min(cellProj.width, cellProj.height) * gSpanRatio;
+        const baseDim = Math.min(cellProj.width, cellProj.height);
+        const ul = showUnderline
+          ? compute25DUnderlineLayout(baseDim, { isAssay, dpr: layout.dpr, microDeboss: layout.microDebossEnabled })
+          : null;
+        const gLift = ul ? ul.glyphLift : 0;
         ctx.drawImage(
           gCanvas,
           col * gCellPx,
@@ -3330,18 +3354,14 @@ export function createTrayRenderer(options = {}) {
           gCellPx,
           gCellPx,
           -gSize * 0.5,
-          -gSize * 0.5,
+          -gSize * 0.5 + gLift,
           gSize,
           gSize,
         );
-        // Engraved mineral orientation base-line strictly under ambiguous letters in Random mode
-        if (showUnderline) {
-          const baseDim = Math.min(cellProj.width, cellProj.height);
-          const lineW = baseDim * 0.34;
-          const lineH = Math.max(2.2, baseDim * 0.048);
-          const lineY = baseDim * 0.345;
+        // Engraved mineral orientation base-line strictly under ambiguous letters in Random mode (W3-S2-06)
+        if (ul) {
           ctx.fillStyle = isAssay ? QUARTZ_STATES.assay_dim.glyphInk : QUARTZ_STATES.idle.glyphInk;
-          ctx.fillRect(-lineW * 0.5, lineY - lineH * 0.5, lineW, lineH);
+          ctx.fillRect(ul.x, ul.y, ul.w, ul.h);
         }
         ctx.restore();
       }

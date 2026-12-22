@@ -3182,8 +3182,11 @@ export function compute3DTopCrownLayout(cellPx, opts = {}) {
   const isTopCrown = opts.isTopCrown !== false;
   const veinLabel = typeof opts.veinLabel === 'string' ? opts.veinLabel : '';
   const effAngleDeg = normalizeOrientationAngle(opts.effAngleDeg ?? opts.badgeCounterDeg ?? 0);
+  const projPx = Number(opts.projectedCubePx) || 0;
+  const renderDpr = Math.max(1, Number(opts.renderDpr) || 1);
+  const allowDeboss = !isAssay && opts.microDeboss !== false && !(projPx > 0 && projPx < KINEMATICS.microDebossMinCubePx);
   const half = cellPx * 0.5;
-  const glyphLift = showUnderline ? -cellPx * 0.025 : 0;
+  const glyphLift = showUnderline ? -cellPx * 0.042 : 0;
 
   // Conservative central glyph bounding box (relative to crown center (0, 0))
   const glyphScale = isAssay ? 0.78 : 1.0;
@@ -3196,27 +3199,34 @@ export function compute3DTopCrownLayout(cellPx, opts = {}) {
     maxY: glyphLift + glyphHalfH,
   };
 
-  // Engraved orientation base-line strictly inside |dy| <= 0.30 (W6-P-N02, W2-S5-04)
-  const barW = cellPx * 0.28;
-  const barH = Math.max(3, cellPx * 0.044);
-  const debH = Math.max(1, barH * 0.35);
-  const barY = cellPx * 0.254;
+  // W3-S2-06: Size & integer-align orientation base-line against smallest projected crown & tier DPR
+  // so filtered WebGL output retains a >= 7:1 unblended core while staying strictly clear of glyph & badges.
+  const projectedCrownPx = projPx > 0 ? Math.max(24, projPx * 0.78) : 0;
+  const minCssBarH = Math.max(2.9, 3.6 / renderDpr);
+  const barHRatio = projectedCrownPx > 0
+    ? clamp(minCssBarH / projectedCrownPx, 0.058, 0.084)
+    : 0.058;
+  const barW = Math.max(4, Math.round(cellPx * 0.275));
+  const barH = Math.max(3, Math.round(cellPx * barHRatio));
+  const debH = allowDeboss ? Math.max(1, Math.round(barH * 0.30)) : 0;
+  const barX = Math.round(-barW * 0.5);
+  const barY = Math.round(cellPx * (isAssay ? 0.180 : 0.188));
   const underline = {
-    x: -barW * 0.5,
+    x: barX,
     y: barY,
     w: barW,
     h: barH,
     debH,
-    minX: -barW * 0.5,
-    maxX: barW * 0.5,
+    microDeboss: allowDeboss,
+    minX: barX,
+    maxX: barX + barW,
     minY: barY,
-    maxY: barY + barH * 0.7 + debH,
+    maxY: debH > 0 ? barY + Math.round(barH * 0.7) + debH : barY + barH,
   };
 
   let veinPill = null;
   let veinPillGlyphLocal = null;
   if (veinLabel) {
-    const projPx = Number(opts.projectedCubePx) || 0;
     const compact = projPx > 0 && projPx < 62;
     const isBridgeLabel = veinLabel.includes('3');
     const displayLabel = compact ? (isBridgeLabel ? '◇3' : '◇2') : veinLabel;
@@ -3267,15 +3277,23 @@ export function compute3DTopCrownLayout(cellPx, opts = {}) {
 function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
   const isAssay = Boolean(opts.isAssay);
   const showUnderline = Boolean(opts.showUnderline);
+  const projPx = Number(opts.projectedCubePx) || 0;
   const ink = opts.glyphInk || (isAssay ? QUARTZ_STATES.assay_dim.glyphInk : QUARTZ_STATES.idle.glyphInk);
-  const microDeboss = opts.microDeboss !== false && !isAssay;
+  const microDeboss = opts.microDeboss !== false && !isAssay && !(projPx > 0 && projPx < KINEMATICS.microDebossMinCubePx);
 
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
   const norm = normalizeFace(face || 'A');
-  const crown = compute3DTopCrownLayout(cellPx, { face: norm, isAssay, showUnderline });
+  const crown = compute3DTopCrownLayout(cellPx, {
+    face: norm,
+    isAssay,
+    showUnderline,
+    projectedCubePx: projPx,
+    renderDpr: opts.renderDpr,
+    microDeboss,
+  });
   const glyphLift = crown.glyphLift;
 
   if (norm === 'Qu') {
@@ -3324,15 +3342,19 @@ function paintGlyphAndUnderline(ctx, face, cx, cy, cellPx, opts = {}) {
     ctx.fillText(norm, cx, cy + glyphLift);
   }
 
-  // Engraved orientation base-line strictly under ambiguous letters in Random mode (OD-W4-03, W6-P-N02, W2-S5-04)
+  // Engraved orientation base-line strictly under ambiguous letters in Random mode (OD-W4-03, W6-P-N02, W3-S2-06)
   if (showUnderline) {
     const ul = crown.underline;
-    if (microDeboss) {
+    const rx = Math.round(cx + ul.x);
+    const ry = Math.round(cy + ul.y);
+    const rw = Math.round(ul.w);
+    const rh = Math.round(ul.h);
+    if (microDeboss && ul.debH > 0) {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-      ctx.fillRect(cx + ul.x, cy + ul.y + ul.h * 0.7, ul.w, ul.debH);
+      ctx.fillRect(rx, ry + Math.round(rh * 0.7), rw, ul.debH);
     }
     ctx.fillStyle = ink;
-    ctx.fillRect(cx + ul.x, cy + ul.y, ul.w, ul.h);
+    ctx.fillRect(rx, ry, rw, rh);
   }
 
   ctx.restore();
