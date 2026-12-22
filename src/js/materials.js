@@ -414,6 +414,37 @@ export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', p
     ctx.lineTo(inner[i].x, inner[i].y);
     ctx.closePath();
     ctx.fill();
+
+    // W1-S5-07: Directional clear Mount Ida quartz shoulder optics strictly on the outer bevel ring
+    // (0% intrusion into central 72% matte face; assay_dim stays strictly flat-matte per CD-WF3-06).
+    if (state !== 'assay_dim') {
+      if (t > 0.32) {
+        // Broken cool mountain-sky specular catch on NW-facing bevel shoulder
+        ctx.strokeStyle = 'rgba(244, 251, 255, 0.72)';
+        ctx.lineWidth = Math.max(0.9, size * 0.022);
+        ctx.beginPath();
+        ctx.moveTo(outer[i].x, outer[i].y);
+        ctx.lineTo(outer[j].x, outer[j].y);
+        ctx.stroke();
+      } else {
+        // Deeper pine/internal refraction fold hugging the outer bevel crease
+        ctx.strokeStyle = t < -0.18 ? 'rgba(74, 52, 34, 0.26)' : 'rgba(28, 46, 52, 0.26)';
+        ctx.lineWidth = Math.max(0.85, size * 0.020);
+        ctx.beginPath();
+        ctx.moveTo(outer[i].x, outer[i].y);
+        ctx.lineTo(outer[j].x, outer[j].y);
+        ctx.stroke();
+      }
+      if (t < 0.15) {
+        // Subtle inner-bevel crystal depth return strictly along bevel-to-crown crease (outside 72% safe zone)
+        ctx.strokeStyle = 'rgba(26, 44, 50, 0.22)';
+        ctx.lineWidth = Math.max(0.75, size * 0.014);
+        ctx.beginPath();
+        ctx.moveTo(inner[i].x, inner[i].y);
+        ctx.lineTo(inner[j].x, inner[j].y);
+        ctx.stroke();
+      }
+    }
   }
 
   // Flat frosted central top-table face (0% texture/cracks inside 72% glyph safe zone)

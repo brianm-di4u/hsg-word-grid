@@ -1793,11 +1793,35 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
   ctx.stroke();
   ctx.restore();
 
-  // Matte aged-brass wraparound front L-corner brackets on SW & SE outer walls
+  // Matte aged-brass wraparound front L-corner brackets on SW & SE outer walls with directional brushing & recessed screws
   const brW = Math.max(10, m.bottomW * 0.065);
   fillQuad(ctx, pSW, { x: pSW.x + brW, y: pSW.y }, { x: bSW.x + brW, y: bSW.y }, bSW, BRASS_DECORATIVE.base);
-  fillQuad(ctx, { x: pSW.x + 1, y: pSW.y + 1 }, { x: pSW.x + brW - 1, y: pSW.y + 1 }, { x: bSW.x + brW - 1, y: pSW.y + wf * 0.35 }, { x: bSW.x + 1, y: pSW.y + wf * 0.35 }, BRASS_DECORATIVE.highlight);
+  fillQuad(ctx, { x: pSW.x + 1, y: pSW.y + 1 }, { x: pSW.x + brW - 1, y: pSW.y + 1 }, { x: bSW.x + brW - 1, y: pSW.y + wf * 0.34 }, { x: bSW.x + 1, y: pSW.y + wf * 0.34 }, BRASS_DECORATIVE.highlight);
   fillQuad(ctx, { x: pSE.x - brW, y: pSE.y }, pSE, bSE, { x: bSE.x - brW, y: bSE.y }, '#5C4C33');
+  // Subtle directional brushing + recessed slotted screws on front brass brackets
+  ctx.save();
+  ctx.strokeStyle = 'rgba(34, 24, 14, 0.35)';
+  ctx.lineWidth = 0.85;
+  ctx.beginPath();
+  ctx.moveTo(pSW.x + 1, pSW.y + wf * 0.56);
+  ctx.lineTo(pSW.x + brW - 1, pSW.y + wf * 0.56);
+  ctx.moveTo(pSE.x - brW + 1, pSE.y + wf * 0.56);
+  ctx.lineTo(pSE.x - 1, pSE.y + wf * 0.56);
+  ctx.stroke();
+  const frontScrR = Math.max(1.5, Math.min(2.6, wf * 0.16));
+  for (const [sx, sy] of [[pSW.x + brW * 0.5, pSW.y + wf * 0.52], [pSE.x - brW * 0.5, pSE.y + wf * 0.52]]) {
+    ctx.fillStyle = BRASS_DECORATIVE.crevice;
+    ctx.beginPath();
+    ctx.arc(sx, sy, frontScrR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = BRASS_DECORATIVE.highlight;
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.moveTo(sx - frontScrR * 0.65, sy - frontScrR * 0.35);
+    ctx.lineTo(sx + frontScrR * 0.65, sy + frontScrR * 0.35);
+    ctx.stroke();
+  }
+  ctx.restore();
 
   // NK-06 Pure Classic brass-framed nameplate mounted on the 3D front cedar wall
   if (ruleset === 'classic') {
@@ -1845,37 +1869,92 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
   ctx.stroke();
   ctx.restore();
 
-  // Deterministic low-contrast cedar grain along top rim (projected!)
+  // W1-S5-07: Directional low-contrast cedar grain along rails (horizontal N/S, vertical E/W) + 45° miter seams
   ctx.save();
   ctx.strokeStyle = CEDAR.grain;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  const grainCount = Math.max(10, Math.floor(outerPx / 22));
-  for (let i = 0; i < grainCount; i++) {
-    const gy = (i + 0.5) * (outerPx / grainCount) + rng.float(-1.5, 1.5);
-    const a = project25DPoint(2, gy, layout, 0, m);
-    const b = project25DPoint(outerPx - 2, gy + rng.float(-1, 1), layout, 0, m);
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
+  const nsFibers = 3;
+  for (let i = 0; i < nsFibers; i++) {
+    const off = (i + 0.5) * (bezelPx / nsFibers);
+    const nA = project25DPoint(bezelPx * 0.5, off, layout, 0, m);
+    const nB = project25DPoint(outerPx - bezelPx * 0.5, off + rng.float(-0.4, 0.4), layout, 0, m);
+    ctx.moveTo(nA.x, nA.y); ctx.lineTo(nB.x, nB.y);
+    const sA = project25DPoint(bezelPx * 0.5, outerPx - off, layout, 0, m);
+    const sB = project25DPoint(outerPx - bezelPx * 0.5, outerPx - off + rng.float(-0.4, 0.4), layout, 0, m);
+    ctx.moveTo(sA.x, sA.y); ctx.lineTo(sB.x, sB.y);
+    const wA = project25DPoint(off, bezelPx * 0.5, layout, 0, m);
+    const wB = project25DPoint(off + rng.float(-0.4, 0.4), outerPx - bezelPx * 0.5, layout, 0, m);
+    ctx.moveTo(wA.x, wA.y); ctx.lineTo(wB.x, wB.y);
+    const eA = project25DPoint(outerPx - off, bezelPx * 0.5, layout, 0, m);
+    const eB = project25DPoint(outerPx - off + rng.float(-0.4, 0.4), outerPx - bezelPx * 0.5, layout, 0, m);
+    ctx.moveTo(eA.x, eA.y); ctx.lineTo(eB.x, eB.y);
+  }
+  ctx.stroke();
+  // Subtle compressed miter corner joints
+  ctx.strokeStyle = 'rgba(20, 14, 9, 0.42)';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  for (const [ox, oy, ix, iy] of [
+    [0, 0, bezelPx, bezelPx],
+    [outerPx, 0, outerPx - bezelPx, bezelPx],
+    [0, outerPx, bezelPx, outerPx - bezelPx],
+    [outerPx, outerPx, outerPx - bezelPx, outerPx - bezelPx],
+  ]) {
+    const a = project25DPoint(ox, oy, layout, 0, m);
+    const b = project25DPoint(ix, iy, layout, 0, m);
+    ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
   }
   ctx.stroke();
   ctx.restore();
 
-  // Recessed circular dark-iron corner pins on top bezel corners
+  // Brushed matte-brass top corner L-plates with recessed slotted dark-iron screws (<= 3.5:1 vs cedar)
+  const capSpan = Math.max(8, Math.min(18, bezelPx * 1.15));
   const pinOff = Math.max(3.5, Math.min(7, bezelPx * 0.48));
-  const pinR = Math.min(2.2, Math.max(1.3, bezelPx * 0.16));
-  ctx.fillStyle = '#2A2018';
-  for (const [lx, ly] of [
-    [pinOff, pinOff],
-    [outerPx - pinOff, pinOff],
-    [pinOff, outerPx - pinOff],
-    [outerPx - pinOff, outerPx - pinOff],
+  const pinR = Math.min(2.3, Math.max(1.4, bezelPx * 0.17));
+  for (const [cx0, cy0, sx, sy] of [
+    [0, 0, 1, 1],
+    [outerPx, 0, -1, 1],
+    [0, outerPx, 1, -1],
+    [outerPx, outerPx, -1, -1],
   ]) {
-    const pt = project25DPoint(lx, ly, layout, 0, m);
+    const xA = sx > 0 ? cx0 : cx0 - capSpan;
+    const xB = sx > 0 ? cx0 + capSpan : cx0;
+    const yA = sy > 0 ? cy0 : cy0 - capSpan * 0.58;
+    const yB = sy > 0 ? cy0 + capSpan * 0.58 : cy0;
+    const cq = projectRectQuad(xA, yA, xB, yB, layout, 0, m);
+    fillQuad(ctx, cq[0], cq[1], cq[2], cq[3], sx > 0 && sy > 0 ? BRASS_DECORATIVE.highlight : BRASS_DECORATIVE.base);
+    const pt = project25DPoint(cx0 + sx * pinOff, cy0 + sy * pinOff, layout, 0, m);
+    const sr = pinR * pt.rowScale;
+    ctx.fillStyle = BRASS_DECORATIVE.crevice;
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, pinR * pt.rowScale, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, sr, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = BRASS_DECORATIVE.highlight;
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    ctx.moveTo(pt.x - sr * 0.65, pt.y - sr * 0.35);
+    ctx.lineTo(pt.x + sr * 0.65, pt.y + sr * 0.35);
+    ctx.stroke();
   }
+
+  // Quiet top-north brushed brass surveyor's compass ring centered on the north bezel rail
+  const nc = project25DPoint(outerPx * 0.5, bezelPx * 0.46, layout, 0, m);
+  const nR = Math.max(2.6, Math.min(5.2, bezelPx * 0.36)) * nc.rowScale;
+  ctx.fillStyle = BRASS_DECORATIVE.base;
+  ctx.beginPath();
+  ctx.arc(nc.x, nc.y, nR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#362A20';
+  ctx.beginPath();
+  ctx.arc(nc.x, nc.y, nR * 0.66, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = BRASS_DECORATIVE.highlight;
+  ctx.lineWidth = 0.75;
+  ctx.beginPath();
+  ctx.moveTo(nc.x, nc.y - nR * 0.55); ctx.lineTo(nc.x, nc.y + nR * 0.55);
+  ctx.moveTo(nc.x - nR * 0.55, nc.y); ctx.lineTo(nc.x + nR * 0.55, nc.y);
+  ctx.stroke();
 
   // Elongated low-glare matte aged-brass side-rail lid tracks along left & right bezels
   const trackW = Math.max(2, Math.min(3.5, bezelPx * 0.28));
@@ -2259,11 +2338,12 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
   const liftOffset = Number(opts.shadowShift) || 0;
   const shAlpha = opts.shadowAlpha != null ? opts.shadowAlpha : 1;
 
-  // 1. Soft grounded SE drop shadow in pocket well (ZERO ctx.shadowBlur)
-  const shDx = Math.max(2, extrudeH * 0.34) + liftOffset * 0.9;
-  const shDy = extrudeH + Math.max(1.5, extrudeH * 0.28) + liftOffset * 1.1;
+  // 1. Soft grounded SE drop shadow in pocket well (ZERO ctx.shadowBlur; tightens crisply on landing)
+  const settledTightness = Math.max(0, 1 - Math.min(1, Math.abs(liftOffset) / 6));
+  const shDx = Math.max(1.8, extrudeH * 0.32) + liftOffset * 0.9;
+  const shDy = extrudeH + Math.max(1.4, extrudeH * 0.26) + liftOffset * 1.1;
   ctx.save();
-  ctx.globalAlpha = 0.40 * shAlpha;
+  ctx.globalAlpha = (0.38 + 0.12 * settledTightness) * shAlpha;
   ctx.fillStyle = CEDAR.pocketShadow;
   ctx.beginPath();
   ctx.moveTo(cx - hw + chamferX + shDx, cy - hh + shDy);
@@ -2280,12 +2360,12 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
 
   if (extrudeH <= 0.5) return;
 
-  // Side palette tuned per clear-quartz / teal-vein / matte-assay-dim state
-  let frontTop = '#D7D3C7';
-  let frontBot = '#B7B2A5';
-  let leftBevel = '#E3DFD5';
-  let rightBevel = '#ACA79A';
-  let rimEdge = '#959084';
+  // W1-S5-07: Side palette tuned per clear Mount Ida quartz / teal-vein / matte-assay-dim state (0.00% amethyst)
+  let frontTop = '#CCDCE2';
+  let frontBot = '#93A6AE';
+  let leftBevel = '#E0EDF2';
+  let rightBevel = '#7E9199';
+  let rimEdge = '#5B6D74';
 
   if (state === 'assay_dim') {
     frontTop = '#7E837B';
@@ -2301,16 +2381,16 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
     state === 'bridge_3x_head'
   ) {
     frontTop = '#C5E0DB';
-    frontBot = '#96BCB6';
-    leftBevel = '#D9ECE8';
-    rightBevel = '#7CA6A0';
+    frontBot = '#8EB8B2';
+    leftBevel = '#DDF0EC';
+    rightBevel = '#76A09A';
     rimEdge = '#174A54';
   } else if (state === 'assay_path_lit') {
-    frontTop = '#E0ECE9';
-    frontBot = '#B9CDC8';
-    leftBevel = '#EFF6F4';
-    rightBevel = '#9FB7B1';
-    rimEdge = '#576B67';
+    frontTop = '#DCECE8';
+    frontBot = '#AEC6C1';
+    leftBevel = '#EDF6F4';
+    rightBevel = '#94AEA8';
+    rimEdge = '#516662';
   }
 
   // Lower 3 beveled segments of the octagon extruded downward by extrudeH
@@ -2324,13 +2404,34 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
   const pBotRightBot = { x: pBotRightTop.x, y: pBotRightTop.y + extrudeH };
   const pSEBot = { x: pSETop.x, y: pSETop.y + extrudeH };
 
-  // Left-front chamfer facet (catches NW lamp light)
+  // Left-front chamfer facet (catches NW sky light)
   fillQuad(ctx, pSWTop, pBotLeftTop, pBotLeftBot, pSWBot, leftBevel);
-  // Center front quartz body wall with subtle vertical crystal gradient
-  const fg = makeLinearGrad(ctx, 0, pBotLeftTop.y, 0, pBotLeftBot.y, [[0, frontTop], [1, frontBot]], frontTop);
+  // Center front quartz body wall with translucent mineral depth gradient
+  const fg = makeLinearGrad(ctx, 0, pBotLeftTop.y, 0, pBotLeftBot.y, [[0, frontTop], [0.55, frontBot], [1, rimEdge]], frontTop);
   fillQuad(ctx, pBotLeftTop, pBotRightTop, pBotRightBot, pBotLeftBot, fg);
   // Right-front chamfer facet (shaded SE crystal depth)
   fillQuad(ctx, pBotRightTop, pSETop, pSEBot, pBotRightBot, rightBevel);
+
+  // Subtle internal refraction bands on active clear-quartz walls (zero glare on assay_dim!)
+  if (state !== 'assay_dim' && extrudeH >= 3) {
+    ctx.save();
+    // Crisp cool-sky upper catch sliver along left & front shoulder crease
+    ctx.strokeStyle = 'rgba(245, 252, 255, 0.52)';
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(pSWTop.x + 0.5, pSWTop.y + 0.5);
+    ctx.lineTo(pBotLeftTop.x, pBotLeftTop.y + 0.5);
+    ctx.lineTo(pBotRightTop.x, pBotRightTop.y + 0.5);
+    ctx.stroke();
+    // Warm cedar pocket-base bounce along seated bottom bevel
+    ctx.strokeStyle = 'rgba(72, 50, 32, 0.24)';
+    ctx.lineWidth = Math.max(1.0, extrudeH * 0.22);
+    ctx.beginPath();
+    ctx.moveTo(pBotLeftBot.x, pBotLeftBot.y - extrudeH * 0.14);
+    ctx.lineTo(pBotRightBot.x, pBotRightBot.y - extrudeH * 0.14);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // Subtle lower quartz rim outline separating crystal base from dark cedar pocket
   ctx.save();

@@ -67,7 +67,7 @@ export const QUALITY_TIERS = Object.freeze({
 export const ENV_INTENSITIES = Object.freeze({
   quartzTop: 0.08,
   quartzBevel: 1.15,
-  quartzSides: 0.42,
+  quartzSides: 0.78,
   quartzCluster: 1.15,
   veinPip: 1.15,
   veinMineral: 0.04,
@@ -83,6 +83,27 @@ export const ENV_INTENSITIES = Object.freeze({
   veilBrass: 0.14,
   matteDim: 0.0,
   moteQuartz: 1.05,
+});
+
+// W1-S5-07: Clear Mount Ida quartz shoulder & flank optics (IOR 1.544, 0.00% amethyst, matte central 72% untouched)
+export const QUARTZ_SHOULDER_OPTICS = Object.freeze({
+  bevelColor: 0xdce9ee,
+  bevelTransmission: 0.60,
+  bevelIor: 1.544,
+  bevelThickness: 0.46,
+  bevelRoughness: 0.038,
+  bevelClearcoat: 1.0,
+  bevelClearcoatRoughness: 0.022,
+  bevelAttenuationColor: 0xc2d8e0,
+  bevelAttenuationDistance: 0.78,
+  sideIor: 1.544,
+  sideRoughness: 0.14,
+  sideClearcoat: 0.90,
+  sideClearcoatRoughness: 0.06,
+  sideTransmission: 0.20,
+  sideThickness: 0.28,
+  sideAttenuationColor: 0xc8dce2,
+  sideAttenuationDistance: 0.95,
 });
 
 // Upper inter-cube bevel-channel trace, Assay, glint & echo heights (W6-S1-03: cubeTopY - 0.08..+0.004,
@@ -1281,14 +1302,14 @@ export function createAssayChevronGeometry() {
 // (NO PMREMGenerator shader compilation -> guaranteed ZERO ANGLE D3D11 HLSL X4122 warnings, 100% file://-safe!).
 const STUDIO_ENV_PANELS = Object.freeze([
   // [dx, dy, dz, angularRadiusRad, rLin, gLin, bLin, hdrIntensity]
-  // 1. Warm NW Sunlit Porch Key Softbox (HDR peak > 4.0 -> dazzling clear-quartz & brass catchlights!)
-  [-0.52, 0.72, -0.46, 0.34, 1.0, 0.90, 0.72, 5.2],
-  // 2. Pure White-Ice Zenith Overhead Softbox Strip (clearcoat lapidary bevel & optical glass glints)
-  [-0.10, 0.96, 0.25, 0.36, 0.97, 0.98, 0.96, 2.8],
+  // 1. Warm NW Sunlit Porch Key Softbox (HDR peak > 4.0 -> crisp clear-quartz & brass catchlights!)
+  [-0.52, 0.72, -0.46, 0.28, 1.0, 0.91, 0.76, 5.6],
+  // 2. Broken Mountain-Sky Overhead Strip (cool-white zenith catchlight across curved 1.544 quartz shoulders)
+  [-0.14, 0.94, 0.30, 0.26, 0.92, 0.98, 1.0, 3.2],
   // 3. Cool SE Ouachita Mountain-Sky Daylight Window (crisp clear-quartz facet separation, 0.00% amethyst!)
-  [0.62, 0.44, 0.65, 0.46, 0.66, 0.88, 0.96, 1.55],
+  [0.62, 0.48, 0.62, 0.36, 0.62, 0.88, 0.98, 2.05],
   // 4. Warm NE Lantern Brass Rim Strip (illuminates antique brass brackets & 36-flute loupe barrel)
-  [0.55, 0.48, -0.68, 0.32, 1.0, 0.84, 0.56, 3.4],
+  [0.55, 0.48, -0.68, 0.28, 1.0, 0.85, 0.58, 3.6],
 ].map((p) => {
   const len = Math.hypot(p[0], p[1], p[2]) || 1;
   return Object.freeze([p[0] / len, p[1] / len, p[2] / len, p[3], p[4], p[5], p[6], p[7]]);
@@ -1307,14 +1328,15 @@ const CUBEUV_MIP_ROUGHNESS = Object.freeze({
 });
 
 function sampleStudioEnvLinear(dx, dy, dz, roughness) {
-  // Base Ouachita open-air porch hemisphere dome: cool mountain sky -> deep pine canopy horizon -> dark walnut bench bounce
-  const upT = clamp01((dy + 0.15) / 1.15);
-  const dnT = clamp01((-dy + 0.05) / 1.05);
-  const horiz = Math.exp(-dy * dy * 7.5);
+  // Base Ouachita open-air porch hemisphere dome: crisp cool sky -> dark pine silhouette horizon -> warm cedar bench bounce
+  const upT = clamp01((dy - 0.12) / 0.88);
+  const dnT = clamp01((-dy + 0.04) / 1.04);
+  const pineBand = Math.exp(-Math.pow((dy - 0.04) * 5.2, 2));
+  const pineDip = 1.0 - 0.55 * pineBand;
 
-  let r = 0.012 * dnT + 0.032 * upT + 0.018 * horiz;
-  let g = 0.009 * dnT + 0.048 * upT + 0.036 * horiz;
-  let b = 0.006 * dnT + 0.060 * upT + 0.024 * horiz;
+  let r = (0.022 * dnT + 0.028 * upT) * pineDip + 0.007 * pineBand;
+  let g = (0.015 * dnT + 0.052 * upT) * pineDip + 0.018 * pineBand;
+  let b = (0.008 * dnT + 0.070 * upT) * pineDip + 0.011 * pineBand;
 
   const isDiffuse = roughness >= 0.99;
   for (let i = 0; i < STUDIO_ENV_PANELS.length; i++) {
@@ -2683,9 +2705,9 @@ function traceOctagonSlot(ctx, x0, y0, size, cutRatio = 0.111) {
 }
 
 export const SETTLED_SIDE_QUARTZ = Object.freeze({
-  highlight: '#E6E2D8',
-  mid: '#DCD7CC',
-  shadow: '#CFCAC0',
+  highlight: '#E3EBEE',
+  mid: '#D4E0E4',
+  shadow: '#C2CED3',
   sizePx: 64,
 });
 
@@ -2700,18 +2722,22 @@ export function buildSettledQuartzSideCanvas(doc) {
   const c = makeCanvas(doc, s, s);
   const ctx = c.getContext('2d');
   if (!ctx) return c;
-  // Clean frosted translucent Mount Ida quartz vertical walls (<= 1.35:1 local contrast, zero decoy glyphs)
-  const gr = ctx.createLinearGradient(0, 0, s, s);
+  // W1-S5-07: Translucent cool-neutral Mount Ida clear-quartz vertical walls (<= 1.35:1, zero decoy glyphs, 0.00% amethyst)
+  const gr = ctx.createLinearGradient(0, 0, 0, s);
   gr.addColorStop(0.0, SETTLED_SIDE_QUARTZ.highlight);
-  gr.addColorStop(0.52, SETTLED_SIDE_QUARTZ.mid);
+  gr.addColorStop(0.50, SETTLED_SIDE_QUARTZ.mid);
   gr.addColorStop(1.0, SETTLED_SIDE_QUARTZ.shadow);
   ctx.fillStyle = gr;
   ctx.fillRect(0, 0, s, s);
-  // Whisper-subtle frosted horizontal polish grain strictly within highlight..shadow bounds
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-  ctx.fillRect(0, 4, s, 6);
-  ctx.fillStyle = 'rgba(180, 174, 162, 0.12)';
-  ctx.fillRect(0, s - 10, s, 8);
+  // Subtle upper mountain-sky shoulder catch band
+  ctx.fillStyle = 'rgba(246, 252, 255, 0.22)';
+  ctx.fillRect(0, 2, s, 7);
+  // Subtle mid-height pine-horizon internal return band
+  ctx.fillStyle = 'rgba(42, 62, 68, 0.08)';
+  ctx.fillRect(0, Math.round(s * 0.42), s, 9);
+  // Restrained warm cedar pocket-well bounce near seated lower edge
+  ctx.fillStyle = 'rgba(102, 78, 56, 0.14)';
+  ctx.fillRect(0, s - 12, s, 10);
   return c;
 }
 
@@ -3979,10 +4005,17 @@ export function createBoard3DRenderer(options = {}) {
   const sideQuartzSettledMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
       map: settledSideTex,
-      roughness: 0.28,
+      roughness: QUARTZ_SHOULDER_OPTICS.sideRoughness,
       metalness: 0.0,
-      clearcoat: 0.54,
-      clearcoatRoughness: 0.20,
+      transmission: QUARTZ_SHOULDER_OPTICS.sideTransmission,
+      ior: QUARTZ_SHOULDER_OPTICS.sideIor,
+      thickness: QUARTZ_SHOULDER_OPTICS.sideThickness,
+      attenuationColor: new THREE.Color(QUARTZ_SHOULDER_OPTICS.sideAttenuationColor),
+      attenuationDistance: QUARTZ_SHOULDER_OPTICS.sideAttenuationDistance,
+      clearcoat: QUARTZ_SHOULDER_OPTICS.sideClearcoat,
+      clearcoatRoughness: QUARTZ_SHOULDER_OPTICS.sideClearcoatRoughness,
+      specularIntensity: 1.0,
+      transparent: false,
       vertexColors: true,
     }),
     ENV_INTENSITIES.quartzSides,
@@ -3996,19 +4029,19 @@ export function createBoard3DRenderer(options = {}) {
     envMapIntensity: ENV_INTENSITIES.matteDim,
     vertexColors: true,
   });
-  // W6-S4-02: Physical IOR 1.544 refractive lapidary clear-quartz cube shoulders (NOT top letter crown; 0.00% amethyst!)
+  // W6-S4-02 & W1-S5-07: Physical IOR 1.544 refractive lapidary clear-quartz cube shoulders (NOT top letter crown; 0.00% amethyst!)
   const bevelQuartzMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0xf6faf9,
-      roughness: 0.08,
+      color: QUARTZ_SHOULDER_OPTICS.bevelColor,
+      roughness: QUARTZ_SHOULDER_OPTICS.bevelRoughness,
       metalness: 0.0,
-      transmission: 0.18,
+      transmission: 0.60,
       ior: 1.544,
-      thickness: 0.32,
-      attenuationColor: new THREE.Color(0xf4faf8),
-      attenuationDistance: 1.4,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
+      thickness: QUARTZ_SHOULDER_OPTICS.bevelThickness,
+      attenuationColor: new THREE.Color(QUARTZ_SHOULDER_OPTICS.bevelAttenuationColor),
+      attenuationDistance: QUARTZ_SHOULDER_OPTICS.bevelAttenuationDistance,
+      clearcoat: QUARTZ_SHOULDER_OPTICS.bevelClearcoat,
+      clearcoatRoughness: QUARTZ_SHOULDER_OPTICS.bevelClearcoatRoughness,
       specularIntensity: 1.0,
       transparent: false,
       vertexColors: true,
@@ -5990,7 +6023,7 @@ export function createBoard3DRenderer(options = {}) {
       for (const m of [cedarFrameMat, cedarLipMat, cedarDividerMat, cedarDividerLipMat, veilFrameMat, veilTopMat]) {
         if (m.normalMap && m.normalMap !== cedarNrm) retire(m.normalMap);
         m.normalMap = cedarNrm;
-        m.normalScale.set(0.75, 0.75);
+        m.normalScale.set(0.86, 0.86);
         m.bumpMap = null;
       }
       appliedCount++;
@@ -6035,7 +6068,7 @@ export function createBoard3DRenderer(options = {}) {
       for (const m of [brassMat, brassEscutcheonMat, loupeBrassMat, veilBrassMat, veilDailyFrameMat]) {
         if (m.normalMap && m.normalMap !== brassNrm) retire(m.normalMap);
         m.normalMap = brassNrm;
-        m.normalScale.set(0.55, 0.55);
+        m.normalScale.set(0.68, 0.68);
       }
       appliedCount++;
     }
