@@ -27,6 +27,7 @@ import {
   rotationScale,
 } from './materials.js';
 import {
+  continuousCubeAngleRad,
   effectiveCubeAngle,
   logicalToVisualCoords,
   needsOrientationUnderline,
@@ -3303,21 +3304,20 @@ export function createTrayRenderer(options = {}) {
     }
     stats.lastFrameCubeDraws++;
 
-    // 3. Z-Layer 4: GlyphMount honoring Aligned vs Random (0/90/180/270 deg + continuous thetaRad in Random) + engraved underlines
-    // Hide ink cleanly at edge-on passage (|cosFlip| <= 0.08) and keep glyph scale strictly isotropic during turns!
+    // 3. Z-Layer 4: GlyphMount honoring Aligned vs Random via single-source continuousCubeAngleRad (W3-P-N03)
+    // Hide ink cleanly at edge-on passage (|cosFlip| <= 0.08) and enforce 1:1 uniform glyph scale across fast & transformed paths!
     const faceVisible = !tumblePose || Math.min(tumblePose.scaleX, tumblePose.scaleY) > 0.08;
     const gCanvas = isAssay ? assayGlyphCanvas : activeGlyphCanvas;
     const gCellPx = isAssay ? bakedPlan.assayGlyphPx : bakedPlan.activeGlyphPx;
     const gSpanRatio = isAssay ? 0.56 : 0.72;
-    const gDrawW = drawW * gSpanRatio;
-    const gDrawH = drawH * gSpanRatio;
+    const baseDim = Math.min(cellProj.width, cellProj.height);
+    const gSize = baseDim * gSpanRatio;
     const col = glyphIdx % bakedPlan.glyphCols;
     const row = Math.floor(glyphIdx / bakedPlan.glyphCols);
 
-    const glyphDeg = tumblePose
-      ? tumblePose.angleDeg
-      : effectiveCubeAngle(logicalIdx, trayRot, board.orientationMode, board.cubeOrientations);
-    const glyphRad = (glyphDeg * Math.PI) / 180 + (!tumblePose && board.orientationMode === 'random' ? thetaRad : 0);
+    const glyphRad = tumblePose
+      ? (tumblePose.angleDeg * Math.PI) / 180
+      : continuousCubeAngleRad(logicalIdx, trayRot, thetaRad, board.orientationMode, board.cubeOrientations);
     const showUnderline = needsOrientationUnderline(face, board.orientationMode);
 
     if (gCanvas && faceVisible) {
@@ -3328,10 +3328,10 @@ export function createTrayRenderer(options = {}) {
           row * gCellPx,
           gCellPx,
           gCellPx,
-          snapPx(cubeDrawX - gDrawW * 0.5, layout.dpr),
-          snapPx(cubeDrawY - gDrawH * 0.5, layout.dpr),
-          gDrawW,
-          gDrawH,
+          snapPx(cubeDrawX - gSize * 0.5, layout.dpr),
+          snapPx(cubeDrawY - gSize * 0.5, layout.dpr),
+          gSize,
+          gSize,
         );
       } else {
         ctx.save();
@@ -3341,8 +3341,6 @@ export function createTrayRenderer(options = {}) {
           ctx.scale(tumblePose.scaleX, tumblePose.scaleY);
         }
         if (Math.abs(glyphRad) >= 1e-5) ctx.rotate(glyphRad);
-        const gSize = Math.min(cellProj.width, cellProj.height) * gSpanRatio;
-        const baseDim = Math.min(cellProj.width, cellProj.height);
         const ul = showUnderline
           ? compute25DUnderlineLayout(baseDim, { isAssay, dpr: layout.dpr, microDeboss: layout.microDebossEnabled })
           : null;

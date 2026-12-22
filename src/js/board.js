@@ -207,6 +207,14 @@ export function effectiveCubeAngle(logicalIdx, trayRotSteps = 0, mode = 'aligned
   return normalizeOrientationAngle(normalizeOrientationAngle(baseAngle) + rotSteps * 90);
 }
 
+// W3-P-N03: Continuous clockwise print angle in radians combining seeded orientation,
+// settled tray quarter, and signed continuous in-turn thetaRad (0 rad in Aligned).
+export function continuousCubeAngleRad(logicalIdx, trayRotSteps = 0, thetaRad = 0, mode = 'aligned', cubeOrientations = null) {
+  if (mode === 'aligned') return 0;
+  const settledDeg = effectiveCubeAngle(logicalIdx, trayRotSteps, mode, cubeOrientations);
+  return (settledDeg * Math.PI) / 180 + (Number.isFinite(thetaRad) ? thetaRad : 0);
+}
+
 export function getEffectiveCubeAngles(boardOrOrientations, trayRotSteps = 0, mode = 'aligned') {
   const arr = Array.isArray(boardOrOrientations)
     ? boardOrOrientations
