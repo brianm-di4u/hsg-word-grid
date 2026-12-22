@@ -2857,6 +2857,7 @@ def main():
             '// Three.js Y-up mapping: (bx, by, bz) -> (bx, bz, -by). Pure offline ESM, 100% file://-safe.\n'
             'export const MESH_PIECE_NAMES = ' + json.dumps(list(data.keys()), separators=(',', ':')) + ';\n'
             'export const MESHES = ' + json.dumps(data, separators=(',', ':')) + ';\n'
+            "if (typeof globalThis !== 'undefined' && !globalThis.__HSG_MESHES_DATA) { globalThis.__HSG_MESHES_DATA = MESHES; globalThis.__HSG_MESH_PIECE_NAMES = MESH_PIECE_NAMES; }\n"
         )
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         with open(out_path, 'w', encoding='utf-8', newline='\n') as f:

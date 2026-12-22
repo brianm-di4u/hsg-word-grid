@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../src/js/pieces-mesh.js';
 import * as gpu from '../src/js/board3d.js';
 import { THREE } from '../src/js/three-lib.js';
 import { computeTrayLayout, projectCellRects25D, hitTestCell25D } from '../src/js/render.js';

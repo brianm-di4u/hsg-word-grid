@@ -30,7 +30,7 @@ import { createInputController } from './input.js';
 import { SCREENS, SHEET_SCREENS, createUiController, formatRivalShortName, resolveEffectiveMotion } from './ui.js';
 import { computeSpecimenCounts, createSpecimenCaseController } from './specimen-ui.js';
 import { createAudioEngine } from './audio.js';
-import { createArtLoader } from './art.js';
+import { MESHES_DATA_SCRIPT_SRC, createArtLoader } from './art.js';
 import { createDefsController, orderContextualSenses } from './defs.js';
 import { updateHourglassSvg } from './hourglass.js';
 import { connectScores } from './scores.js';
@@ -739,6 +739,65 @@ export function createGameController(opts = {}) {
     return activeRendererType;
   }
 
+  const hasMeshesData = () => Boolean(
+    (win?.__HSG_MESHES_DATA && typeof win.__HSG_MESHES_DATA === 'object')
+    || (typeof globalThis !== 'undefined' && globalThis.__HSG_MESHES_DATA && typeof globalThis.__HSG_MESHES_DATA === 'object')
+  );
+  const needsExternalMeshesScript =
+    allow3DInEnv && typeof opts.create3DRenderer !== 'function' && !initialQueryGlOff
+    && Boolean(doc?.head && typeof doc.createElement === 'function') && !hasMeshesData();
+  let meshesDataSettled = !needsExternalMeshesScript;
+  let meshesDataPromise = null;
+  let meshesDataTimer = null;
+
+  function ensureMeshesDataLoaded() {
+    if (hasMeshesData()) {
+      meshesDataSettled = true;
+      return Promise.resolve(true);
+    }
+    if (!needsExternalMeshesScript || destroyed || !doc?.head || typeof doc.createElement !== 'function') {
+      meshesDataSettled = true;
+      return Promise.resolve(false);
+    }
+    if (meshesDataPromise) return meshesDataPromise;
+    meshesDataSettled = false;
+    meshesDataPromise = new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (meshesDataTimer !== null) {
+          try { globalThis.clearTimeout(meshesDataTimer); } catch {}
+          meshesDataTimer = null;
+        }
+        meshesDataSettled = true;
+        const ok = hasMeshesData();
+        if (!destroyed && ok && rendererInitialized && activeRendererType === 'canvas25d' && fallbackReason === 'meshes-not-loaded') {
+          applyGraphicsQualityLive({ fromUser: false });
+        }
+        resolve(ok);
+      };
+      if (typeof globalThis.setTimeout === 'function') {
+        meshesDataTimer = globalThis.setTimeout(finish, 1500);
+      }
+      const existing = typeof doc.querySelector === 'function' ? doc.querySelector('script[data-hsg-meshes-data="1"]') : null;
+      if (existing) {
+        if (hasMeshesData()) { finish(); return; }
+        existing.addEventListener?.('load', finish, { once: true });
+        existing.addEventListener?.('error', finish, { once: true });
+        return;
+      }
+      const sc = doc.createElement('script');
+      sc.defer = true;
+      sc.src = MESHES_DATA_SCRIPT_SRC;
+      sc.setAttribute?.('data-hsg-meshes-data', '1');
+      sc.addEventListener?.('load', finish, { once: true });
+      sc.addEventListener?.('error', finish, { once: true });
+      doc.head.appendChild(sc);
+    });
+    return meshesDataPromise;
+  }
+
   // W6-S6-05: Warm hidden 3D sluice incrementally after S02_TITLE_BENCH first paint & DAWG unpack
   // so cold desktop DOMContentLoaded/load stay snappy (<= 300ms target) while keeping isIdle() faithful.
   function scheduleDeferredRendererWarmup() {
@@ -748,6 +807,12 @@ export function createGameController(opts = {}) {
       deferredWarmupIdle = null;
       deferredWarmupTimer = null;
       if (destroyed || rendererInitialized) return;
+      if (!meshesDataSettled && !hasMeshesData()) {
+        ensureMeshesDataLoaded().then(() => {
+          if (!destroyed && !rendererInitialized) ensureRendererReady({ renderInitial: true });
+        });
+        return;
+      }
       ensureRendererReady({ renderInitial: true });
     };
     const runSlice1 = () => {
@@ -3395,7 +3460,7 @@ export function createGameController(opts = {}) {
   }
 
   function isIdle() {
-    return dictReady && art.isIdle() && !pendingStart() && expiryTimerId === null && rig.isIdle() && rendererInitialized && (!renderer.isIdle || renderer.isIdle()) && particles.getActiveCount() === 0 && ui.isIdle();
+    return dictReady && meshesDataSettled && art.isIdle() && !pendingStart() && expiryTimerId === null && rig.isIdle() && rendererInitialized && (!renderer.isIdle || renderer.isIdle()) && particles.getActiveCount() === 0 && ui.isIdle();
   }
 
   function getState() {
@@ -3636,7 +3701,9 @@ export function createGameController(opts = {}) {
     getState, getLayoutMetrics, getRenderStats: () => renderer.getRenderStats(), step, act,
     waitForDict: () => dictPromise,
     destroy: () => {
-      destroyed = true; hideBackNote(); cancelAll(); art.destroy(); audio.destroy(); scheduler.destroy(); input.destroy(); specimenUi.destroy();
+      destroyed = true;
+      if (meshesDataTimer !== null) { try { globalThis.clearTimeout(meshesDataTimer); } catch {} meshesDataTimer = null; }
+      hideBackNote(); cancelAll(); art.destroy(); audio.destroy(); scheduler.destroy(); input.destroy(); specimenUi.destroy();
       scores?.destroy();
       storage.leaveDaily();
       ui.destroy(); ariaGrid.destroy(); renderer.destroy(); storage.detachStorageSync();
@@ -3663,6 +3730,7 @@ export function createGameController(opts = {}) {
   bindAll(); ui.setScreen(S.S02_TITLE_BENCH); syncSettingsUi(); refreshTitle(); if (rendererInitialized) renderer.renderFrame();
   art.loadHeadingFont();
   art.loadBootArt();
+  ensureMeshesDataLoaded();
   audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
   audio.setAmbience('title_bench');
 

@@ -4,7 +4,6 @@
 // Pure ESM compatible with shared/tools/inline.mjs (named const/function exports only, deterministic PRNG).
 
 import { THREE } from './three-lib.js';
-import { MESHES, MESH_PIECE_NAMES } from './pieces-mesh.js';
 import {
   CUBE_ORIENTATION,
   KINEMATICS,
@@ -614,17 +613,35 @@ function decodeBase64Typed(b64, TypedCtor) {
   return new TypedCtor(bytes.buffer);
 }
 
+function getMeshCatalog() {
+  if (typeof window !== 'undefined' && window.__HSG_MESHES_DATA && typeof window.__HSG_MESHES_DATA === 'object') {
+    return window.__HSG_MESHES_DATA;
+  }
+  if (typeof globalThis !== 'undefined' && globalThis.__HSG_MESHES_DATA && typeof globalThis.__HSG_MESHES_DATA === 'object') {
+    return globalThis.__HSG_MESHES_DATA;
+  }
+  return null;
+}
+
+function getMeshPieceNames() {
+  if (typeof window !== 'undefined' && Array.isArray(window.__HSG_MESH_PIECE_NAMES)) {
+    return window.__HSG_MESH_PIECE_NAMES;
+  }
+  if (typeof globalThis !== 'undefined' && Array.isArray(globalThis.__HSG_MESH_PIECE_NAMES)) {
+    return globalThis.__HSG_MESH_PIECE_NAMES;
+  }
+  const catalog = getMeshCatalog();
+  return catalog ? Object.keys(catalog) : [];
+}
+
 // Decodes MESHES[name] from Blender Z-up (bx, by, bz) to Three.js Y-up (bx, bz, -by) [det=+1],
 // preserving split normals, mitred/planar UVs, and baked Uint8 RGB vertex-color crevice AO.
 export function decodePiece(name) {
   if (_decodedPieceCache.has(name)) {
     return _decodedPieceCache.get(name);
   }
-  const classicCatalog =
-    typeof window !== 'undefined' && window.__HSG_MESHES_DATA && typeof window.__HSG_MESHES_DATA === 'object'
-      ? window.__HSG_MESHES_DATA
-      : null;
-  const piece = (classicCatalog && classicCatalog[name]) || MESHES[name];
+  const catalog = getMeshCatalog();
+  const piece = catalog && catalog[name];
   if (!piece || !Array.isArray(piece.g)) {
     throw new Error(`Unknown Blender mesh piece: ${name}`);
   }
@@ -3239,6 +3256,13 @@ export function createBoard3DRenderer(options = {}) {
     return {
       ok: false,
       reason: !canvas ? 'no-canvas' : !doc ? 'no-dom' : probeResult.why,
+      probeResult,
+    };
+  }
+  if (!getMeshCatalog()) {
+    return {
+      ok: false,
+      reason: 'meshes-not-loaded',
       probeResult,
     };
   }
@@ -6294,13 +6318,13 @@ export function createBoard3DRenderer(options = {}) {
       pbrTexturesLoaded,
       pbrTextureCount,
       artDataBundleActive: Boolean(typeof window !== 'undefined' && window.__HSG_ART_DATA),
-      meshesDataBundleActive: Boolean(typeof window !== 'undefined' && window.__HSG_MESHES_DATA),
+      meshesDataBundleActive: Boolean(getMeshCatalog()),
       propsVisible: { ...propsVisibility },
       cameraPitchDeg: camPitchDeg,
       cameraFov: camera.fov,
       cameraDistance: +camDist.toFixed(3),
       qualityTier: currentQualityTier,
-      blenderMeshesLoaded: loadedPieces.size === MESH_PIECE_NAMES.length,
+      blenderMeshesLoaded: loadedPieces.size > 0 && loadedPieces.size === (getMeshPieceNames().length || 10),
       meshPieceCount: loadedPieces.size,
       envMapActive: Boolean(scene.environment),
       shadowMapSize: getQualityConfig().shadowMapSize,
