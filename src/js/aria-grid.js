@@ -5,6 +5,7 @@
 import { INPUT_GUARDS, LAYOUT } from './config.js';
 import { gameClock } from './clock.js';
 import { normalizeFace, normalizeRotation, visualToLogicalIndex } from './board.js';
+import { resolveVeinBridgeMarker } from './materials.js';
 import { getCellRects } from './render.js';
 
 export const ARIA_GRID_STYLES = Object.freeze({
@@ -24,7 +25,12 @@ export function formatCellAriaLabel(opts = {}) {
   const rowNum = vr + 1;
   const colNum = vc + 1;
   const isAssay = Boolean(opts.isAssay);
-  const isVein = Boolean(opts.isVein) && opts.ruleset !== 'classic';
+  const veinMarker = resolveVeinBridgeMarker({
+    ruleset: opts.ruleset,
+    hasVein: Boolean(opts.isVein),
+    isBridge: Boolean(opts.isBridge),
+    isAssay,
+  });
 
   const parts = [face];
 
@@ -36,12 +42,12 @@ export function formatCellAriaLabel(opts = {}) {
     } else {
       parts.push('dimmed');
     }
-    if (isVein) parts.push('2x Quartz Vein');
+    if (veinMarker.ariaLabel) parts.push(veinMarker.ariaLabel);
     if (stepNum === 0 && Boolean(opts.canAssayFilter)) {
       parts.push('filter missed words');
     }
   } else {
-    if (isVein) parts.push('2x Quartz Vein');
+    if (veinMarker.ariaLabel) parts.push(veinMarker.ariaLabel);
     const selectedStep = Number.isInteger(opts.selectedStep) && opts.selectedStep > 0 ? opts.selectedStep : 0;
     if (selectedStep > 0) parts.push(`selected step ${selectedStep}`);
     if (Boolean(opts.isGlint)) parts.push('Glint starting letter');
@@ -674,9 +680,17 @@ export function createAriaGridOverlay(options = {}) {
 
     const veinSet = new Set(ruleset === 'classic' ? [] : veinIndices);
     const tracePosMap = new Map();
-    for (let i = 0; i < tracePath.length; i++) tracePosMap.set(tracePath[i], i + 1);
+    let activeVeinHits = 0;
+    for (let i = 0; i < tracePath.length; i++) {
+      tracePosMap.set(tracePath[i], i + 1);
+      if (veinSet.has(tracePath[i])) activeVeinHits++;
+    }
     const assayPosMap = new Map();
-    for (let i = 0; i < assayPath.length; i++) assayPosMap.set(assayPath[i], i + 1);
+    let assayVeinHits = 0;
+    for (let i = 0; i < assayPath.length; i++) {
+      assayPosMap.set(assayPath[i], i + 1);
+      if (veinSet.has(assayPath[i])) assayVeinHits++;
+    }
     const interactiveCubePx = Number.isFinite(layout.projectedMinCubePx)
       ? Math.min(layout.cubeSize, layout.projectedMinCubePx)
       : layout.cubeSize;
@@ -692,6 +706,8 @@ export function createAriaGridOverlay(options = {}) {
         const selectedStep = isAssayMode ? 0 : (tracePosMap.get(logicalIdx) || 0);
         const assayStep = isAssayMode ? (assayPosMap.get(logicalIdx) || 0) : 0;
         const isSelected = isAssayMode ? assayStep > 0 : selectedStep > 0;
+        const isVein = veinSet.has(logicalIdx);
+        const isBridge = isVein && (isAssayMode ? (assayVeinHits >= 2 && assayStep > 0) : (activeVeinHits >= 2 && selectedStep > 0));
 
         btn.setAttribute('data-logical-index', String(logicalIdx));
         btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
@@ -703,7 +719,8 @@ export function createAriaGridOverlay(options = {}) {
             vr,
             vc,
             isAssay: isAssayMode,
-            isVein: veinSet.has(logicalIdx),
+            isVein,
+            isBridge,
             ruleset,
             selectedStep,
             assayStep,

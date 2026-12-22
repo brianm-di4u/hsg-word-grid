@@ -23,6 +23,7 @@ import {
   drawOctagonBevel,
   drawProjectedOctagonBevel,
   octagonVertices,
+  resolveVeinBridgeMarker,
   rotationScale,
 } from './materials.js';
 import {
@@ -1052,8 +1053,15 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
   };
 
   const pillStraddlePx = compactAssay ? MICRO_ANATOMY.assayCompactPillStraddlePx : 0;
+  const veinMarker = resolveVeinBridgeMarker({
+    ruleset: opts.ruleset,
+    hasVein,
+    isBridge,
+    cubeSize: S,
+    isAssay,
+  });
   let veinPill = null;
-  if (hasVein) {
+  if (veinMarker.active) {
     if (compactAssay) {
       const vp = MICRO_ANATOMY.assayCompactVeinPill;
       const x = S + pillStraddlePx - vp.width;
@@ -1062,21 +1070,34 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
         x, y, width: vp.width, height: vp.height,
         right: x + vp.width, bottom: y + vp.height,
         straddlePx: pillStraddlePx,
-        label: SEMANTIC_CHANNELS.thermalTeal.symbol2xCompact,
+        label: veinMarker.label,
+        isBridge: veinMarker.isBridge,
+        multiplier: veinMarker.multiplier,
+      };
+    } else if (veinMarker.compact) {
+      const w = MICRO_ANATOMY.activeVeinPillMinWidth;
+      const h = S < MICRO_ANATOMY.compactAssayMaxCubePx
+        ? Math.max(11, Math.min(MICRO_ANATOMY.activeVeinPillMinHeight, Math.floor(S * 0.27)))
+        : MICRO_ANATOMY.activeVeinPillMinHeight;
+      veinPill = {
+        x: S - w, y: 0, width: w, height: h,
+        right: S, bottom: h, straddlePx: 0,
+        label: veinMarker.label,
+        isBridge: veinMarker.isBridge,
+        multiplier: veinMarker.multiplier,
       };
     } else {
-      const label = isBridge
-        ? SEMANTIC_CHANNELS.thermalTeal.symbol3x
-        : S >= MICRO_ANATOMY.veinFullLabelMinCubePx
-          ? SEMANTIC_CHANNELS.thermalTeal.symbol2x
-          : SEMANTIC_CHANNELS.thermalTeal.symbol2xCompact;
-      const w = isBridge
-        ? Math.max(46, Math.round(S * 0.54))
-        : S >= MICRO_ANATOMY.veinFullLabelMinCubePx
-          ? Math.max(32, Math.round(S * 0.36))
-          : MICRO_ANATOMY.activeVeinPillMinWidth;
-      const h = S >= MICRO_ANATOMY.veinFullLabelMinCubePx ? 15 : MICRO_ANATOMY.activeVeinPillMinHeight;
-      veinPill = { x: S - w, y: 0, width: w, height: h, right: S, bottom: h, straddlePx: 0, label };
+      const w = veinMarker.isBridge
+        ? Math.min(Math.round(S * 0.62), Math.max(46, Math.round(S * 0.54)))
+        : Math.max(32, Math.round(S * 0.36));
+      const h = veinMarker.isBridge ? 14 : 15;
+      veinPill = {
+        x: S - w, y: 0, width: w, height: h,
+        right: S, bottom: h, straddlePx: 0,
+        label: veinMarker.label,
+        isBridge: veinMarker.isBridge,
+        multiplier: veinMarker.multiplier,
+      };
     }
   }
 
@@ -1587,18 +1608,19 @@ function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordCo
 
 // ── Z-Layer 5: Screen-Pinned Upright CornerRig Pills ─────────────────────────
 function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale, cornerAlpha, opts) {
-  const { isAssay, isQu, hasVein, isBridge, stepNum, stepTotal, stepOutDir, isSpecimenPath, dividerPx } = opts;
+  const { isAssay, isQu, hasVein, isBridge, stepNum, stepTotal, stepOutDir, isSpecimenPath, dividerPx, ruleset } = opts;
   if (!hasVein && stepNum == null) return;
 
-  const micro = computeCubeMicroAnatomy(layoutCubeSize, {
-    isAssay, isQu, hasVein, isBridge, stepNum, dividerPx,
+  const projectedCubePx = Math.min(layoutCubeSize, drawW, drawH);
+  const micro = computeCubeMicroAnatomy(projectedCubePx, {
+    ruleset, isAssay, isQu, hasVein, isBridge, stepNum, dividerPx,
   });
 
   const s = gridScale || 1;
   const rx = cx - drawW * 0.5;
   const ry = cy - drawH * 0.5;
-  const scaleX = drawW / Math.max(1, layoutCubeSize);
-  const scaleY = drawH / Math.max(1, layoutCubeSize);
+  const scaleX = drawW / Math.max(1, projectedCubePx);
+  const scaleY = drawH / Math.max(1, projectedCubePx);
 
   ctx.save();
   ctx.globalAlpha = cornerAlpha != null ? cornerAlpha : 1;
@@ -1607,17 +1629,24 @@ function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale
 
   if (micro.veinPill) {
     const vp = micro.veinPill;
-    const pw = Math.max(16, vp.width * Math.min(1.15, scaleX) * s);
-    const ph = Math.max(11, vp.height * Math.min(1.15, scaleY) * s);
     const strad = vp.straddlePx * s;
-    const px = rx + drawW + strad - pw;
+    const maxPw = Math.max(16, drawW + strad * 2);
+    const pw = Math.min(maxPw, Math.max(16, vp.width * Math.min(1.15, scaleX) * s));
+    const ph = Math.max(11, vp.height * Math.min(1.15, scaleY) * s);
+    const px = Math.max(rx - strad, rx + drawW + strad - pw);
     const py = ry - strad;
     ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillBg;
     ctx.fillRect(px, py, pw, ph);
+    if (vp.isBridge) {
+      // Non-color grayscale structural distinction for 3x Twin-Vein Bridge corner pills
+      ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+      ctx.lineWidth = Math.max(1, 1.15 * s);
+      ctx.strokeRect(px + 0.5, py + 0.5, Math.max(1, pw - 1), Math.max(1, ph - 1));
+    }
     ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
-    const fontPx = isBridge ? Math.max(7, Math.min(10, ph * 0.62)) : Math.max(7, Math.min(11, ph * 0.72));
-    ctx.font = `700 ${fontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
-    ctx.fillText(vp.label, px + pw * 0.5, py + ph * 0.5 + 0.5);
+    const fontPx = vp.label.length > 3 ? Math.max(7, Math.min(10, ph * 0.62)) : Math.max(7.5, Math.min(11, ph * 0.74));
+    ctx.font = `800 ${fontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
+    ctx.fillText(vp.label, px + pw * 0.5, py + ph * 0.5 + 0.5, pw * 0.92);
   }
 
   if (micro.stepPill) {
@@ -3655,6 +3684,7 @@ export function createTrayRenderer(options = {}) {
           }
         }
         drawCornerRigPills(ctx, drawn.cubeDrawX, drawn.cubeDrawY, drawn.drawW, drawn.drawH, layout.cubeSize, gridScale, cornerAlpha, {
+          ruleset: board.ruleset,
           isAssay,
           isQu: normalizeFace(board.faces[i] || 'A') === 'Qu',
           hasVein,

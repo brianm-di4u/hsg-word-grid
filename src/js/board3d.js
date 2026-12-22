@@ -19,6 +19,7 @@ import {
   ON_QUARTZ_SIGNALS,
   QUARTZ_STATES,
   SEMANTIC_CHANNELS,
+  resolveVeinBridgeMarker,
   rotationScale,
 } from './materials.js';
 import {
@@ -3217,10 +3218,13 @@ export function compute3DTopCrownLayout(cellPx, opts = {}) {
   if (veinLabel) {
     const projPx = Number(opts.projectedCubePx) || 0;
     const compact = projPx > 0 && projPx < 62;
-    const displayLabel = compact ? (veinLabel.includes('3') ? '◇3' : '◇2') : veinLabel;
+    const isBridgeLabel = veinLabel.includes('3');
+    const displayLabel = compact ? (isBridgeLabel ? '◇3' : '◇2') : veinLabel;
     const maxPh = norm === 'Qu' ? 0.196 : 0.216;
     const phRatio = compact ? Math.max(0.162, Math.min(maxPh, 10.5 / projPx)) : (isTopCrown ? 0.162 : 0.160);
-    const pwRatio = compact ? (phRatio > 0.182 ? 0.34 : 0.42) : (veinLabel === '◇2' ? 0.42 : veinLabel.length > 3 ? 0.36 : 0.34);
+    const pwRatio = compact
+      ? (phRatio > 0.182 ? 0.34 : 0.42)
+      : (displayLabel.length >= 6 ? 0.54 : displayLabel === '◇2' || displayLabel === '◇3' ? 0.42 : displayLabel.length > 3 ? 0.38 : 0.34);
     const pw = cellPx * pwRatio;
     const ph = cellPx * phRatio;
     const marginX = cellPx * (compact ? 0.012 : isTopCrown ? 0.026 : 0.016);
@@ -3230,7 +3234,7 @@ export function compute3DTopCrownLayout(cellPx, opts = {}) {
     veinPill = {
       x: px, y: py, w: pw, h: ph,
       minX: px, maxX: px + pw, minY: py, maxY: py + ph,
-      compactBadge: compact, displayLabel,
+      compactBadge: compact, displayLabel, isBridge: isBridgeLabel,
       projectedPillH: projPx > 0 ? +(phRatio * projPx).toFixed(2) : null,
     };
     const rad = -(effAngleDeg * Math.PI) / 180;
@@ -3717,22 +3721,30 @@ export function paintQuartzBadgeSlot(ctx, x0, y0, cellPx, spec) {
       const vp = crown.veinPill;
       ctx.fillStyle = '#063B50';
       ctx.fillRect(vp.x, vp.y, vp.w, vp.h);
+      if (vp.isBridge) {
+        // Non-color grayscale structural frame distinguishing 3x Twin-Vein Bridge from 2x single vein
+        const bw = Math.max(0.75, vp.h * 0.055);
+        ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+        ctx.lineWidth = bw;
+        ctx.strokeRect(vp.x + bw * 0.5, vp.y + bw * 0.5, Math.max(1, vp.w - bw), Math.max(1, vp.h - bw));
+      }
       ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
       if (vp.compactBadge) {
-        const dCx = vp.x + vp.w * 0.28, dCy = vp.y + vp.h * 0.5, dR = vp.h * 0.3;
+        const dCx = vp.x + vp.w * 0.28, dCy = vp.y + vp.h * 0.5, dR = vp.h * 0.23;
         ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
-        ctx.lineWidth = Math.max(2, vp.h * 0.115);
+        ctx.lineWidth = Math.max(1.0, vp.h * 0.095);
         ctx.beginPath();
         ctx.moveTo(dCx, dCy - dR); ctx.lineTo(dCx + dR, dCy);
         ctx.lineTo(dCx, dCy + dR); ctx.lineTo(dCx - dR, dCy);
         ctx.closePath(); ctx.stroke();
-        const dig = vp.displayLabel.includes('3') ? '3' : '2';
-        ctx.font = `900 ${Math.max(10, Math.round(vp.h * 0.9))}px ${GLYPH_FONT_STACK}`;
+        const dig = vp.isBridge ? '3' : '2';
+        const digScale = vp.h >= 24 ? 0.84 : 0.72;
+        ctx.font = `900 ${Math.max(8, Math.round(vp.h * digScale))}px ${GLYPH_FONT_STACK}`;
         ctx.fillText(dig, vp.x + vp.w * 0.72, vp.y + vp.h * 0.54);
       } else {
-        const fpx = Math.max(8, Math.round(vp.h * (spec.veinLabel.length === 2 ? 1.02 : .94)));
+        const fpx = Math.max(8, Math.round(vp.h * (vp.displayLabel.length <= 2 ? 1.0 : vp.displayLabel.length >= 6 ? 0.74 : 0.90)));
         ctx.font = `800 ${fpx}px ${GLYPH_FONT_STACK}`;
-        ctx.fillText(spec.veinLabel, vp.x + vp.w * 0.49, vp.y + vp.h * 0.54, vp.w * .94);
+        ctx.fillText(vp.displayLabel, vp.x + vp.w * 0.50, vp.y + vp.h * 0.54, vp.w * 0.90);
       }
     }
 
@@ -6146,7 +6158,15 @@ export function createBoard3DRenderer(options = {}) {
       );
       const estCubePx = Math.min(viewW, viewH) / Math.max(4, state.gridSize) * 0.72;
       const projBucket = estCubePx < 62 ? Math.max(28, Math.round(estCubePx / 2) * 2) : 0;
-      const veinLabel = hasVein ? (isBridgeCube ? (projBucket ? '◇3' : '◇3x') : (state.gridSize === 5 || projBucket ? '◇2' : '◇ 2x')) : '';
+      const veinMarker = resolveVeinBridgeMarker({
+        ruleset: state.ruleset,
+        hasVein,
+        isBridge: isBridgeCube,
+        cubeSize: estCubePx,
+        isAssay,
+        gridSize: state.gridSize,
+      });
+      const veinLabel = veinMarker.label;
       const stepLabel = stepNum != null ? String(stepNum) : '';
       const stepDirKey = stepOutDir ? `${stepOutDir.dx},${stepOutDir.dy}` : '';
       const showUnderline = needsOrientationUnderline(face, state.orientationMode);

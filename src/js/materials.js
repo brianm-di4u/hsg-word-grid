@@ -224,6 +224,8 @@ export const SEMANTIC_CHANNELS = deepFreeze({
     symbol2x: '◇ 2x',
     symbol2xCompact: '◇2',
     symbol3x: '◇—◇ 3x',
+    symbol3xCompact: '◇3',
+    symbol3xShort: '◇3x',
   },
   novaculiteRose: {
     // EXCLUSIVELY Hot Springs Specimens & Buried Specimen Forensics (CD-WF2-04, CD-WF5-05)
@@ -321,6 +323,40 @@ function lerpHex(hexA, hexB, t) {
     g: a.g + (b.g - a.g) * k,
     b: a.b + (b.b - a.b) * k,
   });
+}
+
+// ── Single-Source Vein & 3x Bridge Marker Resolution (W3-S1-02) ──────────────
+// Resolves multiplier semantics (ruleset -> vein -> bridge) BEFORE sizing compact vs wide labels
+// so Canvas 2.5D, WebGL 3D, and ARIA cell descriptions always agree across all cube sizes.
+export function resolveVeinBridgeMarker(opts = {}) {
+  const ruleset = opts.ruleset === 'classic' ? 'classic' : 'quartz';
+  const hasVein = Boolean(opts.hasVein);
+  if (ruleset === 'classic' || !hasVein) {
+    return {
+      active: false,
+      multiplier: 1,
+      isBridge: false,
+      compact: false,
+      label: '',
+      ariaLabel: '',
+    };
+  }
+  const isBridge = Boolean(opts.isBridge);
+  const isAssay = Boolean(opts.isAssay);
+  const S = Number.isFinite(Number(opts.cubeSize)) && Number(opts.cubeSize) > 0 ? Number(opts.cubeSize) : 72;
+  const compactAssay = isAssay && S < MICRO_ANATOMY.compactAssayMaxCubePx;
+  const useFullLabel = !compactAssay && S >= MICRO_ANATOMY.veinFullLabelMinCubePx;
+  const label = isBridge
+    ? (useFullLabel ? SEMANTIC_CHANNELS.thermalTeal.symbol3x : SEMANTIC_CHANNELS.thermalTeal.symbol3xCompact)
+    : (useFullLabel ? SEMANTIC_CHANNELS.thermalTeal.symbol2x : SEMANTIC_CHANNELS.thermalTeal.symbol2xCompact);
+  return {
+    active: true,
+    multiplier: isBridge ? 3 : 2,
+    isBridge,
+    compact: !useFullLabel,
+    label,
+    ariaLabel: isBridge ? '3x Vein Bridge' : '2x Quartz Vein',
+  };
 }
 
 // ── Bounded Scale-Compensated Rotation & Octagon Geometry (CD-WF2-06, CD-WF3-03)
