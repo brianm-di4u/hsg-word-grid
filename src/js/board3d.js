@@ -4388,6 +4388,14 @@ export function createBoard3DRenderer(options = {}) {
   // Seat lid bottom cleanly inside sluice_tray's recessed 0.542 rabbet (veilBaseY 0.61 - 0.065 = 0.545)
   sluiceLidMesh.position.y = -0.065;
   veilGroup.add(sluiceLidMesh);
+  // W3-S3-07: Counter-rotating upright pivot keeps Daily nameplate legible upright at all 4 tray rotations
+  // while slats, pull handle, and compass medallion follow the turned tray!
+  const veilDailyUprightPivot = new THREE.Group();
+  veilDailyUprightPivot.name = 'sluice-veil-daily-upright';
+  veilDailyUprightPivot.position.y = -0.065;
+  if (lidDailyPlateMesh) veilDailyUprightPivot.add(lidDailyPlateMesh);
+  if (lidDailyFrameMesh) veilDailyUprightPivot.add(lidDailyFrameMesh);
+  veilGroup.add(veilDailyUprightPivot);
   veilGroup.position.set(0, TRAY_3D_METRICS.veilBaseY, 0);
   trayGroup.add(veilGroup);
   loadedPieces.add('sluice_lid');
@@ -5491,6 +5499,7 @@ export function createBoard3DRenderer(options = {}) {
     // Update tray physical 3D rotation around Y (clockwise = negative Y rotation) + dynamic s(theta) scale (W6-S4-05)
     lastTrayRotScale = computeTrayRotationScale(trayAngleRad, lastFraming);
     trayGroup.rotation.y = -trayAngleRad;
+    veilDailyUprightPivot.rotation.y = trayAngleRad;
     trayGroup.scale.setScalar(lastTrayRotScale);
     classicPlate.visible = state.ruleset === 'classic';
     if (escutcheonMesh) escutcheonMesh.visible = state.ruleset === 'classic';
@@ -6975,6 +6984,8 @@ export function createBoard3DRenderer(options = {}) {
       lastFrameBrassGleamPeak: stats.lastFrameBrassGleamPeak,
       veiled: isCurrentlyVeiled(),
       veilVisible: veilGroup.visible,
+      veilRotation: normalizeRotation(rig ? rig.getRotation() : state.rotation),
+      veilDailyUprightRad: +veilDailyUprightPivot.rotation.y.toFixed(4),
       cubesVisible: cubesGroup.visible,
       tumbleActive: tumble.active,
       tumbleElapsedMs: Math.round(tumble.elapsedMs),

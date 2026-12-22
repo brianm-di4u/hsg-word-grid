@@ -2333,27 +2333,50 @@ export function drawBrassCompassPip(ctx, layout, compassOrientation = 0) {
   ctx.restore();
 }
 
-// 100%-Opaque Angled 2.5D Slatted Cedar Sluice Veil (T5 Zero-Leak Gate — CD-WF1-13, NK-02)
+// 100%-Opaque Angled 2.5D Slatted Cedar Sluice Veil (T5 Zero-Leak Gate — CD-WF1-13, NK-02, W3-S3-07)
 export function drawVeilShutter(ctx, layout, opts = {}) {
   const { outerPx, bezelPx } = layout;
   const m = compute25DStageMetrics(layout);
   const openProgress = Math.max(0, Math.min(1, Number(opts.openProgress) || 0));
-  if (openProgress >= 0.999) return;
+  if (openProgress >= 0.999) return null;
   const latchOffsetY = Number(opts.latchOffsetY) || 0;
   const dailyDateStr = opts.dailyDateStr || '';
+  const rot = normalizeRotation(opts.rotation ?? 0);
 
-  // When fully closed (openProgress === 0), paint the cedar workbench & extruded tray walls behind the flush lid
+  // When fully closed (openProgress === 0) and not reusing clean cached trayBaseCanvas,
+  // paint the exact cube-free cedar workbench + props + extruded tray walls behind the flush lid.
   if (openProgress <= 0.001 && !opts.skipBackdrop) {
     drawCedarTrayBase(ctx, layout, {
       ruleset: opts.ruleset || 'quartz',
       seed: opts.seed,
       tableArtImage: opts.tableArtImage,
+      propSpriteImages: opts.propSpriteImages,
     });
   }
 
   const slideLift = openProgress * (m.planeH * 0.95);
   const lidZ = 2.0 + openProgress * 22;
   const pad = Math.max(2, bezelPx * 0.25);
+  const half = outerPx * 0.5;
+  const rotAng = rot * (Math.PI * 0.5);
+  const cosR = Math.round(Math.cos(rotAng));
+  const sinR = Math.round(Math.sin(rotAng));
+
+  const projectLidPt = (lx, ly) => {
+    const dx = lx - half;
+    const dy = ly - half;
+    const rx = half + dx * cosR - dy * sinR;
+    const ry = half + dx * sinR + dy * cosR;
+    const p = project25DPoint(rx, ry, layout, lidZ, m);
+    return { x: p.x, y: p.y - slideLift, rowScale: p.rowScale };
+  };
+  const projectLidQuad = (x0, y0, x1, y1) => [
+    projectLidPt(x0, y0),
+    projectLidPt(x1, y0),
+    projectLidPt(x1, y1),
+    projectLidPt(x0, y1),
+  ];
+
   const qTop = projectRectQuad(pad, pad, outerPx - pad, outerPx - pad, layout, lidZ, m);
   const shifted = qTop.map((p) => ({ x: p.x, y: p.y - slideLift }));
   const lidThick = Math.max(5, m.wallFrontH * 0.36);
@@ -2371,7 +2394,7 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
     '#281D15',
   );
 
-  // 100%-opaque trapezoidal cedar lid body clipped cleanly so slats follow perspective
+  // 100%-opaque trapezoidal cedar lid body clipped cleanly so turned slats follow perspective
   ctx.save();
   ctx.beginPath();
   ctx.moveTo(shifted[0].x, shifted[0].y);
@@ -2383,14 +2406,14 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
   ctx.fill();
   ctx.clip();
 
-  // Horizontal angled cedar slats
+  // 7 cedar slats rotated with the turned tray (horizontal at rot 0/2, vertical at rot 1/3, matching 3D!)
   const slatCount = 7;
   const slatColors = ['#3A2C21', '#3E3024', '#37291E', '#3D2E23', '#392B20', '#3F3025', '#382A1F'];
   const span = outerPx - 2 * pad;
   for (let i = 0; i < slatCount; i++) {
     const ly0 = pad + (i * span) / slatCount;
     const ly1 = pad + ((i + 1) * span) / slatCount;
-    const sq = projectRectQuad(pad, ly0, outerPx - pad, ly1, layout, lidZ, m).map((p) => ({ x: p.x, y: p.y - slideLift }));
+    const sq = projectLidQuad(pad, ly0, outerPx - pad, ly1);
     fillQuad(ctx, sq[0], sq[1], sq[2], sq[3], slatColors[i % slatColors.length]);
     ctx.strokeStyle = CEDAR.well;
     ctx.lineWidth = 1.5;
@@ -2400,54 +2423,142 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
     ctx.stroke();
   }
 
-  // Matte aged-brass side-rail tracks on lid
+  // Matte aged-brass side-rail tracks on lid following the turned tray
   const trackW = Math.max(3, bezelPx * 0.38);
   for (const tx of [pad + 2, outerPx - pad - 2 - trackW]) {
-    const tq = projectRectQuad(tx, pad + 3, tx + trackW, outerPx - pad - 3, layout, lidZ, m).map((p) => ({ x: p.x, y: p.y - slideLift }));
+    const tq = projectLidQuad(tx, pad + 3, tx + trackW, outerPx - pad - 3);
     fillQuad(ctx, tq[0], tq[1], tq[2], tq[3], BRASS_DECORATIVE.base);
   }
 
-  // Engraved matte-brass Ouachita compass rose emblem (NK-02)
-  const cp = project25DPoint(outerPx * 0.5, outerPx * 0.43, layout, lidZ, m);
+  // Engraved low-key matte-brass Ouachita compass rose medallion with legible turned North index (NK-02, W3-S3-07)
+  const compassLocalY = outerPx * 0.43;
+  const cp = projectLidPt(half, compassLocalY);
   const cx = cp.x;
-  const cy = cp.y - slideLift;
-  const compassR = Math.min(36, m.bottomW * 0.105) * cp.rowScale;
-  ctx.strokeStyle = BRASS_DECORATIVE.highlight;
-  ctx.lineWidth = 1.4;
+  const cy = cp.y;
+  const compassR = Math.min(34, m.bottomW * 0.10) * cp.rowScale;
+  const northDirPt = projectLidPt(half, compassLocalY - outerPx * 0.11);
+  const eastDirPt = projectLidPt(half + outerPx * 0.11, compassLocalY);
+  const ndx = northDirPt.x - cx;
+  const ndy = northDirPt.y - cy;
+  const nLen = Math.hypot(ndx, ndy) || 1;
+  const nux = ndx / nLen;
+  const nuy = ndy / nLen;
+  const edx = eastDirPt.x - cx;
+  const edy = eastDirPt.y - cy;
+  const eLen = Math.hypot(edx, edy) || 1;
+  const eux = edx / eLen;
+  const euy = edy / eLen;
+
+  // Low-key dark enameled slate-bronze dial disc + aged-brass bezel ring (maxGray < 120)
+  ctx.fillStyle = '#2B241D';
+  ctx.beginPath();
+  traceEllipseSafe(ctx, cx, cy, compassR * 0.94, compassR * 0.84, 0);
+  ctx.fill();
+  ctx.strokeStyle = BRASS_DECORATIVE.base;
+  ctx.lineWidth = Math.max(1.6, compassR * 0.08);
   ctx.beginPath();
   traceEllipseSafe(ctx, cx, cy, compassR, compassR * 0.88, 0);
   ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - compassR * 1.12);
-  ctx.lineTo(cx, cy + compassR * 1.12);
-  ctx.moveTo(cx - compassR * 1.18, cy);
-  ctx.lineTo(cx + compassR * 1.18, cy);
-  ctx.stroke();
 
+  // 4-point cardinal star rays following tray turn
+  const northTip = { x: cx + nux * compassR * 1.08, y: cy + nuy * compassR * 1.08 };
+  const southTip = { x: cx - nux * compassR * 0.96, y: cy - nuy * compassR * 0.96 };
+  const eastTip = { x: cx + eux * compassR * 0.96, y: cy + euy * compassR * 0.96 };
+  const westTip = { x: cx - eux * compassR * 0.96, y: cy - euy * compassR * 0.96 };
+  const wRay = compassR * 0.16;
+
+  ctx.fillStyle = BRASS_DECORATIVE.base;
+  ctx.beginPath();
+  ctx.moveTo(southTip.x, southTip.y);
+  ctx.lineTo(cx + eux * wRay, cy + euy * wRay);
+  ctx.lineTo(cx - eux * wRay, cy - euy * wRay);
+  ctx.closePath();
+  ctx.moveTo(eastTip.x, eastTip.y);
+  ctx.lineTo(cx + nux * wRay, cy + nuy * wRay);
+  ctx.lineTo(cx - nux * wRay, cy - nuy * wRay);
+  ctx.closePath();
+  ctx.moveTo(westTip.x, westTip.y);
+  ctx.lineTo(cx + nux * wRay, cy + nuy * wRay);
+  ctx.lineTo(cx - nux * wRay, cy - nuy * wRay);
+  ctx.closePath();
+  ctx.fill();
+
+  // Distinct North index arrowhead/diamond silhouette (low-key brushed brass catch keeping maxGray < 120)
+  const veilBrassHighlight = '#7E6B4D';
+  ctx.fillStyle = veilBrassHighlight;
+  ctx.beginPath();
+  ctx.moveTo(northTip.x, northTip.y);
+  ctx.lineTo(cx + eux * wRay * 1.35 + nux * compassR * 0.18, cy + euy * wRay * 1.35 + nuy * compassR * 0.18);
+  ctx.lineTo(cx, cy);
+  ctx.lineTo(cx - eux * wRay * 1.35 + nux * compassR * 0.18, cy - euy * wRay * 1.35 + nuy * compassR * 0.18);
+  ctx.closePath();
+  ctx.fill();
+
+  // Center jewel pivot
+  ctx.fillStyle = BRASS_DECORATIVE.crevice;
+  ctx.beginPath();
+  ctx.arc(cx, cy, Math.max(2, compassR * 0.13), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Matte-brass pull latch projected cleanly from the turned tray (South/West/North/East)
+  const pullLocalW = Math.max(40, outerPx * 0.24);
+  const pullLocalH = Math.max(11, outerPx * 0.056);
+  const pullLocalY = outerPx - bezelPx - 14 + latchOffsetY;
+  const pullOuterQ = projectLidQuad(
+    half - pullLocalW * 0.5 - 2,
+    pullLocalY - pullLocalH * 0.5 - 2,
+    half + pullLocalW * 0.5 + 2,
+    pullLocalY + pullLocalH * 0.5 + 2,
+  );
+  const pullBodyQ = projectLidQuad(
+    half - pullLocalW * 0.5,
+    pullLocalY - pullLocalH * 0.5,
+    half + pullLocalW * 0.5,
+    pullLocalY + pullLocalH * 0.5,
+  );
+  const pullHiQ = projectLidQuad(
+    half - pullLocalW * 0.5 + 1,
+    pullLocalY - pullLocalH * 0.5 + 1,
+    half + pullLocalW * 0.5 - 1,
+    pullLocalY - pullLocalH * 0.5 + Math.max(2, pullLocalH * 0.34),
+  );
+  fillQuad(ctx, pullOuterQ[0], pullOuterQ[1], pullOuterQ[2], pullOuterQ[3], BRASS_DECORATIVE.crevice);
+  fillQuad(ctx, pullBodyQ[0], pullBodyQ[1], pullBodyQ[2], pullBodyQ[3], BRASS_DECORATIVE.base);
+  fillQuad(ctx, pullHiQ[0], pullHiQ[1], pullHiQ[2], pullHiQ[3], veilBrassHighlight);
+  const pullCenter = projectLidPt(half, pullLocalY);
+
+  // Upright Daily nameplate plaque positioned cleanly in lower-center clear of turned compass & pull (W3-S3-07)
   if (dailyDateStr) {
-    ctx.fillStyle = '#EDEAE2';
-    ctx.font = `700 ${Math.max(11, Math.round(m.bottomW * 0.035))}px ui-monospace, monospace`;
+    const dpY = rot === 2 ? outerPx * 0.77 : outerPx * 0.73;
+    const dp = project25DPoint(half, dpY, layout, lidZ, m);
+    const px = dp.x;
+    const py = dp.y - slideLift;
+    const fontPx = Math.max(10, Math.round(m.bottomW * 0.032));
+    const plaqueW = Math.min(m.bottomW * 0.58, Math.max(126, fontPx * 13.5));
+    const plaqueH = Math.max(18, fontPx + 8);
+    ctx.fillStyle = '#2A1F16';
+    ctx.fillRect(px - plaqueW * 0.5, py - plaqueH * 0.5, plaqueW, plaqueH);
+    ctx.strokeStyle = 'rgba(122, 102, 68, 0.65)';
+    ctx.lineWidth = 1.1;
+    ctx.strokeRect(px - plaqueW * 0.5 + 0.5, py - plaqueH * 0.5 + 0.5, plaqueW - 1, plaqueH - 1);
+    ctx.fillStyle = 'rgba(176, 162, 134, 0.92)';
+    ctx.font = `700 ${fontPx}px ui-monospace, monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`DAILY · ${dailyDateStr}`, cx, cy + compassR + 18);
+    ctx.fillText(`DAILY · ${dailyDateStr}`, px, py + 0.5);
   }
-
-  // Centered matte-brass pull latch riding latchOffsetY
-  const lp = project25DPoint(outerPx * 0.5, outerPx - bezelPx - 14, layout, lidZ, m);
-  const latchW = Math.max(46, m.bottomW * 0.24);
-  const latchH = Math.max(13, m.bottomW * 0.056);
-  const latchX = lp.x - latchW * 0.5;
-  const latchY = lp.y - slideLift - latchH * 0.5 + latchOffsetY;
-  ctx.fillStyle = BRASS_DECORATIVE.crevice;
-  ctx.fillRect(latchX - 2, latchY - 2, latchW + 4, latchH + 4);
-  ctx.fillStyle = BRASS_DECORATIVE.base;
-  ctx.fillRect(latchX, latchY, latchW, latchH);
-  ctx.fillStyle = BRASS_DECORATIVE.highlight;
-  ctx.fillRect(latchX + 1, latchY + 1, latchW - 2, Math.max(2, latchH * 0.32));
 
   ctx.restore();
   strokeQuad(ctx, shifted[0], shifted[1], shifted[2], shifted[3], BRASS_DECORATIVE.base, 1.25);
   ctx.restore();
+
+  return {
+    rotation: rot,
+    slatOrientation: rot % 2 === 0 ? 'horizontal' : 'vertical',
+    compassCenter: { x: cx, y: cy },
+    northTip,
+    pullCenter: { x: pullCenter.x, y: pullCenter.y },
+  };
 }
 
 // ── Tier-2 Offscreen Atlases (KIT-01: Shared drawOctagonBevel + Dual-Scale Glyphs) ──
@@ -2745,6 +2856,8 @@ function disposeCanvas(c) {
   c.height = 0;
 }
 
+let cachedDecodedPropSprites = null;
+
 // ── Main Angled 2.5D Tray Renderer (Sleeping 0 Hz rAF, Zero shadowBlur) ──────
 export function createTrayRenderer(options = {}) {
   const clock = options.clock || gameClock;
@@ -2780,16 +2893,16 @@ export function createTrayRenderer(options = {}) {
   let bakedPlan = plan;
   let bakedLayout = layout;
   let tableArtImage = options.tableArtImage || null;
-  let propSpriteImages = options.propSpriteImages || null;
+  const artDisabled =
+    options.artDisabled === true ||
+    (typeof window !== 'undefined' && /(?:^|[?&])art=0(?:&|$)/i.test(window?.location?.search || ''));
+  let propSpriteImages = options.propSpriteImages || (!artDisabled ? cachedDecodedPropSprites : null) || null;
   let propSpritesLoaded = Boolean(
     propSpriteImages &&
     isSpriteReady(propSpriteImages.quartzCluster) &&
     isSpriteReady(propSpriteImages.brassLoupe) &&
     isSpriteReady(propSpriteImages.fieldJournal),
   );
-  const artDisabled =
-    options.artDisabled === true ||
-    (typeof window !== 'undefined' && /(?:^|[?&])art=0(?:&|$)/i.test(window?.location?.search || ''));
 
   const initCount = layout.gridSize * layout.gridSize;
   let board = {
@@ -2856,6 +2969,7 @@ export function createTrayRenderer(options = {}) {
     lastFrameCubeDraws: 0,
     lastFrameGlyphDraws: 0,
     lastFrameVeiled: false,
+    lastFrameVeilRotation: 0,
     ghostTraceVisible: false,
     lastFrameOnQuartzColors: [],
   };
@@ -3191,16 +3305,29 @@ export function createTrayRenderer(options = {}) {
     ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
     ctx.clearRect(0, 0, layout.width, layout.height);
 
-    // Hard Zero-Leak Veil Render Gate (CD-WF1-13, T5): 0 cube pixels painted!
+    // Hard Zero-Leak Veil Render Gate (CD-WF1-13, T5, W3-S3-07): 0 cube pixels painted!
+    // Reuses ONLY the clean cube-free trayBaseCanvas (desk + props + cedar frame, never a prior board frame!)
     if (isVeiled) {
+      const veilRot = normalizeRotation(frame.rotation ?? board.rotation);
+      if (trayBaseCanvas) {
+        ctx.drawImage(
+          trayBaseCanvas,
+          0, 0, bakedPlan.trayBaseW, bakedPlan.trayBaseH,
+          0, 0, layout.width, layout.height,
+        );
+      }
       drawVeilShutter(ctx, layout, {
         openProgress: 0,
         latchOffsetY: frame.latchOffsetY,
         dailyDateStr: board.dailyDateStr,
         ruleset: board.ruleset,
         seed: board.seed,
+        rotation: veilRot,
         tableArtImage,
+        propSpriteImages,
+        skipBackdrop: Boolean(trayBaseCanvas),
       });
+      stats.lastFrameVeilRotation = veilRot;
       stats.lastFrameOnQuartzColors = [];
       stats.ghostTraceVisible = false;
       ctx.restore();
@@ -3500,8 +3627,10 @@ export function createTrayRenderer(options = {}) {
         dailyDateStr: board.dailyDateStr,
         ruleset: board.ruleset,
         seed: board.seed,
+        rotation: trayRot,
         skipBackdrop: true,
       });
+      stats.lastFrameVeilRotation = trayRot;
     }
 
     stats.lastFrameOnQuartzColors = Array.from(onQuartzColorSet);
@@ -3867,6 +3996,7 @@ export function createTrayRenderer(options = {}) {
       lastFrameCubeDraws: stats.lastFrameCubeDraws,
       lastFrameGlyphDraws: stats.lastFrameGlyphDraws,
       lastFrameVeiled: stats.lastFrameVeiled,
+      veilRotation: stats.lastFrameVeilRotation,
       ghostTraceVisible: stats.ghostTraceVisible,
       veiled: forceVeiled || Boolean(rig && rig.isVeiled()),
       tumbleActive: tumble.active,
@@ -3917,6 +4047,7 @@ export function createTrayRenderer(options = {}) {
       remaining--;
       if (remaining > 0 || destroyed) return;
       if (keys.every((k) => isSpriteReady(loaded[k]))) {
+        cachedDecodedPropSprites = loaded;
         propSpriteImages = loaded;
         propSpritesLoaded = true;
         rebuildAtlases();
