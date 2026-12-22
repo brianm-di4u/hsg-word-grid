@@ -1831,41 +1831,125 @@ export function estimateWebglGpuVram({
   textures = [],
   atlasTextures = [],
   shadowMapSize = 0,
+  shadowColorFormat = 'R8',
+  shadowColorBpp = null,
+  shadowDepthBits = 24,
   drawingWidth = 0,
   drawingHeight = 0,
   transmissionScale = 0,
+  transmissionSamples = 4,
+  transmissionHalfFloat = true,
 } = {}) {
-  const atlasSet = new Set();
+  const seenTex = new Set();
+  const seenImages = new Set();
+  const trackUniqueTex = (t) => {
+    if (!t || seenTex.has(t)) return false;
+    seenTex.add(t);
+    const img = t.image;
+    if (img && typeof img === 'object') {
+      if (seenImages.has(img)) return false;
+      seenImages.add(img);
+    }
+    return true;
+  };
+
   let atlasGpuVramBytes = 0;
+  let trackedAtlasCount = 0;
   for (const t of atlasTextures) {
-    if (!t || atlasSet.has(t)) continue;
-    atlasSet.add(t);
+    if (!trackUniqueTex(t)) continue;
+    trackedAtlasCount++;
     atlasGpuVramBytes += estimateTextureGpuBytes(t);
   }
-  const seen = new Set(atlasSet);
   let pbrTextureVramBytes = 0;
+  let trackedPbrCount = 0;
   for (const t of textures) {
-    if (!t || seen.has(t)) continue;
-    seen.add(t);
+    if (!trackUniqueTex(t)) continue;
+    trackedPbrCount++;
     pbrTextureVramBytes += estimateTextureGpuBytes(t);
   }
+
   const sm = Math.max(0, Math.round(Number(shadowMapSize) || 0));
-  const shadowMapVramBytes = sm > 0 ? sm * sm * 4 : 0;
+  const depthBitsNum = Number(shadowDepthBits);
+  if (sm > 0 && (!Number.isFinite(depthBitsNum) || depthBitsNum <= 0)) {
+    throw new Error('W3-P-N02: active shadow map must include non-zero depth attachment (shadowDepthBits > 0)');
+  }
+  const colorFmtNorm = typeof shadowColorFormat === 'string' ? shadowColorFormat.toUpperCase() : 'R8';
+  const resolvedShadowColorBpp = Number.isFinite(Number(shadowColorBpp)) && shadowColorBpp !== null
+    ? Math.max(0, Number(shadowColorBpp))
+    : (colorFmtNorm === 'RGBA8' ? 4 : colorFmtNorm === 'RG8' ? 2 : colorFmtNorm === 'NONE' ? 0 : 1);
+  const resolvedShadowDepthBpp = sm > 0 ? Math.max(2, depthBitsNum / 8) : 0;
+  const shadowMapColorVramBytes = sm > 0 ? Math.round(sm * sm * resolvedShadowColorBpp) : 0;
+  const shadowMapDepthVramBytes = sm > 0 ? Math.round(sm * sm * resolvedShadowDepthBpp) : 0;
+  const shadowMapVramBytes = shadowMapColorVramBytes + shadowMapDepthVramBytes;
+
   const dw = Math.max(0, Math.round(Number(drawingWidth) || 0));
   const dh = Math.max(0, Math.round(Number(drawingHeight) || 0));
   // Backbuffer RGBA8 (4B) + Depth24/Stencil8 (4B) + MSAA resolve working attachment (4B) = 12 B/px
-  const renderbufferVramBytes = dw > 0 && dh > 0 ? dw * dh * 12 : 0;
+  const backbufferColorBytes = dw > 0 && dh > 0 ? dw * dh * 4 : 0;
+  const backbufferDepthStencilBytes = dw > 0 && dh > 0 ? dw * dh * 4 : 0;
+  const backbufferMsaaResolveBytes = dw > 0 && dh > 0 ? dw * dh * 4 : 0;
+  const renderbufferVramBytes = backbufferColorBytes + backbufferDepthStencilBytes + backbufferMsaaResolveBytes;
+
+  // Three.js WebGLRenderer transmissionRenderTarget (three.module.js:18053-18064, 13122-13157):
+  // mipped RGBA16F resolve texture (8 B/px * 4/3) + samples * (color renderbuffer + D24S8 depth renderbuffer).
   const tScale = Math.max(0, Number(transmissionScale) || 0);
-  const transmissionVramBytes = tScale > 0 && dw > 0 && dh > 0
-    ? Math.round(Math.max(1, Math.round(dw * tScale)) * Math.max(1, Math.round(dh * tScale)) * 8 * (4 / 3))
-    : 0;
+  const tSamples = Math.max(0, Math.round(Number(transmissionSamples) ?? 4));
+  const tColorBpp = transmissionHalfFloat === false ? 4 : 8;
+  const tw = tScale > 0 && dw > 0 ? Math.max(1, Math.floor(dw * tScale)) : 0;
+  const th = tScale > 0 && dh > 0 ? Math.max(1, Math.floor(dh * tScale)) : 0;
+  const transmissionResolveVramBytes = tw > 0 && th > 0 ? Math.round(tw * th * tColorBpp * (4 / 3)) : 0;
+  const transmissionMsaaColorVramBytes = tw > 0 && th > 0 && tSamples > 0 ? tw * th * tColorBpp * tSamples : 0;
+  const transmissionMsaaDepthVramBytes = tw > 0 && th > 0 && tSamples > 0 ? tw * th * 4 * tSamples : 0;
+  const transmissionVramBytes =
+    transmissionResolveVramBytes + transmissionMsaaColorVramBytes + transmissionMsaaDepthVramBytes;
+
+  const attachments = [];
+  if (dw > 0 && dh > 0) {
+    attachments.push(
+      { name: 'backbuffer_color', width: dw, height: dh, format: 'RGBA8', samples: 1, mips: false, bytes: backbufferColorBytes },
+      { name: 'backbuffer_depth_stencil', width: dw, height: dh, format: 'DEPTH24_STENCIL8', samples: 1, mips: false, bytes: backbufferDepthStencilBytes },
+      { name: 'backbuffer_msaa_resolve', width: dw, height: dh, format: 'RGBA8_RESOLVE', samples: 1, mips: false, bytes: backbufferMsaaResolveBytes },
+    );
+  }
+  if (sm > 0) {
+    attachments.push(
+      { name: 'shadow_color', width: sm, height: sm, format: colorFmtNorm, samples: 1, mips: false, bytes: shadowMapColorVramBytes },
+      { name: 'shadow_depth', width: sm, height: sm, format: `DEPTH_COMPONENT${Math.round(depthBitsNum)}`, samples: 1, mips: false, bytes: shadowMapDepthVramBytes },
+    );
+  }
+  if (tw > 0 && th > 0) {
+    const tFmt = transmissionHalfFloat === false ? 'RGBA8' : 'RGBA16F';
+    attachments.push(
+      { name: 'transmission_resolve', width: tw, height: th, format: tFmt, samples: 1, mips: true, bytes: transmissionResolveVramBytes },
+    );
+    if (tSamples > 0) {
+      attachments.push(
+        { name: 'transmission_msaa_color', width: tw, height: th, format: tFmt, samples: tSamples, mips: false, bytes: transmissionMsaaColorVramBytes },
+        { name: 'transmission_msaa_depth', width: tw, height: th, format: 'DEPTH24_STENCIL8', samples: tSamples, mips: false, bytes: transmissionMsaaDepthVramBytes },
+      );
+    }
+  }
+  if (atlasGpuVramBytes > 0) {
+    attachments.push({ name: 'glyph_atlases', count: trackedAtlasCount, format: 'RGBA8', samples: 1, mips: true, bytes: atlasGpuVramBytes });
+  }
+  if (pbrTextureVramBytes > 0) {
+    attachments.push({ name: 'pbr_and_env_textures', count: trackedPbrCount, format: 'MIXED_RGBA8_RGBA16F', samples: 1, mips: true, bytes: pbrTextureVramBytes });
+  }
+
   return {
     atlasGpuVramBytes,
     pbrTextureVramBytes,
+    shadowMapColorFormat: sm > 0 ? colorFmtNorm : 'NONE',
+    shadowMapColorVramBytes,
+    shadowMapDepthVramBytes,
     shadowMapVramBytes,
     renderbufferVramBytes,
+    transmissionResolveVramBytes,
+    transmissionMsaaColorVramBytes,
+    transmissionMsaaDepthVramBytes,
     transmissionVramBytes,
-    trackedTextureCount: seen.size,
+    trackedTextureCount: trackedAtlasCount + trackedPbrCount,
+    attachments,
     estimatedTotalGpuVramBytes:
       atlasGpuVramBytes + pbrTextureVramBytes + shadowMapVramBytes + renderbufferVramBytes + transmissionVramBytes,
   };
@@ -3313,7 +3397,8 @@ export function createBoard3DRenderer(options = {}) {
   renderer.shadowMap.type = THREE.PCFShadowMap;
 
   let currentQualityTier = options.qualityTier === 'high' ? 'high' : 'ultra';
-  renderer.transmissionResolutionScale = currentQualityTier === 'ultra' ? 0.5 : 0.4;
+  const baseTransmissionScaleForTier = (tier) => (tier === 'ultra' ? 0.28 : 0.24);
+  renderer.transmissionResolutionScale = baseTransmissionScaleForTier(currentQualityTier);
   const getQualityConfig = () => QUALITY_TIERS[currentQualityTier];
   const maxGpuAniso = renderer?.capabilities?.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
   const currentAniso = () => Math.min(getQualityConfig().maxAnisotropy, maxGpuAniso);
@@ -3359,6 +3444,53 @@ export function createBoard3DRenderer(options = {}) {
     return newTex;
   };
 
+  // W3-P-N02: Pre-allocate compact R8 (1 B/px) + DEPTH_COMPONENT24 (3 B/px) shadow render target
+  // instead of stock WebGLShadowMap's unused RGBA8 (4 B/px) + DEPTH_COMPONENT24 (3 B/px), saving
+  // 12 MiB real GPU VRAM on Ultra 2048^2 and 3 MiB on High 1024^2 with identical PCF shadows.
+  const disposeShadowTarget = (shadow) => {
+    if (!shadow) return;
+    if (shadow.map) {
+      if (shadow.map.depthTexture) {
+        shadow.map.depthTexture.dispose();
+        shadow.map.depthTexture = null;
+      }
+      shadow.map.dispose();
+      shadow.map = null;
+    }
+    if (shadow.mapPass) {
+      if (shadow.mapPass.depthTexture) {
+        shadow.mapPass.depthTexture.dispose();
+        shadow.mapPass.depthTexture = null;
+      }
+      shadow.mapPass.dispose();
+      shadow.mapPass = null;
+    }
+  };
+  const allocateCompactShadowMap = (light, size) => {
+    const sm = Math.max(1, Math.round(Number(size) || 1024));
+    disposeShadowTarget(light.shadow);
+    const rt = new THREE.WebGLRenderTarget(sm, sm, {
+      format: THREE.RedFormat,
+      type: THREE.UnsignedByteType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      generateMipmaps: false,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    const dt = new THREE.DepthTexture(sm, sm, THREE.UnsignedIntType);
+    dt.name = `${light.name || 'keyLight'}.shadowMap`;
+    dt.format = THREE.DepthFormat;
+    dt.compareFunction = THREE.LessEqualCompare;
+    dt.minFilter = THREE.LinearFilter;
+    dt.magFilter = THREE.LinearFilter;
+    rt.depthTexture = dt;
+    light.shadow.mapSize.set(sm, sm);
+    light.shadow.map = rt;
+    light.shadow.needsUpdate = true;
+    return rt;
+  };
+
   // Camera
   const camera = new THREE.PerspectiveCamera(CAMERA_CONFIG.fovDesktop, 1, CAMERA_CONFIG.near, CAMERA_CONFIG.far);
 
@@ -3369,11 +3501,12 @@ export function createBoard3DRenderer(options = {}) {
 
   // 2) Warm 315-deg NW golden lantern/sunbeam SpotLight centered on sluice tray & props with natural pool falloff
   const keyLight = new THREE.SpotLight(0xfff1dc, 4.05, 28, 0.50, 0.80, 0.42);
+  keyLight.name = 'keyLight';
   keyLight.position.set(-4.2, 13.4, -4.4);
   keyLight.target.position.set(0.08, 0.1, 0.10);
   keyLight.castShadow = true;
   const smInit = getQualityConfig().shadowMapSize;
-  keyLight.shadow.mapSize.set(smInit, smInit);
+  allocateCompactShadowMap(keyLight, smInit);
   keyLight.shadow.camera.near = 4;
   keyLight.shadow.camera.far = 32;
   keyLight.shadow.bias = -0.00035;
@@ -3404,7 +3537,9 @@ export function createBoard3DRenderer(options = {}) {
   let notebookCoverTex = trackTex(buildNotebookCoverTex(doc, renderer, aniso0));
   let compassDialTex = trackTex(buildCompassDialTex(doc, renderer, false, aniso0));
   const lidCompassDialTex = trackTex(buildCompassDialTex(doc, renderer, true, aniso0));
-  let floorBumpTex = trackTex(buildPocketFloorBumpTex(doc, renderer, 4, aniso0));
+  let floorBumpTex = getQualityConfig().useBumpMaps
+    ? trackTex(buildPocketFloorBumpTex(doc, renderer, 4, aniso0))
+    : null;
 
   const tableMat = registerBumpMat(
     registerEnvMat(
@@ -3425,10 +3560,10 @@ export function createBoard3DRenderer(options = {}) {
   tableMesh.receiveShadow = true;
   scene.add(tableMesh);
 
-  // W6-S4-05: Soft #1F3324 radial vignette feathering portrait/compact mobile stage edges into Ouachita pine backdrop
-  const portraitFeatherTex = trackTex(buildPortraitFeatherTex(doc, renderer));
+  // W6-S4-05 / W3-P-N02: Lazily allocate portrait edge-feather vignette ONLY when portrait/compact feather is active
+  let portraitFeatherTex = null;
   const portraitFeatherMat = new THREE.MeshBasicMaterial({
-    map: portraitFeatherTex,
+    map: null,
     transparent: true,
     depthWrite: false,
     toneMapped: false,
@@ -3837,10 +3972,10 @@ export function createBoard3DRenderer(options = {}) {
     () => cedarBumpTex,
     0.010,
   );
-  // W6-S4-04: Dedicated upright center inlaid Daily nameplate material (cedar_lid_plate) & inlaid brass rim
+  // W6-S4-04 / W3-P-N02: Dedicated upright center inlaid Daily nameplate material (allocated ONLY for Daily Dig!)
   const veilDailyPlateMat = registerEnvMat(
     new THREE.MeshStandardMaterial({
-      map: trackTex(buildDailyLidPlateTex(doc, renderer, initDailyDateStr, aniso0)),
+      map: initDailyDateStr ? trackTex(buildDailyLidPlateTex(doc, renderer, initDailyDateStr, aniso0)) : null,
       roughness: 0.82,
       metalness: 0.04,
       vertexColors: true,
@@ -4229,6 +4364,9 @@ export function createBoard3DRenderer(options = {}) {
   let tableArtLoaded = Boolean(options.tableArtImage);
   let pbrTexturesLoaded = false;
   let pbrTextureCount = 0;
+  let activeGpuPbrTextureCount = 0;
+  let reclaimedHiddenTextureCount = 0;
+  let cachedPbrMap = null;
   let deskPbrLoaded = false;
   const stats = {
     renderFrames: 0,
@@ -4258,6 +4396,10 @@ export function createBoard3DRenderer(options = {}) {
   };
   const handleContextRestored = (e) => {
     if (destroyed) return;
+    allocateCompactShadowMap(keyLight, getQualityConfig().shadowMapSize);
+    for (const tex of anisoTextures) tex.needsUpdate = true;
+    studioEnvTex.needsUpdate = true;
+    renderFrame();
     if (onContextRestored) onContextRestored(e);
   };
   canvas.addEventListener?.('webglcontextlost', handleContextLost, false);
@@ -4387,8 +4529,13 @@ export function createBoard3DRenderer(options = {}) {
 
     // 1. Rebuild pocket floor diffuse & recessed groove bump textures for N x N grid
     floorMat.map = swapTex(floorMat.map, buildPocketFloorTex(doc, renderer, state.gridSize, aniso));
-    floorBumpTex = swapTex(floorBumpTex, buildPocketFloorBumpTex(doc, renderer, state.gridSize, aniso));
-    floorMat.bumpMap = getQualityConfig().useBumpMaps ? floorBumpTex : null;
+    if (getQualityConfig().useBumpMaps) {
+      floorBumpTex = swapTex(floorBumpTex, buildPocketFloorBumpTex(doc, renderer, state.gridSize, aniso));
+      floorMat.bumpMap = floorBumpTex;
+    } else {
+      floorBumpTex = swapTex(floorBumpTex, null);
+      floorMat.bumpMap = null;
+    }
     floorMat.needsUpdate = true;
 
     disposeGridInstancedPools();
@@ -4574,6 +4721,17 @@ export function createBoard3DRenderer(options = {}) {
     camDist = fit.camDist;
     lastFraming = { isCompactSquare, isPortrait, fitHalf: fit.fitHalf };
     const usePortraitFeather = isCompactSquare || isPortrait;
+    if (usePortraitFeather) {
+      if (!portraitFeatherTex) {
+        portraitFeatherTex = trackTex(buildPortraitFeatherTex(doc, renderer));
+        portraitFeatherMat.map = portraitFeatherTex;
+        portraitFeatherMat.needsUpdate = true;
+      }
+    } else if (portraitFeatherTex) {
+      portraitFeatherTex = swapTex(portraitFeatherTex, null);
+      portraitFeatherMat.map = null;
+      portraitFeatherMat.needsUpdate = true;
+    }
     portraitFeatherMesh.visible = usePortraitFeather;
     scene.background.setHex(usePortraitFeather ? 0x1f3324 : 0x142117);
 
@@ -4595,6 +4753,7 @@ export function createBoard3DRenderer(options = {}) {
     quartzGroup.visible = propsVisibility.quartz;
     loupeGroup.visible = propsVisibility.loupe;
     notebookGroup.visible = propsVisibility.notebook;
+    syncVisiblePropPbrTextures();
   }
 
   // ── Pre-Allocated Zero-Allocation Pools: Conduits, Focus Ring, Glint & Echo (W6-S6-01) ──
@@ -5795,28 +5954,11 @@ export function createBoard3DRenderer(options = {}) {
 
     currentQualityTier = nextTier;
     const qCfg = getQualityConfig();
-    renderer.transmissionResolutionScale = currentQualityTier === 'ultra' ? 0.5 : 0.4;
+    renderer.transmissionResolutionScale = baseTransmissionScaleForTier(currentQualityTier);
 
-    // 1. Live shadow map resolution switch (dispose old render target + depthTexture cleanly -> zero GPU leaks!)
-    if (keyLight.shadow.mapSize.x !== qCfg.shadowMapSize || keyLight.shadow.mapSize.y !== qCfg.shadowMapSize) {
-      if (keyLight.shadow.map) {
-        if (keyLight.shadow.map.depthTexture) {
-          keyLight.shadow.map.depthTexture.dispose();
-          keyLight.shadow.map.depthTexture = null;
-        }
-        keyLight.shadow.map.dispose();
-        keyLight.shadow.map = null;
-      }
-      if (keyLight.shadow.mapPass) {
-        if (keyLight.shadow.mapPass.depthTexture) {
-          keyLight.shadow.mapPass.depthTexture.dispose();
-          keyLight.shadow.mapPass.depthTexture = null;
-        }
-        keyLight.shadow.mapPass.dispose();
-        keyLight.shadow.mapPass = null;
-      }
-      keyLight.shadow.mapSize.set(qCfg.shadowMapSize, qCfg.shadowMapSize);
-      keyLight.shadow.needsUpdate = true;
+    // 1. Live compact R8+Depth24 shadow map switch (disposes old color + depthTexture cleanly -> zero GPU leaks!)
+    if (keyLight.shadow.mapSize.x !== qCfg.shadowMapSize || keyLight.shadow.mapSize.y !== qCfg.shadowMapSize || !keyLight.shadow.map) {
+      allocateCompactShadowMap(keyLight, qCfg.shadowMapSize);
     }
     keyLight.shadow.radius = qCfg.shadowRadius;
 
@@ -5843,7 +5985,14 @@ export function createBoard3DRenderer(options = {}) {
       b.mat.envMapIntensity = b.baseEnv * qCfg.envScale;
     }
 
-    // 5. Procedural bump maps toggle (skip materials that have upgraded to Cycles PBR normal maps)
+    // 5. Procedural bump maps toggle & hidden floorBumpTex reclamation
+    if (qCfg.useBumpMaps) {
+      if (!floorBumpTex) {
+        floorBumpTex = trackTex(buildPocketFloorBumpTex(doc, renderer, state.gridSize, aniso));
+      }
+    } else if (floorBumpTex) {
+      floorBumpTex = swapTex(floorBumpTex, null);
+    }
     for (let i = 0; i < bumpBindings.length; i++) {
       const b = bumpBindings[i];
       const targetBump = (!b.mat.normalMap && qCfg.useBumpMaps) ? b.getTex() : null;
@@ -5887,10 +6036,13 @@ export function createBoard3DRenderer(options = {}) {
     }
     if (typeof next.dailyDateStr === 'string' && next.dailyDateStr !== state.dailyDateStr) {
       state.dailyDateStr = next.dailyDateStr;
-      // W6-S4-04: update ONLY the dedicated upright center nameplate; veilTopMat (slats) & veilFrameMat (outer border) stay unlettered!
-      veilDailyPlateMat.map = swapTex(veilDailyPlateMat.map, buildDailyLidPlateTex(doc, renderer, state.dailyDateStr, currentAniso()));
-      veilDailyPlateMat.needsUpdate = true;
+      // W6-S4-04 / W3-P-N02: allocate Daily lid plate texture ONLY while Daily Dig is active; reclaim otherwise!
       const showPlate = Boolean(state.dailyDateStr);
+      veilDailyPlateMat.map = swapTex(
+        veilDailyPlateMat.map,
+        showPlate ? buildDailyLidPlateTex(doc, renderer, state.dailyDateStr, currentAniso()) : null,
+      );
+      veilDailyPlateMat.needsUpdate = true;
       if (lidDailyPlateMesh) lidDailyPlateMesh.visible = showPlate;
       if (lidDailyFrameMesh) lidDailyFrameMesh.visible = showPlate;
     }
@@ -6101,85 +6253,15 @@ export function createBoard3DRenderer(options = {}) {
       appliedCount++;
     }
 
-    // 5. Pebbled dark saddle-leather & stitched gold-foil 'OUACHITA FIELD ASSAY' journal cover
-    const leaAlb = bindNew(pbrMap['leather-albedo'], { srgb: true, repeatX: 2, repeatY: 2 });
-    const leaNrm = bindNew(pbrMap['leather-normal'], { srgb: false, repeatX: 2, repeatY: 2 });
-    const leaOrm = bindNew(pbrMap['leather-orm'], { srgb: false, repeatX: 2, repeatY: 2 });
-    const covAlb = bindNew(pbrMap['journal-cover-albedo'], { srgb: true, clampEdge: true });
-    if (leaAlb) {
-      if (journalLeatherMat.map && journalLeatherMat.map !== leaAlb) retire(journalLeatherMat.map);
-      journalLeatherMat.map = leaAlb;
-      journalLeatherMat.color.setHex(0xffffff);
-      appliedCount++;
-    }
-    if (covAlb) {
-      retire(notebookCoverTex);
-      notebookCoverTex = covAlb;
-      journalTopMat.map = covAlb;
-      journalTopMat.color.setHex(0xffffff);
-      appliedCount++;
-    }
-    if (leaNrm) {
-      retire(leatherBumpTex);
-      leatherBumpTex = null;
-      for (const m of [journalLeatherMat, journalTopMat]) {
-        if (m.normalMap && m.normalMap !== leaNrm) retire(m.normalMap);
-        m.normalMap = leaNrm;
-        m.normalScale.set(0.75, 0.75);
-        m.bumpMap = null;
-      }
-      appliedCount++;
-    }
-    if (leaOrm) {
-      for (const m of [journalLeatherMat, journalTopMat]) {
-        if (m.roughnessMap && m.roughnessMap !== leaOrm) retire(m.roughnessMap);
-        m.roughnessMap = leaOrm;
-        m.aoMap = leaOrm;
-        m.aoMapIntensity = 0.55;
-        m.roughness = 1.0;
-      }
-      appliedCount++;
-    }
-    if (leaAlb || covAlb || leaNrm || leaOrm) {
-      journalLeatherMat.needsUpdate = true;
-      journalTopMat.needsUpdate = true;
-    }
-
-    // 6. Mossy stratified Ouachita Bigfork Chert / shale rock matrix (100% retiring leatherBumpTex!)
-    const shAlb = bindNew(pbrMap['shale-albedo'], { srgb: true, repeatX: 2, repeatY: 2 });
-    const shNrm = bindNew(pbrMap['shale-normal'], { srgb: false, repeatX: 2, repeatY: 2 });
-    const shOrm = bindNew(pbrMap['shale-orm'], { srgb: false, repeatX: 2, repeatY: 2 });
-    if (shAlb) {
-      if (shaleMatrixMat.map && shaleMatrixMat.map !== shAlb) retire(shaleMatrixMat.map);
-      shaleMatrixMat.map = shAlb;
-      shaleMatrixMat.color.setHex(0xffffff);
-      appliedCount++;
-    }
-    if (shNrm) {
-      if (shaleMatrixMat.normalMap && shaleMatrixMat.normalMap !== shNrm) retire(shaleMatrixMat.normalMap);
-      shaleMatrixMat.normalMap = shNrm;
-      shaleMatrixMat.normalScale.set(1.15, 1.15);
-      shaleMatrixMat.bumpMap = null;
-      appliedCount++;
-    }
-    if (shOrm) {
-      if (shaleMatrixMat.roughnessMap && shaleMatrixMat.roughnessMap !== shOrm) retire(shaleMatrixMat.roughnessMap);
-      shaleMatrixMat.roughnessMap = shOrm;
-      shaleMatrixMat.aoMap = shOrm;
-      shaleMatrixMat.aoMapIntensity = 0.65;
-      shaleMatrixMat.roughness = 1.0;
-      appliedCount++;
-    }
-    if (shAlb || shNrm || shOrm) shaleMatrixMat.needsUpdate = true;
-
-    // 7. Authentic horizontal Mount Ida quartz growth-striation normal map on clear crystal spires
-    const qNrm = bindNew(pbrMap['quartz-normal'], { srgb: false, repeatX: 1, repeatY: 2 });
-    if (qNrm) {
-      if (clearQuartzCrystalMat.normalMap && clearQuartzCrystalMat.normalMap !== qNrm) retire(clearQuartzCrystalMat.normalMap);
-      clearQuartzCrystalMat.normalMap = qNrm;
-      clearQuartzCrystalMat.normalScale.set(0.26, 0.26);
-      clearQuartzCrystalMat.needsUpdate = true;
-      appliedCount++;
+    // 5..7. Workbench prop PBR textures (journal/leather + shale/quartz) are hydrated ONLY while
+    // their parent prop group is visible, reclaiming up to 4.67 MiB on narrow/mobile viewports!
+    cachedPbrMap = { ...pbrMap };
+    const propKeys = [
+      'leather-albedo', 'leather-normal', 'leather-orm', 'journal-cover-albedo',
+      'shale-albedo', 'shale-normal', 'shale-orm', 'quartz-normal',
+    ];
+    for (const k of propKeys) {
+      if (pbrMap[k]) appliedCount++;
     }
 
     // Dispose all replaced procedural placeholder textures cleanly once
@@ -6189,6 +6271,8 @@ export function createBoard3DRenderer(options = {}) {
       }
     }
 
+    syncVisiblePropPbrTextures();
+
     if (appliedCount > 0) {
       pbrTexturesLoaded = true;
       pbrTextureCount = appliedCount;
@@ -6196,6 +6280,162 @@ export function createBoard3DRenderer(options = {}) {
       return true;
     }
     return false;
+  }
+
+  function syncVisiblePropPbrTextures() {
+    if (destroyed) return;
+    const aniso = currentAniso();
+    const toDispose = new Set();
+    const retire = (oldTex) => {
+      if (oldTex) {
+        anisoTextures.delete(oldTex);
+        toDispose.add(oldTex);
+      }
+    };
+    const bindNew = (img, opts) => (img ? trackTex(makeImagePbrTexture(img, renderer, { ...opts, anisoCap: aniso })) : null);
+    let reclaimedProps = 0;
+
+    // Group 5: Field journal leather + gold-foil cover (only uploaded while propsVisibility.notebook === true)
+    if (propsVisibility.notebook) {
+      if (cachedPbrMap) {
+        if (!journalLeatherMat.map && cachedPbrMap['leather-albedo']) {
+          journalLeatherMat.map = bindNew(cachedPbrMap['leather-albedo'], { srgb: true, repeatX: 2, repeatY: 2 });
+          journalLeatherMat.color.setHex(0xffffff);
+          journalLeatherMat.needsUpdate = true;
+        }
+        if ((!journalTopMat.map || journalTopMat.map === notebookCoverTex) && cachedPbrMap['journal-cover-albedo']) {
+          if (notebookCoverTex && notebookCoverTex.image !== cachedPbrMap['journal-cover-albedo']) {
+            retire(notebookCoverTex);
+            notebookCoverTex = null;
+          }
+          if (!journalTopMat.map) {
+            const covAlb = bindNew(cachedPbrMap['journal-cover-albedo'], { srgb: true, clampEdge: true });
+            notebookCoverTex = covAlb;
+            journalTopMat.map = covAlb;
+            journalTopMat.color.setHex(0xffffff);
+            journalTopMat.needsUpdate = true;
+          }
+        }
+        if (!journalLeatherMat.normalMap && cachedPbrMap['leather-normal']) {
+          retire(leatherBumpTex);
+          leatherBumpTex = null;
+          const leaNrm = bindNew(cachedPbrMap['leather-normal'], { srgb: false, repeatX: 2, repeatY: 2 });
+          for (const m of [journalLeatherMat, journalTopMat]) {
+            m.normalMap = leaNrm;
+            m.normalScale.set(0.75, 0.75);
+            m.bumpMap = null;
+            m.needsUpdate = true;
+          }
+        }
+        if (!journalLeatherMat.roughnessMap && cachedPbrMap['leather-orm']) {
+          const leaOrm = bindNew(cachedPbrMap['leather-orm'], { srgb: false, repeatX: 2, repeatY: 2 });
+          for (const m of [journalLeatherMat, journalTopMat]) {
+            m.roughnessMap = leaOrm;
+            m.aoMap = leaOrm;
+            m.aoMapIntensity = 0.55;
+            m.roughness = 1.0;
+            m.needsUpdate = true;
+          }
+        }
+      } else if (!journalTopMat.map) {
+        notebookCoverTex = trackTex(buildNotebookCoverTex(doc, renderer, aniso));
+        journalTopMat.map = notebookCoverTex;
+        journalTopMat.needsUpdate = true;
+      }
+    } else {
+      if (journalLeatherMat.map) { retire(journalLeatherMat.map); journalLeatherMat.map = null; journalLeatherMat.needsUpdate = true; reclaimedProps++; }
+      if (journalTopMat.map) { retire(journalTopMat.map); journalTopMat.map = null; journalTopMat.needsUpdate = true; reclaimedProps++; }
+      if (notebookCoverTex) { retire(notebookCoverTex); notebookCoverTex = null; }
+      if (journalLeatherMat.normalMap || journalTopMat.normalMap) {
+        retire(journalLeatherMat.normalMap);
+        retire(journalTopMat.normalMap);
+        journalLeatherMat.normalMap = null;
+        journalTopMat.normalMap = null;
+        journalLeatherMat.needsUpdate = true;
+        journalTopMat.needsUpdate = true;
+        reclaimedProps++;
+      }
+      if (journalLeatherMat.roughnessMap || journalTopMat.roughnessMap) {
+        retire(journalLeatherMat.roughnessMap);
+        retire(journalTopMat.roughnessMap);
+        journalLeatherMat.roughnessMap = null;
+        journalLeatherMat.aoMap = null;
+        journalTopMat.roughnessMap = null;
+        journalTopMat.aoMap = null;
+        journalLeatherMat.needsUpdate = true;
+        journalTopMat.needsUpdate = true;
+        reclaimedProps++;
+      }
+      if (leatherBumpTex) {
+        retire(leatherBumpTex);
+        leatherBumpTex = null;
+        journalLeatherMat.bumpMap = null;
+        journalTopMat.bumpMap = null;
+        if (!propsVisibility.quartz) shaleMatrixMat.bumpMap = null;
+      }
+    }
+
+    // Groups 6 & 7: Quartz cluster + Bigfork Chert shale matrix (only uploaded while propsVisibility.quartz === true)
+    if (propsVisibility.quartz) {
+      if (cachedPbrMap) {
+        if (!shaleMatrixMat.map && cachedPbrMap['shale-albedo']) {
+          shaleMatrixMat.map = bindNew(cachedPbrMap['shale-albedo'], { srgb: true, repeatX: 2, repeatY: 2 });
+          shaleMatrixMat.color.setHex(0xffffff);
+          shaleMatrixMat.needsUpdate = true;
+        }
+        if (!shaleMatrixMat.normalMap && cachedPbrMap['shale-normal']) {
+          shaleMatrixMat.normalMap = bindNew(cachedPbrMap['shale-normal'], { srgb: false, repeatX: 2, repeatY: 2 });
+          shaleMatrixMat.normalScale.set(1.15, 1.15);
+          shaleMatrixMat.bumpMap = null;
+          shaleMatrixMat.needsUpdate = true;
+        }
+        if (!shaleMatrixMat.roughnessMap && cachedPbrMap['shale-orm']) {
+          const shOrm = bindNew(cachedPbrMap['shale-orm'], { srgb: false, repeatX: 2, repeatY: 2 });
+          shaleMatrixMat.roughnessMap = shOrm;
+          shaleMatrixMat.aoMap = shOrm;
+          shaleMatrixMat.aoMapIntensity = 0.65;
+          shaleMatrixMat.roughness = 1.0;
+          shaleMatrixMat.needsUpdate = true;
+        }
+        if (!clearQuartzCrystalMat.normalMap && cachedPbrMap['quartz-normal']) {
+          clearQuartzCrystalMat.normalMap = bindNew(cachedPbrMap['quartz-normal'], { srgb: false, repeatX: 1, repeatY: 2 });
+          clearQuartzCrystalMat.normalScale.set(0.26, 0.26);
+          clearQuartzCrystalMat.needsUpdate = true;
+        }
+      }
+    } else {
+      if (shaleMatrixMat.map) { retire(shaleMatrixMat.map); shaleMatrixMat.map = null; shaleMatrixMat.needsUpdate = true; reclaimedProps++; }
+      if (shaleMatrixMat.normalMap) { retire(shaleMatrixMat.normalMap); shaleMatrixMat.normalMap = null; shaleMatrixMat.needsUpdate = true; reclaimedProps++; }
+      if (shaleMatrixMat.roughnessMap) {
+        retire(shaleMatrixMat.roughnessMap);
+        shaleMatrixMat.roughnessMap = null;
+        shaleMatrixMat.aoMap = null;
+        shaleMatrixMat.needsUpdate = true;
+        reclaimedProps++;
+      }
+      if (clearQuartzCrystalMat.normalMap) {
+        retire(clearQuartzCrystalMat.normalMap);
+        clearQuartzCrystalMat.normalMap = null;
+        clearQuartzCrystalMat.needsUpdate = true;
+        reclaimedProps++;
+      }
+    }
+
+    for (const oldT of toDispose) {
+      if (!anisoTextures.has(oldT)) {
+        try { oldT.dispose(); } catch {}
+      }
+    }
+
+    // Track live GPU PBR count & reclaimed hidden resources
+    const hiddenPropImgs = (!propsVisibility.notebook ? 4 : 0) + (!propsVisibility.quartz ? 4 : 0);
+    reclaimedHiddenTextureCount = (cachedPbrMap ? hiddenPropImgs : reclaimedProps)
+      + (!floorBumpTex ? 1 : 0)
+      + (!portraitFeatherTex ? 1 : 0)
+      + (!veilDailyPlateMat.map ? 1 : 0);
+    activeGpuPbrTextureCount = cachedPbrMap
+      ? Math.max(0, Object.keys(cachedPbrMap).filter((k) => Boolean(cachedPbrMap[k])).length - hiddenPropImgs)
+      : 0;
   }
 
   function getLayout() {
@@ -6279,22 +6519,35 @@ export function createBoard3DRenderer(options = {}) {
     const topAtlasBytes = topAtlasSpec.bytes;
     const sideAtlasBytes = SIDE_ATLAS_BYTES;
     const canvasAtlasVramBytes = topAtlasBytes + sideAtlasBytes;
-    const drawW = Math.round(viewW * viewDpr);
-    const drawH = Math.round(viewH * viewDpr);
+    const drawW = Math.max(1, Math.round(viewW * viewDpr));
+    const drawH = Math.max(1, Math.round(viewH * viewDpr));
     const mainBytes = drawW * drawH * 4;
     const smSize = keyLight.shadow?.mapSize?.x || getQualityConfig().shadowMapSize;
+    const liveShadowColorFormat = keyLight.shadow?.map?.texture?.format === THREE.RedFormat ? 'R8' : 'RGBA8';
     const hasTransmission = Boolean(
       (clearQuartzCrystalMat && clearQuartzCrystalMat.transmission > 0)
       || (loupeGlassMat && loupeGlassMat.transmission > 0)
-      || (bevelQuartzMat && bevelQuartzMat.transmission > 0),
+      || (bevelQuartzMat && bevelQuartzMat.transmission > 0)
+      || (sideQuartzSettledMat && sideQuartzSettledMat.transmission > 0),
+    );
+    const hasMsaaRtt = Boolean(renderer.extensions?.has?.('WEBGL_multisampled_render_to_texture'));
+    const transmissionSamples = hasMsaaRtt ? 0 : Math.max(4, Number(renderer.capabilities?.samples) || 4);
+    const transmissionHalfFloat = Boolean(
+      renderer.extensions?.has?.('EXT_color_buffer_half_float')
+      || renderer.extensions?.has?.('EXT_color_buffer_float')
+      || true,
     );
     const gpuVram = estimateWebglGpuVram({
       textures: [...anisoTextures, studioEnvTex],
       atlasTextures: [topAtlasTex, sideAtlasTex],
       shadowMapSize: smSize,
+      shadowColorFormat: liveShadowColorFormat,
+      shadowDepthBits: 24,
       drawingWidth: drawW,
       drawingHeight: drawH,
       transmissionScale: hasTransmission ? (renderer.transmissionResolutionScale ?? 1) : 0,
+      transmissionSamples,
+      transmissionHalfFloat,
     });
     return {
       renderer: 'webgl3d',
@@ -6302,6 +6555,8 @@ export function createBoard3DRenderer(options = {}) {
       dpr: viewDpr,
       width: viewW,
       height: viewH,
+      drawingWidth: drawW,
+      drawingHeight: drawH,
       drawCalls: ren.calls,
       triangles: ren.triangles,
       gpuTextures: mem.textures,
@@ -6310,11 +6565,21 @@ export function createBoard3DRenderer(options = {}) {
       canvasAtlasVramBytes,
       atlasGpuVramBytes: gpuVram.atlasGpuVramBytes,
       pbrTextureVramBytes: gpuVram.pbrTextureVramBytes,
+      shadowMapColorFormat: gpuVram.shadowMapColorFormat,
+      shadowMapColorVramBytes: gpuVram.shadowMapColorVramBytes,
+      shadowMapDepthVramBytes: gpuVram.shadowMapDepthVramBytes,
       shadowMapVramBytes: gpuVram.shadowMapVramBytes,
       renderbufferVramBytes: gpuVram.renderbufferVramBytes,
+      transmissionResolveVramBytes: gpuVram.transmissionResolveVramBytes,
+      transmissionMsaaColorVramBytes: gpuVram.transmissionMsaaColorVramBytes,
+      transmissionMsaaDepthVramBytes: gpuVram.transmissionMsaaDepthVramBytes,
       transmissionVramBytes: gpuVram.transmissionVramBytes,
+      transmissionResolutionScale: +(renderer.transmissionResolutionScale ?? 0).toFixed(3),
+      gpuAttachments: gpuVram.attachments,
       estimatedTotalGpuVramBytes: gpuVram.estimatedTotalGpuVramBytes,
       trackedTextureCount: gpuVram.trackedTextureCount,
+      activeGpuPbrTextureCount,
+      reclaimedHiddenTextureCount,
       mainVramBytes: mainBytes,
       totalCanvasVramBytes: canvasAtlasVramBytes + mainBytes,
       topAtlasWidth: topAtlasSpec.width,
