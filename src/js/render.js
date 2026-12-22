@@ -1017,45 +1017,168 @@ function boxSignedGap2D(a, b) {
   return Math.hypot(dx, dy);
 }
 
-// W3-S2-06: Single-source 2.5D Canvas orientation base-line sizing by final output pixels & DPR.
+function rotateBoxCentered2D(box, deg) {
+  const rad = ((Number(deg) || 0) * Math.PI) / 180;
+  if (Math.abs(rad) < 1e-6) return { ...box };
+  const cs = Math.cos(rad);
+  const sn = Math.sin(rad);
+  const pts = [
+    [box.minX, box.minY],
+    [box.maxX, box.minY],
+    [box.maxX, box.maxY],
+    [box.minX, box.maxY],
+  ];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of pts) {
+    const rx = x * cs - y * sn;
+    const ry = x * sn + y * cs;
+    if (rx < minX) minX = rx;
+    if (rx > maxX) maxX = rx;
+    if (ry < minY) minY = ry;
+    if (ry > maxY) maxY = ry;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function boxesOverlapCentered2D(a, b, eps = 0) {
+  return a.minX < b.maxX + eps && a.maxX > b.minX - eps && a.minY < b.maxY + eps && a.maxY > b.minY - eps;
+}
+
+function triOverlapsBoxCentered2D(pts, box, pad = 0) {
+  const b = { minX: box.minX - pad, maxX: box.maxX + pad, minY: box.minY - pad, maxY: box.maxY + pad };
+  let tMinX = Infinity, tMaxX = -Infinity, tMinY = Infinity, tMaxY = -Infinity;
+  for (const [x, y] of pts) {
+    if (x < tMinX) tMinX = x;
+    if (x > tMaxX) tMaxX = x;
+    if (y < tMinY) tMinY = y;
+    if (y > tMaxY) tMaxY = y;
+  }
+  if (tMaxX <= b.minX || tMinX >= b.maxX || tMaxY <= b.minY || tMinY >= b.maxY) return false;
+  const bPts = [
+    [b.minX, b.minY],
+    [b.maxX, b.minY],
+    [b.maxX, b.maxY],
+    [b.minX, b.maxY],
+  ];
+  for (let i = 0; i < 3; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % 3];
+    const nx = -(y2 - y1);
+    const ny = x2 - x1;
+    let pMin = Infinity, pMax = -Infinity, qMin = Infinity, qMax = -Infinity;
+    for (const [x, y] of pts) { const d = x * nx + y * ny; if (d < pMin) pMin = d; if (d > pMax) pMax = d; }
+    for (const [x, y] of bPts) { const d = x * nx + y * ny; if (d < qMin) qMin = d; if (d > qMax) qMax = d; }
+    if (pMax <= qMin || qMax <= pMin) return false;
+  }
+  return true;
+}
+
+function compute25DVeinPillDims(S, isAssay, veinMarker) {
+  const compactAssay = isAssay && S < MICRO_ANATOMY.compactAssayMaxCubePx;
+  const strad = compactAssay ? MICRO_ANATOMY.assayCompactPillStraddlePx : 0;
+  if (!veinMarker.active) return { width: 0, height: 0, strad };
+  if (compactAssay) {
+    const vp = MICRO_ANATOMY.assayCompactVeinPill;
+    // Preserve byte-exact 12px height at <=46px (44.8px docked 5x5) while keeping 47..55.99px
+    // 11px tall so rotated 180-deg orientation bars stay strictly clear of the badge and inside assay-ink band.
+    const height = S > 46 ? 11 : vp.height;
+    return { width: vp.width, height, strad };
+  }
+  if (veinMarker.compact) {
+    const width = MICRO_ANATOMY.activeVeinPillMinWidth;
+    const height = isAssay
+      ? 12
+      : S < MICRO_ANATOMY.compactAssayMaxCubePx
+        ? Math.max(11, Math.min(MICRO_ANATOMY.activeVeinPillMinHeight, Math.floor(S * 0.27)))
+        : MICRO_ANATOMY.activeVeinPillMinHeight;
+    return { width, height, strad: 0 };
+  }
+  const width = veinMarker.isBridge
+    ? Math.min(Math.round(S * 0.62), Math.max(46, Math.round(S * 0.54)))
+    : Math.max(32, Math.round(S * 0.36));
+  const height = S < 80 ? 14 : (veinMarker.isBridge ? 14 : 15);
+  return { width, height, strad: 0 };
+}
+
+// W3-S2-06 & W3-S1-03: Single-source 2.5D Canvas orientation base-line sizing by projected output & DPR.
 // Snaps to device pixels for a >= 7:1 unblended core, suppresses micro-deboss strictly below 68px,
-// and keeps the mark clear of glyphs, compact ◇3/◇2 badges, and step pills across all 4 rotations.
+// and keeps the full rotated bar strictly clear of glyphs, ◇3/◇2 vein pills, and step badges across all 4 rotations.
 export function compute25DUnderlineLayout(baseDim, opts = {}) {
   const S = Math.max(16, Number(baseDim) || 44.8);
+  const drawH = Math.max(S, Number(opts.drawH) || S);
   const isAssay = Boolean(opts.isAssay);
   const dpr = Math.max(1, Number(opts.dpr) || 1);
   const microDeboss = !isAssay && opts.microDeboss !== false && S >= KINEMATICS.microDebossMinCubePx;
+  const compactAssay = isAssay && S < MICRO_ANATOMY.compactAssayMaxCubePx;
   const minCssBarH = Math.max(2.6, 3.0 / dpr);
   const rawH = Math.max(minCssBarH, S * (isAssay ? 0.058 : 0.056));
   const h = Math.max(2.5, Math.round(rawH * dpr) / dpr);
-  const w = Math.max(6, Math.round(S * (isAssay ? 0.26 : 0.28) * dpr) / dpr);
-  const centerY = S * (isAssay ? (S >= 60 ? 0.295 : S >= 48 ? 0.278 : 0.205) : 0.212);
+  const w = Math.max(6, Math.round(S * (isAssay ? 0.25 : 0.27) * dpr) / dpr);
+  const targetCenterY = S * (isAssay ? (S >= 60 ? 0.295 : S >= 47 ? 0.282 : 0.205) : 0.212);
+  let y = Math.round((targetCenterY - h * 0.5) * dpr) / dpr;
+
+  const hasVein = opts.hasVein !== false;
+  if (hasVein) {
+    const veinMarker = resolveVeinBridgeMarker({
+      ruleset: opts.ruleset || 'quartz',
+      hasVein: true,
+      isBridge: Boolean(opts.isBridge),
+      cubeSize: S,
+      isAssay,
+    });
+    const vpDims = compute25DVeinPillDims(S, isAssay, veinMarker);
+    if (vpDims.height > 0) {
+      const clearGap = Math.max(0.5, 1 / dpr);
+      const veinClearY = drawH * 0.5 + vpDims.strad - vpDims.height;
+      const maxBot = Math.floor((veinClearY - clearGap) * dpr) / dpr;
+      if (y + h > maxBot) {
+        y = Math.floor((maxBot - h) * dpr) / dpr;
+      }
+    }
+  }
+
   const x = Math.round((-w * 0.5) * dpr) / dpr;
-  const y = Math.round((centerY - h * 0.5) * dpr) / dpr;
-  const glyphLift = -S * (isAssay ? 0.020 : 0.026);
+  const halfCap = S * (isAssay ? (compactAssay ? 0.137 : 0.144) : 0.202);
+  const glyphLift = Math.min(-S * (isAssay ? 0.020 : 0.026), y - halfCap - 0.8);
   return { x, y, w, h, glyphLift, microDeboss };
 }
 
 export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
   const S = Math.max(24, Number(cubeSize) || 58);
+  const drawW = Math.max(S, Number(opts.drawW) || S);
+  const drawH = Math.max(S, Number(opts.drawH) || S);
+  const dpr = Math.max(1, Number(opts.dpr) || 1);
   const isAssay = Boolean(opts.isAssay);
   const isQu = Boolean(opts.isQu);
   const hasVein = Boolean(opts.hasVein);
   const isBridge = Boolean(opts.isBridge);
   const stepNum = opts.stepNum != null ? Number(opts.stepNum) : null;
+  const stepTotal = opts.stepTotal != null ? Number(opts.stepTotal) : 0;
   const dividerPx = Number.isFinite(opts.dividerPx) ? opts.dividerPx : S < 70 ? 4 : 6;
   const compactAssay = isAssay && S < MICRO_ANATOMY.compactAssayMaxCubePx;
+  const showUnderline = Boolean(opts.showUnderline) && !isQu;
+  const glyphAngleDeg = Number(opts.glyphAngleDeg) || 0;
+
+  const underline = compute25DUnderlineLayout(S, {
+    isAssay,
+    dpr,
+    drawH,
+    hasVein: hasVein && opts.ruleset !== 'classic',
+    isBridge,
+    ruleset: opts.ruleset,
+    microDeboss: opts.microDeboss,
+  });
 
   let glyphW;
   let glyphH;
-  let glyphCx = S * 0.5;
-  let glyphCy = S * 0.5;
+  let glyphCx = drawW * 0.5;
+  let glyphCy = drawH * 0.5;
   if (isQu) {
     const qSpec = isAssay ? MICRO_ANATOMY.quAssayCompact : MICRO_ANATOMY.quActive;
     glyphH = S * qSpec.qScale;
     glyphW = S * (qSpec.qScale * 0.62 + qSpec.uScale * 0.56);
-    glyphCx = S * 0.5 + S * qSpec.offsetX;
-    glyphCy = S * 0.5 + S * qSpec.offsetY;
+    glyphCx = drawW * 0.5 + S * qSpec.offsetX;
+    glyphCy = drawH * 0.5 + S * qSpec.offsetY;
   } else {
     const scale = isAssay
       ? (compactAssay ? MICRO_ANATOMY.assayCompactSingleGlyphScale : MICRO_ANATOMY.assayLargeSingleGlyphScale)
@@ -1082,43 +1205,21 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
   });
   let veinPill = null;
   if (veinMarker.active) {
-    if (compactAssay) {
-      const vp = MICRO_ANATOMY.assayCompactVeinPill;
-      const x = S + pillStraddlePx - vp.width;
-      const y = -pillStraddlePx;
-      veinPill = {
-        x, y, width: vp.width, height: vp.height,
-        right: x + vp.width, bottom: y + vp.height,
-        straddlePx: pillStraddlePx,
-        label: veinMarker.label,
-        isBridge: veinMarker.isBridge,
-        multiplier: veinMarker.multiplier,
-      };
-    } else if (veinMarker.compact) {
-      const w = MICRO_ANATOMY.activeVeinPillMinWidth;
-      const h = S < MICRO_ANATOMY.compactAssayMaxCubePx
-        ? Math.max(11, Math.min(MICRO_ANATOMY.activeVeinPillMinHeight, Math.floor(S * 0.27)))
-        : MICRO_ANATOMY.activeVeinPillMinHeight;
-      veinPill = {
-        x: S - w, y: 0, width: w, height: h,
-        right: S, bottom: h, straddlePx: 0,
-        label: veinMarker.label,
-        isBridge: veinMarker.isBridge,
-        multiplier: veinMarker.multiplier,
-      };
-    } else {
-      const w = veinMarker.isBridge
-        ? Math.min(Math.round(S * 0.62), Math.max(46, Math.round(S * 0.54)))
-        : Math.max(32, Math.round(S * 0.36));
-      const h = veinMarker.isBridge ? 14 : 15;
-      veinPill = {
-        x: S - w, y: 0, width: w, height: h,
-        right: S, bottom: h, straddlePx: 0,
-        label: veinMarker.label,
-        isBridge: veinMarker.isBridge,
-        multiplier: veinMarker.multiplier,
-      };
-    }
+    const vpDims = compute25DVeinPillDims(S, isAssay, veinMarker);
+    const x = drawW + vpDims.strad - vpDims.width;
+    const y = -vpDims.strad;
+    veinPill = {
+      x,
+      y,
+      width: vpDims.width,
+      height: vpDims.height,
+      right: x + vpDims.width,
+      bottom: y + vpDims.height,
+      straddlePx: vpDims.strad,
+      label: veinMarker.label,
+      isBridge: veinMarker.isBridge,
+      multiplier: veinMarker.multiplier,
+    };
   }
 
   let stepPill = null;
@@ -1126,7 +1227,7 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
     if (compactAssay) {
       const sp = MICRO_ANATOMY.assayCompactStepPill;
       const x = -pillStraddlePx;
-      const y = S + pillStraddlePx - sp.height;
+      const y = drawH + pillStraddlePx - sp.height;
       stepPill = {
         x, y, width: sp.width, height: sp.height,
         right: x + sp.width, bottom: y + sp.height,
@@ -1135,8 +1236,157 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
     } else {
       const sp = MICRO_ANATOMY.assayLargeStepPill;
       stepPill = {
-        x: 0, y: S - sp.height, width: sp.width, height: sp.height,
-        right: sp.width, bottom: S, straddlePx: 0, label: String(stepNum),
+        x: 0, y: drawH - sp.height, width: sp.width, height: sp.height,
+        right: sp.width, bottom: drawH, straddlePx: 0, label: String(stepNum),
+      };
+    }
+  }
+
+  // Centered-coordinate exclusion boxes (actual rotated glyph + full underline + veinPill)
+  const glyphBoxCentered = rotateBoxCentered2D(
+    {
+      minX: glyphBox.x - drawW * 0.5,
+      maxX: glyphBox.right - drawW * 0.5,
+      minY: glyphBox.y - drawH * 0.5 + (showUnderline ? underline.glyphLift : 0),
+      maxY: glyphBox.bottom - drawH * 0.5 + (showUnderline ? underline.glyphLift : 0),
+    },
+    glyphAngleDeg,
+  );
+  const ulRawCentered = { minX: underline.x, maxX: underline.x + underline.w, minY: underline.y, maxY: underline.y + underline.h };
+  const underlineRotBox = rotateBoxCentered2D(ulRawCentered, glyphAngleDeg);
+  const veinBoxCentered = veinPill
+    ? { minX: veinPill.x - drawW * 0.5, maxX: veinPill.right - drawW * 0.5, minY: veinPill.y - drawH * 0.5, maxY: veinPill.bottom - drawH * 0.5 }
+    : null;
+  const stepBoxCentered = stepPill
+    ? { minX: stepPill.x - drawW * 0.5, maxX: stepPill.right - drawW * 0.5, minY: stepPill.y - drawH * 0.5, maxY: stepPill.bottom - drawH * 0.5 }
+    : null;
+
+  const underlineOverlap = Boolean(
+    showUnderline && (
+      (veinBoxCentered && boxesOverlapCentered2D(underlineRotBox, veinBoxCentered, 0)) ||
+      (stepBoxCentered && boxesOverlapCentered2D(underlineRotBox, stepBoxCentered, 0))
+    ),
+  );
+
+  // W3-S1-03: Shared clip/glyph/underline-safe directional step caret solver
+  let stepCaret = null;
+  const isEndStep = stepTotal > 1 && stepNum === stepTotal;
+  const dir = opts.stepOutDir;
+  if (stepPill && !isEndStep && dir && Number.isFinite(dir.ux) && Number.isFinite(dir.uy)) {
+    const ux = dir.ux;
+    const uy = dir.uy;
+    const perpX = -uy;
+    const perpY = ux;
+    const spW = stepPill.width;
+    const spH = stepPill.height;
+    const strad = stepPill.straddlePx;
+    const clip = {
+      minX: -drawW * 0.5 - strad,
+      maxX: drawW * 0.5 + strad,
+      minY: -drawH * 0.5 - strad,
+      maxY: drawH * 0.5 + strad,
+    };
+    const haloLw = Math.max(1, 1.2);
+    const haloPad = haloLw * 0.5 + 0.15;
+    const basePx = stepPill.x - drawW * 0.5;
+    const basePy = stepPill.y - drawH * 0.5;
+    const isCircle = stepNum === 1;
+    const edgeR = isCircle
+      ? Math.min(spW, spH) * 0.5
+      : Math.min(
+          Math.abs(ux) > 1e-6 ? (spW * 0.5) / Math.abs(ux) : Infinity,
+          Math.abs(uy) > 1e-6 ? (spH * 0.5) / Math.abs(uy) : Infinity,
+        );
+    const baseR = Math.max(0, edgeR - 0.8);
+    const desiredOut = Math.max(3.4, Math.min(5.5, Math.min(spW, spH) * 0.36));
+    const minExternalOut = 2.5;
+    const desiredWing = Math.min(spW, spH) * 0.26;
+    const exclusions = [glyphBoxCentered];
+    if (showUnderline) exclusions.push(underlineRotBox);
+    if (veinBoxCentered) exclusions.push(veinBoxCentered);
+
+    // On wide cubes (>=56px), allow gentle inward badge shift within free slack so S/W/SW fit external carets inside clip
+    const shifts = compactAssay
+      ? [[0, 0]]
+      : [
+          [0, 0],
+          [ux < -0.1 ? 5.0 : 0, uy > 0.1 ? -5.0 : 0],
+          [ux < -0.1 ? 3.5 : 0, uy > 0.1 ? -3.5 : 0],
+        ];
+    let bestExt = null;
+    for (let si = 0; si < shifts.length; si++) {
+      const [shX, shY] = shifts[si];
+      const bpx = basePx + shX;
+      const bpy = basePy + shY;
+      const bBox = { minX: bpx, maxX: bpx + spW, minY: bpy, maxY: bpy + spH };
+      if (shX !== 0 || shY !== 0) {
+        let hits = false;
+        for (let k = 0; k < exclusions.length; k++) {
+          if (boxesOverlapCentered2D(bBox, exclusions[k], 1.0)) { hits = true; break; }
+        }
+        if (hits) continue;
+      }
+      const pcx = bpx + spW * 0.5;
+      const pcy = bpy + spH * 0.5;
+      const testExt = (tipOut, wing, tOff) => {
+        const ox = pcx + perpX * tOff;
+        const oy = pcy + perpY * tOff;
+        const tipR = edgeR + tipOut;
+        const pts = [
+          [ox + ux * tipR, oy + uy * tipR],
+          [ox + ux * baseR + perpX * wing, oy + uy * baseR + perpY * wing],
+          [ox + ux * baseR - perpX * wing, oy + uy * baseR - perpY * wing],
+        ];
+        for (const [vx, vy] of pts) {
+          if (vx - haloPad < clip.minX || vx + haloPad > clip.maxX || vy - haloPad < clip.minY || vy + haloPad > clip.maxY) {
+            return null;
+          }
+        }
+        for (let k = 0; k < exclusions.length; k++) {
+          if (triOverlapsBoxCentered2D(pts, exclusions[k], haloPad)) return null;
+        }
+        return {
+          mode: 'external',
+          tipX: pts[0][0], tipY: pts[0][1],
+          baseLX: pts[1][0], baseLY: pts[1][1],
+          baseRX: pts[2][0], baseRY: pts[2][1],
+          haloLw, tipOut,
+          badgeOffsetX: shX, badgeOffsetY: shY,
+          labelShiftX: 0, labelShiftY: 0,
+          glyphOverlap: false, underlineOverlap: false,
+        };
+      };
+      for (const tOff of [0, -1.5, 1.5, -3.0, 3.0]) {
+        let lo = 0, hi = desiredOut, found = null;
+        for (let it = 0; it < 10; it++) {
+          const mid = (lo + hi) * 0.5;
+          const w = Math.min(desiredWing, Math.max(1.8, mid * 0.72));
+          const c = testExt(mid, w, tOff);
+          if (c) { found = c; lo = mid; } else { hi = mid; }
+        }
+        if (found && (!bestExt || found.tipOut > bestExt.tipOut)) bestExt = found;
+      }
+      if (bestExt && bestExt.tipOut >= desiredOut * 0.9) break;
+    }
+
+    if (bestExt && bestExt.tipOut >= minExternalOut) {
+      stepCaret = bestExt;
+    } else {
+      // Redirect pointer cleanly within the badge perimeter so clip, glyph, underline & number stay intact
+      const pcx = basePx + spW * 0.5;
+      const pcy = basePy + spH * 0.5;
+      const tipIn = Math.max(2.6, edgeR - 1.0);
+      const baseIn = Math.max(1.0, tipIn - 2.4);
+      const wingIn = 2.0;
+      stepCaret = {
+        mode: 'in_badge',
+        tipX: pcx + ux * tipIn, tipY: pcy + uy * tipIn,
+        baseLX: pcx + ux * baseIn + perpX * wingIn, baseLY: pcy + uy * baseIn + perpY * wingIn,
+        baseRX: pcx + ux * baseIn - perpX * wingIn, baseRY: pcy + uy * baseIn - perpY * wingIn,
+        haloLw: 0, tipOut: 0,
+        badgeOffsetX: 0, badgeOffsetY: 0,
+        labelShiftX: -ux * 1.4, labelShiftY: -uy * 1.4,
+        glyphOverlap: false, underlineOverlap: false,
       };
     }
   }
@@ -1158,6 +1408,10 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
     glyphBox,
     veinPill,
     stepPill,
+    underline,
+    underlineRotBox,
+    underlineOverlap,
+    stepCaret,
     axisNeighborPillGapPx: +axisGapPx.toFixed(3),
     diagonalNeighborPillGapPx,
     focusRingGapPx,
@@ -1628,19 +1882,35 @@ function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordCo
 
 // ── Z-Layer 5: Screen-Pinned Upright CornerRig Pills ─────────────────────────
 function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale, cornerAlpha, opts) {
-  const { isAssay, isQu, hasVein, isBridge, stepNum, stepTotal, stepOutDir, isSpecimenPath, dividerPx, ruleset } = opts;
+  const {
+    isAssay, isQu, hasVein, isBridge, stepNum, stepTotal, stepOutDir, isSpecimenPath,
+    dividerPx, ruleset, dpr, showUnderline, glyphAngleDeg, highContrast,
+  } = opts;
   if (!hasVein && stepNum == null) return;
 
   const projectedCubePx = Math.min(layoutCubeSize, drawW, drawH);
   const micro = computeCubeMicroAnatomy(projectedCubePx, {
-    ruleset, isAssay, isQu, hasVein, isBridge, stepNum, dividerPx,
+    ruleset,
+    isAssay,
+    isQu,
+    hasVein,
+    isBridge,
+    stepNum,
+    stepTotal,
+    stepOutDir,
+    dividerPx,
+    drawW,
+    drawH,
+    dpr: dpr || 1,
+    showUnderline: Boolean(showUnderline),
+    glyphAngleDeg: glyphAngleDeg || 0,
+    highContrast: Boolean(highContrast),
   });
 
   const s = gridScale || 1;
   const rx = cx - drawW * 0.5;
   const ry = cy - drawH * 0.5;
-  const scaleX = drawW / Math.max(1, projectedCubePx);
-  const scaleY = drawH / Math.max(1, projectedCubePx);
+  const pillInk = highContrast ? '#FFFFFF' : SEMANTIC_CHANNELS.thermalTeal.pillInk;
 
   ctx.save();
   ctx.globalAlpha = cornerAlpha != null ? cornerAlpha : 1;
@@ -1651,19 +1921,19 @@ function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale
     const vp = micro.veinPill;
     const strad = vp.straddlePx * s;
     const maxPw = Math.max(16, drawW + strad * 2);
-    const pw = Math.min(maxPw, Math.max(16, vp.width * Math.min(1.15, scaleX) * s));
-    const ph = Math.max(11, vp.height * Math.min(1.15, scaleY) * s);
+    const pw = Math.min(maxPw, Math.max(16, vp.width * s));
+    const ph = Math.max(11, vp.height * s);
     const px = Math.max(rx - strad, rx + drawW + strad - pw);
     const py = ry - strad;
     ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillBg;
     ctx.fillRect(px, py, pw, ph);
     if (vp.isBridge) {
       // Non-color grayscale structural distinction for 3x Twin-Vein Bridge corner pills
-      ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+      ctx.strokeStyle = pillInk;
       ctx.lineWidth = Math.max(1, 1.15 * s);
       ctx.strokeRect(px + 0.5, py + 0.5, Math.max(1, pw - 1), Math.max(1, ph - 1));
     }
-    ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+    ctx.fillStyle = pillInk;
     const fontPx = vp.label.length > 3 ? Math.max(7, Math.min(10, ph * 0.62)) : Math.max(7.5, Math.min(11, ph * 0.74));
     ctx.font = `800 ${fontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
     ctx.fillText(vp.label, px + pw * 0.5, py + ph * 0.5 + 0.5, pw * 0.92);
@@ -1671,11 +1941,14 @@ function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale
 
   if (micro.stepPill) {
     const sp = micro.stepPill;
-    const pw = Math.max(12, sp.width * Math.min(1.15, scaleX) * s);
-    const ph = Math.max(12, sp.height * Math.min(1.15, scaleY) * s);
+    const caret = micro.stepCaret;
+    const pw = Math.max(12, sp.width * s);
+    const ph = Math.max(12, sp.height * s);
     const strad = sp.straddlePx * s;
-    const px = rx - strad;
-    const py = ry + drawH + strad - ph;
+    const offX = caret ? (caret.badgeOffsetX || 0) * s : 0;
+    const offY = caret ? (caret.badgeOffsetY || 0) * s : 0;
+    const px = rx - strad + offX;
+    const py = ry + drawH + strad - ph + offY;
     const pcx = px + pw * 0.5;
     const pcy = py + ph * 0.5;
     const bg = isSpecimenPath
@@ -1683,26 +1956,23 @@ function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale
       : SEMANTIC_CHANNELS.thermalTeal.pillBg;
     const isEndStep = stepTotal > 1 && stepNum === stepTotal;
 
-    // W6-S4-12: Outgoing directional caret on non-terminal Assay step badges
-    if (!isEndStep && stepOutDir && Number.isFinite(stepOutDir.ux) && Number.isFinite(stepOutDir.uy)) {
-      const { ux, uy } = stepOutDir;
-      const perpX = -uy;
-      const perpY = ux;
-      const baseR = Math.max(pw, ph) * 0.44;
-      const tipR = Math.max(pw, ph) * 0.80;
-      const wing = Math.max(pw, ph) * 0.28;
+    // W6-S4-12 & W3-S1-03: Clip/glyph/underline-safe outgoing directional caret on non-terminal Assay step badges
+    if (!isEndStep && caret && caret.mode === 'external') {
       ctx.beginPath();
-      ctx.moveTo(pcx + ux * tipR, pcy + uy * tipR);
-      ctx.lineTo(pcx + ux * baseR + perpX * wing, pcy + uy * baseR + perpY * wing);
-      ctx.lineTo(pcx + ux * baseR - perpX * wing, pcy + uy * baseR - perpY * wing);
+      ctx.moveTo(cx + caret.tipX * s, cy + caret.tipY * s);
+      ctx.lineTo(cx + caret.baseLX * s, cy + caret.baseLY * s);
+      ctx.lineTo(cx + caret.baseRX * s, cy + caret.baseRY * s);
       ctx.closePath();
-      ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
-      ctx.lineWidth = Math.max(1, 1.2 * s);
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = pillInk;
+      ctx.lineWidth = Math.max(1, caret.haloLw * s);
       ctx.stroke();
       ctx.fillStyle = bg;
       ctx.fill();
     }
 
+    let labelCx = pcx;
+    let labelCy = pcy;
     ctx.fillStyle = bg;
     if (stepNum === 1) {
       ctx.beginPath();
@@ -1714,30 +1984,53 @@ function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale
       const eh = ph * 1.08;
       const hw = ew * 0.5;
       const hh = eh * 0.5;
+      const haloLw = Math.max(1.25, 1.5 * s);
+      const epcx = Math.max(rx - strad + hw + haloLw * 0.5, pcx);
+      const epcy = Math.min(ry + drawH + strad - hh - haloLw * 0.5, pcy);
+      labelCx = epcx;
+      labelCy = epcy;
       const cut = Math.min(hw, hh) * (twoDigits ? 0.44 : 0.55);
       ctx.beginPath();
-      ctx.moveTo(pcx - hw + cut, pcy - hh);
-      ctx.lineTo(pcx + hw - cut, pcy - hh);
-      ctx.lineTo(pcx + hw, pcy - hh + cut);
-      ctx.lineTo(pcx + hw, pcy + hh - cut);
-      ctx.lineTo(pcx + hw - cut, pcy + hh);
-      ctx.lineTo(pcx - hw + cut, pcy + hh);
-      ctx.lineTo(pcx - hw, pcy + hh - cut);
-      ctx.lineTo(pcx - hw, pcy - hh + cut);
+      ctx.moveTo(epcx - hw + cut, epcy - hh);
+      ctx.lineTo(epcx + hw - cut, epcy - hh);
+      ctx.lineTo(epcx + hw, epcy - hh + cut);
+      ctx.lineTo(epcx + hw, epcy + hh - cut);
+      ctx.lineTo(epcx + hw - cut, epcy + hh);
+      ctx.lineTo(epcx - hw + cut, epcy + hh);
+      ctx.lineTo(epcx - hw, epcy + hh - cut);
+      ctx.lineTo(epcx - hw, epcy - hh + cut);
       ctx.closePath();
+      ctx.lineJoin = 'round';
       ctx.strokeStyle = 'rgba(20, 15, 11, 0.58)';
-      ctx.lineWidth = Math.max(1.25, 1.5 * s);
+      ctx.lineWidth = haloLw;
       ctx.stroke();
       ctx.fill();
     } else {
       ctx.fillRect(px, py, pw, ph);
     }
 
-    ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+    if (!isEndStep && caret && caret.mode === 'in_badge') {
+      ctx.beginPath();
+      ctx.moveTo(cx + caret.tipX * s, cy + caret.tipY * s);
+      ctx.lineTo(cx + caret.baseLX * s, cy + caret.baseLY * s);
+      ctx.lineTo(cx + caret.baseRX * s, cy + caret.baseRY * s);
+      ctx.closePath();
+      ctx.fillStyle = pillInk;
+      ctx.fill();
+      labelCx += (caret.labelShiftX || 0) * s;
+      labelCy += (caret.labelShiftY || 0) * s;
+    }
+
+    ctx.fillStyle = pillInk;
     const twoDigits = sp.label.length >= 2;
-    const fontPx = Math.max(6.5, Math.min(10.5, ph * (twoDigits ? 0.56 : 0.68)));
+    const inBadgeTight = Boolean(!isEndStep && caret && caret.mode === 'in_badge');
+    const fontPx = Math.max(
+      6.5,
+      Math.min(10.5, ph * (twoDigits ? (inBadgeTight ? 0.52 : 0.58) : (inBadgeTight ? 0.62 : 0.68))),
+    );
     ctx.font = `800 ${fontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
-    ctx.fillText(sp.label, pcx, pcy + 0.5);
+    const maxTextW = inBadgeTight ? Math.max(6, pw - 3.6 * s) : pw * 0.90;
+    ctx.fillText(sp.label, labelCx, labelCy + 0.5, maxTextW);
   }
 
   ctx.restore();
@@ -3169,7 +3462,7 @@ export function createTrayRenderer(options = {}) {
     return 'idle';
   }
 
-  function drawCubeAndGlyph25D(ctx, logicalIdx, cellProj, thetaRad, state, pose, tumblePose, isAssay, isHovered, trayRot) {
+  function drawCubeAndGlyph25D(ctx, logicalIdx, cellProj, thetaRad, state, pose, tumblePose, isAssay, isHovered, trayRot, veinCtx) {
     const face = tumblePose ? tumblePose.face : normalizeFace(board.faces[logicalIdx] || 'A');
     const glyphIdx = GLYPH_INDEX[face] ?? 0;
     const isDimmed = state === 'assay_dim';
@@ -3342,7 +3635,15 @@ export function createTrayRenderer(options = {}) {
         }
         if (Math.abs(glyphRad) >= 1e-5) ctx.rotate(glyphRad);
         const ul = showUnderline
-          ? compute25DUnderlineLayout(baseDim, { isAssay, dpr: layout.dpr, microDeboss: layout.microDebossEnabled })
+          ? compute25DUnderlineLayout(baseDim, {
+              isAssay,
+              dpr: layout.dpr,
+              drawH: baseSideH,
+              hasVein: Boolean(veinCtx && veinCtx.hasVein),
+              isBridge: Boolean(veinCtx && veinCtx.isBridge),
+              ruleset: board.ruleset,
+              microDeboss: layout.microDebossEnabled,
+            })
           : null;
         const gLift = ul ? ul.glyphLift : 0;
         ctx.drawImage(
@@ -3356,7 +3657,7 @@ export function createTrayRenderer(options = {}) {
           gSize,
           gSize,
         );
-        // Engraved mineral orientation base-line strictly under ambiguous letters in Random mode (W3-S2-06)
+        // Engraved mineral orientation base-line strictly under ambiguous letters in Random mode (W3-S2-06, W3-S1-03)
         if (ul) {
           ctx.fillStyle = isAssay ? QUARTZ_STATES.assay_dim.glyphInk : QUARTZ_STATES.idle.glyphInk;
           ctx.fillRect(ul.x, ul.y, ul.w, ul.h);
@@ -3366,7 +3667,7 @@ export function createTrayRenderer(options = {}) {
     }
     stats.lastFrameGlyphDraws++;
 
-    return { cubeDrawX, cubeDrawY, drawW: baseSideW, drawH: baseSideH, topPoly: drawTopPoly };
+    return { cubeDrawX, cubeDrawY, drawW: baseSideW, drawH: baseSideH, topPoly: drawTopPoly, glyphRad, showUnderline };
   }
 
   function renderFrame() {
@@ -3646,7 +3947,16 @@ export function createTrayRenderer(options = {}) {
         : null;
       const isHovered = !isAssay && !tumble.active && viewState.hoverLogicalIndex === i;
 
-      const drawn = drawCubeAndGlyph25D(ctx, i, cellProj, thetaRad, st, pose, tumblePose, isAssay, isHovered, trayRot);
+      const hasVeinCube = board.ruleset !== 'classic' && veinSet.has(i);
+      const isBridgeDraw =
+        hasVeinCube &&
+        (st === 'bridge_3x' ||
+          st === 'bridge_3x_head' ||
+          (isAssay && assayVeinHits >= 2 && assaySet.has(i)));
+      const drawn = drawCubeAndGlyph25D(ctx, i, cellProj, thetaRad, st, pose, tumblePose, isAssay, isHovered, trayRot, {
+        hasVein: hasVeinCube,
+        isBridge: isBridgeDraw,
+      });
       drawnPos[i] = drawn;
 
       if (!tumblePose) {
@@ -3712,6 +4022,10 @@ export function createTrayRenderer(options = {}) {
           stepOutDir,
           isSpecimenPath: assayIsSpecimen,
           dividerPx: layout.dividerPx,
+          dpr: layout.dpr,
+          showUnderline: drawn.showUnderline,
+          glyphAngleDeg: ((drawn.glyphRad || 0) * 180) / Math.PI,
+          highContrast: viewState.highContrast,
         });
       }
     }

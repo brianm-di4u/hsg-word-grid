@@ -719,6 +719,53 @@ export const tests = [
       await t.waitFrames(2);
       await t.shot('gb-vp01-360x560-s11-assay-44p8-5x5-qu-step15');
 
+      // W3-S1-03: verify 2-digit step 10 & step 15 badges stay inside cell clip with >= 4.5:1 text contrast on 360x560 5x5 Assay
+      const step15Mask = await t.page.evaluate(() => {
+        const c = document.getElementById('sluice-canvas');
+        const ctx = c?.getContext('2d');
+        if (!c || !ctx) return { skipped: true };
+        const cr = c.getBoundingClientRect();
+        const sx = c.width / Math.max(1, cr.width);
+        const sy = c.height / Math.max(1, cr.height);
+        const srgbToLin = (v) => { const n = v / 255; return n <= 0.04045 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4); };
+        const relLum = (r, g, b) => 0.2126 * srgbToLin(r) + 0.7152 * srgbToLin(g) + 0.0722 * srgbToLin(b);
+        const isPillTeal = (p) => p[0] < 48 && p[1] > p[0] + 30 && p[2] > p[0] + 35 && relLum(p[0], p[1], p[2]) < 0.12;
+        const img = ctx.getImageData(0, 0, c.width, c.height).data;
+        const pxAt = (x, y) => {
+          const ix = Math.max(0, Math.min(c.width - 1, Math.round(x)));
+          const iy = Math.max(0, Math.min(c.height - 1, Math.round(y)));
+          const o = (iy * c.width + ix) * 4;
+          return [img[o], img[o + 1], img[o + 2]];
+        };
+        const out = [];
+        for (const logicalIdx of [5, 14]) {
+          const el = document.querySelector(`#aria-grid-mount [role="gridcell"][data-logical-index="${logicalIdx}"]`);
+          const r = el.getBoundingClientRect();
+          let minL = 1, maxL = 0, darkPx = 0, lightPx = 0, bleedPx = 0;
+          for (let y = Math.floor((r.top + r.height * 0.55 - cr.top) * sy); y <= Math.ceil((r.bottom + 1 - cr.top) * sy); y++) {
+            for (let x = Math.floor((r.left - 1 - cr.left) * sx); x <= Math.ceil((r.left + r.width * 0.45 - cr.left) * sx); x++) {
+              const p = pxAt(x, y);
+              const l = relLum(p[0], p[1], p[2]);
+              if (isPillTeal(p)) { darkPx++; if (l < minL) minL = l; }
+              if (l > 0.62 && Math.abs(p[0] - p[2]) < 24) { lightPx++; if (l > maxL) maxL = l; }
+            }
+          }
+          for (let y = Math.floor((r.bottom + 2.5 - cr.top) * sy); y <= Math.ceil((r.bottom + 4.5 - cr.top) * sy); y++) {
+            for (let x = Math.floor((r.left + r.width * 0.04 - cr.left) * sx); x <= Math.ceil((r.left + r.width * 0.26 - cr.left) * sx); x++) {
+              if (isPillTeal(pxAt(x, y))) bleedPx++;
+            }
+          }
+          out.push({ logicalIdx, contrast: darkPx && lightPx ? +((maxL + 0.05) / (minL + 0.05)).toFixed(2) : 0, bleedPx });
+        }
+        return { skipped: false, out };
+      });
+      if (!step15Mask.skipped) {
+        for (const m of step15Mask.out) {
+          t.expect(m.contrast >= 4.5, `W3-S1-03 cell ${m.logicalIdx} 2-digit step contrast >= 4.5:1 (got ${m.contrast})`);
+          t.equal(m.bleedPx, 0, `W3-S1-03 cell ${m.logicalIdx} southbound caret has 0px clip bleed below badge column`);
+        }
+      }
+
       // W6-S2-02: #assay-next-dig docks visibly above #assay-replay-bar outside #assay-word-list while keeping >=2 visible rows on 360x560 & 5x5 never self-recommends Try 5x5
       const s11Density = await t.page.evaluate(() => {
         const list = document.getElementById('assay-word-list');

@@ -3411,20 +3411,175 @@ export function buildSettledQuartzSideCanvas(doc) {
   return c;
 }
 
-export function computeAssayStepBadgeMetrics(cellPx, stepLabel, stepIsEnd = false, isTopCrown = true) {
+function rotateBox2D(box, deg) {
+  const rad = ((normalizeOrientationAngle(deg || 0)) * Math.PI) / 180;
+  if (Math.abs(rad) < 1e-6) return { ...box };
+  const cs = Math.cos(rad);
+  const sn = Math.sin(rad);
+  const pts = [
+    [box.minX, box.minY],
+    [box.maxX, box.minY],
+    [box.maxX, box.maxY],
+    [box.minX, box.maxY],
+  ];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of pts) {
+    const rx = x * cs - y * sn;
+    const ry = x * sn + y * cs;
+    if (rx < minX) minX = rx;
+    if (rx > maxX) maxX = rx;
+    if (ry < minY) minY = ry;
+    if (ry > maxY) maxY = ry;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function triOverlapsBox2D(pts, box, pad = 0) {
+  const b = { minX: box.minX - pad, maxX: box.maxX + pad, minY: box.minY - pad, maxY: box.maxY + pad };
+  let tMinX = Infinity, tMaxX = -Infinity, tMinY = Infinity, tMaxY = -Infinity;
+  for (const [x, y] of pts) {
+    if (x < tMinX) tMinX = x;
+    if (x > tMaxX) tMaxX = x;
+    if (y < tMinY) tMinY = y;
+    if (y > tMaxY) tMaxY = y;
+  }
+  if (tMaxX <= b.minX || tMinX >= b.maxX || tMaxY <= b.minY || tMinY >= b.maxY) return false;
+  const bPts = [
+    [b.minX, b.minY],
+    [b.maxX, b.minY],
+    [b.maxX, b.maxY],
+    [b.minX, b.maxY],
+  ];
+  for (let i = 0; i < 3; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % 3];
+    const nx = -(y2 - y1);
+    const ny = x2 - x1;
+    let pMin = Infinity, pMax = -Infinity, qMin = Infinity, qMax = -Infinity;
+    for (const [x, y] of pts) { const d = x * nx + y * ny; if (d < pMin) pMin = d; if (d > pMax) pMax = d; }
+    for (const [x, y] of bPts) { const d = x * nx + y * ny; if (d < qMin) qMin = d; if (d > qMax) qMax = d; }
+    if (pMax <= qMin || qMax <= pMin) return false;
+  }
+  return true;
+}
+
+export function computeAssayStepBadgeMetrics(cellPx, stepLabel, stepIsEnd = false, isTopCrown = true, opts = {}) {
   const label = String(stepLabel || '');
   const twoDigits = label.length >= 2;
-  // W6-S4-06: Expand End-Diamond radius (1.22x single-digit; elongated chamfered pill-diamond 0.31x0.244 for 2-digit)
-  // so 2-digit step labels ('15', '16') never clip against a narrow diamond waist at 44.8px while clearing Qu (+2px).
-  const sw = cellPx * (stepIsEnd ? (twoDigits ? 0.31 : 0.244) : (twoDigits ? 0.245 : 0.20));
-  const sh = cellPx * (stepIsEnd ? 0.244 : 0.205);
-  const pad = cellPx * (stepIsEnd ? 0.044 : (isTopCrown ? 0.082 : 0.072));
+  const stepNum = Number(opts.stepNum ?? label) || 0;
+  const isCircle = !stepIsEnd && stepNum === 1;
+  // W6-S4-06 & W3-S1-03: Preserve expanded End-Diamond (1.22x single-digit; 0.31x0.244 chamfered
+  // pill-diamond for 2-digit) while keeping intermediate badges inset enough for unclipped 8-way
+  // carets + round halos strictly inside the tile/UV clip, octagon chamfer, glyph & underline.
+  const sw = cellPx * (stepIsEnd ? (twoDigits ? 0.31 : 0.244) : (twoDigits ? 0.236 : 0.194));
+  const sh = cellPx * (stepIsEnd ? 0.244 : 0.192);
+  const pad = cellPx * (stepIsEnd ? 0.044 : (isTopCrown ? 0.088 : 0.072));
   const half = cellPx * 0.5;
   const sx = -half + pad;
   const sy = half - sh - pad;
   const scx = sx + sw * 0.5;
   const scy = sy + sh * 0.5;
   const usableMidWidth = stepIsEnd && !twoDigits ? sw * 0.72 : sw * 0.90;
+
+  let caret = null;
+  const dir = opts.stepOutDir;
+  if (!stepIsEnd && dir && Number.isFinite(dir.ux) && Number.isFinite(dir.uy)) {
+    const ux = dir.ux;
+    const uy = dir.uy;
+    const px = -uy;
+    const py = ux;
+    const uvPad = Math.max(1, cellPx * 0.008);
+    const haloLw = Math.max(1.2, cellPx * 0.014);
+    const haloPad = haloLw * 0.5 + 0.2;
+    const clipHalf = half - uvPad - haloPad;
+    const octLimit = isTopCrown ? cellPx * 0.922 - haloPad * Math.SQRT2 : Infinity;
+    const inkDeg = normalizeOrientationAngle(opts.inkAngleDeg ?? opts.effAngleDeg ?? 0);
+
+    const crown = compute3DTopCrownLayout(cellPx, {
+      face: opts.face || 'Qu',
+      isAssay: true,
+      showUnderline: Boolean(opts.showUnderline),
+      isTopCrown,
+      veinLabel: opts.veinLabel || '',
+      effAngleDeg: inkDeg,
+      projectedCubePx: opts.projectedCubePx,
+      renderDpr: opts.renderDpr,
+    });
+    const exclusions = [rotateBox2D(crown.glyphBox, inkDeg)];
+    if (opts.showUnderline) exclusions.push(rotateBox2D(crown.underline, inkDeg));
+    if (crown.veinPill) exclusions.push(crown.veinPill);
+
+    const edgeR = isCircle
+      ? Math.min(sw, sh) * 0.5
+      : Math.min(
+          Math.abs(ux) > 1e-6 ? (sw * 0.5) / Math.abs(ux) : Infinity,
+          Math.abs(uy) > 1e-6 ? (sh * 0.5) / Math.abs(uy) : Infinity,
+        );
+    const baseR = Math.max(0, edgeR - cellPx * 0.012);
+    const desiredOut = cellPx * 0.062;
+    const minExternalOut = cellPx * 0.028;
+    const desiredWing = Math.min(sw, sh) * 0.26;
+
+    const testExternal = (tipOut, wing, tangentOff) => {
+      const ox = scx + px * tangentOff;
+      const oy = scy + py * tangentOff;
+      const tipR = edgeR + tipOut;
+      const pts = [
+        [ox + ux * tipR, oy + uy * tipR],
+        [ox + ux * baseR + px * wing, oy + uy * baseR + py * wing],
+        [ox + ux * baseR - px * wing, oy + uy * baseR - py * wing],
+      ];
+      for (const [vx, vy] of pts) {
+        if (Math.abs(vx) > clipHalf || Math.abs(vy) > clipHalf) return null;
+        if (Math.abs(vx) + Math.abs(vy) > octLimit) return null;
+      }
+      for (let k = 0; k < exclusions.length; k++) {
+        if (triOverlapsBox2D(pts, exclusions[k], haloPad)) return null;
+      }
+      return {
+        mode: 'external',
+        tipX: pts[0][0], tipY: pts[0][1],
+        baseLX: pts[1][0], baseLY: pts[1][1],
+        baseRX: pts[2][0], baseRY: pts[2][1],
+        haloLw, tipOut, tangentOff, labelShiftX: 0, labelShiftY: 0,
+      };
+    };
+
+    let best = testExternal(desiredOut, desiredWing, 0);
+    if (!best) {
+      const tangentFracs = [0, -0.02, 0.02, -0.04, 0.04, -0.06, 0.06];
+      for (let ti = 0; ti < tangentFracs.length; ti++) {
+        const tOff = tangentFracs[ti] * cellPx;
+        let lo = 0, hi = desiredOut, found = null;
+        for (let it = 0; it < 12; it++) {
+          const mid = (lo + hi) * 0.5;
+          const w = Math.min(desiredWing, Math.max(cellPx * 0.026, mid * 0.72));
+          const c = testExternal(mid, w, tOff);
+          if (c) { found = c; lo = mid; } else { hi = mid; }
+        }
+        if (found && (!best || found.tipOut > best.tipOut)) best = found;
+        if (best && best.tipOut >= desiredOut * 0.95) break;
+      }
+    }
+
+    if (best && best.tipOut >= minExternalOut) {
+      caret = best;
+    } else {
+      // Fallback: redirect pointer cleanly inside the badge perimeter without encroaching on ink/clip
+      const tipIn = Math.max(cellPx * 0.04, edgeR - cellPx * 0.018);
+      const baseIn = Math.max(cellPx * 0.015, tipIn - cellPx * 0.036);
+      const wingIn = Math.min(sw, sh) * 0.16;
+      caret = {
+        mode: 'in_badge',
+        tipX: scx + ux * tipIn, tipY: scy + uy * tipIn,
+        baseLX: scx + ux * baseIn + px * wingIn, baseLY: scy + uy * baseIn + py * wingIn,
+        baseRX: scx + ux * baseIn - px * wingIn, baseRY: scy + uy * baseIn - py * wingIn,
+        haloLw: 0, tipOut: 0, tangentOff: 0,
+        labelShiftX: -ux * cellPx * 0.02, labelShiftY: -uy * cellPx * 0.02,
+      };
+    }
+  }
+
   return {
     sx,
     sy,
@@ -3433,12 +3588,13 @@ export function computeAssayStepBadgeMetrics(cellPx, stepLabel, stepIsEnd = fals
     scx,
     scy,
     twoDigits,
-    shape: stepIsEnd ? (twoDigits ? 'chamfer_pill_diamond' : 'diamond') : 'standard',
+    shape: stepIsEnd ? (twoDigits ? 'chamfer_pill_diamond' : 'diamond') : (isCircle ? 'circle' : 'standard'),
     usableMidWidth,
     minX: sx,
     maxX: sx + sw,
     minY: sy,
     maxY: sy + sh,
+    caret,
   };
 }
 
@@ -3730,6 +3886,9 @@ export function paintQuartzBadgeSlot(ctx, x0, y0, cellPx, spec) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
+    const inkAngleDeg = normalizeOrientationAngle(spec.inkAngleDeg ?? spec.badgeCounterDeg ?? 0);
+    const pillInk = spec.highContrast ? '#FFFFFF' : SEMANTIC_CHANNELS.thermalTeal.pillInk;
+
     if (spec.veinLabel) {
       const crown = compute3DTopCrownLayout(cellPx, {
         face: spec.face,
@@ -3737,8 +3896,9 @@ export function paintQuartzBadgeSlot(ctx, x0, y0, cellPx, spec) {
         showUnderline: Boolean(spec.showUnderline),
         isTopCrown,
         veinLabel: spec.veinLabel,
-        effAngleDeg: spec.badgeCounterDeg || 0,
+        effAngleDeg: inkAngleDeg,
         projectedCubePx: spec.projectedCubePx,
+        renderDpr: spec.renderDpr,
       });
       const vp = crown.veinPill;
       ctx.fillStyle = '#063B50';
@@ -3746,14 +3906,14 @@ export function paintQuartzBadgeSlot(ctx, x0, y0, cellPx, spec) {
       if (vp.isBridge) {
         // Non-color grayscale structural frame distinguishing 3x Twin-Vein Bridge from 2x single vein
         const bw = Math.max(0.75, vp.h * 0.055);
-        ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+        ctx.strokeStyle = pillInk;
         ctx.lineWidth = bw;
         ctx.strokeRect(vp.x + bw * 0.5, vp.y + bw * 0.5, Math.max(1, vp.w - bw), Math.max(1, vp.h - bw));
       }
-      ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+      ctx.fillStyle = pillInk;
       if (vp.compactBadge) {
         const dCx = vp.x + vp.w * 0.28, dCy = vp.y + vp.h * 0.5, dR = vp.h * 0.23;
-        ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
+        ctx.strokeStyle = pillInk;
         ctx.lineWidth = Math.max(1.0, vp.h * 0.095);
         ctx.beginPath();
         ctx.moveTo(dCx, dCy - dR); ctx.lineTo(dCx + dR, dCy);
@@ -3771,25 +3931,29 @@ export function paintQuartzBadgeSlot(ctx, x0, y0, cellPx, spec) {
     }
 
     if (spec.stepLabel) {
-      const bm = computeAssayStepBadgeMetrics(cellPx, spec.stepLabel, Boolean(spec.stepIsEnd), isTopCrown);
-      const { sx, sy, sw, sh, scx, scy, twoDigits } = bm;
+      const bm = computeAssayStepBadgeMetrics(cellPx, spec.stepLabel, Boolean(spec.stepIsEnd), isTopCrown, {
+        stepNum: spec.stepNum,
+        stepOutDir: spec.stepOutDir,
+        face: spec.face,
+        showUnderline: Boolean(spec.showUnderline),
+        inkAngleDeg,
+        veinLabel: spec.veinLabel,
+        projectedCubePx: spec.projectedCubePx,
+        renderDpr: spec.renderDpr,
+      });
+      const { sx, sy, sw, sh, scx, scy, twoDigits, caret } = bm;
       const badgeBg = spec.stepIsSpecimen
         ? SEMANTIC_CHANNELS.novaculiteRose.pillBg // #7A3B34
         : SEMANTIC_CHANNELS.thermalTeal.pillBg; // #174A54
-      if (!spec.stepIsEnd && spec.stepOutDir && Number.isFinite(spec.stepOutDir.ux) && Number.isFinite(spec.stepOutDir.uy)) {
-        const { ux, uy } = spec.stepOutDir;
-        const px = -uy;
-        const py = ux;
-        const baseR = Math.max(sw, sh) * 0.44;
-        const tipR = Math.max(sw, sh) * 0.82;
-        const wing = Math.max(sw, sh) * 0.28;
+      if (!spec.stepIsEnd && caret && caret.mode === 'external') {
         ctx.beginPath();
-        ctx.moveTo(scx + ux * tipR, scy + uy * tipR);
-        ctx.lineTo(scx + ux * baseR + px * wing, scy + uy * baseR + py * wing);
-        ctx.lineTo(scx + ux * baseR - px * wing, scy + uy * baseR - py * wing);
+        ctx.moveTo(caret.tipX, caret.tipY);
+        ctx.lineTo(caret.baseLX, caret.baseLY);
+        ctx.lineTo(caret.baseRX, caret.baseRY);
         ctx.closePath();
-        ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk;
-        ctx.lineWidth = Math.max(1.2, cellPx * 0.014);
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = pillInk;
+        ctx.lineWidth = caret.haloLw;
         ctx.stroke();
         ctx.fillStyle = badgeBg;
         ctx.fill();
@@ -3818,6 +3982,7 @@ export function paintQuartzBadgeSlot(ctx, x0, y0, cellPx, spec) {
           ctx.lineTo(sx, scy);
         }
         ctx.closePath();
+        ctx.lineJoin = 'round';
         ctx.strokeStyle = 'rgba(20, 15, 11, 0.58)';
         ctx.lineWidth = Math.max(1.5, cellPx * 0.016);
         ctx.stroke();
@@ -3827,15 +3992,26 @@ export function paintQuartzBadgeSlot(ctx, x0, y0, cellPx, spec) {
         ctx.fillStyle = badgeBg;
         ctx.fillRect(sx, sy, sw, sh);
       }
-      ctx.fillStyle = SEMANTIC_CHANNELS.thermalTeal.pillInk; // #F4F6F5
-      const fpx = Math.max(8, Math.round(sh * (twoDigits ? 0.56 : 0.64)));
+      if (!spec.stepIsEnd && caret && caret.mode === 'in_badge') {
+        ctx.beginPath();
+        ctx.moveTo(caret.tipX, caret.tipY);
+        ctx.lineTo(caret.baseLX, caret.baseLY);
+        ctx.lineTo(caret.baseRX, caret.baseRY);
+        ctx.closePath();
+        ctx.fillStyle = pillInk;
+        ctx.fill();
+      }
+      ctx.fillStyle = pillInk;
+      const fpx = Math.max(8, Math.round(sh * (twoDigits ? 0.60 : 0.68)));
       ctx.font = `800 ${fpx}px ${GLYPH_FONT_STACK}`;
+      const lx = scx + (caret ? caret.labelShiftX : 0);
+      const ly = scy + 0.5 + (caret ? caret.labelShiftY : 0);
       if (spec.stepTextCounterRad) {
-        ctx.save(); ctx.translate(scx, scy); ctx.rotate(-spec.stepTextCounterRad);
-        ctx.fillText(spec.stepLabel, 0, 0.5);
+        ctx.save(); ctx.translate(lx, ly - 0.5); ctx.rotate(-spec.stepTextCounterRad);
+        ctx.fillText(spec.stepLabel, 0, 0.5, sw * 0.88);
         ctx.restore();
       } else {
-        ctx.fillText(spec.stepLabel, scx, scy + 0.5);
+        ctx.fillText(spec.stepLabel, lx, ly, sw * 0.88);
       }
     }
 
@@ -6257,8 +6433,9 @@ export function createBoard3DRenderer(options = {}) {
 
       // 3C. Transparent screen-upright badge slot (vein pill + Assay step pill/caret)
       const hasBadge = Boolean(veinLabel || stepLabel);
+      const badgeInkAngleDeg = state.orientationMode === 'random' ? crownScreenDeg : 0;
       const badgeKey = hasBadge
-        ? `${face}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${projBucket}`
+        ? `${face}|${isAssay ? 1 : 0}|${showUnderline ? 1 : 0}|${badgeInkAngleDeg}|${veinLabel}|${stepLabel}|${stepIsEnd ? 1 : 0}|${stepDirKey}|${state.assayPathIsSpecimen ? 1 : 0}|${state.highContrast ? 1 : 0}|${projBucket}|${Math.round(viewDpr * 10)}`
         : '';
       if (badgeSlotKeys[i] !== badgeKey) {
         badgeSlotKeys[i] = badgeKey;
@@ -6273,8 +6450,11 @@ export function createBoard3DRenderer(options = {}) {
               isAssay,
               isTopCrown: true,
               showUnderline,
+              inkAngleDeg: badgeInkAngleDeg,
               veinLabel,
-              projectedCubePx: projBucket,
+              projectedCubePx: projBucket || Math.round(estCubePx),
+              renderDpr: viewDpr,
+              highContrast: state.highContrast,
               stepLabel,
               stepNum,
               stepIsEnd,
