@@ -80,10 +80,40 @@ export const ENV_INTENSITIES = Object.freeze({
   cedarFloor: 0.14,
   tableCedar: 0.18,
   leather: 0.22,
-  veilCedar: 0.08,
-  veilBrass: 0.14,
+  veilCedar: 0.11,
+  veilBrass: 0.22,
   matteDim: 0.0,
   moteQuartz: 1.05,
+});
+
+// W3-S2-05: Low-key Pause Veil / Daily cover surface calibration (keeps maxGray < 120 & broad brass <= 3.5:1
+// while separating 4-point brass star, inset ring, dark fired-enamel dial, clear glazed dome & cedar boards).
+export const LID_COVER_SURFACE = Object.freeze({
+  dialCenterHex: '#181E1C',
+  dialMidHex: '#131816',
+  dialEdgeHex: '#0D100F',
+  dialRingMain: 'rgba(154, 132, 88, 0.88)',
+  dialRingSub: 'rgba(122, 104, 72, 0.60)',
+  dialNorthInk: 'rgba(182, 154, 100, 0.94)',
+  dialRoughness: 0.34,
+  dialMetalness: 0.08,
+  dialEnvIntensity: 0.16,
+  glassColor: 0xd8e4e1,
+  glassOpacity: 0.09,
+  glassRoughness: 0.06,
+  glassClearcoat: 0.90,
+  glassClearcoatRoughness: 0.06,
+  glassEnvIntensity: 0.36,
+  veilBrassColor: 0x947c52,
+  veilBrassRoughness: 0.46,
+  veilBrassMetalness: 0.34,
+  veilSlatColor: 0x8e745c,
+  veilFrameColor: 0x7e6650,
+  veilCedarRoughness: 0.86,
+  slatUOffsets: Object.freeze([0.00, 0.37, 0.71, 0.19, 0.58, 0.83, 0.44]),
+  slatVScales: Object.freeze([1.00, 1.06, 0.95, 1.04, 0.97, 1.05, 0.96]),
+  slatTones: Object.freeze([0.85, 1.02, 0.92, 1.04, 0.90, 1.01, 0.95]),
+  frameRailUOffsets: Object.freeze([0.13, 0.47, 0.79, 0.31]),
 });
 
 // W1-S5-07: Clear Mount Ida quartz shoulder & flank optics (IOR 1.544, 0.00% amethyst, matte central 72% untouched)
@@ -784,6 +814,152 @@ function buildPieceGroup(name, resolveMaterial, opts = {}) {
     group.add(mesh);
   }
   return group;
+}
+
+// W3-S2-05: Stagger 7 cedar slat UVs & board tones, align mitered frame rail grain & cut end-grain,
+// shade 45-deg miter joints, and separate lid compass star / inset bezel ring / pull contact shade
+// via cloned geometry UV & vertex-color attributes (0 extra draw calls, 0 extra textures, 0 mesh hash edits).
+export function applySluiceLidSurfaceVariation(lidGroup) {
+  if (!lidGroup || !Array.isArray(lidGroup.children)) {
+    return { slatCount: 0, frameVerts: 0, brassVerts: 0 };
+  }
+  let slatCount = 0;
+  let frameVerts = 0;
+  let brassVerts = 0;
+
+  for (const ch of lidGroup.children) {
+    const geo = ch?.geometry;
+    if (!geo) continue;
+    const pos = geo.getAttribute?.('position');
+    const norm = geo.getAttribute?.('normal');
+    const uv = geo.getAttribute?.('uv');
+    const col = geo.getAttribute?.('color');
+    if (!pos) continue;
+
+    if (ch.name === 'cedar_lid' && uv && col) {
+      // 7 slats x 4 vertices per slat; stagger U along length & vary subtle natural cedar board tones (<= 1.35:1)
+      const count = Math.floor(pos.count / 4);
+      slatCount = count;
+      for (let si = 0; si < count; si++) {
+        const uOff = LID_COVER_SURFACE.slatUOffsets[si % LID_COVER_SURFACE.slatUOffsets.length];
+        const vScale = LID_COVER_SURFACE.slatVScales[si % LID_COVER_SURFACE.slatVScales.length];
+        const tone = LID_COVER_SURFACE.slatTones[si % LID_COVER_SURFACE.slatTones.length];
+        const flipU = si % 2 === 1;
+        const i0 = si * 4;
+        const vCenter = (uv.getY(i0) + uv.getY(i0 + 1) + uv.getY(i0 + 2) + uv.getY(i0 + 3)) * 0.25;
+        const vHalfBand = 0.062;
+        for (let k = 0; k < 4; k++) {
+          const vi = i0 + k;
+          const uRaw = uv.getX(vi);
+          const uNext = (flipU ? 1.0 - uRaw : uRaw) * (0.94 + (si % 3) * 0.04) + uOff;
+          const vNext = clamp(vCenter + (uv.getY(vi) - vCenter) * vScale, vCenter - vHalfBand, vCenter + vHalfBand);
+          uv.setXY(vi, uNext, vNext);
+
+          // Restrained warm/cool board heartwood tint keeping local variation <= 1.35:1
+          const warmShift = si % 2 === 0 ? 1.015 : 0.985;
+          const r = clamp(col.getX(vi) * tone * warmShift, 0.30, 1.15);
+          const g = clamp(col.getY(vi) * tone, 0.30, 1.15);
+          const b = clamp(col.getZ(vi) * tone * (2 - warmShift), 0.30, 1.15);
+          col.setXYZ(vi, r, g, b);
+        }
+      }
+      uv.needsUpdate = true;
+      col.needsUpdate = true;
+    } else if (ch.name === 'cedar_lid_frame' && uv && col) {
+      frameVerts = pos.count;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const y = pos.getY(i);
+        const z = pos.getZ(i);
+        const ny = norm ? Math.abs(norm.getY(i)) : 1;
+        // Identify which of the 4 mitered rails (0=S, 1=E, 2=N, 3=W) owns this vertex
+        const isNS = Math.abs(z) >= Math.abs(x);
+        const railIdx = isNS ? (z >= 0 ? 0 : 2) : (x >= 0 ? 1 : 3);
+        const uOff = LID_COVER_SURFACE.frameRailUOffsets[railIdx];
+        const uRaw = uv.getX(i);
+        const vRaw = uv.getY(i);
+        if (ny < 0.45) {
+          // Steep cut/outer bevel edge: compress UV crosswise for subtle cut end-grain texture
+          uv.setXY(i, uRaw * 0.45 + uOff, vRaw * 2.2);
+        } else {
+          // Top mitered rail face: align grain along rail length with per-rail offset
+          uv.setXY(i, uRaw + uOff, vRaw);
+        }
+        // Subtle 45-deg miter seam darkening & inner rabbet contact shade
+        const miterDist = Math.abs(Math.abs(x) - Math.abs(z));
+        let shade = 1.0;
+        if (miterDist < 0.08) shade *= 0.84;
+        if (y < 0.03) shade *= 0.86;
+        if (shade < 0.999) {
+          col.setXYZ(
+            i,
+            clamp(col.getX(i) * shade, 0.25, 1.10),
+            clamp(col.getY(i) * shade, 0.25, 1.10),
+            clamp(col.getZ(i) * shade, 0.25, 1.10),
+          );
+        }
+      }
+      uv.needsUpdate = true;
+      col.needsUpdate = true;
+    } else if (ch.name === 'brass_veil' && col) {
+      brassVerts = pos.count;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const y = pos.getY(i);
+        const z = pos.getZ(i);
+        const nx = norm ? norm.getX(i) : 0;
+        const ny = norm ? norm.getY(i) : 1;
+        const nz = norm ? norm.getZ(i) : 0;
+        const rComp = Math.hypot(x, z + 0.22);
+        let mulR = 0.84;
+        let mulG = 0.82;
+        let mulB = 0.78;
+        if (Math.abs(x) > 2.15) {
+          // Restrained matte side runner glides (<= 3.5:1 vs cedar)
+          mulR = 0.78; mulG = 0.76; mulB = 0.72;
+        } else if (z > 1.35) {
+          // Pull handle escutcheon & curved grip: compressed dark contact shade along base skirt, rubbed top grip
+          if (y <= 0.106) {
+            mulR = 0.42; mulG = 0.39; mulB = 0.35;
+          } else if (y > 0.22) {
+            mulR = 1.02; mulG = 0.98; mulB = 0.90;
+          } else if (y > 0.135) {
+            mulR = 0.72 + clamp((y - 0.135) / 0.09, 0, 1) * 0.24;
+            mulG = mulR * 0.97;
+            mulB = mulR * 0.92;
+          } else {
+            mulR = 0.82; mulG = 0.80; mulB = 0.75;
+          }
+        } else if (rComp <= 0.385 && y >= 0.098) {
+          // Four-point compass star & central faceted diamond: crisp separation above dark enamel dial
+          const isNorth = z < -0.22 - 0.14 && Math.abs(x) < 0.14;
+          const nwCatch = clamp((-nx * 0.52 + ny * 0.72 - nz * 0.45 + 0.4) * 0.55, 0.0, 1.0);
+          const baseBoost = isNorth ? 1.18 : 1.04;
+          const facetScale = baseBoost * (0.82 + 0.28 * nwCatch);
+          mulR = facetScale * 1.04;
+          mulG = facetScale * 1.00;
+          mulB = facetScale * 0.90;
+        } else if (rComp <= 0.52) {
+          // Compass medallion outer bezel ring with distinct darkened inner inset rim
+          if (rComp < 0.428) {
+            mulR = 0.58; mulG = 0.55; mulB = 0.50;
+          } else if (y >= 0.115) {
+            mulR = 0.96; mulG = 0.93; mulB = 0.86;
+          } else {
+            mulR = 0.76; mulG = 0.73; mulB = 0.68;
+          }
+        }
+        col.setXYZ(
+          i,
+          clamp(col.getX(i) * mulR, 0.25, 1.25),
+          clamp(col.getY(i) * mulG, 0.25, 1.25),
+          clamp(col.getZ(i) * mulB, 0.25, 1.25),
+        );
+      }
+      col.needsUpdate = true;
+    }
+  }
+  return { slatCount, frameVerts, brassVerts };
 }
 
 // Builds a vertically centered, grid-scaled 3-group BufferGeometry from Blender `quartz_cube`:
@@ -3005,26 +3181,49 @@ function buildClassicNameplateTex(doc, renderer, anisoCap = 16) {
 }
 
 // Low-key weathered cedar grain strictly for Blender sluice_lid interior slats (W6-S4-04: NEVER carries text!).
-// Keeps all Pause Veil pixels strictly < 120 gray (CD-WF1-13 / CD-WF4-05).
+// Keeps all Pause Veil pixels strictly < 120 gray (CD-WF1-13 / CD-WF4-05) while giving each slat distinct grain & pull contact shade (W3-S2-05).
 export function buildVeilCoverTex(doc, renderer, anisoCap = 16) {
   const s = 512;
   const c = makeCanvas(doc, s, s);
   const g = c.getContext('2d');
-  const rng = createRng('hsg-word-grid:veil-slats:v2');
+  const rng = createRng('hsg-word-grid:veil-slats:v3');
   const slats = 7;
   const slatH = s / slats;
-  const slatColors = ['#3B2D22', '#3F3024', '#37291F', '#3E2F23', '#392B20', '#403125', '#382A1F'];
+  const slatColors = ['#3B2D22', '#443528', '#382A1F', '#423326', '#3A2C21', '#453629', '#3D2E23'];
   for (let i = 0; i < slats; i++) {
-    g.fillStyle = slatColors[i % slatColors.length];
-    g.fillRect(0, i * slatH, s, slatH);
+    const y0 = i * slatH;
+    const gr = g.createLinearGradient(0, y0, 0, y0 + slatH);
+    gr.addColorStop(0.0, '#271D15');
+    gr.addColorStop(0.10, slatColors[i % slatColors.length]);
+    gr.addColorStop(0.88, slatColors[i % slatColors.length]);
+    gr.addColorStop(1.0, '#221912');
+    g.fillStyle = gr;
+    g.fillRect(0, y0, s, slatH);
+    // Subtle NW upper bevel catch-edge along each tongue-and-groove slat
+    g.fillStyle = 'rgba(136, 110, 82, 0.14)';
+    g.fillRect(0, y0 + 4, s, 2);
   }
-  for (let k = 0; k < 320; k++) {
+  // Aligned horizontal cedar grain fibers staggered per slat (<= 1.35:1 local contrast)
+  for (let k = 0; k < 420; k++) {
     const x = rng.float(0, s);
     const y = rng.float(0, s);
-    g.fillStyle = rng.next() < 0.65 ? 'rgba(20, 14, 9, 0.22)' : 'rgba(130, 106, 78, 0.06)';
-    g.fillRect(x, y, rng.float(28, 120), 1.5);
+    g.fillStyle = rng.next() < 0.62 ? 'rgba(20, 14, 9, 0.24)' : 'rgba(148, 122, 92, 0.09)';
+    g.fillRect(x, y, rng.float(34, 140), rng.float(1.1, 2.0));
   }
-  return makeTexture(c, renderer, true, anisoCap);
+  // Compressed dark contact shadow band tucked tightly beneath South pull escutcheon (slat 0, y ~= 0.91*s)
+  const pullY = s * 0.88;
+  const pullH = s * 0.075;
+  const pullGr = g.createLinearGradient(0, pullY, 0, pullY + pullH);
+  pullGr.addColorStop(0.0, 'rgba(14, 9, 6, 0.0)');
+  pullGr.addColorStop(0.42, 'rgba(14, 9, 6, 0.44)');
+  pullGr.addColorStop(1.0, 'rgba(14, 9, 6, 0.0)');
+  g.fillStyle = pullGr;
+  g.fillRect(s * 0.30, pullY, s * 0.40, pullH);
+
+  const tex = makeTexture(c, renderer, true, anisoCap);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
 }
 
 // W6-S4-04: Dedicated upright center inlaid Daily nameplate texture mapped ONLY onto sluice_lid's `cedar_lid_plate`.
@@ -3105,19 +3304,20 @@ function buildNotebookCoverTex(doc, renderer, anisoCap = 16) {
   return makeTexture(c, renderer, true, anisoCap);
 }
 
-// W6-S4-02: Enameled surveyor's compass dial texture (warm ivory for North tray rail; low-key dark bronze for Pause Veil lid)
-function buildCompassDialTex(doc, renderer, lowKey = false, anisoCap = 16) {
+// W6-S4-02 / W3-S2-05: Enameled surveyor's compass dial texture (warm ivory for North tray rail;
+// deep fired obsidian-slate enamel with crisp inset antique-brass chapter ring for Pause Veil lid).
+export function buildCompassDialTex(doc, renderer, lowKey = false, anisoCap = 16) {
   const s = 256;
   const cx = s * 0.5;
   const cy = s * 0.5;
   const c = makeCanvas(doc, s, s);
   const g = c.getContext('2d');
 
-  const gr = g.createRadialGradient(cx, cy, 8, cx, cy, s * 0.5);
+  const gr = g.createRadialGradient(cx - s * 0.08, cy - s * 0.08, 6, cx, cy, s * 0.5);
   if (lowKey) {
-    gr.addColorStop(0.0, '#443A2E');
-    gr.addColorStop(0.75, '#342B21');
-    gr.addColorStop(1.0, '#231C15');
+    gr.addColorStop(0.0, LID_COVER_SURFACE.dialCenterHex);
+    gr.addColorStop(0.70, LID_COVER_SURFACE.dialMidHex);
+    gr.addColorStop(1.0, LID_COVER_SURFACE.dialEdgeHex);
   } else {
     gr.addColorStop(0.0, '#F3ECDC');
     gr.addColorStop(0.74, '#E5DAC2');
@@ -3126,42 +3326,63 @@ function buildCompassDialTex(doc, renderer, lowKey = false, anisoCap = 16) {
   g.fillStyle = gr;
   g.fillRect(0, 0, s, s);
 
-  // Outer degree chapter ring & 36 fine surveyor ticks
-  const inkMain = lowKey ? 'rgba(136, 118, 86, 0.76)' : 'rgba(42, 34, 24, 0.88)';
-  const inkSub = lowKey ? 'rgba(116, 98, 70, 0.54)' : 'rgba(66, 52, 34, 0.56)';
+  // Outer degree chapter ring, inset dark groove & 36 fine surveyor ticks
+  const inkMain = lowKey ? LID_COVER_SURFACE.dialRingMain : 'rgba(42, 34, 24, 0.88)';
+  const inkSub = lowKey ? LID_COVER_SURFACE.dialRingSub : 'rgba(66, 52, 34, 0.56)';
+  if (lowKey) {
+    // Deep recessed inset bezel shadow ring right inside the outer brass rim
+    g.strokeStyle = 'rgba(6, 8, 7, 0.86)';
+    g.lineWidth = 5;
+    g.beginPath();
+    g.arc(cx, cy, s * 0.472, 0, Math.PI * 2);
+    g.stroke();
+  }
   g.strokeStyle = inkMain;
-  g.lineWidth = 2.5;
+  g.lineWidth = lowKey ? 3.0 : 2.5;
   g.beginPath();
-  g.arc(cx, cy, s * 0.45, 0, Math.PI * 2);
+  g.arc(cx, cy, s * 0.445, 0, Math.PI * 2);
   g.stroke();
   g.strokeStyle = inkSub;
-  g.lineWidth = 1.2;
+  g.lineWidth = 1.4;
   g.beginPath();
-  g.arc(cx, cy, s * 0.38, 0, Math.PI * 2);
+  g.arc(cx, cy, s * 0.375, 0, Math.PI * 2);
   g.stroke();
 
   for (let i = 0; i < 36; i++) {
     const a = (i * Math.PI * 2) / 36 - Math.PI * 0.5;
     const major = i % 9 === 0;
     const mid = i % 3 === 0;
-    const r0 = s * (major ? 0.35 : mid ? 0.39 : 0.415);
-    const r1 = s * 0.448;
+    const r0 = s * (major ? 0.34 : mid ? 0.385 : 0.412);
+    const r1 = s * 0.444;
     g.strokeStyle = major ? inkMain : inkSub;
-    g.lineWidth = major ? 2.4 : 1.1;
+    g.lineWidth = major ? 2.6 : 1.15;
     g.beginPath();
     g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
     g.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
     g.stroke();
   }
 
+  // Subtle intercardinal enamel crosshairs on the low-key lid dial to ground the raised 3D 4-point star
+  if (lowKey) {
+    g.strokeStyle = 'rgba(126, 108, 76, 0.34)';
+    g.lineWidth = 1.2;
+    for (let i = 0; i < 4; i++) {
+      const a = Math.PI * 0.25 + i * Math.PI * 0.5;
+      g.beginPath();
+      g.moveTo(cx + Math.cos(a) * s * 0.14, cy + Math.sin(a) * s * 0.14);
+      g.lineTo(cx + Math.cos(a) * s * 0.36, cy + Math.sin(a) * s * 0.36);
+      g.stroke();
+    }
+  }
+
   // Cardinal letters (N at top -> canvas y < cy, matching Blender +Y North -> v=1!)
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   const cardinals = [
-    ['N', 0, -s * 0.27, lowKey ? 'rgba(148, 128, 92, 0.85)' : '#8A2B1D'],
-    ['E', s * 0.27, 0, inkMain],
-    ['S', 0, s * 0.27, inkMain],
-    ['W', -s * 0.27, 0, inkMain],
+    ['N', 0, -s * 0.265, lowKey ? LID_COVER_SURFACE.dialNorthInk : '#8A2B1D'],
+    ['E', s * 0.265, 0, inkMain],
+    ['S', 0, s * 0.265, inkMain],
+    ['W', -s * 0.265, 0, inkMain],
   ];
   for (const [lbl, ox, oy, col] of cardinals) {
     g.fillStyle = col;
@@ -4812,9 +5033,9 @@ export function createBoard3DRenderer(options = {}) {
   const veilBrassMat = registerEnvMat(
     new THREE.MeshStandardMaterial({
       map: brassTex,
-      color: 0x6b583b,
-      roughness: 0.72,
-      metalness: 0.22,
+      color: LID_COVER_SURFACE.veilBrassColor,
+      roughness: LID_COVER_SURFACE.veilBrassRoughness,
+      metalness: LID_COVER_SURFACE.veilBrassMetalness,
       vertexColors: true,
     }),
     ENV_INTENSITIES.veilBrass,
@@ -4822,42 +5043,42 @@ export function createBoard3DRenderer(options = {}) {
   const veilDailyFrameMat = registerEnvMat(
     new THREE.MeshStandardMaterial({
       map: brassTex,
-      color: 0x665338,
-      roughness: 0.72,
-      metalness: 0.22,
+      color: 0x766142,
+      roughness: 0.62,
+      metalness: 0.28,
       vertexColors: true,
     }),
     ENV_INTENSITIES.veilBrass,
   );
   const veilDarkBrassMat = new THREE.MeshStandardMaterial({
-    color: 0x302618,
+    color: 0x261d12,
     roughness: 0.78,
     metalness: 0.25,
     vertexColors: true,
   });
-  // W6-S4-02: Low-key dark enameled compass dial & smoked optical dome on sluice_lid (strictly maxGray < 120!)
+  // W6-S4-02 / W3-S2-05: Deep fired-enamel compass dial & clear low-veil optical dome on sluice_lid (strictly maxGray < 120!)
   const lidCompassDialMat = registerEnvMat(
     new THREE.MeshStandardMaterial({
       map: lidCompassDialTex,
-      roughness: 0.56,
-      metalness: 0.06,
+      roughness: LID_COVER_SURFACE.dialRoughness,
+      metalness: LID_COVER_SURFACE.dialMetalness,
       vertexColors: true,
     }),
-    ENV_INTENSITIES.veilCedar,
+    LID_COVER_SURFACE.dialEnvIntensity,
   );
   const lidCompassGlassMat = registerEnvMat(
     new THREE.MeshPhysicalMaterial({
-      color: 0x48524f,
-      roughness: 0.14,
+      color: LID_COVER_SURFACE.glassColor,
+      roughness: LID_COVER_SURFACE.glassRoughness,
       metalness: 0.0,
       ior: 1.52,
-      clearcoat: 0.45,
-      clearcoatRoughness: 0.18,
+      clearcoat: LID_COVER_SURFACE.glassClearcoat,
+      clearcoatRoughness: LID_COVER_SURFACE.glassClearcoatRoughness,
       transparent: true,
-      opacity: 0.24,
+      opacity: LID_COVER_SURFACE.glassOpacity,
       depthWrite: false,
     }),
-    0.12,
+    LID_COVER_SURFACE.glassEnvIntensity,
   );
   const sluiceLidMesh = buildPieceGroup(
     'sluice_lid',
@@ -4880,6 +5101,7 @@ export function createBoard3DRenderer(options = {}) {
       receiveShadow: (matName) => matName !== 'lid_compass_glass',
     },
   );
+  applySluiceLidSurfaceVariation(sluiceLidMesh);
   let lidDailyPlateMesh = null;
   let lidDailyFrameMesh = null;
   for (const ch of sluiceLidMesh.children) {
@@ -7415,9 +7637,9 @@ export function createBoard3DRenderer(options = {}) {
       cedarDividerMat.map = cedarAlb.tex;
       cedarDividerLipMat.map = cedarAlb.tex;
       veilFrameMat.map = cedarAlb.tex;
-      veilFrameMat.color.setHex(0x6e5948); // low-key dark Pause Veil frame (maxGray < 110)
+      veilFrameMat.color.setHex(LID_COVER_SURFACE.veilFrameColor); // low-key dark Pause Veil frame (maxGray < 110)
       veilTopMat.map = cedarAlb.tex;
-      veilTopMat.color.setHex(0x745f4d);   // low-key dark Pause Veil slats (maxGray < 110)
+      veilTopMat.color.setHex(LID_COVER_SURFACE.veilSlatColor);    // low-key dark Pause Veil slats (maxGray < 110)
       cedarDirty = true;
       changed = true;
     }
@@ -7444,8 +7666,8 @@ export function createBoard3DRenderer(options = {}) {
       cedarLipMat.roughness = 0.84;
       cedarDividerMat.roughness = 0.92;
       cedarDividerLipMat.roughness = 0.88;
-      veilFrameMat.roughness = 0.96;
-      veilTopMat.roughness = 0.96;
+      veilFrameMat.roughness = LID_COVER_SURFACE.veilCedarRoughness;
+      veilTopMat.roughness = LID_COVER_SURFACE.veilCedarRoughness;
       cedarDirty = true;
       changed = true;
     }

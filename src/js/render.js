@@ -699,11 +699,18 @@ export function computeAtlasPlan(layout) {
   const assayGlyphAtlasH = assayGlyphPx * glyphRows;
   const assayGlyphBytes = assayGlyphAtlasW * assayGlyphAtlasH * 4;
 
-  // W3-S4-03 / W3-S2-08 / W3-S5-04: Bounded pre-baked quartz wall strip atlas
-  // (4 material classes x 3 NW lighting columns x 4px wide x 32px tall = 48x32 = 6,144 B)
+  // W3-S4-03 / W3-S2-08 / W3-S5-04 / W3-S2-05: Bounded pre-baked quartz wall + weathered cedar grain atlas
+  // (4x3x4px quartz columns = 48x32 + 80x32 cedar plank/end-grain strip = 128x32 = 16,384 B <= 16 KiB)
   const wallStripColW = 4;
-  const wallStripW = 4 * 3 * wallStripColW;
-  const wallStripH = 32;
+  const quartzStripW = 4 * 3 * wallStripColW;
+  const cedarGrainX = quartzStripW;
+  const cedarGrainW = 80;
+  const cedarPlankCount = 4;
+  const cedarPlankH = 6;
+  const cedarEndGrainY = cedarPlankCount * cedarPlankH;
+  const cedarEndGrainH = 8;
+  const wallStripW = quartzStripW + cedarGrainW;
+  const wallStripH = cedarEndGrainY + cedarEndGrainH;
   const wallStripBytes = wallStripW * wallStripH * 4;
 
   const atlasVramBytes = cubeAtlasBytes + activeGlyphBytes + assayGlyphBytes + wallStripBytes;
@@ -784,6 +791,12 @@ export function computeAtlasPlan(layout) {
     wallStripW,
     wallStripH,
     wallStripBytes,
+    cedarGrainX,
+    cedarGrainW,
+    cedarPlankCount,
+    cedarPlankH,
+    cedarEndGrainY,
+    cedarEndGrainH,
     mainVramBytes,
     trayBaseVramBytes,
     cubeAtlasBytes,
@@ -2282,12 +2295,77 @@ function draw25DAmbientFieldNotebook(ctx, cx, cy, s, spriteImg = null) {
   ctx.restore();
 }
 
+// W3-S2-05: Affine quad blitter for pre-baked cedar plank / cut end-grain strip (zero per-frame gradients!)
+// Aligns texture U strictly along the quad's long edge (q0->q1 / q3->q2) and clips cleanly to (q0,q1,q2,q3).
+function blitGrainQuad(ctx, stripCanvas, sx, sy, sw, sh, q0, q1, q2, q3, alpha = 0.88) {
+  if (!stripCanvas || typeof ctx.drawImage !== 'function' || typeof ctx.transform !== 'function') {
+    return false;
+  }
+  const ux0 = (q1.x - q0.x) + (q2.x - q3.x);
+  const uy0 = (q1.y - q0.y) + (q2.y - q3.y);
+  const uLen = Math.hypot(ux0, uy0);
+  if (uLen < 1e-3) return false;
+  const uHx = ux0 / uLen;
+  const uHy = uy0 / uLen;
+  const vHx = -uHy;
+  const vHy = uHx;
+
+  const pts = [q0, q1, q2, q3];
+  let uMin = Infinity;
+  let uMax = -Infinity;
+  let vMin = Infinity;
+  let vMax = -Infinity;
+  for (let i = 0; i < 4; i++) {
+    const p = pts[i];
+    const u = p.x * uHx + p.y * uHy;
+    const v = p.x * vHx + p.y * vHy;
+    if (u < uMin) uMin = u;
+    if (u > uMax) uMax = u;
+    if (v < vMin) vMin = v;
+    if (v > vMax) vMax = v;
+  }
+  const du = uMax - uMin;
+  const dv = vMax - vMin;
+  if (du < 0.5 || dv < 0.5) return false;
+
+  const ox = uMin * uHx + vMin * vHx;
+  const oy = uMin * uHy + vMin * vHy;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(q0.x, q0.y);
+  ctx.lineTo(q1.x, q1.y);
+  ctx.lineTo(q2.x, q2.y);
+  ctx.lineTo(q3.x, q3.y);
+  ctx.closePath();
+  ctx.clip();
+  ctx.globalAlpha = alpha;
+  ctx.transform(uHx * du, uHy * du, vHx * dv, vHy * dv, ox, oy);
+  ctx.drawImage(stripCanvas, sx, sy, sw, sh, 0, 0, 1, 1);
+  ctx.restore();
+  return true;
+}
+
 // ── Tier-1 Offscreen Angled 2.5D Cedar Sluice Tray Baker ──────────────────────
 export function drawCedarTrayBase(ctx, layout, opts = {}) {
   const { outerPx, bezelPx, gridSize, cubeSize, cellStride, dividerPx } = layout;
   const ruleset = opts.ruleset === 'classic' ? 'classic' : 'quartz';
   const m = compute25DStageMetrics(layout);
   const rng = createRng(opts.seed ?? `cedar:${gridSize}:${outerPx}`);
+  const wallStripCanvas = opts.wallStripCanvas || null;
+  const stripPlan = opts.wallStripPlan || null;
+  const canBlitGrain = Boolean(
+    wallStripCanvas &&
+    stripPlan &&
+    stripPlan.cedarGrainW > 0 &&
+    typeof ctx.drawImage === 'function' &&
+    typeof ctx.transform === 'function',
+  );
+  const cgX = stripPlan ? stripPlan.cedarGrainX : 48;
+  const cgW = stripPlan ? stripPlan.cedarGrainW : 80;
+  const cpH = stripPlan ? stripPlan.cedarPlankH : 6;
+  const egY = stripPlan ? stripPlan.cedarEndGrainY : 24;
+  const egH = stripPlan ? stripPlan.cedarEndGrainH : 8;
 
   ctx.save();
 
@@ -2332,21 +2410,30 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
   ctx.restore();
 
   // 3. Visible 3D Extruded Outer Side & Front Cedar Container Walls
-  // Left angled outer wall (catches warm NW studio lamp)
+  // Left angled outer wall (catches warm NW studio lamp; cut end-grain of N/S timber walls)
   const leftGrad = makeLinearGrad(ctx, pNW.x, pNW.y, bSW.x, bSW.y, [[0, '#54402F'], [1, '#36281D']], '#443326');
   fillQuad(ctx, pNW, pSW, bSW, bNW, leftGrad);
+  if (canBlitGrain) {
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 4, egY, Math.max(16, cgW - 12), egH, pNW, pSW, bSW, bNW, 0.38);
+  }
 
-  // Right angled outer wall (cool shaded SE wood)
+  // Right angled outer wall (cool shaded SE wood; cut end-grain)
   const rightGrad = makeLinearGrad(ctx, pNE.x, pNE.y, bSE.x, bSE.y, [[0, '#33251B'], [1, '#211711']], '#2A1F17');
   fillQuad(ctx, pNE, bNE, bSE, pSE, rightGrad);
+  if (canBlitGrain) {
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 10, egY, Math.max(16, cgW - 16), egH, pNE, pSE, bSE, bNE, 0.36);
+  }
 
-  // Thick extruded front outer cedar wall
+  // Thick extruded front outer cedar wall (longitudinal horizontal timber grain)
   const frontGrad = makeLinearGrad(
     ctx, 0, pSW.y, 0, bSW.y,
     [[0, '#4F3C2C'], [0.18, '#413124'], [0.75, '#33251B'], [1, '#221811']],
     '#382A1F',
   );
   fillQuad(ctx, pSW, pSE, bSE, bSW, frontGrad);
+  if (canBlitGrain) {
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 2, 2 * cpH, Math.max(24, cgW - 8), cpH, pSW, pSE, bSE, bSW, 0.44);
+  }
 
   // Horizontal cedar grain lines along front extruded wall
   ctx.save();
@@ -2425,6 +2512,19 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
   );
   fillQuad(ctx, pNW, pNE, pSE, pSW, rimGrad);
 
+  // W3-S2-05: Aligned longitudinal cedar grain along all 4 mitered rim rails (N/S horizontal, E/W vertical)
+  if (canBlitGrain) {
+    const iNW = project25DPoint(bezelPx, bezelPx, layout, 0, m);
+    const iNE = project25DPoint(outerPx - bezelPx, bezelPx, layout, 0, m);
+    const iSE = project25DPoint(outerPx - bezelPx, outerPx - bezelPx, layout, 0, m);
+    const iSW = project25DPoint(bezelPx, outerPx - bezelPx, layout, 0, m);
+    const railSw = Math.max(24, cgW - 16);
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 0, 0 * cpH, railSw, cpH, pNW, pNE, iNE, iNW, 0.54);
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 12, 1 * cpH, railSw, cpH, iSW, iSE, pSE, pSW, 0.54);
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 6, 2 * cpH, railSw, cpH, pNW, pSW, iSW, iNW, 0.52);
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 14, 3 * cpH, railSw, cpH, pNE, pSE, iSE, iNE, 0.52);
+  }
+
   // Subtle NW bevel catch-light & SE shadow lip along top rim perimeter
   ctx.save();
   ctx.strokeStyle = CEDAR.bevelLip;
@@ -2466,8 +2566,8 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
   }
   ctx.stroke();
   // Subtle compressed miter corner joints
-  ctx.strokeStyle = 'rgba(20, 14, 9, 0.42)';
-  ctx.lineWidth = 1.1;
+  ctx.strokeStyle = 'rgba(20, 14, 9, 0.48)';
+  ctx.lineWidth = 1.15;
   ctx.beginPath();
   for (const [ox, oy, ix, iy] of [
     [0, 0, bezelPx, bezelPx],
@@ -2576,7 +2676,10 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
   // Dark recessed pocket floor
   fillQuad(ctx, floorIn[0], floorIn[1], floorIn[2], floorIn[3], CEDAR.well);
   // Visible recessed inner NORTH (far) wall, WEST (shaded) wall, and EAST (warm catch-lit) wall!
-  fillQuad(ctx, rimIn[0], rimIn[1], floorIn[1], floorIn[0], '#2B1F16'); // North recessed inner wall
+  fillQuad(ctx, rimIn[0], rimIn[1], floorIn[1], floorIn[0], '#2B1F16'); // North recessed inner wall (routed cut face)
+  if (canBlitGrain) {
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 8, egY, Math.max(24, cgW - 16), egH, rimIn[0], rimIn[1], floorIn[1], floorIn[0], 0.34);
+  }
   fillQuad(ctx, rimIn[0], floorIn[0], floorIn[3], rimIn[3], '#1D150F'); // West shaded inner wall
   fillQuad(ctx, rimIn[1], rimIn[2], floorIn[2], floorIn[1], '#463526'); // East warm catch-lit inner wall
 
@@ -2686,7 +2789,7 @@ export function drawBrassCompassPip(ctx, layout, compassOrientation = 0) {
   ctx.restore();
 }
 
-// 100%-Opaque Angled 2.5D Slatted Cedar Sluice Veil (T5 Zero-Leak Gate — CD-WF1-13, NK-02, W3-S3-07)
+// 100%-Opaque Angled 2.5D Slatted Cedar Sluice Veil (T5 Zero-Leak Gate — CD-WF1-13, NK-02, W3-S3-07, W3-S2-05)
 export function drawVeilShutter(ctx, layout, opts = {}) {
   const { outerPx, bezelPx } = layout;
   const m = compute25DStageMetrics(layout);
@@ -2695,6 +2798,20 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
   const latchOffsetY = Number(opts.latchOffsetY) || 0;
   const dailyDateStr = opts.dailyDateStr || '';
   const rot = normalizeRotation(opts.rotation ?? 0);
+  const wallStripCanvas = opts.wallStripCanvas || null;
+  const stripPlan = opts.wallStripPlan || null;
+  const canBlitGrain = Boolean(
+    wallStripCanvas &&
+    stripPlan &&
+    stripPlan.cedarGrainW > 0 &&
+    typeof ctx.drawImage === 'function' &&
+    typeof ctx.transform === 'function',
+  );
+  const cgX = stripPlan ? stripPlan.cedarGrainX : 48;
+  const cgW = stripPlan ? stripPlan.cedarGrainW : 80;
+  const cpH = stripPlan ? stripPlan.cedarPlankH : 6;
+  const egY = stripPlan ? stripPlan.cedarEndGrainY : 24;
+  const egH = stripPlan ? stripPlan.cedarEndGrainH : 8;
 
   // When fully closed (openProgress === 0) and not reusing clean cached trayBaseCanvas,
   // paint the exact cube-free cedar workbench + props + extruded tray walls behind the flush lid.
@@ -2704,12 +2821,16 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
       seed: opts.seed,
       tableArtImage: opts.tableArtImage,
       propSpriteImages: opts.propSpriteImages,
+      wallStripCanvas,
+      wallStripPlan: stripPlan,
     });
   }
 
   const slideLift = openProgress * (m.planeH * 0.95);
   const lidZ = 2.0 + openProgress * 22;
   const pad = Math.max(2, bezelPx * 0.25);
+  const frameW = Math.max(7, Math.min(16, outerPx * 0.044));
+  const innerPad = pad + frameW;
   const half = outerPx * 0.5;
   const rotAng = rot * (Math.PI * 0.5);
   const cosR = Math.round(Math.cos(rotAng));
@@ -2734,20 +2855,47 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
   const shifted = qTop.map((p) => ({ x: p.x, y: p.y - slideLift }));
   const lidThick = Math.max(5, m.wallFrontH * 0.36);
 
+  let usedGrainStrip = false;
+
   ctx.save();
   ctx.globalAlpha = 1.0;
 
-  // Extruded front lip of sliding cedar shaker lid
-  fillQuad(
-    ctx,
-    shifted[3],
-    shifted[2],
-    { x: shifted[2].x, y: shifted[2].y + lidThick },
-    { x: shifted[3].x, y: shifted[3].y + lidThick },
-    '#281D15',
-  );
+  // 1. Extruded front lip of sliding cedar shaker lid with cut end-grain strictly at exposed wood cuts
+  const lipSW = shifted[3];
+  const lipSE = shifted[2];
+  const lipBSW = { x: lipSW.x, y: lipSW.y + lidThick };
+  const lipBSE = { x: lipSE.x, y: lipSE.y + lidThick };
+  fillQuad(ctx, lipSW, lipSE, lipBSE, lipBSW, '#261B13');
+  if (canBlitGrain) {
+    if (rot % 2 === 1) {
+      // Vertical slats meet the front lip as exposed cut end-grain
+      if (blitGrainQuad(ctx, wallStripCanvas, cgX + 6, egY, Math.max(24, cgW - 12), egH, lipSW, lipSE, lipBSE, lipBSW, 0.72)) {
+        usedGrainStrip = true;
+      }
+    } else {
+      // Horizontal front rail face between two exposed cut stile end-tenons at SW & SE corners
+      const lipSpanX = lipSE.x - lipSW.x;
+      const stileLipPx = Math.max(6, Math.min(lipSpanX * 0.12, frameW * 1.1));
+      const tL = Math.min(0.2, stileLipPx / Math.max(1, lipSpanX));
+      const midLTop = { x: lipSW.x + lipSpanX * tL, y: lipSW.y + (lipSE.y - lipSW.y) * tL };
+      const midRTop = { x: lipSE.x - lipSpanX * tL, y: lipSE.y - (lipSE.y - lipSW.y) * tL };
+      const midLBot = { x: midLTop.x, y: midLTop.y + lidThick };
+      const midRBot = { x: midRTop.x, y: midRTop.y + lidThick };
+      if (blitGrainQuad(ctx, wallStripCanvas, cgX + 4, 2 * cpH, Math.max(24, cgW - 8), cpH, midLTop, midRTop, midRBot, midLBot, 0.62)) {
+        usedGrainStrip = true;
+      }
+      blitGrainQuad(ctx, wallStripCanvas, cgX + 4, egY, Math.max(16, Math.floor(cgW * 0.45)), egH, lipSW, midLTop, midLBot, lipBSW, 0.75);
+      blitGrainQuad(ctx, wallStripCanvas, cgX + 28, egY, Math.max(16, Math.floor(cgW * 0.45)), egH, midRTop, lipSE, lipBSE, midRBot, 0.75);
+    }
+  }
+  ctx.strokeStyle = '#150E09';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(lipBSW.x, lipBSW.y - 0.5);
+  ctx.lineTo(lipBSE.x, lipBSE.y - 0.5);
+  ctx.stroke();
 
-  // 100%-opaque trapezoidal cedar lid body clipped cleanly so turned slats follow perspective
+  // 2. 100%-opaque trapezoidal cedar lid body clipped cleanly so turned slats & mitered frame follow perspective
   ctx.save();
   ctx.beginPath();
   ctx.moveTo(shifted[0].x, shifted[0].y);
@@ -2759,36 +2907,117 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
   ctx.fill();
   ctx.clip();
 
-  // 7 cedar slats rotated with the turned tray (horizontal at rot 0/2, vertical at rot 1/3, matching 3D!)
+  // 2a. 7 individual cedar slats rotated with the turned tray — staggered plank lanes, smooth tonal figure & crisp continuous fibers
   const slatCount = 7;
-  const slatColors = ['#3A2C21', '#3E3024', '#37291E', '#3D2E23', '#392B20', '#3F3025', '#382A1F'];
-  const span = outerPx - 2 * pad;
+  const slatColors = ['#3B2D21', '#423326', '#35281D', '#3F3024', '#382A1F', '#433426', '#36291E'];
+  const slatPlankOrder = [0, 1, 2, 3, 0, 1, 2];
+  const slatSxOffs = [0, 14, 6, 18, 10, 4, 16];
+  const slatSw = Math.max(24, cgW - 22);
+  const innerSpan = outerPx - 2 * innerPad;
+  const slatH = innerSpan / slatCount;
   for (let i = 0; i < slatCount; i++) {
-    const ly0 = pad + (i * span) / slatCount;
-    const ly1 = pad + ((i + 1) * span) / slatCount;
-    const sq = projectLidQuad(pad, ly0, outerPx - pad, ly1);
+    const ly0 = innerPad + i * slatH;
+    const ly1 = innerPad + (i + 1) * slatH;
+    const sq = projectLidQuad(innerPad, ly0, outerPx - innerPad, ly1);
     fillQuad(ctx, sq[0], sq[1], sq[2], sq[3], slatColors[i % slatColors.length]);
+    if (canBlitGrain) {
+      const pIdx = slatPlankOrder[i % slatPlankOrder.length];
+      const sx = cgX + slatSxOffs[i % slatSxOffs.length];
+      if (blitGrainQuad(ctx, wallStripCanvas, sx, pIdx * cpH, slatSw, cpH, sq[0], sq[1], sq[2], sq[3], 0.68)) {
+        usedGrainStrip = true;
+      }
+    }
+    // Crisp continuous longitudinal cedar fibers (razor-sharp at 1280x800 and 320px, 0 gradients!)
+    const phase = (i * 1.73 + 0.4) % (Math.PI * 2);
+    for (let f = 0; f < 3; f++) {
+      const fyBase = ly0 + slatH * (0.22 + f * 0.27);
+      const amp = slatH * (f === 1 ? 0.085 : 0.055);
+      ctx.strokeStyle = f === 1 ? 'rgba(96, 76, 56, 0.20)' : 'rgba(22, 15, 9, 0.26)';
+      ctx.lineWidth = f === 1 ? 0.9 : 1.0;
+      ctx.beginPath();
+      for (let s = 0; s <= 4; s++) {
+        const u = s / 4;
+        const lx = innerPad + u * innerSpan;
+        const ly = fyBase + Math.sin(u * Math.PI * 2.0 + phase + f * 1.4) * amp;
+        const pt = projectLidPt(lx, ly);
+        if (s === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.stroke();
+    }
+    // Subtle NW slat bevel shoulder highlight (kept strictly low-key < 120 gray)
+    ctx.strokeStyle = 'rgba(86, 67, 50, 0.42)';
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(sq[0].x, sq[0].y);
+    ctx.lineTo(sq[1].x, sq[1].y);
+    ctx.stroke();
+    // Recessed tongue-and-groove V-bevel seam between boards (CEDAR.well preserves W3-S3-07 seam contract)
     ctx.strokeStyle = CEDAR.well;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.65;
     ctx.beginPath();
     ctx.moveTo(sq[3].x, sq[3].y);
     ctx.lineTo(sq[2].x, sq[2].y);
     ctx.stroke();
   }
 
-  // Matte aged-brass side-rail tracks on lid following the turned tray
-  const trackW = Math.max(3, bezelPx * 0.38);
+  // 2b. Mitered outer cedar lid frame (4 distinct rails with grain strictly aligned along each rail + 45° miters)
+  const oNW = projectLidPt(pad, pad);
+  const oNE = projectLidPt(outerPx - pad, pad);
+  const oSE = projectLidPt(outerPx - pad, outerPx - pad);
+  const oSW = projectLidPt(pad, outerPx - pad);
+  const iNW = projectLidPt(innerPad, innerPad);
+  const iNE = projectLidPt(outerPx - innerPad, innerPad);
+  const iSE = projectLidPt(outerPx - innerPad, outerPx - innerPad);
+  const iSW = projectLidPt(innerPad, outerPx - innerPad);
+
+  const frameRails = [
+    { quad: [oNW, oNE, iNE, iNW], base: '#433326', plank: 1, sxOff: 4 },
+    { quad: [oSW, oSE, iSE, iSW], base: '#34271D', plank: 2, sxOff: 12 },
+    { quad: [oNW, oSW, iSW, iNW], base: '#3F3023', plank: 3, sxOff: 8 },
+    { quad: [oNE, oSE, iSE, iNE], base: '#31241B', plank: 0, sxOff: 16 },
+  ];
+  for (let r = 0; r < frameRails.length; r++) {
+    const fr = frameRails[r];
+    fillQuad(ctx, fr.quad[0], fr.quad[1], fr.quad[2], fr.quad[3], fr.base);
+    if (canBlitGrain) {
+      if (blitGrainQuad(ctx, wallStripCanvas, cgX + fr.sxOff, fr.plank * cpH, slatSw, cpH, fr.quad[0], fr.quad[1], fr.quad[2], fr.quad[3], 0.65)) {
+        usedGrainStrip = true;
+      }
+    }
+  }
+  // Recessed inner panel groove framing the 7 slats + 45° miter join seams
+  strokeQuad(ctx, iNW, iNE, iSE, iSW, '#1C140E', 1.35);
+  ctx.strokeStyle = 'rgba(18, 12, 8, 0.62)';
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  ctx.moveTo(oNW.x, oNW.y); ctx.lineTo(iNW.x, iNW.y);
+  ctx.moveTo(oNE.x, oNE.y); ctx.lineTo(iNE.x, iNE.y);
+  ctx.moveTo(oSE.x, oSE.y); ctx.lineTo(iSE.x, iSE.y);
+  ctx.moveTo(oSW.x, oSW.y); ctx.lineTo(iSW.x, iSW.y);
+  ctx.stroke();
+
+  // Matte aged-brass side-rail tracks nested inside mitered lid stiles following the turned tray
+  const trackW = Math.max(2.5, Math.min(4.2, bezelPx * 0.34));
   for (const tx of [pad + 2, outerPx - pad - 2 - trackW]) {
-    const tq = projectLidQuad(tx, pad + 3, tx + trackW, outerPx - pad - 3);
-    fillQuad(ctx, tq[0], tq[1], tq[2], tq[3], BRASS_DECORATIVE.base);
+    const tq = projectLidQuad(tx, innerPad, tx + trackW, outerPx - innerPad);
+    fillQuad(ctx, tq[0], tq[1], tq[2], tq[3], '#63533A');
   }
 
-  // Engraved low-key matte-brass Ouachita compass rose medallion with legible turned North index (NK-02, W3-S3-07)
+  // 3. Four-Point Dark Fired-Enamel Compass Medallion (W3-S2-05, NK-02, W3-S3-07)
+  // Deep enameled slate dial + recessed dark inset rim + engraved chapter ring + two-tone faceted brass needle + tiny NW glazed glint
+  const compassDialHex = '#181E1C';
+  const compassDialRimHex = '#101514';
+  const compassBrassRimHex = '#746243';
+  const compassBrassShadeHex = '#4E402B';
+  const compassNeedleHex = '#84704C'; // grayLuma = 113.9 < 120; 3.54:1 vs #181E1C; 2.81:1 <= 3.5:1 vs cedar
+
   const compassLocalY = outerPx * 0.43;
   const cp = projectLidPt(half, compassLocalY);
   const cx = cp.x;
   const cy = cp.y;
-  const compassR = Math.min(34, m.bottomW * 0.10) * cp.rowScale;
+  const compassR = Math.max(17, Math.min(48, m.bottomW * 0.118)) * cp.rowScale;
+  const compassRy = compassR * 0.88;
   const northDirPt = projectLidPt(half, compassLocalY - outerPx * 0.11);
   const eastDirPt = projectLidPt(half + outerPx * 0.11, compassLocalY);
   const ndx = northDirPt.x - cx;
@@ -2802,61 +3031,147 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
   const eux = edx / eLen;
   const euy = edy / eLen;
 
-  // Low-key dark enameled slate-bronze dial disc + aged-brass bezel ring (maxGray < 120)
-  ctx.fillStyle = '#2B241D';
+  // Recessed dark cedar mortise seat immediately beneath brass compass bezel
+  ctx.fillStyle = 'rgba(14, 9, 5, 0.58)';
   ctx.beginPath();
-  traceEllipseSafe(ctx, cx, cy, compassR * 0.94, compassR * 0.84, 0);
+  traceEllipseSafe(ctx, cx + 1.0, cy + 1.4, compassR * 1.08, compassRy * 1.08, 0);
   ctx.fill();
-  ctx.strokeStyle = BRASS_DECORATIVE.base;
-  ctx.lineWidth = Math.max(1.6, compassR * 0.08);
+
+  // Outer brushed-brass bezel casing
+  ctx.fillStyle = compassBrassRimHex;
   ctx.beginPath();
-  traceEllipseSafe(ctx, cx, cy, compassR, compassR * 0.88, 0);
+  traceEllipseSafe(ctx, cx, cy, compassR * 1.02, compassRy * 1.02, 0);
+  ctx.fill();
+
+  // Dark recessed inset bezel shadow ring separating brass frame from fired enamel dial
+  ctx.fillStyle = '#1B140E';
+  ctx.beginPath();
+  traceEllipseSafe(ctx, cx, cy, compassR * 0.90, compassRy * 0.90, 0);
+  ctx.fill();
+
+  // Outer dark enameled rim band + deep slate fired-enamel dial plate (maxGray << 120)
+  ctx.fillStyle = compassDialRimHex;
+  ctx.beginPath();
+  traceEllipseSafe(ctx, cx, cy, compassR * 0.84, compassRy * 0.84, 0);
+  ctx.fill();
+  ctx.fillStyle = compassDialHex;
+  ctx.beginPath();
+  traceEllipseSafe(ctx, cx, cy, compassR * 0.72, compassRy * 0.72, 0);
+  ctx.fill();
+
+  // Fine engraved chapter ring & 12 hairline radial ticks inside the inset bezel
+  ctx.strokeStyle = 'rgba(116, 98, 67, 0.52)';
+  ctx.lineWidth = Math.max(0.75, compassR * 0.032);
+  ctx.beginPath();
+  traceEllipseSafe(ctx, cx, cy, compassR * 0.78, compassRy * 0.78, 0);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(130, 112, 78, 0.48)';
+  ctx.lineWidth = Math.max(0.7, compassR * 0.028);
+  ctx.beginPath();
+  for (let t = 0; t < 12; t++) {
+    const a = (t * Math.PI) / 6;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const innerMul = t % 3 === 0 ? 0.67 : 0.73;
+    ctx.moveTo(cx + ca * compassR * innerMul, cy + sa * compassRy * innerMul);
+    ctx.lineTo(cx + ca * compassR * 0.82, cy + sa * compassRy * 0.82);
+  }
   ctx.stroke();
 
-  // 4-point cardinal star rays following tray turn
-  const northTip = { x: cx + nux * compassR * 1.08, y: cy + nuy * compassR * 1.08 };
-  const southTip = { x: cx - nux * compassR * 0.96, y: cy - nuy * compassR * 0.96 };
-  const eastTip = { x: cx + eux * compassR * 0.96, y: cy + euy * compassR * 0.96 };
-  const westTip = { x: cx - eux * compassR * 0.96, y: cy - euy * compassR * 0.96 };
+  // Tiny low-key glazed reflection strictly inside NW quadrant of the fired enamel dome
+  ctx.save();
+  ctx.strokeStyle = 'rgba(196, 214, 208, 0.24)';
+  ctx.lineWidth = Math.max(1.2, compassR * 0.068);
+  ctx.beginPath();
+  if (typeof ctx.ellipse === 'function') {
+    ctx.ellipse(cx, cy, compassR * 0.58, compassRy * 0.58, 0, -Math.PI * 0.82, -Math.PI * 0.58);
+  } else {
+    ctx.arc(cx, cy, compassR * 0.56, -Math.PI * 0.82, -Math.PI * 0.58);
+  }
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(208, 222, 216, 0.22)';
+  ctx.beginPath();
+  ctx.arc(cx - compassR * 0.42, cy - compassRy * 0.36, Math.max(1.0, compassR * 0.048), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 4-point faceted cardinal star rays following tray turn (two-tone bevel spine reads sharply at 320px)
+  const northTip = { x: cx + nux * compassR * 1.06, y: cy + nuy * compassR * 1.06 };
+  const southTip = { x: cx - nux * compassR * 0.84, y: cy - nuy * compassR * 0.84 };
+  const eastTip = { x: cx + eux * compassR * 0.84, y: cy + euy * compassR * 0.84 };
+  const westTip = { x: cx - eux * compassR * 0.84, y: cy - euy * compassR * 0.84 };
   const wRay = compassR * 0.16;
 
-  ctx.fillStyle = BRASS_DECORATIVE.base;
+  // Shaded half of S/E/W rays
+  ctx.fillStyle = compassBrassShadeHex;
   ctx.beginPath();
-  ctx.moveTo(southTip.x, southTip.y);
-  ctx.lineTo(cx + eux * wRay, cy + euy * wRay);
-  ctx.lineTo(cx - eux * wRay, cy - euy * wRay);
-  ctx.closePath();
-  ctx.moveTo(eastTip.x, eastTip.y);
-  ctx.lineTo(cx + nux * wRay, cy + nuy * wRay);
-  ctx.lineTo(cx - nux * wRay, cy - nuy * wRay);
-  ctx.closePath();
-  ctx.moveTo(westTip.x, westTip.y);
-  ctx.lineTo(cx + nux * wRay, cy + nuy * wRay);
-  ctx.lineTo(cx - nux * wRay, cy - nuy * wRay);
-  ctx.closePath();
+  ctx.moveTo(southTip.x, southTip.y); ctx.lineTo(cx, cy); ctx.lineTo(cx - eux * wRay, cy - euy * wRay); ctx.closePath();
+  ctx.moveTo(eastTip.x, eastTip.y); ctx.lineTo(cx, cy); ctx.lineTo(cx - nux * wRay, cy - nuy * wRay); ctx.closePath();
+  ctx.moveTo(westTip.x, westTip.y); ctx.lineTo(cx, cy); ctx.lineTo(cx - nux * wRay, cy - nuy * wRay); ctx.closePath();
   ctx.fill();
 
-  // Distinct North index arrowhead/diamond silhouette (low-key brushed brass catch keeping maxGray < 120)
-  const veilBrassHighlight = '#7E6B4D';
-  ctx.fillStyle = veilBrassHighlight;
+  // Lit half of S/E/W rays
+  ctx.fillStyle = '#7A6848';
+  ctx.beginPath();
+  ctx.moveTo(southTip.x, southTip.y); ctx.lineTo(cx, cy); ctx.lineTo(cx + eux * wRay, cy + euy * wRay); ctx.closePath();
+  ctx.moveTo(eastTip.x, eastTip.y); ctx.lineTo(cx, cy); ctx.lineTo(cx + nux * wRay, cy + nuy * wRay); ctx.closePath();
+  ctx.moveTo(westTip.x, westTip.y); ctx.lineTo(cx, cy); ctx.lineTo(cx + nux * wRay, cy + nuy * wRay); ctx.closePath();
+  ctx.fill();
+
+  // Distinct faceted North index arrowhead/diamond silhouette (burnished brass catch keeping maxGray < 120)
+  const nShoulderR = {
+    x: cx + eux * wRay * 1.32 + nux * compassR * 0.14,
+    y: cy + euy * wRay * 1.32 + nuy * compassR * 0.14,
+  };
+  const nShoulderL = {
+    x: cx - eux * wRay * 1.32 + nux * compassR * 0.14,
+    y: cy - euy * wRay * 1.32 + nuy * compassR * 0.14,
+  };
+  ctx.fillStyle = compassBrassShadeHex;
   ctx.beginPath();
   ctx.moveTo(northTip.x, northTip.y);
-  ctx.lineTo(cx + eux * wRay * 1.35 + nux * compassR * 0.18, cy + euy * wRay * 1.35 + nuy * compassR * 0.18);
+  ctx.lineTo(nShoulderR.x, nShoulderR.y);
   ctx.lineTo(cx, cy);
-  ctx.lineTo(cx - eux * wRay * 1.35 + nux * compassR * 0.18, cy - euy * wRay * 1.35 + nuy * compassR * 0.18);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = compassNeedleHex;
+  ctx.beginPath();
+  ctx.moveTo(northTip.x, northTip.y);
+  ctx.lineTo(nShoulderL.x, nShoulderL.y);
+  ctx.lineTo(cx, cy);
   ctx.closePath();
   ctx.fill();
 
-  // Center jewel pivot
-  ctx.fillStyle = BRASS_DECORATIVE.crevice;
+  // Center jewel pivot socket + burnished pin
+  ctx.fillStyle = '#1E1710';
   ctx.beginPath();
-  ctx.arc(cx, cy, Math.max(2, compassR * 0.13), 0, Math.PI * 2);
+  ctx.arc(cx, cy, Math.max(2.1, compassR * 0.14), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = compassNeedleHex;
+  ctx.beginPath();
+  ctx.arc(cx, cy, Math.max(1.1, compassR * 0.065), 0, Math.PI * 2);
   ctx.fill();
 
-  // Matte-brass pull latch projected cleanly from the turned tray (South/West/North/East)
+  // 4. Matte-Brass Pull Latch with Compressed Contact Shade Below Pull (W3-S2-05, W3-S3-07)
   const pullLocalW = Math.max(40, outerPx * 0.24);
   const pullLocalH = Math.max(11, outerPx * 0.056);
   const pullLocalY = outerPx - bezelPx - 14 + latchOffsetY;
+  // Tight compressed contact shadow grounded on the cedar slat directly under/SE of the pull escutcheon
+  const pullShadowQ = projectLidQuad(
+    half - pullLocalW * 0.5 - 3,
+    pullLocalY - pullLocalH * 0.5 + 1.5,
+    half + pullLocalW * 0.5 + 3.5,
+    pullLocalY + pullLocalH * 0.5 + 5.5,
+  );
+  const pullCreviceQ = projectLidQuad(
+    half - pullLocalW * 0.5 - 1.5,
+    pullLocalY + pullLocalH * 0.15,
+    half + pullLocalW * 0.5 + 2.0,
+    pullLocalY + pullLocalH * 0.5 + 3.2,
+  );
+  fillQuad(ctx, pullShadowQ[0], pullShadowQ[1], pullShadowQ[2], pullShadowQ[3], 'rgba(14, 9, 5, 0.52)');
+  fillQuad(ctx, pullCreviceQ[0], pullCreviceQ[1], pullCreviceQ[2], pullCreviceQ[3], 'rgba(10, 6, 3, 0.72)');
+
   const pullOuterQ = projectLidQuad(
     half - pullLocalW * 0.5 - 2,
     pullLocalY - pullLocalH * 0.5 - 2,
@@ -2869,15 +3184,32 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
     half + pullLocalW * 0.5,
     pullLocalY + pullLocalH * 0.5,
   );
+  const pullArchUnderQ = projectLidQuad(
+    half - pullLocalW * 0.34,
+    pullLocalY - pullLocalH * 0.04,
+    half + pullLocalW * 0.34,
+    pullLocalY + pullLocalH * 0.38,
+  );
   const pullHiQ = projectLidQuad(
-    half - pullLocalW * 0.5 + 1,
-    pullLocalY - pullLocalH * 0.5 + 1,
-    half + pullLocalW * 0.5 - 1,
-    pullLocalY - pullLocalH * 0.5 + Math.max(2, pullLocalH * 0.34),
+    half - pullLocalW * 0.36,
+    pullLocalY - pullLocalH * 0.38,
+    half + pullLocalW * 0.36,
+    pullLocalY + pullLocalH * 0.02,
   );
   fillQuad(ctx, pullOuterQ[0], pullOuterQ[1], pullOuterQ[2], pullOuterQ[3], BRASS_DECORATIVE.crevice);
   fillQuad(ctx, pullBodyQ[0], pullBodyQ[1], pullBodyQ[2], pullBodyQ[3], BRASS_DECORATIVE.base);
-  fillQuad(ctx, pullHiQ[0], pullHiQ[1], pullHiQ[2], pullHiQ[3], veilBrassHighlight);
+  fillQuad(ctx, pullArchUnderQ[0], pullArchUnderQ[1], pullArchUnderQ[2], pullArchUnderQ[3], '#33281B');
+  fillQuad(ctx, pullHiQ[0], pullHiQ[1], pullHiQ[2], pullHiQ[3], compassNeedleHex);
+  // Two recessed escutcheon rivets flanking the pull arch
+  const rivetOff = pullLocalW * 0.42;
+  const rivetR = Math.max(1.1, Math.min(2.0, pullLocalH * 0.14));
+  for (const rx of [half - rivetOff, half + rivetOff]) {
+    const rp = projectLidPt(rx, pullLocalY);
+    ctx.fillStyle = '#201710';
+    ctx.beginPath();
+    ctx.arc(rp.x, rp.y, rivetR * rp.rowScale, 0, Math.PI * 2);
+    ctx.fill();
+  }
   const pullCenter = projectLidPt(half, pullLocalY);
 
   // Upright Daily nameplate plaque positioned cleanly in lower-center clear of turned compass & pull (W3-S3-07)
@@ -2902,7 +3234,21 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
   }
 
   ctx.restore();
-  strokeQuad(ctx, shifted[0], shifted[1], shifted[2], shifted[3], BRASS_DECORATIVE.base, 1.25);
+  // Quiet NW timber bevel + SE shadow along mitered lid outer perimeter
+  ctx.strokeStyle = '#53402F';
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  ctx.moveTo(shifted[3].x, shifted[3].y);
+  ctx.lineTo(shifted[0].x, shifted[0].y);
+  ctx.lineTo(shifted[1].x, shifted[1].y);
+  ctx.stroke();
+  ctx.strokeStyle = '#1E150F';
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.moveTo(shifted[1].x, shifted[1].y);
+  ctx.lineTo(shifted[2].x, shifted[2].y);
+  ctx.lineTo(shifted[3].x, shifted[3].y);
+  ctx.stroke();
   ctx.restore();
 
   return {
@@ -2911,6 +3257,14 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
     compassCenter: { x: cx, y: cy },
     northTip,
     pullCenter: { x: pullCenter.x, y: pullCenter.y },
+    usedGrainStrip,
+    hasMiteredFrame: true,
+    hasCutEndGrain: true,
+    hasPullContactShade: true,
+    hasInsetCompassRing: true,
+    hasEnamelGlint: true,
+    compassDialHex,
+    compassNeedleHex,
   };
 }
 
@@ -3041,7 +3395,7 @@ export function resolveWallStripClass(state) {
   return 0;
 }
 
-// Bake 4 surface classes x 3 NW lighting columns (sunlit / front / shaded) once during rebuildAtlases()
+// Bake 4 quartz surface classes x 3 NW lighting columns + 4 weathered cedar plank lanes + 1 cut end-grain lane once during rebuildAtlases()
 export function bakeWallStripAtlas(ctx, plan) {
   const colW = plan.wallStripColW || 4;
   const h = plan.wallStripH || 32;
@@ -3063,8 +3417,71 @@ export function bakeWallStripAtlas(ctx, plan) {
     ctx.fillStyle = gShade;
     ctx.fillRect(baseX + colW * 2, 0, colW, h);
   }
+
+  // W3-S2-05: 4 weathered Ouachita cedar plank lanes (longitudinal fiber grain) + 1 cut end-grain lane (0 shadowBlur!)
+  const cgX = plan.cedarGrainX || 48;
+  const cgW = plan.cedarGrainW || Math.max(0, (plan.wallStripW || 128) - cgX);
+  const plankCount = plan.cedarPlankCount || 4;
+  const plankH = plan.cedarPlankH || 6;
+  const endY = plan.cedarEndGrainY || plankCount * plankH;
+  const endH = plan.cedarEndGrainH || Math.max(0, h - endY);
+  let cedarPlanksBaked = 0;
+  let endGrainBaked = false;
+
+  if (cgW > 0) {
+    const plankPalettes = [
+      { stops: [[0, '#382A1F'], [0.28, '#453426'], [0.58, '#3A2C20'], [0.82, '#473628'], [1, '#36291E']], early: 'rgba(92, 72, 54, 0.24)', late: 'rgba(24, 16, 10, 0.28)' },
+      { stops: [[0, '#443426'], [0.24, '#3B2D21'], [0.54, '#4A392A'], [0.78, '#3E2F23'], [1, '#433325']], early: 'rgba(98, 76, 56, 0.22)', late: 'rgba(28, 19, 12, 0.26)' },
+      { stops: [[0, '#33261B'], [0.32, '#3D2E22'], [0.64, '#302319'], [0.88, '#3F3024'], [1, '#34271C']], early: 'rgba(84, 65, 48, 0.24)', late: 'rgba(20, 14, 9, 0.30)' },
+      { stops: [[0, '#3F3124'], [0.22, '#493829'], [0.50, '#382A1F'], [0.76, '#463527'], [1, '#3B2D21']], early: 'rgba(94, 73, 55, 0.22)', late: 'rgba(24, 16, 10, 0.26)' },
+    ];
+    for (let p = 0; p < plankCount; p++) {
+      const py = p * plankH;
+      if (py + plankH > h) break;
+      const pal = plankPalettes[p % plankPalettes.length];
+      const plankGrad = makeLinearGrad(ctx, cgX, py, cgX + cgW, py, pal.stops, pal.stops[0][1]);
+      ctx.fillStyle = plankGrad;
+      ctx.fillRect(cgX, py, cgW, plankH);
+
+      // Soft continuous earlywood/latewood longitudinal ribbons (zero blocky pixel steps when upscaled!)
+      ctx.fillStyle = pal.early;
+      ctx.fillRect(cgX, py + 1, cgW, 1);
+      ctx.fillStyle = pal.late;
+      ctx.fillRect(cgX, py + Math.min(plankH - 1, 3), cgW, 1);
+      if (plankH >= 6) {
+        ctx.fillStyle = pal.early;
+        ctx.fillRect(cgX, py + 4, cgW, 1);
+      }
+      cedarPlanksBaked++;
+    }
+
+    // Cut end-grain lane (smooth cross-cut growth-ring modulation strictly for cut timber faces)
+    if (endH > 0 && endY < h) {
+      const endGrad = makeLinearGrad(
+        ctx, cgX, endY, cgX + cgW, endY,
+        [[0, '#271C13'], [0.25, '#35271C'], [0.5, '#241A12'], [0.75, '#37281D'], [1, '#261B13']],
+        '#281D14',
+      );
+      ctx.fillStyle = endGrad;
+      ctx.fillRect(cgX, endY, cgW, endH);
+      for (let x = 0; x < cgW; x += 2) {
+        const wave = Math.sin((x + 3) * 0.42);
+        const yOff = Math.floor(((wave + 1) * 0.5) * Math.max(1, endH - 2));
+        ctx.fillStyle = x % 4 === 0 ? 'rgba(72, 54, 39, 0.45)' : 'rgba(20, 13, 8, 0.48)';
+        ctx.fillRect(cgX + x, endY + yOff, 2, 1);
+      }
+      endGrainBaked = true;
+    }
+  }
+
   ctx.restore();
-  return { classesBaked: WALL_STRIP_PALETTES.length, width: plan.wallStripW, height: h };
+  return {
+    classesBaked: WALL_STRIP_PALETTES.length,
+    cedarPlanksBaked,
+    endGrainBaked,
+    width: plan.wallStripW,
+    height: h,
+  };
 }
 
 // Extruded 3D quartz cube side walls + grounded SE pocket cast shadow (zero shadowBlur, zero per-frame gradients!)
@@ -3410,7 +3827,14 @@ export function createTrayRenderer(options = {}) {
     bakedRawDpr = currentRawDpr;
     syncMainCanvasSize();
 
+    // Preserve trayBaseCanvas as canvases[1] allocation while baking wallStripCanvas before painting cedar grain
     trayBaseCanvas = createCanvas(plan.trayBaseW, plan.trayBaseH);
+    cubeAtlasCanvas = createCanvas(plan.cubeAtlasW, plan.cubeAtlasH);
+    wallStripCanvas = createCanvas(plan.wallStripW, plan.wallStripH);
+
+    bakeWallStripAtlas(wallStripCanvas.getContext('2d'), plan);
+    bakeCubeAtlas(cubeAtlasCanvas.getContext('2d'), plan, layout);
+
     const tbCtx = trayBaseCanvas.getContext('2d');
     tbCtx.save();
     tbCtx.scale(plan.trayBaseDpr, plan.trayBaseDprY);
@@ -3419,14 +3843,10 @@ export function createTrayRenderer(options = {}) {
       seed: board.seed,
       tableArtImage,
       propSpriteImages,
+      wallStripCanvas,
+      wallStripPlan: plan,
     });
     tbCtx.restore();
-
-    cubeAtlasCanvas = createCanvas(plan.cubeAtlasW, plan.cubeAtlasH);
-    bakeCubeAtlas(cubeAtlasCanvas.getContext('2d'), plan, layout);
-
-    wallStripCanvas = createCanvas(plan.wallStripW, plan.wallStripH);
-    bakeWallStripAtlas(wallStripCanvas.getContext('2d'), plan);
 
     activeGlyphCanvas = createCanvas(plan.activeGlyphAtlasW, plan.activeGlyphAtlasH);
     assayGlyphCanvas = createCanvas(plan.assayGlyphAtlasW, plan.assayGlyphAtlasH);
@@ -3736,6 +4156,8 @@ export function createTrayRenderer(options = {}) {
         rotation: veilRot,
         tableArtImage,
         propSpriteImages,
+        wallStripCanvas,
+        wallStripPlan: bakedPlan,
         skipBackdrop: Boolean(trayBaseCanvas),
       });
       stats.lastFrameVeilRotation = veilRot;
@@ -4053,6 +4475,8 @@ export function createTrayRenderer(options = {}) {
         ruleset: board.ruleset,
         seed: board.seed,
         rotation: trayRot,
+        wallStripCanvas,
+        wallStripPlan: bakedPlan,
         skipBackdrop: true,
       });
       stats.lastFrameVeilRotation = trayRot;
