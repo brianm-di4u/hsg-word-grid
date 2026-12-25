@@ -173,9 +173,11 @@ export function createArtLoader(opts = {}) {
     ? opts.Image
     : (typeof win?.Image === 'function' ? win.Image : (typeof globalThis.Image === 'function' ? globalThis.Image : null));
   const fontHref = typeof opts.fontHref === 'string' && opts.fontHref ? opts.fontHref : FONT_HEADING_HREF;
-  const settleTimeoutMs = Number.isFinite(opts.settleTimeoutMs)
+  const hasCustomSettleTimeout = Number.isFinite(opts.settleTimeoutMs);
+  const settleTimeoutMs = hasCustomSettleTimeout
     ? Math.max(50, opts.settleTimeoutMs)
     : ASSET_BUDGETS.webPDecodeSettleTimeoutMs;
+  const pbrSettleTimeoutMs = hasCustomSettleTimeout ? settleTimeoutMs : Math.max(settleTimeoutMs, 10000);
   const onFontSettled = typeof opts.onFontSettled === 'function' ? opts.onFontSettled : null;
   const onArtSettled = typeof opts.onArtSettled === 'function' ? opts.onArtSettled : null;
   const onTableArtLoaded = typeof opts.onTableArtLoaded === 'function' ? opts.onTableArtLoaded : null;
@@ -469,11 +471,15 @@ export function createArtLoader(opts = {}) {
       return cache.get(entry.id).promise;
     }
 
+    const entryTimeoutMs = Number.isFinite(decodeOpts?.timeoutMs)
+      ? Math.max(50, decodeOpts.timeoutMs)
+      : settleTimeoutMs;
     const record = { status: 'loading', entry, src: targetSrc, error: null, promise: null };
     pendingDecodes++;
 
     record.promise = new Promise((resolve) => {
       let settled = false;
+      let loadedEventFired = false;
       let timerId = null;
       const pre = new ImgCtor();
       try { pre.decoding = 'async'; } catch {}
@@ -499,16 +505,19 @@ export function createArtLoader(opts = {}) {
         });
       };
 
+      const isImageReady = () => loadedEventFired || (pre.complete && Number(pre.naturalWidth) > 0);
+
       timerId = addTimer(() => {
-        if (pre.complete && Number(pre.naturalWidth) > 0) finish(true, null);
+        if (isImageReady()) finish(true, null);
         else finish(false, 'image_timeout');
-      }, settleTimeoutMs);
+      }, entryTimeoutMs);
       pre.onerror = () => finish(false, 'image_load_error');
 
       const useDecode = typeof pre.decode === 'function';
-      if (!useDecode) {
-        pre.onload = () => finish(true, null);
-      }
+      pre.onload = () => {
+        loadedEventFired = true;
+        if (!useDecode) finish(true, null);
+      };
 
       try {
         pre.src = targetSrc;
@@ -527,10 +536,10 @@ export function createArtLoader(opts = {}) {
         decP
           .then(() => finish(true, null))
           .catch((e) => {
-            if (pre.complete && Number(pre.naturalWidth) > 0) finish(true, null);
+            if (isImageReady()) finish(true, null);
             else finish(false, e?.message || 'image_decode_error');
           });
-      } else if (pre.complete && Number(pre.naturalWidth) > 0) {
+      } else if (isImageReady()) {
         finish(true, null);
       }
     });
@@ -759,7 +768,9 @@ export function createArtLoader(opts = {}) {
           generation,
         };
       }
-      return Promise.all(targetEntries.map((entry) => decodeManifestEntry(entry, { allowRetry: true }))).then((results) => {
+      return Promise.all(
+        targetEntries.map((entry) => decodeManifestEntry(entry, { allowRetry: true, timeoutMs: pbrSettleTimeoutMs })),
+      ).then((results) => {
         const batchImages = {};
         let batchLoadedCount = 0;
         for (const r of results) {

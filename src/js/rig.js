@@ -1041,7 +1041,7 @@ export function createTrayRig(options = {}) {
       ? KINEMATICS.ASSAY_CASCADE_SCALE_COMPACT // 1.00x on <56px (ERR-06)
       : KINEMATICS.ASSAY_CASCADE_SCALE_LARGE; // 1.025x on >=56px
 
-    if (motionProfile === 'reduced') {
+    if (motionProfile === 'reduced' || opts.instant) {
       assay.cascadeActive = false;
       assay.cascadeElapsedMs = dur;
       assay.cascadeDurationMs = dur;

@@ -3283,6 +3283,9 @@ export function createTrayRenderer(options = {}) {
   let plan = computeAtlasPlan(layout);
   let bakedPlan = plan;
   let bakedLayout = layout;
+  const initRawDpr = Number(options.rawDpr ?? options.dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1));
+  let currentRawDpr = Number.isFinite(initRawDpr) && initRawDpr > 0 ? initRawDpr : layout.dpr;
+  let bakedRawDpr = currentRawDpr;
   let tableArtImage = options.tableArtImage || null;
   const artDisabled =
     options.artDisabled === true ||
@@ -3404,6 +3407,7 @@ export function createTrayRenderer(options = {}) {
     plan = computeAtlasPlan(layout);
     bakedPlan = plan;
     bakedLayout = layout;
+    bakedRawDpr = currentRawDpr;
     syncMainCanvasSize();
 
     trayBaseCanvas = createCanvas(plan.trayBaseW, plan.trayBaseH);
@@ -4277,6 +4281,14 @@ export function createTrayRenderer(options = {}) {
     plan = computeAtlasPlan(layout);
     syncMainCanvasSize();
 
+    const nextRawDpr = next.rawDpr !== undefined
+      ? Number(next.rawDpr)
+      : (next.dpr !== undefined ? Number(next.dpr) : currentRawDpr);
+    if (Number.isFinite(nextRawDpr) && nextRawDpr > 0) {
+      currentRawDpr = nextRawDpr;
+    }
+    const rawDprChanged = currentRawDpr !== bakedRawDpr;
+
     const layoutChangedFromBaked =
       !bakedLayout ||
       layout.gridSize !== bakedLayout.gridSize ||
@@ -4300,7 +4312,7 @@ export function createTrayRenderer(options = {}) {
     }
 
     renderFrame();
-    if (!layoutChangedFromBaked) {
+    if (!layoutChangedFromBaked && !rawDprChanged) {
       return layout;
     }
     if (resizeTimerId !== null) {

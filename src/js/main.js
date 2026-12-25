@@ -573,6 +573,7 @@ export function createGameController(opts = {}) {
       ...stage,
       gridSize: lastBoardSpec.gridSize,
       dpr: ui.getLayout().dpr,
+      rawDpr: win ? (Number(win.devicePixelRatio) || ui.getLayout().dpr) : ui.getLayout().dpr,
       faces: lastBoardSpec.faces,
       cubeFaces: lastBoardSpec.cubeFaces,
       cubeOrientations: lastBoardSpec.cubeOrientations,
@@ -1439,10 +1440,12 @@ export function createGameController(opts = {}) {
     const assay = inAssayScreen();
     if (assay) input.setVeiled(ui.getScreen() === S.S10_ASSAY_BEAT1_2_SUMMARY && lay.vpClass === 'A');
     const stage = computeStageDimensions(lay, ui.getScreen());
+    const rawDpr = win ? (Number(win.devicePixelRatio) || lay.dpr) : lay.dpr;
     const tl = renderer.resize({
       ...stage,
       gridSize: R.gridSize,
       dpr: lay.dpr,
+      rawDpr,
       immediate: Boolean(opt.immediate),
     });
     if (activeRendererType === 'webgl3d') syncVisiblePbrConsumers();
@@ -3127,7 +3130,7 @@ export function createGameController(opts = {}) {
     if (!e) return;
     const v = resolveAssayRoute(e, { forSelection: true });
     R.assayPath = [...v.path];
-    rig.startAssayPathCascade(v.path, { isSpecimen: e.isSpecimen });
+    rig.startAssayPathCascade(v.path, { isSpecimen: e.isSpecimen, instant: true });
     renderer.setState({ assayPath: v.path, assayPathIsSpecimen: e.isSpecimen });
   }
 
