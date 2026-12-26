@@ -1142,7 +1142,8 @@ export function createUiController(o = {}) {
   function openSpecimenCase(p = {}) {
     const prev = layoutHud.getScreen(), fromA = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS, ls = $('assay-word-list'), sm = $('assay-summary');
     if (fromA) ceremony.finishPresentation();
-    spRet = fromA ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, assayShowAll: Boolean(snap.assayShowAll), scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, summaryScrollTop: sm ? sm.scrollTop || 0 : 0, rotation: snap.rotation } : { returnScreen: S.S02_TITLE_BENCH };
+    const rot = Number.isInteger(p.rotation) ? p.rotation : snap.rotation;
+    spRet = fromA ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, assayShowAll: Boolean(snap.assayShowAll), scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, summaryScrollTop: sm ? sm.scrollTop || 0 : 0, rotation: rot } : { returnScreen: S.S02_TITLE_BENCH };
     txt('btn-s04-back-label', fromA ? 'Back to Assay' : 'Back');
     atr('btn-s04-back', 'aria-label', fromA ? 'Back to Assay — Close Specimen Case' : 'Back — Close Specimen Case');
     const activeId = doc?.activeElement?.id || null;
@@ -1154,7 +1155,10 @@ export function createUiController(o = {}) {
       const s = spRet; spRet = null;
       if (s?.returnScreen) {
         layoutHud.setScreen(s.returnScreen);
-        if (fromA) cb.onRestoreAssaySnapshot?.(s);
+        if (fromA) {
+          if (Number.isInteger(s.rotation)) snap.rotation = s.rotation;
+          cb.onRestoreAssaySnapshot?.(s);
+        }
         if (s.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = s.scrollTop || 0;
         if (s.returnScreen === S.S10_ASSAY_BEAT1_2_SUMMARY && sm) sm.scrollTop = s.summaryScrollTop || 0;
       }
@@ -1190,8 +1194,9 @@ export function createUiController(o = {}) {
     const fromAssay = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS;
     const fromPause = prev === S.S08_PAUSED_VEILED;
     const ls = $('assay-word-list'), sm = $('assay-summary');
+    const rot = Number.isInteger(p.rotation) ? p.rotation : snap.rotation;
     wcRet = fromAssay
-      ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, assayShowAll: Boolean(snap.assayShowAll), scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, summaryScrollTop: sm ? sm.scrollTop || 0 : 0, rotation: snap.rotation }
+      ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, assayShowAll: Boolean(snap.assayShowAll), scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, summaryScrollTop: sm ? sm.scrollTop || 0 : 0, rotation: rot }
       : fromPause
         ? { returnScreen: S.S08_PAUSED_VEILED }
         : { returnScreen: S.S02_TITLE_BENCH };
@@ -1206,7 +1211,10 @@ export function createUiController(o = {}) {
       const s = wcRet; wcRet = null;
       if (s?.returnScreen) {
         layoutHud.setScreen(s.returnScreen);
-        if (fromAssay) cb.onRestoreAssaySnapshot?.(s);
+        if (fromAssay) {
+          if (Number.isInteger(s.rotation)) snap.rotation = s.rotation;
+          cb.onRestoreAssaySnapshot?.(s);
+        }
         if (s.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = s.scrollTop || 0;
         if (s.returnScreen === S.S10_ASSAY_BEAT1_2_SUMMARY && sm) sm.scrollTop = s.summaryScrollTop || 0;
       }

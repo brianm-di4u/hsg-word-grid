@@ -1544,8 +1544,9 @@ export function createInputController(options = {}) {
   }
 
   function handleKeyDown(e) {
-    // The summary and grid share a document listener. Skip and UI Escape own their keys.
+    // The summary and grid share a document listener. Skip, hosted dialogs, active sheets, and UI Escape own their keys.
     if (destroyed || !e || consumedKeyEvents.has(e) || (isAssay && e.defaultPrevented)) return;
+    if (typeof callbacks.isHostDialogOpen === 'function' && callbacks.isHostDialogOpen()) return;
     if (isEditableFormTarget(e.target)) return;
 
     const key = typeof e.key === 'string' ? e.key : '';
@@ -1567,6 +1568,9 @@ export function createInputController(options = {}) {
       if (typeof callbacks.onToggleMute === 'function') callbacks.onToggleMute();
       return;
     }
+
+    // Active sheets (Lookup, Specimen Case, Settings, About, Mode Drawer) and inline confirms own keyboard input (W5-P-N03).
+    if (typeof callbacks.isInputBlocked === 'function' && callbacks.isInputBlocked()) return;
 
     // Enforce monotonic 0:00.0 deadline before any gameplay key mutates, clears, rotates, or submits (W1-P-N01).
     if (!isAssay && key !== 'Shift' && key !== 'Control' && key !== 'Alt' && key !== 'Meta' && checkDeadline()) {

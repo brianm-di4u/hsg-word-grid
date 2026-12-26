@@ -1172,6 +1172,15 @@ export function createGameController(opts = {}) {
   // Bind UI controls BEFORE input so Escape clears active chain before triggering Pause
   ui.bindDomControls();
 
+  // Explicit input boundary: active sheets, inline confirms, and hosted dialogs own keyboard input (W5-P-N03).
+  function isBoardInputBlocked() {
+    if (scores?.isOpen?.()) return true;
+    if (ui.focus.hasActiveLayer() || ui.focus.hasInlineConfirm()) return true;
+    const scr = ui.getScreen();
+    if (SHEET_SCREENS.includes(scr)) return true;
+    return scr !== S.S07_ACTIVE_PLAY && !inAssayScreen(scr);
+  }
+
   const input = createInputController({
     clock: clk, gridElement: ariaGrid.getElement(), keyTarget: doc, ariaGrid, rig,
     hitTestCell: (x, y) => renderer.hitTestCell(x, y),
@@ -1180,6 +1189,8 @@ export function createGameController(opts = {}) {
     ruleset: 'quartz', rotation: 0, minLen: 3, veiled: true, isAssay: false,
     tapOnly: Boolean(initSt.tapOnly), controls: initSt.controls,
     callbacks: {
+      isHostDialogOpen: () => Boolean(scores?.isOpen?.()),
+      isInputBlocked: () => isBoardInputBlocked(),
       onCheckDeadline: () => enforceDeadline(),
       isTumbling: () => Boolean(renderer.isTumbling && renderer.isTumbling()),
       getTumbleElapsedMs: () => Number(renderer.peekRenderStats?.().tumbleElapsedMs) || 0,
@@ -1749,6 +1760,7 @@ export function createGameController(opts = {}) {
   }
 
   function rotateBoard(dir) {
+    if (isBoardInputBlocked()) return null;
     if (enforceDeadline()) return null;
     const scr = ui.getScreen();
     if ((scr !== S.S07_ACTIVE_PLAY && !inAssayScreen(scr)) || rig.isVeiled()) return null;
@@ -3006,7 +3018,7 @@ export function createGameController(opts = {}) {
     if ((scr === S.S07_ACTIVE_PLAY || scr === S.S08_PAUSED_VEILED) && R.mode !== 'relaxed') {
       return { opened: false, reason: 'locked_during_timed_round' };
     }
-    ui.openWordCheck(opt);
+    ui.openWordCheck({ ...opt, rotation: R.rotation });
     defs.ensureLoaded().catch(() => {});
     const inp = $('wc-input');
     const initial = normalizeWord(prefillWord);
@@ -3295,6 +3307,16 @@ export function createGameController(opts = {}) {
     if (snap.forensicsTab) R.assayTab = snap.forensicsTab;
     if (snap.selectedWord !== undefined) R.assayWord = snap.selectedWord;
     if (typeof snap.assayShowAll === 'boolean') R.assayShowAll = snap.assayShowAll;
+    if (Number.isInteger(snap.rotation)) {
+      const rot = ((snap.rotation % 4) + 4) % 4;
+      if (R.rotation !== rot || rig.getRotation() !== rot) {
+        R.rotation = rot;
+        input.setRotation(rot);
+        rig.configure({ rotation: rot });
+        renderer.setState({ rotation: rot });
+        ui.setAssayForensicsMeta({ rotation: rot });
+      }
+    }
     input.setAssayMode(true);
     input.setVeiled(!(snap.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A'));
     syncAssayBar(); syncLayoutAll({ immediate: true });
@@ -3933,7 +3955,7 @@ export function createGameController(opts = {}) {
       case 'checkWord': return runWordCheck(typeof payload === 'string' ? payload : (p.word || ''));
       case 'cancelAllCeremonies': cancelAll(); return true;
       case 'openModeDrawer': return ui.openModeDrawer({ defaultTab: p.tab || 'rival', rivalRecords: storage.getState().rivals, cubeOrientation: storage.getState().settings.cubeOrientation });
-      case 'openSpecimenCase': specimenUi.render({ trayId: p.trayId }); art.prefetchSpecimenVignettes(); return ui.openSpecimenCase({});
+      case 'openSpecimenCase': specimenUi.render({ trayId: p.trayId }); art.prefetchSpecimenVignettes(); return ui.openSpecimenCase({ ...p, rotation: R.rotation });
       case 'selectSpecimenTray': return specimenUi.selectTray(typeof payload === 'string' ? payload : p.trayId);
       case 'toggleFieldRecord': return specimenUi.toggleFieldRecord(typeof payload === 'boolean' ? payload : p.expanded);
       case 'openSettings': openSet({ tab: p.tab || 'settings' }); return getState();
