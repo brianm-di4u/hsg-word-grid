@@ -14,7 +14,8 @@ import { deriveSeed, normalizeSeed } from './rng.js';
 import {
   buildSpecimenWordMap, computeBoardFingerprints, countVeinHits, createBoardFromFaces, expandedPathLength,
   findBestPathForWord, findWordPaths, generateBoard, generateDailyBoard, getEffectiveCubeAngles,
-  isValidPath, needsOrientationUnderline, pathToWord, resolveCubeOrientationMode, shouldRequireSpecimen,
+  isValidCubeOrientations, isValidPath, needsOrientationUnderline, normalizeCubeOrientations,
+  normalizeRotation, pathToWord, recoverCubeOrientationsFromSeed, resolveCubeOrientationMode, shouldRequireSpecimen,
 } from './board.js';
 import {
   computeCCommon, computeRelaxedHarvest, evaluateAssayRank, lookupSpecimenCardId,
@@ -649,6 +650,7 @@ export function createGameController(opts = {}) {
       cubeOrientations: lastBoardSpec.cubeOrientations,
       veinIndices: lastBoardSpec.veinIndices,
       orientationMode: lastBoardSpec.orientationMode,
+      rotation: lastBoardSpec.rotation,
       ruleset: lastBoardSpec.ruleset,
       dailyDateStr: lastBoardSpec.dailyDateStr,
       startVeiled: rig.isVeiled(),
@@ -1735,6 +1737,8 @@ export function createGameController(opts = {}) {
       : undefined;
     const out = storage.flushDailyCheckpoint({
       rotation: R.rotation,
+      orientationMode: R.orientationMode,
+      cubeOrientations: R.board.cubeOrientations ? [...R.board.cubeOrientations] : undefined,
       claimedPaths: claims,
       foundWords: claims.map((c) => c.word),
       ...(pruneWords && pruneWords.length ? { pruneWords } : {}),
@@ -1766,7 +1770,8 @@ export function createGameController(opts = {}) {
       orientationMode: R.orientationMode,
       faces: [...R.board.faces],
       cubeFaces: R.board.cubeFaces ? R.board.cubeFaces.map((f) => [...f]) : null,
-      cubeOrientations: R.board.cubeOrientations ? [...R.board.cubeOrientations] : [],
+      cubeOrientations: R.board.cubeOrientations ? [...R.board.cubeOrientations] : null,
+      orientationUnit: 'deg',
       veinIndices: [...R.board.veinIndices],
       rotation: R.rotation,
       claimedPaths: R.claims.map((c) => ({ word: c.word, path: [...c.path] })),
@@ -2158,7 +2163,9 @@ export function createGameController(opts = {}) {
         if (destroyed || run !== R.run || run.cancelled) return getState();
         const cp = held && storage.startDailyCheckpoint({
           startDate:R.dailyDate, ruleset:R.ruleset, boardSeed:R.board.dailySeedString || R.board.seed,
-          durationMs:opt.remainingMs ?? fullMs, resume:opt.dailyCheckpoint, orientationMode:R.orientationMode,
+          durationMs:opt.remainingMs ?? fullMs, resume:opt.dailyCheckpoint,
+          orientationMode:R.orientationMode, rotation:R.rotation,
+          cubeOrientations: R.board.cubeOrientations ? [...R.board.cubeOrientations] : undefined,
         });
         if (!cp?.official) {
           R.isPracticeDaily = true;
@@ -2174,11 +2181,15 @@ export function createGameController(opts = {}) {
         }
         if (cp?.checkpoint) {
           opt.remainingMs = cp.checkpoint.remainingMs;
-          R.rotation = cp.checkpoint.rotation;
-          R.orientationMode = cp.checkpoint.orientationMode;
-          renderer.setBoard({ ...lastBoardSpec, rotation:R.rotation, orientationMode:R.orientationMode });
-          rig.configure({ gridSize:R.gridSize, cubeSize:renderer.getLayout().cubeSize, ruleset:R.ruleset, veinIndices:R.board.veinIndices, rotation:R.rotation });
-          input.setBoardState({ faces:R.board.faces, veinIndices:R.board.veinIndices, gridSize:R.gridSize, ruleset:R.ruleset, rotation:R.rotation, roundId: run.id });
+          R.rotation = normalizeRotation(cp.checkpoint.rotation);
+          R.orientationMode = cp.checkpoint.orientationMode || R.orientationMode;
+          if (R.synthetic && isValidCubeOrientations(cp.checkpoint.cubeOrientations, R.gridSize)) {
+            R.board.cubeOrientations = normalizeCubeOrientations(cp.checkpoint.cubeOrientations, R.gridSize);
+          }
+          renderer.setBoard({ ...lastBoardSpec, rotation: R.rotation, orientationMode: R.orientationMode, cubeOrientations: R.board.cubeOrientations });
+          renderer.setState({ orientationMode: R.orientationMode });
+          rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: R.rotation });
+          input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: R.rotation, roundId: run.id });
         }
         if (opt.remainingMs === 0) {
           R.active = true;
@@ -2336,6 +2347,8 @@ export function createGameController(opts = {}) {
         : undefined;
       persisted = storage.flushDailyCheckpoint({
         rotation: R.rotation,
+        orientationMode: R.orientationMode,
+        cubeOrientations: R.board.cubeOrientations ? [...R.board.cubeOrientations] : undefined,
         remainingMs: scheduler.getRemainingMs(),
         paused: false,
         ...(pruneWords && pruneWords.length ? { pruneWords } : {}),
@@ -2369,10 +2382,26 @@ export function createGameController(opts = {}) {
     const fullMs = rel ? Infinity : ar.durationSec * 1000;
     const resolvedRemMs = rel ? Infinity : Math.max(0, Number(ar.remainingMs) || 0);
     const resolvedElapsedMs = rel ? (ar.elapsedMs || 0) : Math.max(0, fullMs - resolvedRemMs);
+    const hasTrustedDegrees = isValidCubeOrientations(ar.cubeOrientations, ar.gridSize) &&
+      !(ar.orientationUnit !== 'deg' && ar.orientationMode === 'random' && !ar.synthetic && ar.cubeOrientations.every((d) => d === 0));
+    let restoredOrientations;
+    let restoredCubeFaces = ar.cubeFaces || undefined;
+    if (hasTrustedDegrees) {
+      restoredOrientations = normalizeCubeOrientations(ar.cubeOrientations, ar.gridSize);
+    } else {
+      const rec = recoverCubeOrientationsFromSeed({
+        faces: ar.faces,
+        gridSize: ar.gridSize,
+        seed: ar.boardSeed,
+        cubeSets: cubesData,
+      });
+      restoredOrientations = rec.cubeOrientations;
+      if (!restoredCubeFaces && rec.cubeFaces) restoredCubeFaces = rec.cubeFaces;
+    }
     const board = createBoardFromFaces(ar.faces, dict, {
       gridSize: ar.gridSize, ruleset: ar.ruleset, veinIndices: ar.veinIndices, allowAdjacentVeins: true,
       seed: ar.boardSeed, specimens: specData,
-      cubeOrientations: ar.cubeOrientations, cubeFaces: ar.cubeFaces || undefined,
+      cubeOrientations: restoredOrientations, cubeFaces: restoredCubeFaces,
     });
     rememberBoard(board, { persist: false });
     mountRound(
@@ -2385,7 +2414,7 @@ export function createGameController(opts = {}) {
         resumeUncertain: ar.verificationUncertain,
       },
     );
-    R.rotation = ar.rotation || 0;
+    R.rotation = normalizeRotation(ar.rotation);
     R.orientationMode = ar.orientationMode || R.orientationMode;
     R.glintsLeft = ar.glintsLeft;
     R.glintCube = ar.glintCube;

@@ -142,10 +142,25 @@ export function computeBoardFingerprints(faces, gridSize) {
   };
 }
 
-// ── Difficulty-Linked Cube Letter Orientation Helpers (OD-W4-03, Reopened CD-WF1-11) ──
+// ── Difficulty-Linked Cube Letter Orientation Helpers (OD-W4-03, Reopened CD-WF1-11, W6-S3-07) ──
 export function normalizeOrientationAngle(angleDeg = 0) {
   const step = Math.round((Number(angleDeg) || 0) / 90);
   return (((step % 4) + 4) % 4) * 90;
+}
+
+export function isValidCubeOrientations(arr, gridSize = 4) {
+  const cfg = GRID_CONFIGS[gridSize];
+  if (!cfg || !Array.isArray(arr) || arr.length !== cfg.cubes) return false;
+  for (let i = 0; i < arr.length; i++) {
+    const v = arr[i];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v % 90 !== 0) return false;
+  }
+  return true;
+}
+
+export function normalizeCubeOrientations(arr, gridSize = 4) {
+  if (!isValidCubeOrientations(arr, gridSize)) return null;
+  return arr.map((v) => (((v % 360) + 360) % 360));
 }
 
 export function isAmbiguousOrientationLetter(face) {
@@ -187,6 +202,58 @@ export function generateCubeOrientations(baseSeed, gridSize, nonce = 0) {
     out[i] = angles[rng.randInt(angles.length)];
   }
   return out;
+}
+
+// W6-S3-07: Recover damaged legacy cubeOrientations arrays from matching generated faces and seed
+// across generateBoard's nonce range where unambiguous. Documented safe fallback when unmatchable
+// or ambiguous: all upright (0 deg) so no synthetic random face rotations are invented while saved
+// quarter turn, faces, paths, and user preferences stay intact.
+export function recoverCubeOrientationsFromSeed({
+  faces,
+  gridSize = 4,
+  seed,
+  cubeSets,
+  maxNonces = SCORING.maxNonceAttempts,
+} = {}) {
+  const cfg = GRID_CONFIGS[gridSize];
+  const count = cfg ? cfg.cubes : 16;
+  const fallback = new Array(count).fill(0);
+  if (!cfg || !Array.isArray(faces) || faces.length !== count || !cubeSets || seed === undefined || seed === null) {
+    return { recovered: false, nonce: null, cubeOrientations: fallback, cubeFaces: null, reason: 'invalid_inputs' };
+  }
+  const target = faces.map(normalizeFace);
+  const baseSeed = normalizeSeed(seed);
+  const limit = Math.max(1, Math.min(SCORING.maxNonceAttempts, Math.floor(Number(maxNonces) || SCORING.maxNonceAttempts)));
+  let matchedNonce = null;
+  let matchedCubeFaces = null;
+  let matchCount = 0;
+  for (let nonce = 0; nonce < limit; nonce++) {
+    const rollRng = createRng(deriveSeed(baseSeed, 'roll', gridSize, nonce));
+    const rolled = rollRawCubes(gridSize, cubeSets, rollRng);
+    let same = rolled.faces.length === count;
+    for (let i = 0; same && i < count; i++) {
+      if (rolled.faces[i] !== target[i]) same = false;
+    }
+    if (same) {
+      matchCount += 1;
+      if (matchCount === 1) {
+        matchedNonce = nonce;
+        matchedCubeFaces = rolled.cubeFaces;
+      } else {
+        return { recovered: false, nonce: null, cubeOrientations: fallback, cubeFaces: null, reason: 'ambiguous_seed_match' };
+      }
+    }
+  }
+  if (matchCount === 1 && matchedNonce !== null) {
+    return {
+      recovered: true,
+      nonce: matchedNonce,
+      cubeOrientations: generateCubeOrientations(baseSeed, gridSize, matchedNonce),
+      cubeFaces: matchedCubeFaces,
+      reason: 'matched_seed_faces',
+    };
+  }
+  return { recovered: false, nonce: null, cubeOrientations: fallback, cubeFaces: null, reason: 'no_seed_match' };
 }
 
 // Returns effective clockwise orientation angle (0|90|180|270 deg) for logical cube `logicalIdx`:

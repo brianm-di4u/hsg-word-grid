@@ -392,9 +392,37 @@ export function resolveCheckpointClock(checkpoint, { durationSec, untimed = fals
   };
 }
 
+// W6-S3-07: Separate quarter-turn index (0..3) from per-cube face angle degrees (0|90|180|270).
+// Damaged legacy modulo-4 arrays (e.g. [0,2,0,0,...]) return null so main.js can recover them
+// unambiguously from matching generated faces & seed rather than silently zeroing every cube.
+function normalizeQuarterTurn(v) {
+  const n = Math.trunc(Number(v) || 0);
+  return ((n % 4) + 4) % 4;
+}
+
+function sanitizeCubeOrientations(rawArr, cellCount, { orientationUnit, orientationMode, synthetic } = {}) {
+  if (!Array.isArray(rawArr) || rawArr.length !== cellCount) {
+    return { degrees: null, unit: null };
+  }
+  const degrees = new Array(cellCount);
+  let hasNonZero = false;
+  for (let i = 0; i < cellCount; i++) {
+    const v = rawArr[i];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v % 90 !== 0) {
+      return { degrees: null, unit: null };
+    }
+    const deg = ((v % 360) + 360) % 360;
+    if (deg !== 0) hasNonZero = true;
+    degrees[i] = deg;
+  }
+  const unit = (hasNonZero || orientationUnit === 'deg' || orientationMode === 'aligned' || synthetic) ? 'deg' : null;
+  return { degrees, unit };
+}
+
 function sanitizeDailyCp(raw) {
   if (!isObj(raw) || !isValidDateString(raw.startDate)) return null;
   const maxMs = DAILY_DIG_CONFIG.durationSec * 1000;
+  const dailyCells = DAILY_DIG_CONFIG.gridSize * DAILY_DIG_CONFIG.gridSize;
   const seed =
     typeof raw.boardSeed === 'string' || (typeof raw.boardSeed === 'number' && Number.isFinite(raw.boardSeed))
       ? raw.boardSeed
@@ -412,10 +440,18 @@ function sanitizeDailyCp(raw) {
   ]);
   const hadInvalidClaimedPaths = Boolean(raw.hadInvalidClaimedPaths || pathInfo.hadInvalidClaimedPaths || rejectedClaimWords.length > 0);
   const verificationUncertain = Boolean(raw.verificationUncertain || hadInvalidClaimedPaths || wordInfo.hadInvalidWords);
+  const orientationMode = raw.orientationMode === 'aligned' ? 'aligned' : raw.orientationMode === 'random' ? 'random' : null;
+  const orientInfo = sanitizeCubeOrientations(raw.cubeOrientations, dailyCells, {
+    orientationUnit: raw.orientationUnit,
+    orientationMode: orientationMode || 'random',
+    synthetic: false,
+  });
   return {
     owner: typeof raw.owner === 'string' ? raw.owner : '',
-    rotation: nonNegInt(raw.rotation) % 4,
-    orientationMode: raw.orientationMode === 'aligned' ? 'aligned' : 'random',
+    rotation: normalizeQuarterTurn(raw.rotation),
+    ...(orientationMode ? { orientationMode } : {}),
+    ...(orientInfo.degrees ? { cubeOrientations: orientInfo.degrees } : {}),
+    ...(orientInfo.unit ? { orientationUnit: orientInfo.unit } : {}),
     startDate: raw.startDate,
     ruleset: VALID_RULESETS.has(raw.ruleset) ? raw.ruleset : 'quartz',
     boardSeed: seed,
@@ -466,9 +502,13 @@ function sanitizeActiveRun(raw) {
   const dailyDate = mode === 'daily' ? (isValidDateString(raw.dailyDate) ? raw.dailyDate : null) : null;
   if (mode === 'daily' && !dailyDate) return null;
 
-  const cubeOrientations = Array.isArray(raw.cubeOrientations) && raw.cubeOrientations.length === cellCount
-    ? raw.cubeOrientations.map((v) => ((Math.floor(Number(v) || 0) % 4) + 4) % 4)
-    : new Array(cellCount).fill(0);
+  const orientationMode = raw.orientationMode === 'random' ? 'random' : raw.orientationMode === 'aligned' ? 'aligned' : null;
+  const orientInfo = sanitizeCubeOrientations(raw.cubeOrientations, cellCount, {
+    orientationUnit: raw.orientationUnit,
+    orientationMode,
+    synthetic: Boolean(raw.synthetic),
+  });
+  const cubeOrientations = orientInfo.degrees;
 
   let cubeFaces = null;
   if (Array.isArray(raw.cubeFaces) && raw.cubeFaces.length === cellCount) {
@@ -526,12 +566,13 @@ function sanitizeActiveRun(raw) {
     dailyDate,
     isPracticeDaily: mode === 'daily' ? Boolean(raw.isPracticeDaily) : false,
     boardSeed: nonNegInt(raw.boardSeed, 1),
-    orientationMode: raw.orientationMode === 'random' ? 'random' : 'aligned',
+    orientationMode,
     faces,
     cubeFaces,
     cubeOrientations,
+    ...(orientInfo.unit ? { orientationUnit: orientInfo.unit } : {}),
     veinIndices,
-    rotation: ((Math.floor(Number(raw.rotation) || 0) % 4) + 4) % 4,
+    rotation: normalizeQuarterTurn(raw.rotation),
     claimedPaths,
     foundWords,
     ...(rejectedClaimWords.length ? { rejectedClaimWords } : {}),
@@ -1264,7 +1305,7 @@ export function createStorageManager(options = {}) {
     ruleset = 'quartz',
     boardSeed,
     durationMs = DAILY_DIG_CONFIG.durationSec * 1000,
-    resume, orientationMode,
+    resume, orientationMode, rotation, cubeOrientations,
     nowEpochMs = nowEpoch(),
   } = {}) {
     if (!isValidDateString(startDate)) throw new Error(`Invalid Daily Dig startDate: ${startDate}`);
@@ -1280,8 +1321,21 @@ export function createStorageManager(options = {}) {
     }
     const ttl = cp ? resolveDailyCheckpointOnLoad(startDate,nowEpochMs).checkpoint.remainingMs : DAILY_DIG_CONFIG.durationSec*1000;
     const owner = attemptToken();
+    const dailyCells = DAILY_DIG_CONFIG.gridSize * DAILY_DIG_CONFIG.gridSize;
+    const orientInfo = sanitizeCubeOrientations(cubeOrientations, dailyCells, { orientationUnit: 'deg', orientationMode });
+    const baseCp = cp
+      ? {
+          ...cp,
+          ...(!cp.cubeOrientations && orientInfo.degrees ? { cubeOrientations: orientInfo.degrees, orientationUnit: 'deg' } : {}),
+        }
+      : {
+          startDate, ruleset, boardSeed, foundWords: [], claimedPaths: [],
+          rotation: normalizeQuarterTurn(rotation),
+          ...(orientationMode === 'aligned' || orientationMode === 'random' ? { orientationMode } : {}),
+          ...(orientInfo.degrees ? { cubeOrientations: orientInfo.degrees, orientationUnit: 'deg' } : {}),
+        };
     state.dailyInProgress = {
-      ...(cp || {startDate, ruleset, boardSeed, foundWords:[], claimedPaths:[], orientationMode}),
+      ...baseCp,
       owner, remainingMs: Math.max(0, Math.min(ttl, durationMs)), lastSavedEpochMs: nonNegInt(nowEpochMs), paused:false,
     };
     if (!persist().persisted) {
@@ -1294,7 +1348,7 @@ export function createStorageManager(options = {}) {
     return {official:true, practiceUnranked:false, checkpoint:cloneJson(state.dailyInProgress), persisted:true};
   }
 
-  function flushDailyCheckpoint({ foundWords, claimedPaths, pruneWords, verificationUncertain, remainingMs, rotation, paused, nowEpochMs = nowEpoch() } = {}) {
+  function flushDailyCheckpoint({ foundWords, claimedPaths, pruneWords, verificationUncertain, remainingMs, rotation, cubeOrientations, orientationMode, paused, nowEpochMs = nowEpoch() } = {}) {
     if (newerVersionBlocked) return { ok: false, reason: 'newer_version_blocked', persisted: false, checkpoint: null };
     if (!state.dailyInProgress) return { ok: false, reason: 'no_active_checkpoint', persisted: false, checkpoint: null };
     if (concurrentDailyPractice) return { ok: false, reason: 'concurrent_daily_practice', persisted: false, checkpoint: null };
@@ -1304,7 +1358,16 @@ export function createStorageManager(options = {}) {
       return { ok: false, persisted: false, reason: newerVersionBlocked ? 'newer_version_blocked' : 'not_owner', checkpoint: cloneJson(cp) };
     }
     const previous = cloneJson(cp);
-    if (rotation !== undefined) cp.rotation = ((Math.floor(Number(rotation) || 0) % 4) + 4) % 4;
+    if (rotation !== undefined) cp.rotation = normalizeQuarterTurn(rotation);
+    if (orientationMode === 'aligned' || orientationMode === 'random') cp.orientationMode = orientationMode;
+    if (cubeOrientations !== undefined) {
+      const dailyCells = DAILY_DIG_CONFIG.gridSize * DAILY_DIG_CONFIG.gridSize;
+      const orientInfo = sanitizeCubeOrientations(cubeOrientations, dailyCells, { orientationUnit: 'deg', orientationMode: cp.orientationMode });
+      if (orientInfo.degrees) {
+        cp.cubeOrientations = orientInfo.degrees;
+        cp.orientationUnit = 'deg';
+      }
+    }
     if (!Array.isArray(cp.claimedPaths)) cp.claimedPaths = [];
     if (Array.isArray(pruneWords) && pruneWords.length > 0) {
       const pruned = new Set(normalizeWordList(pruneWords));
