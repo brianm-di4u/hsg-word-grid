@@ -7474,21 +7474,21 @@ export function createBoard3DRenderer(options = {}) {
     return true;
   }
 
-  function snapVeilClosed() {
+  function snapVeilClosed(opts = {}) {
     tumble.active = false;
     tumble.elapsedMs = tumble.durationMs;
     tumble.onComplete = null;
     tumble.completeFired = true;
     rotAnim.active = false;
     state.veiled = true;
-    renderFrame();
+    if (!opts?.deferRender) renderFrame();
     stopIdleRaf();
   }
 
-  function openFromPause() {
+  function openFromPause(opts = {}) {
     tumble.active = false;
     state.veiled = false;
-    renderFrame();
+    if (!opts?.deferRender) renderFrame();
   }
 
   function rotate(dir = 1, opts = {}) {
@@ -7676,7 +7676,7 @@ export function createBoard3DRenderer(options = {}) {
     requestRender();
   }
 
-  function setState(next = {}) {
+  function setState(next = {}, opts = {}) {
     const prevAssay = state.isAssay;
     if (Array.isArray(next.tracePath)) state.tracePath = [...next.tracePath];
     if (Array.isArray(next.assayPath)) state.assayPath = [...next.assayPath];
@@ -7712,7 +7712,7 @@ export function createBoard3DRenderer(options = {}) {
       rebuildTopAtlas(false);
       applyAreaAwareBackingBudget({ forceResize: false });
     }
-    requestRender();
+    if (!opts?.deferRender) requestRender();
   }
 
   function setTableArtImage(img) {

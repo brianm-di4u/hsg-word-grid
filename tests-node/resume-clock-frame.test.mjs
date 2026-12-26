@@ -247,3 +247,118 @@ test('resumeRound resumes RoundClockScheduler only after first visible playable 
   assert.equal(ctrl.scheduler.getRemainingMs(), 13500, 'clock advances normally after resume frame');
   ctrl.destroy();
 });
+
+test('pauseRound and resumeRound with grid focus return (post-W3-B09 typeWord) steal 0 ms and skip redundant post-resume renders', async () => {
+  const dict = await loadDict(DICT_B64_TEXT);
+  let wallMs = 5000;
+  const clk = createVirtualClock({
+    mode: CLOCK_MODES.REALTIME,
+    perfNow: () => wallMs,
+    wallEpochNow: () => 1765540800000 + wallMs,
+    setTimer: () => 1,
+    clearTimer: () => {},
+  });
+  const env = makeMinimalDom(clk);
+  const ctrl = createGameController({
+    document: env.doc,
+    window: env.win,
+    clock: clk,
+    dict,
+    cubesData: CUBES_JSON,
+    specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(),
+    canvas: makeMockCanvas(),
+    createCanvas: makeMockCanvas,
+    syncBoot: true,
+    deferRenderer: false,
+  });
+
+  ctrl.act('setMotion', 'reduced');
+  ctrl.act('setForcedBoard', {
+    faces: [...FIXTURE_4X4],
+    veinIndices: [1, 10],
+    gridSize: 4,
+    mode: 'solo',
+    ruleset: 'quartz',
+    durationSec: 180,
+    seed: 606,
+  });
+  // Type & submit QUARTZ (W3-B09 transfers DOM & renderer focus into the grid)
+  ctrl.act('typeWord', { word: 'QUARTZ', submit: true });
+  ctrl.act('setTimeRemaining', 15000);
+
+  // Instrument renderer methods to simulate expensive synchronous WebGL frames
+  const origSnapVeil = ctrl.renderer.snapVeilClosed;
+  const origOpenPause = ctrl.renderer.openFromPause;
+  const origSetState = ctrl.renderer.setState;
+  const origResize = ctrl.renderer.resize;
+  let pausedDuringVeilClose = null;
+  let postResumeRenderOps = 0;
+  let trackingResume = false;
+  let renderCallsDuringPause = 0;
+  let renderCallsDuringResume = 0;
+
+  ctrl.renderer.snapVeilClosed = (...args) => {
+    pausedDuringVeilClose = ctrl.scheduler.isPaused();
+    wallMs += 1200;
+    if (!args[0]?.deferRender) renderCallsDuringPause++;
+    return origSnapVeil(...args);
+  };
+  ctrl.renderer.openFromPause = (...args) => {
+    if (trackingResume && !ctrl.scheduler.isPaused()) postResumeRenderOps++;
+    if (trackingResume && !args[0]?.deferRender) renderCallsDuringResume++;
+    wallMs += 1200;
+    return origOpenPause(...args);
+  };
+  ctrl.renderer.setState = (...args) => {
+    if (trackingResume && !ctrl.scheduler.isPaused()) {
+      postResumeRenderOps++;
+      wallMs += 3500;
+    }
+    if (trackingResume && !args[1]?.deferRender) renderCallsDuringResume++;
+    return origSetState(...args);
+  };
+  ctrl.renderer.resize = (...args) => {
+    if (trackingResume && !ctrl.scheduler.isPaused()) postResumeRenderOps++;
+    if (trackingResume) renderCallsDuringResume++;
+    wallMs += 2400;
+    return origResize(...args);
+  };
+
+  ctrl.act('pause');
+  assert.equal(pausedDuringVeilClose, true, 'pauseRound pauses scheduler BEFORE closing veil so 0 ms is lost');
+  const remWhilePaused = ctrl.scheduler.getRemainingMs();
+  assert.equal(remWhilePaused, 15000, `0 ms stolen while pausing (got ${remWhilePaused} ms)`);
+  assert.equal(renderCallsDuringPause, 0, 'pauseRound defers veil render to single syncLayoutAll({ immediate: true })');
+
+  // Fire focusin whenever grid cell receives DOM focus (mirroring real browser)
+  const gridEl = env.doc.getElementById('aria-grid-mount')?.querySelector?.('[role="grid"]') || env.doc.getElementById('aria-grid-mount')?.children?.[0];
+  if (gridEl) {
+    const origSetFocused = gridEl.focus;
+    for (const row of gridEl.children || []) {
+      for (const cell of row.children || []) {
+        const origFocus = cell.focus;
+        cell.focus = (...a) => {
+          origFocus.apply(cell, a);
+          gridEl.dispatchEvent({ type: 'focusin', target: cell });
+        };
+      }
+    }
+  }
+
+  wallMs += 2000; // time paused under the lid
+  trackingResume = true;
+  ctrl.act('resume');
+  trackingResume = false;
+
+  assert.equal(postResumeRenderOps, 0, `0 renderer calls after scheduler.resume() (got ${postResumeRenderOps})`);
+  assert.equal(renderCallsDuringResume, 1, `exactly 1 synchronous render during resumeRound (got ${renderCallsDuringResume})`);
+  assert.equal(ctrl.scheduler.isPaused(), false, 'scheduler is running after resumeRound');
+  assert.equal(
+    ctrl.scheduler.getRemainingMs(),
+    remWhilePaused,
+    `0 ms stolen from clock across grid-focus resume (got ${ctrl.scheduler.getRemainingMs()} ms)`,
+  );
+  ctrl.destroy();
+});
+

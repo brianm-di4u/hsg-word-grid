@@ -1130,20 +1130,20 @@ export function createGameController(opts = {}) {
       lastBoardSpec = { ...lastBoardSpec, ...next };
       return activeRenderer?.setBoard?.(next);
     },
-    setState: (next = {}) => {
+    setState: (next = {}, sOpts = undefined) => {
       lastViewState = { ...lastViewState, ...next };
       if (next.orientationMode === 'aligned' || next.orientationMode === 'random') {
         lastBoardSpec = { ...lastBoardSpec, orientationMode: next.orientationMode };
       }
-      return activeRenderer?.setState?.(next);
+      return activeRenderer?.setState?.(next, sOpts);
     },
     setTableArtImage: (img) => activeRenderer?.setTableArtImage?.(img),
     setPbrImages: (imgs) => activeRenderer?.setPbrImages?.(imgs),
     startTumble: (tOpts = {}) => activeRenderer?.startTumble?.(tOpts) || { durationMs: 0, landingTimestampsMs: [] },
     skipTumble: () => Boolean(activeRenderer?.skipTumble?.()),
     isTumbling: () => Boolean(activeRenderer?.isTumbling?.()),
-    snapVeilClosed: () => activeRenderer?.snapVeilClosed?.(),
-    openFromPause: () => activeRenderer?.openFromPause?.(),
+    snapVeilClosed: (sOpts = undefined) => activeRenderer?.snapVeilClosed?.(sOpts),
+    openFromPause: (sOpts = undefined) => activeRenderer?.openFromPause?.(sOpts),
     rotate: (dir, rOpts) => activeRenderer?.rotate?.(dir, rOpts),
     projectCellRects: () => (activeRenderer?.projectCellRects ? activeRenderer.projectCellRects() : getCellRects(initLay.activeTrayLayout)),
     getCellRects: () => (activeRenderer?.projectCellRects ? activeRenderer.projectCellRects() : getCellRects(initLay.activeTrayLayout)),
@@ -2494,10 +2494,10 @@ export function createGameController(opts = {}) {
     rig.snapVeilClosed();
     if (rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
     invalidateTurnDetents();
-    renderer.snapVeilClosed();
+    scheduler.pause();
+    renderer.snapVeilClosed({ deferRender: true });
     ariaGrid.stripForVeil({ preserveAssertive: false });
     ui.updateTracePreview({ phase: 'covered', gridSize: R.gridSize, ruleset: R.ruleset });
-    scheduler.pause();
     if (R.mode === 'daily' && !R.isPracticeDaily) {
       flushCurrentDailyCheckpoint({ paused: isManualPause });
     } else {
@@ -2516,32 +2516,38 @@ export function createGameController(opts = {}) {
     R.manualPaused = false;
     hideBackNote();
     clearAnnouncements();
-    ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); renderer.openFromPause(); input.setVeiled(false);
+    ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); renderer.openFromPause({ deferRender: true }); input.setVeiled(false);
     const ins = input.getState();
     const preservedChain = Array.isArray(ins.chain) ? [...ins.chain] : [];
-    rig.setTraceChain(preservedChain);
-    renderer.setState({ tracePath: preservedChain });
-    syncLayoutAll({ immediate: true });
-    scheduler.resume();
-    syncHud(); syncAria();
-    syncActiveTracePreview();
     const ret = pauseReturnFocus;
     pauseReturnFocus = null;
     const canFocusEl = (el) => Boolean(el && el.isConnected !== false && !el.disabled && !el.hasAttribute?.('hidden'));
+    let restoreGridVIdx = -1;
+    let restorePreviewFocus = false;
     if (preservedChain.length > 0 && ins.fsmState === 'KEYBOARD_TYPE_ACTIVE' && (!ret?.inGrid || ret?.id === 'btn-pause')) {
       const tip = preservedChain[preservedChain.length - 1];
       const vc = visualCoordsForLogical(tip);
-      const vIdx = vc.row * R.gridSize + vc.col;
+      restoreGridVIdx = vc.row * R.gridSize + vc.col;
       supFoc = false; gFoc = true;
-      renderer.setState({ focusedVisualIndex: vIdx });
-      ariaGrid.setFocusedVisualIndex(vIdx, { focusDom: true });
     } else if (preservedChain.length > 0 && ret?.id === 'btn-pause' && canFocusEl($('btn-trace-preview'))) {
-      $('btn-trace-preview').focus?.({ preventScroll: true });
+      restorePreviewFocus = true;
     } else if (ret?.inGrid) {
-      const vIdx = Number.isInteger(ret.visualIndex) ? ret.visualIndex : ariaGrid.getFocusedVisualIndex();
+      restoreGridVIdx = Number.isInteger(ret.visualIndex) ? ret.visualIndex : ariaGrid.getFocusedVisualIndex();
       supFoc = false; gFoc = true;
-      renderer.setState({ focusedVisualIndex: vIdx });
-      ariaGrid.setFocusedVisualIndex(vIdx, { focusDom: true });
+    }
+    rig.setTraceChain(preservedChain);
+    renderer.setState(
+      restoreGridVIdx >= 0
+        ? { tracePath: preservedChain, focusedVisualIndex: restoreGridVIdx }
+        : { tracePath: preservedChain },
+      { deferRender: true },
+    );
+    syncLayoutAll({ immediate: true });
+    syncAria();
+    if (restoreGridVIdx >= 0) {
+      ariaGrid.setFocusedVisualIndex(restoreGridVIdx, { focusDom: true });
+    } else if (restorePreviewFocus) {
+      $('btn-trace-preview').focus?.({ preventScroll: true });
     } else if (canFocusEl(ret?.el)) {
       ret.el.focus?.({ preventScroll: true });
     } else if (ret?.id && canFocusEl($(ret.id))) {
@@ -2550,6 +2556,9 @@ export function createGameController(opts = {}) {
       const fb = preservedChain.length > 0 ? $('btn-trace-preview') : $('btn-pause');
       if (canFocusEl(fb)) fb.focus?.({ preventScroll: true });
     }
+    scheduler.resume();
+    syncHud();
+    syncActiveTracePreview();
     if (R.mode === 'daily' && !R.isPracticeDaily) flushCurrentDailyCheckpoint({ paused: false });
     else saveCurrentActiveRun(false);
     startHourglassTicker();
@@ -3797,8 +3806,9 @@ export function createGameController(opts = {}) {
         if (!rig.isVeiled() && Number.isInteger(v) && v >= 0) {
           clearGhost();
           input.acceptGridFocus(v);
+          const alreadyAligned = gFoc && lastViewState.focusedVisualIndex === v;
           gFoc = true;
-          renderer.setState({ focusedVisualIndex: v });
+          if (!alreadyAligned) renderer.setState({ focusedVisualIndex: v });
         }
       });
       on(ge, 'focusout', (ev) => { if (!ge.contains?.(ev.relatedTarget)) clrFoc(); });

@@ -5271,20 +5271,20 @@ export function createTrayRenderer(options = {}) {
     return true;
   }
 
-  function snapVeilClosed() {
+  function snapVeilClosed(opts = {}) {
     tumble.active = false;
     tumble.elapsedMs = tumble.durationMs;
     tumble.onComplete = null;
     tumble.completeFired = true;
     forceVeiled = true;
-    renderFrame();
+    if (!opts?.deferRender) renderFrame();
     stopIdleRaf();
   }
 
-  function openFromPause() {
+  function openFromPause(opts = {}) {
     tumble.active = false;
     forceVeiled = false;
-    renderFrame();
+    if (!opts?.deferRender) renderFrame();
   }
 
   function rotate(dir = 1, opts = {}) {
@@ -5420,7 +5420,7 @@ export function createTrayRenderer(options = {}) {
     requestRender();
   }
 
-  function setState(next = {}) {
+  function setState(next = {}, opts = {}) {
     if (Array.isArray(next.tracePath)) viewState.tracePath = [...next.tracePath];
     if (Array.isArray(next.assayPath)) viewState.assayPath = [...next.assayPath];
     if (typeof next.assayPathIsSpecimen === 'boolean') viewState.assayPathIsSpecimen = next.assayPathIsSpecimen;
@@ -5439,7 +5439,7 @@ export function createTrayRenderer(options = {}) {
     if (next.orientationMode === 'aligned' || next.orientationMode === 'random') {
       board.orientationMode = next.orientationMode;
     }
-    requestRender();
+    if (!opts?.deferRender) requestRender();
   }
 
   function projectCellRects() {
