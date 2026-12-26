@@ -7513,6 +7513,9 @@ export function createBoard3DRenderer(options = {}) {
 
   function resize(next = {}) {
     if (destroyed) return getLayout();
+    const prevW = viewW;
+    const prevH = viewH;
+    const prevRawDpr = rawDpr;
     const w = Math.max(120, Math.round(Number(next.width ?? next.outerPx ?? viewW) || 360));
     const h = Math.max(120, Math.round(Number(next.height ?? next.outerPx ?? viewH) || 360));
     if (next.dpr !== undefined) {
@@ -7521,6 +7524,7 @@ export function createBoard3DRenderer(options = {}) {
     }
     const gridChanged = (next.gridSize === 4 || next.gridSize === 5) && next.gridSize !== state.gridSize;
     if (gridChanged) state.gridSize = next.gridSize;
+    const sizeChanged = w !== prevW || h !== prevH || Math.abs(rawDpr - prevRawDpr) > 1e-4;
 
     viewW = w;
     viewH = h;
@@ -7538,12 +7542,12 @@ export function createBoard3DRenderer(options = {}) {
         resizeTimerId = null;
       }
       rebuildTopAtlas(gridChanged);
-      applyAreaAwareBackingBudget({ forceResize: true });
+      applyAreaAwareBackingBudget({ forceResize: sizeChanged || gridChanged });
       renderFrame();
       return getLayout();
     }
 
-    applyAreaAwareBackingBudget({ forceResize: true });
+    applyAreaAwareBackingBudget({ forceResize: sizeChanged });
     renderFrame();
     if (resizeTimerId !== null) {
       clock.clearTimeout(resizeTimerId);

@@ -2454,7 +2454,7 @@ export function createGameController(opts = {}) {
       saveCurrentActiveRun(isManualPause);
     }
     ui.openPauseVeil(getPauseSaveContext());
-    syncLayoutAll({ immediate: true }); renderer.renderFrame();
+    syncLayoutAll({ immediate: true });
     syncSettingsUi(); audio.suspendForPause(reason);
     ariaGrid.getAnnouncer().announceAssertive('Game paused. Tray veiled.');
     return true;
@@ -2466,12 +2466,14 @@ export function createGameController(opts = {}) {
     R.manualPaused = false;
     hideBackNote();
     clearAnnouncements();
-    ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); renderer.openFromPause(); input.setVeiled(false); scheduler.resume();
+    ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); renderer.openFromPause(); input.setVeiled(false);
     const ins = input.getState();
     const preservedChain = Array.isArray(ins.chain) ? [...ins.chain] : [];
     rig.setTraceChain(preservedChain);
     renderer.setState({ tracePath: preservedChain });
-    syncLayoutAll({ immediate: true }); renderer.renderFrame(); syncHud(); syncAria();
+    syncLayoutAll({ immediate: true });
+    scheduler.resume();
+    syncHud(); syncAria();
     syncActiveTracePreview();
     const ret = pauseReturnFocus;
     pauseReturnFocus = null;
