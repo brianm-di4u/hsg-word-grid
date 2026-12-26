@@ -515,7 +515,9 @@ html.android #sheet-modes{padding-right:var(--edge-guard)}
 }
 .back-note{position:fixed;z-index:40;left:50%;top:max(10px,var(--st));transform:translate3d(-50%,0,0);max-width:calc(100% - 2 * var(--edge-guard,16px));margin:0;padding:6px 12px;border-radius:6px;background:var(--scrim);color:var(--ink0);border:1.5px solid var(--br2);box-shadow:0 6px 16px rgba(7,11,8,.68);font-size:13px;font-weight:700;text-align:center;pointer-events:none}
 .trace-pill[data-notice] .trace-pill__text{visibility:hidden}
-.trace-pill>.back-note{position:absolute;inset:0;transform:none;max-width:none;padding:0 3px;display:grid;place-content:center;line-height:1.14;white-space:normal;box-shadow:none;border:none}
+.trace-pill[data-notice] .trace-pill__badges{visibility:hidden}
+.trace-pill>.back-note{position:absolute;inset:0;left:0;top:0;transform:none;max-width:none;padding:0 6px;display:grid;place-content:center;font-size:12px;line-height:1.14;white-space:normal;box-shadow:none;border:none;border-radius:inherit}
+.pause-rail>.back-note{position:static;left:auto;top:auto;transform:none;max-width:none;width:100%;box-sizing:border-box;padding:5px 8px;font-size:12px;line-height:1.2;white-space:normal;box-shadow:none;flex-shrink:0}
 .back-note[hidden]{display:none}
 :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) *, :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) *::before, :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) *::after{transition-duration:0ms!important;animation-duration:0ms!important}
 :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) :is(.btn.is-pressed .btn__surface,.btn:active .btn__surface,.hud-specimen-pip.is-flash,.rival-pip.is-pip-pulse,.rival-pip__avatar,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card,.specimen-unlock-card.is-flipping,.specimen-unlock-card.is-revealing){transform:none!important}

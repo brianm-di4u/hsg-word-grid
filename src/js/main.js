@@ -410,7 +410,7 @@ export function createGameController(opts = {}) {
       onModeDrawerRivalsReady: (listEl) => art.mountRivalDrawerPortraits(listEl),
       onRivalShowdownMounted: (rid, imgEl) => art.mountRivalImg(imgEl, rid),
       onCubeOrientationChange: (val) => applySettings({ cubeOrientation: val }),
-      onOverlayOpen: () => clearAnnouncements(),
+      onOverlayOpen: () => { hideBackNote(); clearAnnouncements(); },
       onUiClick: (id) => {
         if (id === 'btn-beat1-skip') clearAnnouncements();
         audio.playCue('ui_click', { id });
@@ -1775,6 +1775,7 @@ export function createGameController(opts = {}) {
     if (!outcome || destroyed) return false;
     const runId = R.run?.id;
     const isCovered = !R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY || rig.isVeiled();
+    if (!isCovered) hideBackNote();
     if (outcome.kind === 'mismatch') {
       if (isCovered || !R.board) return false;
       attemptFeedbackGen += 1;
@@ -1980,6 +1981,7 @@ export function createGameController(opts = {}) {
 
   function mountRound(prep, opt = {}) {
     scores?.clear();
+    hideBackNote();
     if (R.run) R.run.cancelled = true;
     const run = { id: ++roundSeq, saved: opt.savedTray || null, settled: false, assayEntered: false, cancelled: false };
     storage.leaveDaily();
@@ -2385,6 +2387,7 @@ export function createGameController(opts = {}) {
   function pauseRound(reason = 'manual') {
     if (enforceDeadline()) return false;
     if (!R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY) return false;
+    hideBackNote();
     const isManualPause = reason !== 'visibilitychange' && reason !== 'window_blur';
     const prevEl = doc?.activeElement || null;
     const gridEl = ariaGrid.getElement();
@@ -2424,6 +2427,7 @@ export function createGameController(opts = {}) {
   function resumeRound(reason = 'manual') {
     if (!R.active || ui.getScreen() !== S.S08_PAUSED_VEILED) return false;
     R.manualPaused = false;
+    hideBackNote();
     clearAnnouncements();
     ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); renderer.openFromPause(); input.setVeiled(false); scheduler.resume();
     const ins = input.getState();
@@ -2469,6 +2473,7 @@ export function createGameController(opts = {}) {
   function hideRelaxedConfirm() { $('confirm-relaxed')?.setAttribute('hidden', ''); $('workbench-rail')?.classList?.remove('has-confirm'); }
   function showRelaxedConfirm() {
     if (R.mode !== 'relaxed' || R.claims.length < RELAXED_CONFIG.minWordsToAssay) return false;
+    hideBackNote();
     clearAnnouncements();
     $('confirm-relaxed')?.removeAttribute('hidden'); $('workbench-rail')?.classList?.add('has-confirm');
     ui.focus.openInlineConfirm({ id: 'relaxed-confirm', containerEl: $('confirm-relaxed'), initialFocusEl: $('btn-relaxed-confirm-yes'), onDismiss: hideRelaxedConfirm });
@@ -2523,7 +2528,7 @@ export function createGameController(opts = {}) {
 
   function triggerGlint() {
     if (!R.active || R.mode !== 'relaxed' || ui.getScreen() !== S.S07_ACTIVE_PLAY) return { available: false, reason: 'not_relaxed' };
-    clearGhost(); audio.cancelSpecimenBonus();
+    clearGhost(); hideBackNote(); audio.cancelSpecimenBonus();
     const res = selectRelaxedGlintTarget(R.board.solved, R.claims, {
       ruleset: R.ruleset, specimenMap: specMap, remainingGlints: R.glintsLeft, activeGlintCube: R.glintCube >= 0 ? R.glintCube : null,
     });
@@ -2643,6 +2648,7 @@ export function createGameController(opts = {}) {
       });
     }
     run.assayEntered = true;
+    hideBackNote();
     let retired;
     if (R.mode !== 'daily') {
       const run = R.run;
@@ -3335,7 +3341,7 @@ export function createGameController(opts = {}) {
   const backGuardLive = () => BG.android && Boolean(R.active && R.board);
   function armBackGuard() {
     if (BG.armed || !backGuardLive() || typeof win?.history?.pushState !== 'function') return;
-    try { win.history.pushState({ hsgGuard: 1 }, ''); BG.armed = true; BG.arms++; } catch { /* history locked (sandboxed frame) */ }
+    try { win.history.pushState({ hsgGuard: 1 }, ''); BG.armed = true; BG.arms++; hideBackNote(); } catch { /* history locked (sandboxed frame) */ }
   }
   function disarmBackGuard() {
     if (!BG.armed) return;
@@ -3345,31 +3351,46 @@ export function createGameController(opts = {}) {
   }
   let backNoteTimer = null;
   function hideBackNote() {
-    if (backNoteTimer !== null) { win?.clearTimeout?.(backNoteTimer); backNoteTimer = null; }
+    if (backNoteTimer !== null) { clk.clearTimeout(backNoteTimer); backNoteTimer = null; }
     const el = $('back-note');
-    if (!el || el.hasAttribute('hidden')) return;
-    el.setAttribute('hidden', '');
-    if (el.parentNode === $('trace-pill')) {
-      el.parentNode.removeAttribute('data-notice');
+    if (!el) return;
+    if (!el.hasAttribute('hidden')) el.setAttribute('hidden', '');
+    const pill = $('trace-pill');
+    if (pill && el.parentNode === pill) {
+      pill.removeAttribute('data-notice');
+    }
+    if (el.parentNode && el.parentNode !== doc.body) {
       doc.body.appendChild(el);
     }
   }
   function showBackNote(message = 'Go back again to leave the dig.') {
     const el = $('back-note'); if (!el) return;
     hideBackNote();
-    // Use the empty hint slot so neither a temporary save nor Study Back
-    // can obscure live time, score or Finish. Retain the hint for dismissal.
-    const pill = $('trace-pill');
-    if (ui.getScreen() === S.S07_ACTIVE_PLAY && pill) {
-      if (pill.getAttribute('data-phase') !== 'empty') {
+    const scr = ui.getScreen();
+    // Scope the notice strictly to guarded play or pause states in reserved noninteractive space:
+    // Study/live play uses the empty #trace-pill slot; timed Pause uses #pause-rail right after Resume Dig.
+    if (scr === S.S07_ACTIVE_PLAY) {
+      const pill = $('trace-pill');
+      if (!pill || pill.getAttribute('data-phase') !== 'empty') {
         ariaGrid.getAnnouncer().announcePolite(message);
         return;
       }
       pill.appendChild(el);
       pill.setAttribute('data-notice', '');
+    } else if (scr === S.S08_PAUSED_VEILED) {
+      const rail = $('pause-rail');
+      const resumeBtn = $('btn-pause-resume-rail');
+      if (!rail) {
+        ariaGrid.getAnnouncer().announcePolite(message);
+        return;
+      }
+      if (resumeBtn && resumeBtn.parentNode === rail) rail.insertBefore(el, resumeBtn.nextSibling);
+      else rail.appendChild(el);
+    } else {
+      return;
     }
     el.textContent = message; el.removeAttribute('hidden');
-    if (typeof win?.setTimeout === 'function') backNoteTimer = win.setTimeout(hideBackNote, 3500);
+    backNoteTimer = clk.setTimeout(hideBackNote, 3500);
     ariaGrid.getAnnouncer().announcePolite(el.textContent || 'Go back again to leave the dig.');
   }
   function onBackPopState() {
@@ -3381,10 +3402,11 @@ export function createGameController(opts = {}) {
     BG.awaitPress = true;
     if (enforceDeadline()) return;
     const interrupted = input.abortActiveDrag('back');
+    // The Android convention: Back closes the top confirm or layer first without erasing a preserved chain.
+    if (ui.focus.hasInlineConfirm()) { hideBackNote(); ui.focus.dismissInlineConfirm('escape'); return; }
+    if (ui.focus.hasActiveLayer()) { hideBackNote(); ui.focus.closeLayer('escape'); return; }
+    if (scores?.isOpen?.()) { hideBackNote(); scores.close?.(); return; }
     const hadChain = input.clearChain('back');
-    // The Android convention: Back closes what is open first.
-    if (ui.focus.hasInlineConfirm()) { ui.focus.dismissInlineConfirm('escape'); return; }
-    if (ui.focus.hasActiveLayer()) { ui.focus.closeLayer('escape'); return; }
     // A new trace belongs to play, even if a sheet just closed. Otherwise
     // keep the guard against a swipe whose first touch dismissed a layer.
     if (!interrupted && !hadChain && ui.focus.msSinceClose() < 700) return;

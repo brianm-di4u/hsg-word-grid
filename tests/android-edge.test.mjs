@@ -178,8 +178,32 @@ export const tests = [
       t.equal(s.screen, 'S08_PAUSED_VEILED', 'the dig is paused (veiled, clock stopped) instead of left');
       t.equal(s.activeChain.length, 0, 'the trace in progress was dropped');
       t.equal([s.score, s.wordCount, s.foundWords], [before.score, before.wordCount, before.foundWords], 'claimed words and score are untouched');
-      const note = await t.page.evaluate(() => { const e = document.getElementById('back-note'); return { shown: !e.hidden, text: e.textContent }; });
+      const note = await t.page.evaluate(() => {
+        const e = document.getElementById('back-note');
+        const r = e.getBoundingClientRect();
+        const hit = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el || el.closest('[hidden]')) return 0;
+          const q = el.getBoundingClientRect();
+          const ox = Math.max(0, Math.min(r.right, q.right) - Math.max(r.left, q.left));
+          const oy = Math.max(0, Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top));
+          return Math.round(ox * oy);
+        };
+        return {
+          shown: !e.hidden,
+          text: e.textContent,
+          parentId: e.parentElement?.id || '',
+          ariaLive: e.getAttribute('aria-live'),
+          overResume: hit('#btn-pause-resume-rail'),
+          overTabs: hit('#pause-rail .tablist'),
+          overVeil: hit('#veil-paused'),
+          overTray: hit('#tray-wrap'),
+        };
+      });
       t.expect(note.shown && /again to leave/.test(note.text), `a notice says how to leave (${JSON.stringify(note)})`);
+      t.equal(note.ariaLive, 'off', 'back-note delegates speech to #sr-live-polite once');
+      t.equal(note.parentId, 'pause-rail', 'timed paused Back notice mounts inside #pause-rail');
+      t.equal([note.overResume, note.overTabs, note.overVeil, note.overTray], [0, 0, 0, 0], `paused Back notice does not mask any pause control or veiled tray (${JSON.stringify(note)})`);
       await t.shot('android-back-caught', { wait: false });
       const r1 = (await t.state()).remainingMs;
       await settle(t, 600);
@@ -260,7 +284,29 @@ export const tests = [
       const s = await t.state();
       g = await bg(t);
       t.equal([g.caught, s.screen], [1, 'S07_ACTIVE_PLAY'], 'Back is caught and the untimed tray stays open');
-      t.expect(await t.page.evaluate(() => !document.getElementById('back-note').hidden), 'the notice is shown');
+      const studyNote = await t.page.evaluate(() => {
+        const e = document.getElementById('back-note');
+        const r = e.getBoundingClientRect();
+        const hit = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el || el.closest('[hidden]')) return 0;
+          const q = el.getBoundingClientRect();
+          const ox = Math.max(0, Math.min(r.right, q.right) - Math.max(r.left, q.left));
+          const oy = Math.max(0, Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top));
+          return Math.round(ox * oy);
+        };
+        return {
+          shown: !e.hidden,
+          parentId: e.parentElement?.id || '',
+          overFinish: hit('#btn-finish-assay'),
+          overScore: hit('.hud-score-box'),
+          overGlint: hit('#btn-glint'),
+          overTray: hit('#tray-wrap'),
+        };
+      });
+      t.expect(studyNote.shown, 'the notice is shown');
+      t.equal(studyNote.parentId, 'trace-pill', 'Study Back notice is hosted in reserved #trace-pill');
+      t.equal([studyNote.overFinish, studyNote.overScore, studyNote.overGlint, studyNote.overTray], [0, 0, 0, 0], `Study Back notice does not cross Finish, score, Glint, or tray (${JSON.stringify(studyNote)})`);
       t.expect(s.hasResumableRun, 'the relaxed tray is saved');
       await t.shot('android-back-relaxed', { wait: false });
       await t.game('act', 'returnToTitle');
