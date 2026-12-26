@@ -2495,6 +2495,10 @@ export function createGameController(opts = {}) {
     if (rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
     invalidateTurnDetents();
     scheduler.pause();
+    if (renderer.isTumbling()) {
+      if (R.run) R.run.tumbleSettled = true;
+      audio.cancelTumble(12, { silent: true });
+    }
     renderer.snapVeilClosed({ deferRender: true });
     ariaGrid.stripForVeil({ preserveAssertive: false });
     ui.updateTracePreview({ phase: 'covered', gridSize: R.gridSize, ruleset: R.ruleset });

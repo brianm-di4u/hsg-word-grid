@@ -634,6 +634,7 @@ export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
       scaleY: 1,
       bevelScaleX: 1,
       bevelScaleY: 1,
+      cheekGlint: 0,
       cosFlip: 1,
       sinFlip: 0,
       flipAxis: cube ? cube.flipAxis : 'x',
@@ -655,6 +656,7 @@ export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
       scaleY: 1,
       bevelScaleX: 1,
       bevelScaleY: 1,
+      cheekGlint: 0,
       cosFlip: 1,
       sinFlip: 0,
       flipAxis: cube.flipAxis,
@@ -696,6 +698,7 @@ export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
       scaleY,
       bevelScaleX: 1,
       bevelScaleY: 1,
+      cheekGlint: 0,
       cosFlip,
       sinFlip,
       flipAxis: cube.flipAxis,
@@ -713,8 +716,9 @@ export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
     const u = clamp(b1 / cube.bounce1Ms, 0, 1);
     const hop = 4 * u * (1 - u);
     const zLift = hop * 0.16 * cubeSize;
-    // Bevel-only micro-response strictly <= 3.0% (CD-WF4-01), continuous 0 -> 0.028 -> 0, 0% glyph squeeze
-    const bevelComp = u < 0.22 ? Math.sin((u / 0.22) * Math.PI) * 0.028 : 0;
+    // Bevel-only micro-response strictly <= 3.0% for <= 33ms (CD-WF4-01, WF-4 CONTRACT), 0% glyph squeeze
+    const bevelComp = b1 < 33 ? Math.sin((b1 / 33) * Math.PI) * 0.028 : 0;
+    const cheekGlint = b1 < 90 ? Math.sin((b1 / 90) * Math.PI) : 0;
     return {
       offsetX: 0,
       offsetY: 0,
@@ -723,6 +727,7 @@ export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
       scaleY: 1,
       bevelScaleX: 1 + bevelComp,
       bevelScaleY: 1 - bevelComp,
+      cheekGlint,
       cosFlip: 1,
       sinFlip: 0,
       flipAxis: cube.flipAxis,
@@ -738,14 +743,17 @@ export function evaluate25DTumbleCube(plan, idx, elapsedMs, opts = {}) {
   const u = clamp(b2 / Math.max(1, cube.bounce2Ms), 0, 1);
   const hop = 4 * u * (1 - u);
   const zLift = hop * 0.045 * cubeSize;
+  const bevelComp2 = b2 < 24 ? Math.sin((b2 / 24) * Math.PI) * 0.012 : 0;
+  const cheekGlint2 = b2 < 60 ? Math.sin((b2 / 60) * Math.PI) * 0.5 : 0;
   return {
     offsetX: 0,
     offsetY: 0,
     zLift,
     scaleX: 1,
     scaleY: 1,
-    bevelScaleX: 1,
-    bevelScaleY: 1,
+    bevelScaleX: 1 + bevelComp2,
+    bevelScaleY: 1 - bevelComp2,
+    cheekGlint: cheekGlint2,
     cosFlip: 1,
     sinFlip: 0,
     flipAxis: cube.flipAxis,
@@ -4438,6 +4446,25 @@ export function createTrayRenderer(options = {}) {
 
     if (!opts.skipInclusion && drawW > 4 && drawH > 4) {
       drawInclusionOverlay(ctx, cubeDrawX, cubeDrawY, Math.min(drawW, drawH), thetaRad, inclusions[logicalIdx] || 0, isDimmed);
+    }
+    if (tumblePose && tumblePose.cheekGlint > 0.02 && !isDimmed && drawW > 12 && drawH > 12) {
+      // Brief contact-bound NW bevel rim catch strictly outside the central 72% glyph safe zone
+      const bw = isCompressed ? drawW * bevelSx : drawW;
+      const bh = isCompressed ? drawH * bevelSy : drawH;
+      const hw = bw * 0.5;
+      const hh = bh * 0.5;
+      const cut = Math.min(layout.outerCut, Math.min(bw, bh) * 0.16);
+      ctx.save();
+      ctx.globalAlpha = clamp(tumblePose.cheekGlint * 0.28, 0, 0.28);
+      ctx.strokeStyle = '#F8F9F7';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(cubeDrawX - hw, cubeDrawY + hh * 0.35);
+      ctx.lineTo(cubeDrawX - hw, cubeDrawY - hh + cut);
+      ctx.lineTo(cubeDrawX - hw + cut, cubeDrawY - hh);
+      ctx.lineTo(cubeDrawX + hw * 0.35, cubeDrawY - hh);
+      ctx.stroke();
+      ctx.restore();
     }
     stats.lastFrameCubeDraws++;
 

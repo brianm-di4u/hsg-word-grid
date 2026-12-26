@@ -2168,8 +2168,9 @@ export function createTumblePlan(opts = {}) {
     const bounce1AtMs = startMs + flightDurMs;
     const bounce1DurMs = Math.round(130 + rng.float(0, 28));
     const bounce2AtMs = bounce1AtMs + bounce1DurMs;
-    const bounce2DurMs = Math.round(76 + rng.float(0, 20));
-    const settleAtMs = Math.min(durationMs, bounce2AtMs + bounce2DurMs);
+    const rawBounce2DurMs = Math.round(76 + rng.float(0, 20));
+    const settleAtMs = Math.min(durationMs, bounce2AtMs + rawBounce2DurMs);
+    const bounce2DurMs = Math.max(1, settleAtMs - bounce2AtMs);
 
     // Pocket-safe launch (t <= startMs) sits flush at (targetX, targetZ); horizontal scatter occurs only above dividers
     const launchX = cell.x;
@@ -2198,6 +2199,10 @@ export function createTumblePlan(opts = {}) {
     const spinTurnsX = parity === 0 ? spinTurns : 0;
     const spinTurnsY = 0;
     const spinTurnsZ = parity === 1 ? spinTurns : 0;
+    const spinRadX = spinTurnsX * Math.PI * 2;
+    const spinRadY = spinTurnsY * Math.PI * 2;
+    const spinRadZ = spinTurnsZ * Math.PI * 2;
+    const { spinKeys, spinEndSign } = buildTumbleSpinKeyframes(spinRadX, spinRadY, spinRadZ);
     const rockDirX = rng.randInt(2) === 0 ? 1 : -1;
     const rockDirZ = rng.randInt(2) === 0 ? 1 : -1;
 
@@ -2235,9 +2240,11 @@ export function createTumblePlan(opts = {}) {
       peakY,
       bounce1PeakY,
       bounce2PeakY,
-      spinRadX: spinTurnsX * Math.PI * 2,
-      spinRadY: spinTurnsY * Math.PI * 2,
-      spinRadZ: spinTurnsZ * Math.PI * 2,
+      spinRadX,
+      spinRadY,
+      spinRadZ,
+      spinKeys,
+      spinEndSign,
       rockDirX,
       rockDirZ,
       initPitch: 0,
@@ -2321,6 +2328,7 @@ export function createTumblePlan(opts = {}) {
                 cLow.landMs = cLow.bounce1AtMs;
                 cLow.bounce2AtMs = cLow.bounce1AtMs + cLow.bounce1DurMs;
                 cLow.settleAtMs = Math.min(durationMs, cLow.bounce2AtMs + cLow.bounce2DurMs);
+                cLow.bounce2DurMs = Math.max(1, cLow.settleAtMs - cLow.bounce2AtMs);
                 cLow.seatMs = cLow.settleAtMs;
               }
             }
@@ -2366,6 +2374,81 @@ export function createTumblePlan(opts = {}) {
   };
 }
 
+// Precompute continuous signed quaternion keyframes strictly short of a half-turn apart (<= 60 deg)
+// with consistent hemisphere (signed dot >= cos(30 deg) ~= 0.866) along the full multi-turn spin (W4-S1-01).
+function buildTumbleSpinKeyframes(spinRadX = 0, spinRadY = 0, spinRadZ = 0) {
+  const totalRad = Math.hypot(spinRadX, spinRadY, spinRadZ);
+  if (totalRad < 1e-6) {
+    const id = Object.freeze({ t: 0, qx: 0, qy: 0, qz: 0, qw: 1 });
+    return {
+      spinKeys: Object.freeze([id, Object.freeze({ t: 1, qx: 0, qy: 0, qz: 0, qw: 1 })]),
+      spinEndSign: 1,
+    };
+  }
+  const ax = spinRadX / totalRad;
+  const ay = spinRadY / totalRad;
+  const az = spinRadZ / totalRad;
+  const steps = Math.max(6, Math.ceil(totalRad / (Math.PI / 3))); // <= 60 deg per segment (< 180 deg)
+  const keys = new Array(steps + 1);
+  for (let k = 0; k <= steps; k++) {
+    const t = k / steps;
+    const half = 0.5 * totalRad * t;
+    const s = Math.sin(half);
+    const c = Math.cos(half);
+    let qx = ax * s;
+    let qy = ay * s;
+    let qz = az * s;
+    let qw = c;
+    if (k > 0) {
+      const prev = keys[k - 1];
+      const dot = prev.qx * qx + prev.qy * qy + prev.qz * qz + prev.qw * qw;
+      if (dot < 0) {
+        qx = -qx; qy = -qy; qz = -qz; qw = -qw;
+      }
+    }
+    keys[k] = Object.freeze({ t, qx, qy, qz, qw });
+  }
+  const last = keys[steps];
+  const spinEndSign = last.qw < 0 ? -1 : 1;
+  return { spinKeys: Object.freeze(keys), spinEndSign };
+}
+
+function sampleSpinKeyframes(keys, p, outQ) {
+  const n = keys.length - 1;
+  if (n <= 0) {
+    outQ.set(0, 0, 0, 1);
+    return outQ;
+  }
+  const u = clamp01(p);
+  const scaled = u * n;
+  const idx = Math.min(n - 1, Math.floor(scaled));
+  const localT = scaled - idx;
+  const a = keys[idx];
+  const b = keys[idx + 1];
+  // Adjacent keys are pre-aligned (< 60 deg, dot >= 0.866 > 0): analytical unit SLERP with zero sign flip
+  const dot = clamp(a.qx * b.qx + a.qy * b.qy + a.qz * b.qz + a.qw * b.qw, -1, 1);
+  if (dot > 0.999995) {
+    const x = a.qx + (b.qx - a.qx) * localT;
+    const y = a.qy + (b.qy - a.qy) * localT;
+    const z = a.qz + (b.qz - a.qz) * localT;
+    const w = a.qw + (b.qw - a.qw) * localT;
+    const inv = 1 / (Math.hypot(x, y, z, w) || 1);
+    outQ.set(x * inv, y * inv, z * inv, w * inv);
+    return outQ;
+  }
+  const theta = Math.acos(dot);
+  const sinTheta = Math.sin(theta);
+  const w0 = Math.sin((1 - localT) * theta) / sinTheta;
+  const w1 = Math.sin(localT * theta) / sinTheta;
+  outQ.set(
+    a.qx * w0 + b.qx * w1,
+    a.qy * w0 + b.qy * w1,
+    a.qz * w0 + b.qz * w1,
+    a.qw * w0 + b.qw * w1,
+  );
+  return outQ;
+}
+
 const _tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _tmpQSpin = new THREE.Quaternion();
 const _tmpQTarget = new THREE.Quaternion();
@@ -2373,6 +2456,7 @@ const _tmpQOut = new THREE.Quaternion();
 
 export function evaluateTumbleCube(item, elapsedMs, targetAngleDeg = 0) {
   const targetQ = _tmpQTarget.copy(computeTargetCubeQuaternion(targetAngleDeg));
+  const endSign = item.spinEndSign === -1 ? -1 : 1;
   const floorY = Number.isFinite(item.floorY) ? item.floorY : TRAY_3D_METRICS.floorY;
   const cubeSpan = Number.isFinite(item.cubeSpan) ? item.cubeSpan : 0.905;
   const cubeHeight = Number.isFinite(item.cubeHeight) ? item.cubeHeight : 0.56;
@@ -2390,6 +2474,9 @@ export function evaluateTumbleCube(item, elapsedMs, targetAngleDeg = 0) {
       qy: targetQ.y,
       qz: targetQ.z,
       qw: targetQ.w,
+      bevelScaleX: 1,
+      bevelScaleY: 1,
+      cheekGlint: 0,
       landed: false,
       settled: false,
       bounceCount: 0,
@@ -2402,10 +2489,13 @@ export function evaluateTumbleCube(item, elapsedMs, targetAngleDeg = 0) {
       x: item.targetX,
       y: item.restY,
       z: item.targetZ,
-      qx: targetQ.x,
-      qy: targetQ.y,
-      qz: targetQ.z,
-      qw: targetQ.w,
+      qx: targetQ.x * endSign,
+      qy: targetQ.y * endSign,
+      qz: targetQ.z * endSign,
+      qw: targetQ.w * endSign,
+      bevelScaleX: 1,
+      bevelScaleY: 1,
+      cheekGlint: 0,
       landed: true,
       settled: true,
       bounceCount: 2,
@@ -2417,9 +2507,11 @@ export function evaluateTumbleCube(item, elapsedMs, targetAngleDeg = 0) {
   let z = item.targetZ;
   let clearHeight = 0;
   let bounceCount = 0;
+  let bevelComp = 0;
+  let cheekGlint = 0;
 
   if (elapsedMs < item.bounce1AtMs) {
-    // Airborne parabolic launch with oriented-hull floor support & divider-clear C1 multi-axis spin
+    // Airborne parabolic launch with oriented-hull floor support & precomputed hemisphere-consistent quaternion spin
     const u = clamp01((elapsedMs - item.startMs) / Math.max(1, item.flightDurMs));
     const arc = 4 * u * (1 - u);
     const apexClear = Number.isFinite(item.flightApexClear)
@@ -2436,36 +2528,50 @@ export function evaluateTumbleCube(item, elapsedMs, targetAngleDeg = 0) {
     if (u > uSpinStart && u < uSpinEnd) {
       const s = (u - uSpinStart) / Math.max(1e-4, uSpinEnd - uSpinStart);
       const p = s * s * (3 - 2 * s); // C1 Hermite 0 -> 1 with zero end slopes
-      _tmpEuler.set(item.spinRadX * p, item.spinRadY * p, item.spinRadZ * p, 'YXZ');
-      _tmpQSpin.setFromEuler(_tmpEuler);
+      if (Array.isArray(item.spinKeys) && item.spinKeys.length >= 2) {
+        sampleSpinKeyframes(item.spinKeys, p, _tmpQSpin);
+      } else {
+        _tmpEuler.set(item.spinRadX * p, item.spinRadY * p, item.spinRadZ * p, 'YXZ');
+        _tmpQSpin.setFromEuler(_tmpEuler);
+      }
       _tmpQOut.copy(_tmpQSpin).multiply(targetQ);
 
       const hBell = Math.sin(Math.PI * s);
       x = item.targetX + (item.midX - item.targetX) * hBell;
       z = item.targetZ + (item.midZ - item.targetZ) * hBell;
+    } else if (u >= uSpinEnd) {
+      _tmpQOut.set(targetQ.x * endSign, targetQ.y * endSign, targetQ.z * endSign, targetQ.w * endSign);
     } else {
       _tmpQOut.copy(targetQ);
     }
   } else if (elapsedMs < item.bounce2AtMs) {
-    // First diminishing pocket hop with pocket-safe micro-rock (<= 2.2 deg)
+    // First diminishing pocket hop with pocket-safe micro-rock (<= 2.06 deg) & contact-bound bevel compression (<= 2.8%, 33ms)
     bounceCount = 1;
-    const u = clamp01((elapsedMs - item.bounce1AtMs) / Math.max(1, item.bounce1DurMs));
+    const localB1 = elapsedMs - item.bounce1AtMs;
+    const u = clamp01(localB1 / Math.max(1, item.bounce1DurMs));
     const b1Clear = Number.isFinite(item.bounce1Clear) ? item.bounce1Clear : Math.max(0.14, item.bounce1PeakY - item.restY);
     clearHeight = b1Clear * 4 * u * (1 - u);
     const rock = Math.sin(Math.PI * u) * 0.036; // <= 2.06 deg fits strictly inside 5x5 pocket gap
     _tmpEuler.set((item.rockDirX || 1) * rock, 0, (item.rockDirZ || 1) * rock * 0.7, 'YXZ');
     _tmpQSpin.setFromEuler(_tmpEuler);
     _tmpQOut.copy(_tmpQSpin).multiply(targetQ);
+    if (endSign < 0) _tmpQOut.set(-_tmpQOut.x, -_tmpQOut.y, -_tmpQOut.z, -_tmpQOut.w);
+    if (localB1 < 33) bevelComp = Math.sin((localB1 / 33) * Math.PI) * 0.028;
+    if (localB1 < 90) cheekGlint = Math.sin((localB1 / 90) * Math.PI);
   } else {
     // Second diminishing micro-chatter hop locking cleanly onto exact pocket & target orientation
     bounceCount = 2;
-    const u = clamp01((elapsedMs - item.bounce2AtMs) / Math.max(1, item.bounce2DurMs));
+    const localB2 = elapsedMs - item.bounce2AtMs;
+    const u = clamp01(localB2 / Math.max(1, item.bounce2DurMs));
     const b2Clear = Number.isFinite(item.bounce2Clear) ? item.bounce2Clear : Math.max(0.04, item.bounce2PeakY - item.restY);
     clearHeight = b2Clear * 4 * u * (1 - u);
     const rock = Math.sin(Math.PI * u) * 0.015; // <= 0.86 deg damped counter-rock
     _tmpEuler.set(-(item.rockDirX || 1) * rock, 0, -(item.rockDirZ || 1) * rock * 0.6, 'YXZ');
     _tmpQSpin.setFromEuler(_tmpEuler);
     _tmpQOut.copy(_tmpQSpin).multiply(targetQ);
+    if (endSign < 0) _tmpQOut.set(-_tmpQOut.x, -_tmpQOut.y, -_tmpQOut.z, -_tmpQOut.w);
+    if (localB2 < 24) bevelComp = Math.sin((localB2 / 24) * Math.PI) * 0.012;
+    if (localB2 < 60) cheekGlint = Math.sin((localB2 / 60) * Math.PI) * 0.5;
   }
 
   const bounds = computeOrientedCubeBounds(_tmpQOut.x, _tmpQOut.y, _tmpQOut.z, _tmpQOut.w, cubeSpan, cubeHeight);
@@ -2489,6 +2595,9 @@ export function evaluateTumbleCube(item, elapsedMs, targetAngleDeg = 0) {
     qy: _tmpQOut.y,
     qz: _tmpQOut.z,
     qw: _tmpQOut.w,
+    bevelScaleX: 1 + bevelComp,
+    bevelScaleY: 1 - bevelComp,
+    cheekGlint,
     landed: bounceCount >= 1,
     settled: false,
     bounceCount,
@@ -5553,6 +5662,9 @@ export function createBoard3DRenderer(options = {}) {
   const _instPos = new THREE.Vector3();
   const _instQuat = new THREE.Quaternion();
   const _instScale = new THREE.Vector3();
+  const _instBodyMat4 = new THREE.Matrix4();
+  const _instBodyPos = new THREE.Vector3();
+  const _instBodyScale = new THREE.Vector3();
 
   // Independent 3D Tumble & Rotation Animation State (deterministic under step(ms)!)
   const tumble = {
@@ -6925,11 +7037,21 @@ export function createBoard3DRenderer(options = {}) {
       const restLocalAngleDeg = state.orientationMode === 'random' ? cubeOrientDeg : 0;
       const layerAngles = computeCubeInkAndBadgeAngles(state.orientationMode, trayAngleRad, cubeOrientDeg);
 
+      let bodyMat = _instMat4;
       if (tumble.active && tumble.plan) {
         const tb = evaluateTumbleCube(tumble.plan.cubes[i], tumble.elapsedMs, restLocalAngleDeg);
         _instPos.set(tb.x, tb.y, tb.z);
         _instQuat.set(tb.qx, tb.qy, tb.qz, tb.qw);
         _instScale.set(1, 1, 1);
+        _instMat4.compose(_instPos, _instQuat, _instScale);
+        if (Math.abs((tb.bevelScaleX || 1) - 1) > 1e-4 || Math.abs((tb.bevelScaleY || 1) - 1) > 1e-4) {
+          const bsx = tb.bevelScaleX || 1;
+          const bsy = tb.bevelScaleY || 1;
+          _instBodyPos.set(tb.x, tb.y - spec.cubeHeight * 0.5 * (1 - bsy), tb.z);
+          _instBodyScale.set(bsx, bsy, bsx);
+          _instBodyMat4.compose(_instBodyPos, _instQuat, _instBodyScale);
+          bodyMat = _instBodyMat4;
+        }
       } else {
         // Resting / Active-Play / Assay physical 3D micro-pose
         let liftY = 0;
@@ -6969,9 +7091,8 @@ export function createBoard3DRenderer(options = {}) {
         _tmpEuler.set(tiltX, localYawRad, 0, 'YXZ');
         _instQuat.setFromEuler(_tmpEuler);
         _instScale.set(sx, sy, sx);
+        _instMat4.compose(_instPos, _instQuat, _instScale);
       }
-
-      _instMat4.compose(_instPos, _instQuat, _instScale);
 
       // Route cube i into shared InstancedMesh pools (rigid crown + masked ink + screen-upright badges)
       const crownUvR = crownUvRects[i];
@@ -7006,7 +7127,7 @@ export function createBoard3DRenderer(options = {}) {
       } else {
         if (sideMode === 'tumble_glyphs') {
           if (cubeSidesTumbleInst && sideSlotsAArr && sideSlotBArr) {
-            cubeSidesTumbleInst.setMatrixAt(sideTumbleN, _instMat4);
+            cubeSidesTumbleInst.setMatrixAt(sideTumbleN, bodyMat);
             const slots = cubeSideSlotTable[i];
             const o = sideTumbleN * 4;
             sideSlotsAArr[o] = slots[0];
@@ -7017,9 +7138,9 @@ export function createBoard3DRenderer(options = {}) {
             sideTumbleN++;
           }
         } else if (cubeSidesSettledInst) {
-          cubeSidesSettledInst.setMatrixAt(sideSettledN++, _instMat4);
+          cubeSidesSettledInst.setMatrixAt(sideSettledN++, bodyMat);
         }
-        if (cubeBevelActiveInst) cubeBevelActiveInst.setMatrixAt(bevelActN++, _instMat4);
+        if (cubeBevelActiveInst) cubeBevelActiveInst.setMatrixAt(bevelActN++, bodyMat);
         if (cubeTopActiveInst && topActUvArr) {
           cubeTopActiveInst.setMatrixAt(topActN, _instMat4);
           const o = topActN * 4;
