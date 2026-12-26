@@ -2924,7 +2924,7 @@ export function createGameController(opts = {}) {
     if (badgeEl) {
       badgeEl.setAttribute('data-spec', isSpec ? '1' : '0');
       if (entry) {
-        const view = resolveAssayRoute(entry);
+        const view = resolveAssayRoute(entry, { forSelection: true });
         const rLbl = view.exploratory ? `Route +${view.grossPoints} · Rival +${entry.rivalPoints ?? view.grossPoints}` : `Rival +${entry.rivalPoints ?? view.grossPoints}`;
         const stLbl = entry.status === 'claimed' ? `Claimed +${entry.points}` : entry.status === 'contested' ? `Contested · ${entry.grossPoints} gross · ✕ 0` : entry.status === 'rival' ? rLbl : `Missed · +${view.grossPoints}`;
         badgeEl.textContent = entry.spentSpecimen ? `✦ Card Banked · +${view.grossPoints}` : isSpec ? `✦ Specimen · ${stLbl}` : stLbl;
@@ -2933,41 +2933,79 @@ export function createGameController(opts = {}) {
       }
     }
     if (!bodyEl) return;
+    const hadNoteFocus = Boolean(doc?.activeElement?.id === 'btn-assay-def-note' && bodyEl.contains?.(doc.activeElement));
+    const specCard = isSpec ? cardById.get(specMap.get(w)) : null;
+    const specEarned = Boolean(specCard && (R.awardedSpec.has(specCard.id) || R.unlockedSpecs.some((s) => s.cardId === specCard.id)));
+    const makeSpecFieldNoteBtn = () => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.id = 'btn-assay-def-note';
+      btn.className = 'assay-def-card__spec assay-def-card__spec-btn';
+      btn.setAttribute('data-card-id', specCard.id);
+      btn.setAttribute('data-tray-id', specCard.trayId);
+      btn.setAttribute('aria-label', `Open ${specCard.title} (${specCard.id}) Field Note in Specimen Case`);
+      btn.textContent = `Field Note · ${specCard.title}`;
+      btn.addEventListener('click', () => {
+        specimenUi.render({ trayId: specCard.trayId, expandCardId: specCard.id });
+        art.prefetchSpecimenVignettes();
+        ui.openSpecimenCase({
+          returnFocusId: 'btn-assay-def-note',
+          initialFocusId: `spec-toggle-${specCard.id}`,
+          rotation: R.rotation,
+        });
+      });
+      return btn;
+    };
     if (!defs.isReady()) {
-      bodyEl.textContent = 'Loading offline meaning…';
+      if (specEarned && doc?.createElement) {
+        if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
+        const nb = makeSpecFieldNoteBtn();
+        bodyEl.appendChild(nb);
+        bodyEl.appendChild(doc.createTextNode('Loading offline meaning…'));
+        if (hadNoteFocus) nb.focus?.({ preventScroll: true });
+      } else {
+        bodyEl.textContent = 'Loading offline meaning…';
+      }
       defs.ensureLoaded().then(() => {
         if (inAssayScreen() && R.assayWord === w) renderAssayDefinition(w);
       }).catch(() => {
         if (inAssayScreen() && R.assayWord === w && bodyEl) {
-          bodyEl.textContent = 'Valid word in Quartz Scramble.';
+          if (specEarned && doc?.createElement) {
+            if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
+            bodyEl.appendChild(makeSpecFieldNoteBtn());
+            bodyEl.appendChild(doc.createTextNode('Valid word in Quartz Scramble.'));
+          } else {
+            bodyEl.textContent = 'Valid word in Quartz Scramble.';
+          }
         }
       });
       return;
     }
     const def = defs.lookup(w);
-    const specCard = isSpec ? cardById.get(specMap.get(w)) : null;
-    const specEarned = Boolean(specCard && (R.awardedSpec.has(specCard.id) || R.unlockedSpecs.some((s) => s.cardId === specCard.id)));
     const senses = def?.senses?.length ? orderContextualSenses(w, def.senses, { isSpecimen: isSpec, lemma: def.lemma }) : [];
     if (senses.length > 0) {
       if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
       const s0 = senses[0];
       if (doc?.createElement) {
-        if (specEarned) {
-          const spEl = doc.createElement('span');
-          spEl.className = 'assay-def-card__spec';
-          spEl.textContent = `Field Note · ${specCard.title}`;
-          bodyEl.appendChild(spEl);
-        }
+        let nb = null;
+        if (specEarned) { nb = makeSpecFieldNoteBtn(); bodyEl.appendChild(nb); }
         const pos = doc.createElement('span');
         pos.className = 'assay-def-card__pos';
         pos.textContent = s0.pos;
         bodyEl.appendChild(pos);
         const prefix = def.inflectionNote ? `(${def.inflectionNote}) ` : '';
         bodyEl.appendChild(doc.createTextNode(`${prefix}${s0.gloss}`));
+        if (hadNoteFocus && nb) nb.focus?.({ preventScroll: true });
       } else {
         const spPrefix = specEarned ? `Field Note: ${specCard.title} — ` : '';
         bodyEl.textContent = `${spPrefix}${s0.pos}. ${s0.gloss}`;
       }
+    } else if (specEarned && doc?.createElement) {
+      if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
+      const nb = makeSpecFieldNoteBtn();
+      bodyEl.appendChild(nb);
+      bodyEl.appendChild(doc.createTextNode('Valid word in Quartz Scramble’s word list.'));
+      if (hadNoteFocus) nb.focus?.({ preventScroll: true });
     } else {
       bodyEl.textContent = specEarned ? `Field Note: ${specCard.title} — Valid word in Quartz Scramble’s word list.` : 'Valid word in Quartz Scramble’s word list.';
     }
@@ -3122,6 +3160,11 @@ export function createGameController(opts = {}) {
       b.setAttribute('aria-selected', on ? 'true' : 'false'); b.setAttribute('tabindex', on ? '0' : '-1');
     }
     if (!box || !doc?.createElement) return;
+    const prevFocused = doc?.activeElement || null;
+    const hadFocusInList = Boolean(prevFocused && box.contains?.(prevFocused));
+    const prevFocusedId = hadFocusInList ? (prevFocused.id || '') : '';
+    const prevFocusedWord = hadFocusInList ? (prevFocused.getAttribute?.('data-word') || null) : null;
+    const prevScrollTop = box.scrollTop || 0;
     if (box.replaceChildren) box.replaceChildren(); else box.textContent = '';
     const items = filteredAssay();
     if (R.filterCube >= 0) { R.filterCount = items.length; ui.setAssayForensicsMeta({ filterLetter: R.filterLetter, filterCount: R.filterCount }); syncAssayBar(); }
@@ -3162,6 +3205,7 @@ export function createGameController(opts = {}) {
       emp.appendChild(go);
       emp.appendChild(p);
       box.appendChild(emp);
+      if (hadFocusInList) go.focus?.({ preventScroll: true });
       return;
     }
     const PAGE_LIMIT = 120;
@@ -3245,9 +3289,18 @@ export function createGameController(opts = {}) {
       });
       box.appendChild(more);
     }
+    box.scrollTop = prevScrollTop;
+    if (hadFocusInList && prevFocusedId !== 'btn-assay-show-all') {
+      const prevCand = prevFocusedWord ? $(`assay-row-${prevFocusedWord}`) : null;
+      const selCand = R.assayWord ? $(`assay-row-${R.assayWord}`) : null;
+      const targetFocus = (prevCand && box.contains?.(prevCand) ? prevCand : null)
+        || (selCand && box.contains?.(selCand) ? selCand : null)
+        || box.children[0];
+      targetFocus?.focus?.({ preventScroll: true });
+    }
   }
 
-  function selectAssayWord(raw) {
+  function selectAssayWord(raw, { announce = true, announcePrefix = '' } = {}) {
     const entry = R.assayEntries.find((e) => e.word === normalizeWord(raw));
     if (!entry) return null;
     R.assayWord = entry.word;
@@ -3263,11 +3316,32 @@ export function createGameController(opts = {}) {
     renderer.setState({ assayPath: path, assayPathIsSpecimen: entry.isSpecimen }); renderer.requestRender();
     audio.playCue('assay_path_ripple', { word: entry.word, isSpecimen: entry.isSpecimen });
     syncAria();
+    let activeRow = null;
     for (const row of $('assay-word-list')?.querySelectorAll?.('[data-word]') || []) {
-      if (row.getAttribute('data-word') === entry.word) row.setAttribute('aria-current', 'true');
-      else row.removeAttribute('aria-current');
+      if (row.getAttribute('data-word') === entry.word) {
+        row.setAttribute('aria-current', 'true');
+        activeRow = row;
+      } else {
+        row.removeAttribute('aria-current');
+      }
     }
+    activeRow?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     renderAssayDefinition(entry.word);
+    if (announce && inAssayScreen()) {
+      const stTxt = entry.status === 'claimed'
+        ? `Claimed +${entry.points}`
+        : entry.status === 'contested'
+          ? `Contested, 0 points (${entry.grossPoints} gross)`
+          : entry.status === 'rival'
+            ? `Rival +${entry.rivalPoints ?? view.grossPoints}`
+            : `Missed +${view.grossPoints}`;
+      const multTxt = R.ruleset !== 'classic'
+        ? (view.isBridge ? '3x Vein Bridge' : view.veinHits >= 1 ? '2x Quartz Vein' : '')
+        : '';
+      const stepsTxt = path.length > 0 ? `${path.length} ${path.length === 1 ? 'step' : 'steps'}` : '';
+      const msg = [announcePrefix, entry.word, stTxt, multTxt, stepsTxt].filter(Boolean).join(', ');
+      ariaGrid.getAnnouncer().announcePolite(`${msg}.`);
+    }
     return { word: entry.word, path, isSpecimen: entry.isSpecimen };
   }
 
@@ -3281,9 +3355,10 @@ export function createGameController(opts = {}) {
     }
     let destTab = ['finds', 'near', 'veins', 'all'].includes(tab) ? tab : 'all';
     const needMin = tab === 'near' && R.nearMiss?.word === entry.word ? R.nearMiss.wordPoints : 0;
+    let clearedFilterPrefix = '';
     if (R.filterCube >= 0 && ((entry.unionMask & (1 << R.filterCube)) === 0 || (needMin > 0 && resolveAssayRoute(entry).grossPoints < needMin) || !filteredAssay(destTab).some((e) => e.word === entry.word))) {
       clearCubeFilter({ announce: false });
-      ariaGrid.getAnnouncer().announcePolite(`Cube filter cleared to show ${entry.word}.`);
+      clearedFilterPrefix = `Cube filter cleared to show`;
     }
     const prevTab = R.assayTab;
     if (!filteredAssay(destTab).some((e) => e.word === entry.word)) destTab = 'all';
@@ -3296,7 +3371,7 @@ export function createGameController(opts = {}) {
     ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS, { preserveFocus: Boolean(focusRow) });
     if (prevTab !== destTab) { const ls = $('assay-word-list'); if (ls) ls.scrollTop = 0; }
     renderAssayList();
-    const sel = selectAssayWord(entry.word);
+    const sel = selectAssayWord(entry.word, { announcePrefix: clearedFilterPrefix });
     if (focusRow) {
       const row = $(`assay-row-${entry.word}`);
       row?.scrollIntoView?.({ block: 'nearest' });
@@ -3307,6 +3382,7 @@ export function createGameController(opts = {}) {
 
   function selectAssayTab(tab) {
     if (!['finds', 'near', 'veins', 'all'].includes(tab)) return R.assayTab;
+    if (R.assayTab !== tab) { const ls = $('assay-word-list'); if (ls) ls.scrollTop = 0; }
     R.assayTab = tab; R.assayShowAll = false; ui.setAssayForensicsMeta({ forensicsTab: tab, assayShowAll: false }); renderAssayList(); return tab;
   }
 

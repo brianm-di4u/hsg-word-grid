@@ -253,9 +253,27 @@ export function createSpecimenCaseController(o = {}) {
     p.appendChild(bSec);
   }
 
+  function syncExpandedCardsInPlace(body) {
+    if (!body) return;
+    for (const toggle of body.querySelectorAll?.('.specimen-card__toggle') || []) {
+      const cid = toggle.getAttribute?.('data-card-id') || '';
+      const isOpen = Boolean(cid && expCard === cid);
+      toggle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      const det = $(`spec-detail-${cid}`);
+      if (det) {
+        if (isOpen) det.removeAttribute('hidden');
+        else det.setAttribute('hidden', '');
+      }
+    }
+  }
+
   function renderTray(sv, sessIds = getSess()) {
     const body = $('specimen-case-body');
     if (!body || !doc?.createElement) return;
+    const prevFocus = doc?.activeElement || null;
+    const hadFocusInBody = Boolean(prevFocus && body.contains?.(prevFocus));
+    const prevCardId = hadFocusInBody ? (prevFocus.getAttribute?.('data-card-id') || null) : null;
+    const prevScroll = body.scrollTop || 0;
     clr(body);
     const sp = sv?.specimens || {}, tm = trays.find((t) => t.id === activeTray) || trays[0] || { id: 'geology', label: 'Geology & Quartz', vignette: 'tray-geology.webp' };
     const tCards = byTray.get(tm.id) || [], tc = computeSpecimenCounts(sp, tCards.length || 7, tCards.map((c) => c.id), sessIds);
@@ -307,10 +325,8 @@ export function createSpecimenCaseController(o = {}) {
         meta.appendChild(mk('p', 'specimen-card__roots', `Found ${vm.count}×${vm.roots.length ? ` · ${vm.roots.join(', ')}` : ''}`));
         btn.appendChild(sb); btn.appendChild(meta); btn.appendChild(buildUseEl(doc, '#ico-chevron', 'ico ico--xs specimen-card__chev'));
         btn.addEventListener('click', () => {
-          const had = doc.activeElement === btn;
           expCard = expCard === vm.id ? null : vm.id;
-          renderTray(getSave(), getSess());
-          if (had) $(`spec-toggle-${vm.id}`)?.focus?.({ preventScroll: true });
+          syncExpandedCardsInPlace(body);
         });
         art.appendChild(btn);
         const det = mk('div', 'specimen-card__detail'); det.id = `spec-detail-${vm.id}`;
@@ -323,6 +339,11 @@ export function createSpecimenCaseController(o = {}) {
       grid.appendChild(art);
     }
     body.appendChild(grid);
+    if (prevScroll) body.scrollTop = prevScroll;
+    if (hadFocusInBody) {
+      const target = (prevCardId && $(`spec-toggle-${prevCardId}`)) || $('btn-s04-back');
+      target?.focus?.({ preventScroll: true });
+    }
   }
 
   function render(p = {}) {
