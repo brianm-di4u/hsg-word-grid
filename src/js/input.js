@@ -440,13 +440,13 @@ export function createInputController(options = {}) {
 
   // Symmetrical 0:00.0 Expiry Guard — Pointer & Keyboard (ERR-10, CD-WF5-10, CD-WF6-07)
   const expiryHeldPointerIds = new Set();
-  const stalePointerIds = new Set();
+  const retiredPointers = new Map();
   const pressedKeys = new Set();
   const consumedKeyEvents = new WeakSet();
   const heldKeysAtExpiry = new Set();
   let expiryTimestampMs = -Infinity;
   let lastExpiryPointerUpMs = -Infinity;
-  let lastStalePointerUpMs = -Infinity;
+  let pendingRetiredClick = null;
   let roundId = options.roundId !== undefined && options.roundId !== null ? options.roundId : 1;
   let chainRoundId = roundId;
   let destroyed = false;
@@ -574,15 +574,34 @@ export function createInputController(options = {}) {
     lastDragPos = null;
   }
 
-  function clearTransientState(opts = {}) {
-    if (activePointerId !== null && activePointerId !== undefined) {
-      releaseCaptureSafe(activePointerId);
-      stalePointerIds.add(activePointerId);
-    }
-    if (pendingOpeningInput && pendingOpeningInput.pointerId != null && !pendingOpeningInput.released) {
-      stalePointerIds.add(pendingOpeningInput.pointerId);
-    }
+  function retireOwnedPointerGesture(reason = 'override') {
+    if (activePointerId === null || activePointerId === undefined) return null;
+    const pointerId = activePointerId;
+    const pointerType = activePointerType;
+    const downIdx = downLogicalIdx;
+    retiredPointers.set(pointerId, {
+      reason,
+      pointerType,
+      downLogicalIdx: downIdx,
+      retiredAtMs: clock.now(),
+    });
     resetPointerTracking();
+    releaseCaptureSafe(pointerId);
+    if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
+    return { pointerId, pointerType, downLogicalIdx: downIdx };
+  }
+
+  function clearTransientState(opts = {}) {
+    retireOwnedPointerGesture('clear_transient');
+    if (pendingOpeningInput && pendingOpeningInput.pointerId != null && !pendingOpeningInput.released) {
+      retiredPointers.set(pendingOpeningInput.pointerId, {
+        reason: 'clear_transient',
+        pointerType: pendingOpeningInput.pointerType || '',
+        downLogicalIdx: -1,
+        retiredAtMs: clock.now(),
+      });
+    }
+    pendingRetiredClick = null;
     setHoverLogical(-1);
     pendingRotatePointer = null;
     pendingOpeningInput = null;
@@ -629,6 +648,7 @@ export function createInputController(options = {}) {
 
   function clearChain(reason = 'clear') {
     if (checkDeadline()) return false;
+    retireOwnedPointerGesture(reason);
     pendingRotatePointer = null;
     const hadChain = chain.length > 0 || typedTokens.length > 0;
     chain = [];
@@ -648,6 +668,7 @@ export function createInputController(options = {}) {
     if (checkDeadline()) return null;
     if (isAssay || veiled || chain.length === 0) return null;
     if (!hasOwnedValidChain()) {
+      retireOwnedPointerGesture('invalid_owner');
       chain = [];
       chainRoundId = roundId;
       resetTypingBuffer();
@@ -656,11 +677,14 @@ export function createInputController(options = {}) {
       emitChainChange({ action: 'clear', reason: 'invalid_owner' });
       return null;
     }
+    // Snapshot accepted path first before retiring any held pointer gesture (W4-S2-02)
     const submittedPath = [...chain];
     const word = pathToWord(faces, submittedPath);
     const expandedLength = expandedPathLength(faces, submittedPath);
     const validLength = expandedLength >= minLen;
 
+    retireOwnedPointerGesture(`claim_${source}`);
+    pendingRotatePointer = null;
     if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
     chain = [];
     chainRoundId = roundId;
@@ -867,21 +891,24 @@ export function createInputController(options = {}) {
     if (destroyed) return;
     if (typeof callbacks.isHostDialogOpen === 'function' && callbacks.isHostDialogOpen()) return;
     if (typeof callbacks.isInputBlocked === 'function' && callbacks.isInputBlocked()) return;
-    if (e.pointerId != null && stalePointerIds.has(e.pointerId)) {
-      stalePointerIds.delete(e.pointerId);
-    }
     if (checkDeadline()) {
       if (e.pointerId != null) expiryHeldPointerIds.add(e.pointerId);
       if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
     }
-    // Right-click clears active chain cleanly (WF-5 §5A.1)
+    // Right-click clears active chain cleanly (WF-5 §5A.1) without clearing retiredPointers for a still-held primary button
     if (e.pointerType === 'mouse' && e.button === 2) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       clearChain('right_click');
       return;
     }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    // A fresh independent primary pointerdown clears any retired entry for this ID and any residual retired click immediately
+    if (e.pointerId != null && retiredPointers.has(e.pointerId)) {
+      retiredPointers.delete(e.pointerId);
+    }
+    pendingRetiredClick = null;
 
     const localPos = getLocalCoords(e);
     const evtTs = eventTimestamp(e);
@@ -923,7 +950,7 @@ export function createInputController(options = {}) {
 
   function handlePointerMove(e) {
     if (destroyed || veiled || isAssay) return;
-    if (e.pointerId != null && stalePointerIds.has(e.pointerId)) return;
+    if (e.pointerId != null && retiredPointers.has(e.pointerId)) return;
     if (checkDeadline()) return;
     if (activePointerId === null || e.pointerId !== activePointerId) {
       if (activePointerId === null && e.pointerType === 'mouse' && typeof callbacks.onHoverCell === 'function') {
@@ -932,6 +959,12 @@ export function createInputController(options = {}) {
         const hit = resolveHitTest(hoverPos.x, hoverPos.y, getHitTestRotation(rotT), rotT);
         setHoverLogical(hit ? hit.logicalIdx : -1);
       }
+      return;
+    }
+    // Chorded mouse right-click while primary button is held clears & retires the drag cleanly (W4-S2-02)
+    if (e.pointerType === 'mouse' && (e.button === 2 || ((Number(e.buttons) || 0) & 2) !== 0)) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      clearChain('right_click');
       return;
     }
     // Tap-Only tremor assist disables pointermove drag extension completely (WF-5 §5A.3)
@@ -1031,10 +1064,23 @@ export function createInputController(options = {}) {
 
   function handlePointerUp(e) {
     if (destroyed) return;
-    if (e.pointerId != null && stalePointerIds.has(e.pointerId)) {
-      stalePointerIds.delete(e.pointerId);
-      lastStalePointerUpMs = clock.now();
+    // Secondary mouse button lift never consumes a retired primary pointer or starts a tap
+    if (e.pointerType === 'mouse' && e.button === 2) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      return;
+    }
+    if (e.pointerId != null && retiredPointers.has(e.pointerId)) {
+      const retired = retiredPointers.get(e.pointerId);
+      retiredPointers.delete(e.pointerId);
       releaseCaptureSafe(e.pointerId);
+      const upPos = getLocalCoords(e);
+      const rotT = getActiveRotTransform();
+      const upHit = resolveHitTest(upPos.x, upPos.y, getHitTestRotation(rotT), rotT);
+      pendingRetiredClick = {
+        expiresAtMs: clock.now() + INPUT_GUARDS.touchClickDedupMs,
+        downLogicalIdx: retired ? retired.downLogicalIdx : -1,
+        upLogicalIdx: upHit ? upHit.logicalIdx : -1,
+      };
       if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
     }
@@ -1076,8 +1122,9 @@ export function createInputController(options = {}) {
       handlePointerMove(e);
     }
 
-    releaseCaptureSafe(activePointerId);
+    const releasedId = activePointerId;
     resetPointerTracking();
+    releaseCaptureSafe(releasedId);
 
     if (veiled) {
       if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
@@ -1116,8 +1163,8 @@ export function createInputController(options = {}) {
 
   function handlePointerCancel(e) {
     if (destroyed) return;
-    if (e && e.pointerId != null && stalePointerIds.has(e.pointerId)) {
-      if (e.type !== 'lostpointercapture') stalePointerIds.delete(e.pointerId);
+    if (e && e.pointerId != null && retiredPointers.has(e.pointerId)) {
+      if (e.type !== 'lostpointercapture') retiredPointers.delete(e.pointerId);
       return;
     }
     if (checkDeadline()) {
@@ -1142,9 +1189,27 @@ export function createInputController(options = {}) {
       return;
     }
     const now = clock.now();
-    if (now - lastStalePointerUpMs < INPUT_GUARDS.touchClickDedupMs) {
-      if (typeof e.preventDefault === 'function') e.preventDefault();
-      return;
+    if (pendingRetiredClick) {
+      if (now < pendingRetiredClick.expiresAtMs) {
+        const target = e.target;
+        const rawIdx =
+          target && typeof target.getAttribute === 'function' && target.getAttribute('role') === 'gridcell'
+            ? target.getAttribute('data-logical-index')
+            : null;
+        const clickIdx = rawIdx !== null && rawIdx !== '' ? Number(rawIdx) : -1;
+        const matchesRetired =
+          clickIdx < 0 ||
+          clickIdx === pendingRetiredClick.upLogicalIdx ||
+          clickIdx === pendingRetiredClick.downLogicalIdx ||
+          (pendingRetiredClick.upLogicalIdx < 0 && pendingRetiredClick.downLogicalIdx < 0);
+        pendingRetiredClick = null;
+        if (matchesRetired) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          return;
+        }
+      } else {
+        pendingRetiredClick = null;
+      }
     }
     if (shouldBlockPostExpiryEvent(e)) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
@@ -1166,6 +1231,9 @@ export function createInputController(options = {}) {
 
   function handleContextMenu(e) {
     if (typeof e.preventDefault === 'function') e.preventDefault();
+    if (!destroyed && !veiled && !isAssay && (chain.length > 0 || activePointerId !== null)) {
+      clearChain('right_click');
+    }
   }
 
   // Abort active drag cleanly on resize / orientationchange / window.blur / Pause / pointercancel (WF-6 §3C.4)
@@ -1173,8 +1241,13 @@ export function createInputController(options = {}) {
     const wasDragActive = fsmState === L3_INPUT_STATES.DRAG_TRACE_ACTIVE;
     const wasPending = fsmState === L3_INPUT_STATES.POINTER_DOWN_PENDING;
     const previous = beforeDrag;
-    releaseCaptureSafe(activePointerId);
-    resetPointerTracking();
+    if (reason === 'pointercancel' || reason === 'lostpointercapture' || reason === 'destroy') {
+      const releasedId = activePointerId;
+      resetPointerTracking();
+      releaseCaptureSafe(releasedId);
+    } else {
+      retireOwnedPointerGesture(reason);
+    }
     pendingRotatePointer = null;
     if (rig && typeof rig.clearLeadStub === 'function') rig.clearLeadStub();
     if (wasDragActive) {
@@ -1550,6 +1623,7 @@ export function createInputController(options = {}) {
     if (destroyed || !e || consumedKeyEvents.has(e) || (isAssay && e.defaultPrevented)) return;
     if (typeof callbacks.isHostDialogOpen === 'function' && callbacks.isHostDialogOpen()) return;
     if (isEditableFormTarget(e.target)) return;
+    pendingRetiredClick = null;
 
     const key = typeof e.key === 'string' ? e.key : '';
     const keyId = normalizeKeyId(e);
@@ -1972,7 +2046,8 @@ export function createInputController(options = {}) {
     setHoverLogical(-1);
     abortActiveDrag('destroy');
     clearPressedKeys();
-    stalePointerIds.clear();
+    retiredPointers.clear();
+    pendingRetiredClick = null;
     if (gridElement && typeof gridElement.removeEventListener === 'function') {
       gridElement.removeEventListener('pointerdown', handlePointerDown);
       gridElement.removeEventListener('pointermove', handlePointerMove);

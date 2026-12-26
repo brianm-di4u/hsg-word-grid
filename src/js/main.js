@@ -26,7 +26,7 @@ import { RENDER_MODES, createTrayRig } from './rig.js';
 import { createTrayRenderer, getCellRects } from './render.js';
 import { createBoard3DRenderer, probe as probeWebGL3D } from './board3d.js';
 import { createAriaGridOverlay } from './aria-grid.js';
-import { createInputController } from './input.js';
+import { bindTouchDedupButton, createInputController } from './input.js';
 import { SCREENS, SHEET_SCREENS, createUiController, formatRivalShortName, resolveEffectiveMotion } from './ui.js';
 import { computeSpecimenCounts, createSpecimenCaseController } from './specimen-ui.js';
 import { createAudioEngine, resolveActivePlayMusicState } from './audio.js';
@@ -3671,7 +3671,11 @@ export function createGameController(opts = {}) {
     on($('wc-input'), 'input', () => { const v = $('wc-input')?.value || ''; if (!v.trim()) runWordCheck(''); });
     click('btn-s06-latch', (ev) => { noteMod(ev); openSluiceFromS06(); });
     click('btn-s06-back', () => returnToTitle());
-    click('btn-trace-preview', () => { if (ui.getScreen() === S.S07_ACTIVE_PLAY && !enforceDeadline()) input.claimFromTracePreview(); });
+    if ($('btn-trace-preview')) {
+      unbinds.push(bindTouchDedupButton($('btn-trace-preview'), () => {
+        if (ui.getScreen() === S.S07_ACTIVE_PLAY && !enforceDeadline()) input.claimFromTracePreview();
+      }, { clock: clk }));
+    }
     click('btn-finish-assay', () => showRelaxedConfirm());
     click('btn-relaxed-confirm-yes', () => {
       if (!ui.focus.isInlineConfirmActive('relaxed-confirm') || !R.active || R.mode !== 'relaxed' || R.run !== relaxedConfirmRun) {
