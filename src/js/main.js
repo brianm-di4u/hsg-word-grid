@@ -18,7 +18,8 @@ import {
 } from './board.js';
 import {
   computeCCommon, computeRelaxedHarvest, evaluateAssayRank, lookupSpecimenCardId,
-  scoreWord, selectRelaxedGlintTarget, shouldClearRelaxedGlint,
+  recoverSavedClaims, scoreWord, selectRelaxedGlintTarget, shouldClearRelaxedGlint,
+  validateAndScorePath,
 } from './scoring.js';
 import { getRivalClaimsUpTo, precommitRivalPlan, resolveRivalOutcome, rootStem, settleRivalMatch } from './rivals.js';
 import { createParticlePool } from './particles.js';
@@ -1729,10 +1730,15 @@ export function createGameController(opts = {}) {
       }
       return verified;
     };
+    const pruneWords = Array.isArray(R.isolatedClaims) && R.isolatedClaims.length > 0
+      ? R.isolatedClaims.map((ic) => ic.word).filter(Boolean)
+      : undefined;
     const out = storage.flushDailyCheckpoint({
       rotation: R.rotation,
       claimedPaths: claims,
       foundWords: claims.map((c) => c.word),
+      ...(pruneWords && pruneWords.length ? { pruneWords } : {}),
+      ...(R.verificationUncertain ? { verificationUncertain: true } : {}),
       remainingMs: rem,
       ...(paused !== undefined ? { paused: Boolean(paused) } : {}),
     });
@@ -1765,6 +1771,7 @@ export function createGameController(opts = {}) {
       rotation: R.rotation,
       claimedPaths: R.claims.map((c) => ({ word: c.word, path: [...c.path] })),
       foundWords: R.claims.map((c) => c.word),
+      ...(R.verificationUncertain ? { verificationUncertain: true } : {}),
       remainingMs: remMs,
       elapsedMs: scheduler.getElapsedMs(),
       glintsLeft: R.glintsLeft,
@@ -1918,27 +1925,34 @@ export function createGameController(opts = {}) {
     if (source !== 'auto_commit' && !opt.isResume && enforceDeadline()) return { accepted: false, reason: 'expired' };
     if (source !== 'auto_commit' && !opt.isResume && !R.active) return { accepted: false, reason: 'inactive' };
     if (!R.board || !Array.isArray(path) || !path.length) return { accepted: false, reason: 'empty' };
-    if (!isValidPath(path, R.gridSize)) return { accepted: false, reason: 'invalid_path' };
-    const word = pathToWord(R.board.faces, path);
-    const expLen = expandedPathLength(R.board.faces, path);
-    if (expLen < GRID_CONFIGS[R.gridSize].minLen) {
-      if (!opt.silentReject) emitAttemptFeedback({ kind: 'reject', reason: 'too_short', path, word, expandedLength: expLen });
-      return { accepted: false, reason: 'too_short', word };
-    }
-    if (R.foundSet.has(word)) {
-      if (!opt.silentReject) emitAttemptFeedback({ kind: 'reject', reason: 'already_claimed', path, word, expandedLength: expLen });
-      return { accepted: false, reason: 'already_claimed', word };
-    }
-    if (!R.board.solved?.words?.has(word) && !(dict && dictHas(dict, word))) {
-      if (!opt.silentReject) emitAttemptFeedback({ kind: 'reject', reason: 'not_in_list', path, word, expandedLength: expLen });
-      return { accepted: false, reason: 'not_in_list', word };
+    const validated = validateAndScorePath({
+      board: R.board,
+      path,
+      gridSize: R.gridSize,
+      veinIndices: R.board.veinIndices,
+      ruleset: R.ruleset,
+      dict,
+      specimenMap: specMap,
+      foundSet: R.foundSet,
+      awardedSpecimenCards: R.awardedSpec,
+    });
+    if (!validated.accepted) {
+      if (!opt.silentReject && (validated.reason === 'too_short' || validated.reason === 'already_claimed' || validated.reason === 'not_in_list')) {
+        emitAttemptFeedback({
+          kind: 'reject',
+          reason: validated.reason,
+          path,
+          word: validated.word,
+          expandedLength: validated.expandedLength,
+        });
+      }
+      return validated.word
+        ? { accepted: false, reason: validated.reason, word: validated.word }
+        : { accepted: false, reason: validated.reason };
     }
 
     const prevRankIdx = Number.isInteger(R.rankInfo?.rankIndex) ? R.rankInfo.rankIndex : -1;
-    const sc = scoreWord({
-      faces: R.board.faces, path, gridSize: R.gridSize, veinIndices: R.board.veinIndices,
-      ruleset: R.ruleset, specimenMap: specMap, awardedSpecimenCards: R.awardedSpec,
-    });
+    const sc = validated.score;
     R.foundSet.add(sc.word);
     if (sc.specimenBonusAwarded && sc.specimenCardId) R.awardedSpec.add(sc.specimenCardId);
     const claim = { ...sc, path: [...path], source };
@@ -2042,6 +2056,7 @@ export function createGameController(opts = {}) {
     Object.assign(R, {
       run, replacement: null, synthetic: !!(prep.synthetic || opt.savedTray?.synthetic),
       lastDailySummary:null,
+      verificationUncertain: false, isolatedClaims: [],
       active: false, mode: prep.mode, ruleset: prep.ruleset, gridSize: prep.gridSize, durationSec: prep.durationSec,
       board: prep.board, cCommon: computeCCommon(prep.board.solved, { gridSize: prep.gridSize, ruleset: prep.ruleset }).cCommon,
       rotation: 0, claims: [], foundSet: new Set(), awardedSpec: new Set(), score: 0,
@@ -2064,23 +2079,30 @@ export function createGameController(opts = {}) {
     } else {
       lastMountedPipRivalId = null;
     }
-    const replayedWords = new Set();
-    for (const cpEntry of opt.resumeClaims || []) {
-      const targetWord = normalizeWord(cpEntry?.word || '');
-      const savedPath = Array.isArray(cpEntry?.path) ? cpEntry.path : null;
-      if (!targetWord || replayedWords.has(targetWord) || !savedPath || !savedPath.length) continue;
-      if (isValidPath(savedPath, R.gridSize) && pathToWord(R.board.faces, savedPath) === targetWord) {
-        const res = commitWord(savedPath, 'resume', { isResume: true, skipVisuals: true, silentReject: true });
-        if (res.accepted) replayedWords.add(targetWord);
-      }
-    }
-    for (const w of opt.resumeWords || []) {
-      const targetWord = normalizeWord(w);
-      if (!targetWord || replayedWords.has(targetWord)) continue;
-      const best = findBestPathForWord(R.board.faces, targetWord, { gridSize: R.gridSize, veinIndices: R.board.veinIndices, ruleset: R.ruleset, rotation: 0 });
-      if (best) {
-        const res = commitWord(best.path, 'resume', { isResume: true, skipVisuals: true, silentReject: true });
-        if (res.accepted) replayedWords.add(targetWord);
+    const hasResumeInput = Boolean(
+      (Array.isArray(opt.resumeClaims) && opt.resumeClaims.length > 0) ||
+      (Array.isArray(opt.resumeWords) && opt.resumeWords.length > 0) ||
+      (Array.isArray(opt.resumeRejectedClaimWords) && opt.resumeRejectedClaimWords.length > 0) ||
+      opt.resumeHadInvalidClaimedPaths ||
+      opt.resumeUncertain,
+    );
+    if (hasResumeInput) {
+      const recovered = recoverSavedClaims({
+        board: R.board,
+        claimedPaths: opt.resumeClaims,
+        foundWords: opt.resumeWords,
+        rejectedClaimWords: opt.resumeRejectedClaimWords,
+        hadInvalidClaimedPaths: opt.resumeHadInvalidClaimedPaths,
+        priorUncertain: opt.resumeUncertain,
+        gridSize: R.gridSize,
+        ruleset: R.ruleset,
+        dict,
+        specimenMap: specMap,
+      });
+      R.verificationUncertain = Boolean(recovered.uncertain);
+      R.isolatedClaims = recovered.isolated;
+      for (const rc of recovered.claims) {
+        commitWord(rc.path, 'resume', { isResume: true, skipVisuals: true, silentReject: true });
       }
     }
     const lay = ui.applyViewportLayout({ gridSize: R.gridSize, uiScale: storage.getState().settings.uiScale, handedness: storage.getState().settings.handedness });
@@ -2309,7 +2331,16 @@ export function createGameController(opts = {}) {
     if (R.isPracticeDaily) showBackNote('Practice (Unranked) · No official score');
     let persisted = null;
     if (R.mode === 'daily' && !R.isPracticeDaily && Number.isFinite(opt.remainingMs)) {
-      persisted = storage.flushDailyCheckpoint({ rotation: R.rotation, remainingMs: scheduler.getRemainingMs(), paused: false });
+      const pruneWords = Array.isArray(R.isolatedClaims) && R.isolatedClaims.length > 0
+        ? R.isolatedClaims.map((ic) => ic.word).filter(Boolean)
+        : undefined;
+      persisted = storage.flushDailyCheckpoint({
+        rotation: R.rotation,
+        remainingMs: scheduler.getRemainingMs(),
+        paused: false,
+        ...(pruneWords && pruneWords.length ? { pruneWords } : {}),
+        ...(R.verificationUncertain ? { verificationUncertain: true } : {}),
+      });
     } else if (!(R.mode === 'daily' && !R.isPracticeDaily)) {
       persisted = saveCurrentActiveRun(false);
     }
@@ -2346,7 +2377,13 @@ export function createGameController(opts = {}) {
     rememberBoard(board, { persist: false });
     mountRound(
       { mode: ar.mode, gridSize: ar.gridSize, ruleset: ar.ruleset, durationSec: rel ? 0 : ar.durationSec, board, dailyDate: ar.dailyDate || null },
-      { savedTray: rawAr, rivalId: ar.rivalId || 'boone', isPracticeDaily: ar.mode === 'daily', resumeClaims: ar.claimedPaths, resumeWords: ar.foundWords },
+      {
+        savedTray: rawAr, rivalId: ar.rivalId || 'boone', isPracticeDaily: ar.mode === 'daily',
+        resumeClaims: ar.claimedPaths, resumeWords: ar.foundWords,
+        resumeRejectedClaimWords: ar.rejectedClaimWords,
+        resumeHadInvalidClaimedPaths: ar.hadInvalidClaimedPaths,
+        resumeUncertain: ar.verificationUncertain,
+      },
     );
     R.rotation = ar.rotation || 0;
     R.orientationMode = ar.orientationMode || R.orientationMode;
@@ -2444,6 +2481,9 @@ export function createGameController(opts = {}) {
       isPracticeDaily: prac,
       resumeClaims: res || exp ? cp.checkpoint.claimedPaths : null,
       resumeWords: res || exp ? cp.checkpoint.foundWords : null,
+      resumeRejectedClaimWords: res || exp ? cp.checkpoint.rejectedClaimWords : null,
+      resumeHadInvalidClaimedPaths: res || exp ? Boolean(cp.checkpoint.hadInvalidClaimedPaths) : false,
+      resumeUncertain: res || exp ? Boolean(cp.checkpoint.verificationUncertain) : false,
     });
     if (exp || cfg.openSluice || cfg.skipVeil) {
       return beginActivePlay({ skipVeil:Boolean(cfg.skipVeil), dailyCheckpoint:res || exp ? cp.checkpoint : null,
@@ -2770,27 +2810,40 @@ export function createGameController(opts = {}) {
     const localToday = getLocalDateString(clk.epochNow());
     if (!cp.startDate || !(cp.startDate < localToday)) return;
     if (!reserved) return storage.reserveDate(cp.startDate, held => held && finalizeStaleDaily(cp,true));
-    const sb = generateDailyBoard(dict, cubesData, cp.startDate, { ruleset: cp.ruleset, specimens: specData });
-    const aw = new Set(); const scoredWords = new Set(); let tot = 0, wCnt = 0;
-    const scorePath = (path) => {
-      const sc = scoreWord({ faces: sb.faces, path, gridSize: sb.gridSize, veinIndices: sb.veinIndices, ruleset: cp.ruleset, specimenMap: specMap, awardedSpecimenCards: aw });
-      if (sc.validLength) { if (sc.specimenBonusAwarded && sc.specimenCardId) aw.add(sc.specimenCardId); tot += sc.totalPoints; wCnt++; scoredWords.add(sc.word); }
-    };
-    for (const cpEntry of cp.claimedPaths || []) {
-      const targetWord = normalizeWord(cpEntry?.word || '');
-      const savedPath = Array.isArray(cpEntry?.path) ? cpEntry.path : null;
-      if (!targetWord || scoredWords.has(targetWord) || !savedPath || !savedPath.length) continue;
-      if (isValidPath(savedPath, sb.gridSize) && pathToWord(sb.faces, savedPath) === targetWord) scorePath(savedPath);
+    const fresh = storage.resolveDailyCheckpointOnLoad(localToday, clk.epochNow());
+    const targetCp = fresh.action === 'finalize_stale' && fresh.checkpoint?.startDate === cp.startDate
+      ? fresh.checkpoint
+      : null;
+    if (!targetCp) return;
+    const sb = generateDailyBoard(dict, cubesData, targetCp.startDate, { ruleset: targetCp.ruleset, specimens: specData });
+    const rec = recoverSavedClaims({
+      board: sb,
+      claimedPaths: targetCp.claimedPaths,
+      foundWords: targetCp.foundWords,
+      rejectedClaimWords: targetCp.rejectedClaimWords,
+      hadInvalidClaimedPaths: targetCp.hadInvalidClaimedPaths,
+      priorUncertain: targetCp.verificationUncertain,
+      gridSize: sb.gridSize,
+      ruleset: targetCp.ruleset,
+      dict,
+      specimenMap: specMap,
+    });
+    const rk = evaluateAssayRank(rec.totalPoints, computeCCommon(sb.solved, { gridSize: sb.gridSize, ruleset: targetCp.ruleset }).cCommon, sb.gridSize, DAILY_DIG_CONFIG.durationSec);
+    const receipt = storage.completeDailyRun({
+      stale: targetCp,
+      startDate: targetCp.startDate,
+      ruleset: targetCp.ruleset,
+      score: rec.totalPoints,
+      rank: rk.currentRank?.id || null,
+      words: rec.claims.length,
+      specimensFound: rec.awardedSpecimenCards.size,
+      isPractice: false,
+      verificationUncertain: rec.uncertain,
+    });
+    if (receipt.savedAsOfficial) {
+      ariaGrid.getAnnouncer().announcePolite('Yesterday’s unfinished Daily Dig was finalized with your saved words.');
+      if (ui.getScreen() === S.S02_TITLE_BENCH) refreshTitle();
     }
-    for (const w of cp.foundWords || []) {
-      const targetWord = normalizeWord(w);
-      if (!targetWord || scoredWords.has(targetWord)) continue;
-      const best = findBestPathForWord(sb.faces, targetWord, { gridSize: sb.gridSize, veinIndices: sb.veinIndices, ruleset: cp.ruleset, rotation: 0 });
-      if (best) scorePath(best.path);
-    }
-    const rk = evaluateAssayRank(tot, computeCCommon(sb.solved, { gridSize: sb.gridSize, ruleset: cp.ruleset }).cCommon, sb.gridSize, DAILY_DIG_CONFIG.durationSec);
-    const receipt = storage.completeDailyRun({ stale:cp, startDate: cp.startDate, ruleset: cp.ruleset, score: tot, rank: rk.currentRank?.id || null, words: wCnt, specimensFound: aw.size, isPractice: false });
-    if (receipt.savedAsOfficial) ariaGrid.getAnnouncer().announcePolite('Yesterday’s unfinished Daily Dig was finalized with your saved words.');
   }
 
   function enterAssay(expAt, locked = false) {
@@ -2821,7 +2874,7 @@ export function createGameController(opts = {}) {
       R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, DAILY_DIG_CONFIG.durationSec);
       const res = R.isPracticeDaily
         ? { savedAsOfficial: false, practiceUnranked: true, bucket: null, streak: storage.getState().dailyStreak, persisted: false }
-        : storage.completeDailyRun({ startDate: R.dailyDate, ruleset: R.ruleset, score: R.score, rank: R.rankInfo.currentRank?.id || null, words: R.claims.length, specimensFound: R.awardedSpec.size, isPractice: false });
+        : storage.completeDailyRun({ startDate: R.dailyDate, ruleset: R.ruleset, score: R.score, rank: R.rankInfo.currentRank?.id || null, words: R.claims.length, specimensFound: R.awardedSpec.size, isPractice: false, verificationUncertain: Boolean(R.verificationUncertain) });
       dailyResult = res;
       R.run.receipt = res.entry;
       if (res.practiceUnranked) { R.isPracticeDaily = true; bestNote = 'Practice (Unranked) · No official result saved for this play.'; }

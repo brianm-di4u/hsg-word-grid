@@ -58,31 +58,52 @@ export function addLocalCalendarDays(dateStr, deltaDays) {
   return getLocalDateString(new Date(y, m - 1, d + deltaDays, 12, 0, 0, 0));
 }
 
-function normalizeWordList(arr) {
-  if (!Array.isArray(arr)) return [];
+function inspectWordList(arr) {
+  if (arr === undefined || arr === null) return { words: [], hadInvalidWords: false };
+  if (!Array.isArray(arr)) return { words: [], hadInvalidWords: true };
   const seen = new Set();
-  const out = [];
+  const words = [];
+  let hadInvalidWords = false;
   for (const item of arr) {
-    if (typeof item !== 'string') continue;
+    if (typeof item !== 'string') { hadInvalidWords = true; continue; }
     const w = item.trim().toUpperCase();
-    if (!w || !/^[A-Z]{2,25}$/.test(w) || seen.has(w)) continue;
+    if (!w || !/^[A-Z]{2,25}$/.test(w)) { hadInvalidWords = true; continue; }
+    if (seen.has(w)) continue;
     seen.add(w);
-    out.push(w);
+    words.push(w);
   }
-  return out;
+  return { words, hadInvalidWords };
 }
 
-// W6-S3-02: Sanitize exact traced cell-index paths for Daily Dig & cross-mode activeRun checkpoints.
-function normalizeClaimedPaths(arr, maxCells = DAILY_DIG_CONFIG.gridSize * DAILY_DIG_CONFIG.gridSize) {
-  if (!Array.isArray(arr)) return [];
+function normalizeWordList(arr) {
+  return inspectWordList(arr).words;
+}
+
+// W6-S3-02 / W6-P-N01: Sanitize exact traced cell-index paths and track rejected explicit entries
+// so a damaged explicit claim cannot silently fall back to legacy word-only reconstruction.
+function inspectClaimedPaths(arr, maxCells = DAILY_DIG_CONFIG.gridSize * DAILY_DIG_CONFIG.gridSize) {
+  if (arr === undefined || arr === null) {
+    return { claimedPaths: [], rejectedClaimWords: [], hadInvalidClaimedPaths: false };
+  }
+  if (!Array.isArray(arr)) {
+    return { claimedPaths: [], rejectedClaimWords: [], hadInvalidClaimedPaths: true };
+  }
   const cap = Math.max(16, Math.min(25, Math.floor(Number(maxCells) || 16)));
   const seenWords = new Set();
-  const out = [];
+  const rejectedSet = new Set();
+  const claimedPaths = [];
+  let hadInvalidClaimedPaths = false;
   for (const item of arr) {
-    if (!isObj(item) || typeof item.word !== 'string' || !Array.isArray(item.path)) continue;
-    const word = item.word.trim().toUpperCase();
-    if (!word || !/^[A-Z]{2,25}$/.test(word) || seenWords.has(word)) continue;
-    if (item.path.length < 2 || item.path.length > cap) continue;
+    if (!isObj(item)) { hadInvalidClaimedPaths = true; continue; }
+    const word = typeof item.word === 'string' ? item.word.trim().toUpperCase() : '';
+    const wordOk = Boolean(word && /^[A-Z]{2,25}$/.test(word));
+    if (!wordOk) { hadInvalidClaimedPaths = true; continue; }
+    if (seenWords.has(word)) continue;
+    if (!Array.isArray(item.path) || item.path.length < 2 || item.path.length > cap) {
+      hadInvalidClaimedPaths = true;
+      rejectedSet.add(word);
+      continue;
+    }
     const seenCells = new Set();
     const cleanPath = [];
     let valid = true;
@@ -95,11 +116,24 @@ function normalizeClaimedPaths(arr, maxCells = DAILY_DIG_CONFIG.gridSize * DAILY
       seenCells.add(idx);
       cleanPath.push(idx);
     }
-    if (!valid) continue;
+    if (!valid) {
+      hadInvalidClaimedPaths = true;
+      rejectedSet.add(word);
+      continue;
+    }
     seenWords.add(word);
-    out.push({ word, path: cleanPath });
+    rejectedSet.delete(word);
+    claimedPaths.push({ word, path: cleanPath });
   }
-  return out;
+  return {
+    claimedPaths,
+    rejectedClaimWords: Array.from(rejectedSet),
+    hadInvalidClaimedPaths,
+  };
+}
+
+function normalizeClaimedPaths(arr, maxCells = DAILY_DIG_CONFIG.gridSize * DAILY_DIG_CONFIG.gridSize) {
+  return inspectClaimedPaths(arr, maxCells).claimedPaths;
 }
 
 function mergeClaimedPaths(primary, secondary, maxCells = DAILY_DIG_CONFIG.gridSize * DAILY_DIG_CONFIG.gridSize) {
@@ -213,6 +247,7 @@ function sanitizeDailyMap(raw, ruleset) {
     if (v.isPractice === true || v.practiceUnranked === true) continue;
     out[d] = {
       ...(typeof v.receipt === 'string' ? {receipt:v.receipt} : {}),
+      ...(v.verificationUncertain ? { verificationUncertain: true } : {}),
       score: nonNegInt(v.score),
       rank: rankIdx(v.rank) >= 0 ? v.rank : null,
       words: nonNegInt(v.words),
@@ -364,11 +399,19 @@ function sanitizeDailyCp(raw) {
     typeof raw.boardSeed === 'string' || (typeof raw.boardSeed === 'number' && Number.isFinite(raw.boardSeed))
       ? raw.boardSeed
       : `${DAILY_DIG_CONFIG.seedPrefix}${raw.startDate}${DAILY_DIG_CONFIG.seedSuffix}`;
-  const claimedPaths = normalizeClaimedPaths(raw.claimedPaths);
+  const pathInfo = inspectClaimedPaths(raw.claimedPaths);
+  const claimedPaths = pathInfo.claimedPaths;
+  const acceptedWords = new Set(claimedPaths.map((c) => c.word));
+  const priorRejected = normalizeWordList(raw.rejectedClaimWords);
+  const rejectedSet = new Set([...priorRejected, ...pathInfo.rejectedClaimWords].filter((w) => !acceptedWords.has(w)));
+  const rejectedClaimWords = Array.from(rejectedSet);
+  const wordInfo = inspectWordList(raw.foundWords);
   const foundWords = normalizeWordList([
-    ...(Array.isArray(raw.foundWords) ? raw.foundWords : []),
+    ...wordInfo.words.filter((w) => !rejectedSet.has(w)),
     ...claimedPaths.map((c) => c.word),
   ]);
+  const hadInvalidClaimedPaths = Boolean(raw.hadInvalidClaimedPaths || pathInfo.hadInvalidClaimedPaths || rejectedClaimWords.length > 0);
+  const verificationUncertain = Boolean(raw.verificationUncertain || hadInvalidClaimedPaths || wordInfo.hadInvalidWords);
   return {
     owner: typeof raw.owner === 'string' ? raw.owner : '',
     rotation: nonNegInt(raw.rotation) % 4,
@@ -378,6 +421,9 @@ function sanitizeDailyCp(raw) {
     boardSeed: seed,
     foundWords,
     claimedPaths,
+    ...(rejectedClaimWords.length ? { rejectedClaimWords } : {}),
+    ...(hadInvalidClaimedPaths ? { hadInvalidClaimedPaths: true } : {}),
+    ...(verificationUncertain ? { verificationUncertain: true } : {}),
     remainingMs: Math.max(0, Math.min(maxMs, finiteNum(raw.remainingMs, 0))),
     lastSavedEpochMs: nonNegInt(raw.lastSavedEpochMs),
     paused: Boolean(raw.paused),
@@ -455,11 +501,19 @@ function sanitizeActiveRun(raw) {
     }
   }
 
-  const claimedPaths = normalizeClaimedPaths(raw.claimedPaths, cellCount);
+  const pathInfo = inspectClaimedPaths(raw.claimedPaths, cellCount);
+  const claimedPaths = pathInfo.claimedPaths;
+  const acceptedWords = new Set(claimedPaths.map((c) => c.word));
+  const priorRejected = normalizeWordList(raw.rejectedClaimWords);
+  const rejectedSet = new Set([...priorRejected, ...pathInfo.rejectedClaimWords].filter((w) => !acceptedWords.has(w)));
+  const rejectedClaimWords = Array.from(rejectedSet);
+  const wordInfo = inspectWordList(raw.foundWords);
   const foundWords = normalizeWordList([
-    ...(Array.isArray(raw.foundWords) ? raw.foundWords : []),
+    ...wordInfo.words.filter((w) => !rejectedSet.has(w)),
     ...claimedPaths.map((c) => c.word),
   ]);
+  const hadInvalidClaimedPaths = Boolean(raw.hadInvalidClaimedPaths || pathInfo.hadInvalidClaimedPaths || rejectedClaimWords.length > 0);
+  const verificationUncertain = Boolean(raw.verificationUncertain || hadInvalidClaimedPaths || wordInfo.hadInvalidWords);
 
   return {
     synthetic: !!raw.synthetic,
@@ -480,6 +534,9 @@ function sanitizeActiveRun(raw) {
     rotation: ((Math.floor(Number(raw.rotation) || 0) % 4) + 4) % 4,
     claimedPaths,
     foundWords,
+    ...(rejectedClaimWords.length ? { rejectedClaimWords } : {}),
+    ...(hadInvalidClaimedPaths ? { hadInvalidClaimedPaths: true } : {}),
+    ...(verificationUncertain ? { verificationUncertain: true } : {}),
     remainingMs,
     elapsedMs: Math.max(0, finiteNum(raw.elapsedMs, 0)),
     // Older v1 wrote null for an unknown charge count. Numeric zero is exhaustion.
@@ -690,10 +747,18 @@ export function mergeSaves(localRaw, remoteRaw) {
     const older = newer === rcp ? lcp : rcp;
     if (lcp.startDate === rcp.startDate && lcp.ruleset === rcp.ruleset) {
       const mergedPaths = mergeClaimedPaths(older.claimedPaths, newer.claimedPaths);
+      const acceptedW = new Set(mergedPaths.map((c) => c.word));
+      const mergedRej = normalizeWordList([...(older.rejectedClaimWords || []), ...(newer.rejectedClaimWords || [])]).filter((w) => !acceptedW.has(w));
+      const mergedRejSet = new Set(mergedRej);
+      const hadInv = Boolean(older.hadInvalidClaimedPaths || newer.hadInvalidClaimedPaths || mergedRej.length > 0);
+      const unc = Boolean(older.verificationUncertain || newer.verificationUncertain || hadInv);
       dailyInProgress = {
         ...cloneJson(newer),
         claimedPaths: mergedPaths,
-        foundWords: normalizeWordList([...lcp.foundWords, ...rcp.foundWords, ...mergedPaths.map((c) => c.word)]),
+        foundWords: normalizeWordList([...lcp.foundWords, ...rcp.foundWords, ...mergedPaths.map((c) => c.word)]).filter((w) => !mergedRejSet.has(w)),
+        ...(mergedRej.length ? { rejectedClaimWords: mergedRej } : {}),
+        ...(hadInv ? { hadInvalidClaimedPaths: true } : {}),
+        ...(unc ? { verificationUncertain: true } : {}),
         remainingMs: Math.min(lcp.remainingMs, rcp.remainingMs),
       };
     } else {
@@ -745,10 +810,18 @@ export function mergeSaves(localRaw, remoteRaw) {
     const older = newer === rar ? lar : rar;
     if (lar.attemptId && lar.attemptId === rar.attemptId && lar.ruleset === rar.ruleset && lar.mode === rar.mode && lar.gridSize === rar.gridSize && lar.boardSeed === rar.boardSeed && lar.faces.join(',') === rar.faces.join(',')) {
       const mergedPaths = mergeClaimedPaths(older.claimedPaths, newer.claimedPaths, lar.gridSize * lar.gridSize);
+      const acceptedW = new Set(mergedPaths.map((c) => c.word));
+      const mergedRej = normalizeWordList([...(older.rejectedClaimWords || []), ...(newer.rejectedClaimWords || [])]).filter((w) => !acceptedW.has(w));
+      const mergedRejSet = new Set(mergedRej);
+      const hadInv = Boolean(older.hadInvalidClaimedPaths || newer.hadInvalidClaimedPaths || mergedRej.length > 0);
+      const unc = Boolean(older.verificationUncertain || newer.verificationUncertain || hadInv);
       activeRun = {
         ...cloneJson(newer),
         claimedPaths: mergedPaths,
-        foundWords: normalizeWordList([...lar.foundWords, ...rar.foundWords, ...mergedPaths.map((c) => c.word)]),
+        foundWords: normalizeWordList([...lar.foundWords, ...rar.foundWords, ...mergedPaths.map((c) => c.word)]).filter((w) => !mergedRejSet.has(w)),
+        ...(mergedRej.length ? { rejectedClaimWords: mergedRej } : {}),
+        ...(hadInv ? { hadInvalidClaimedPaths: true } : {}),
+        ...(unc ? { verificationUncertain: true } : {}),
         remainingMs: lar.mode === 'relaxed' ? null : Math.min(lar.remainingMs, rar.remainingMs),
         elapsedMs: Math.max(lar.elapsedMs, rar.elapsedMs),
         glintsLeft: Math.min(lar.glintsLeft, rar.glintsLeft),
@@ -1221,7 +1294,7 @@ export function createStorageManager(options = {}) {
     return {official:true, practiceUnranked:false, checkpoint:cloneJson(state.dailyInProgress), persisted:true};
   }
 
-  function flushDailyCheckpoint({ foundWords, claimedPaths, remainingMs, rotation, paused, nowEpochMs = nowEpoch() } = {}) {
+  function flushDailyCheckpoint({ foundWords, claimedPaths, pruneWords, verificationUncertain, remainingMs, rotation, paused, nowEpochMs = nowEpoch() } = {}) {
     if (newerVersionBlocked) return { ok: false, reason: 'newer_version_blocked', persisted: false, checkpoint: null };
     if (!state.dailyInProgress) return { ok: false, reason: 'no_active_checkpoint', persisted: false, checkpoint: null };
     if (concurrentDailyPractice) return { ok: false, reason: 'concurrent_daily_practice', persisted: false, checkpoint: null };
@@ -1233,11 +1306,21 @@ export function createStorageManager(options = {}) {
     const previous = cloneJson(cp);
     if (rotation !== undefined) cp.rotation = ((Math.floor(Number(rotation) || 0) % 4) + 4) % 4;
     if (!Array.isArray(cp.claimedPaths)) cp.claimedPaths = [];
+    if (Array.isArray(pruneWords) && pruneWords.length > 0) {
+      const pruned = new Set(normalizeWordList(pruneWords));
+      cp.claimedPaths = cp.claimedPaths.filter((c) => !pruned.has(c.word));
+      cp.foundWords = normalizeWordList(cp.foundWords).filter((w) => !pruned.has(w));
+      const priorRej = normalizeWordList(cp.rejectedClaimWords);
+      cp.rejectedClaimWords = normalizeWordList([...priorRej, ...pruned]);
+      cp.hadInvalidClaimedPaths = true;
+      cp.verificationUncertain = true;
+    }
     if (Array.isArray(claimedPaths)) {
       cp.claimedPaths = mergeClaimedPaths(cp.claimedPaths, claimedPaths);
       cp.foundWords = normalizeWordList([...cp.foundWords, ...cp.claimedPaths.map((c) => c.word)]);
     }
     if (Array.isArray(foundWords)) cp.foundWords = normalizeWordList([...cp.foundWords, ...foundWords]);
+    if (verificationUncertain) cp.verificationUncertain = true;
     if (remainingMs !== undefined) {
       cp.remainingMs = Math.max(0, Math.min(DAILY_DIG_CONFIG.durationSec * 1000, finiteNum(remainingMs, cp.remainingMs)));
     }
@@ -1284,6 +1367,7 @@ export function createStorageManager(options = {}) {
     specimensFound = 0,
     nowEpochMs = nowEpoch(),
     isPractice = false, stale = null,
+    verificationUncertain = false,
   } = {}) {
     if (!isValidDateString(startDate)) throw new Error(`Invalid Daily Dig completion date: ${startDate}`);
     const safeRuleset = VALID_RULESETS.has(ruleset) ? ruleset : 'quartz';
@@ -1312,8 +1396,10 @@ export function createStorageManager(options = {}) {
 
     const bucket = safeRuleset === 'classic' ? STORAGE_CONFIG.buckets.dailyClassic : STORAGE_CONFIG.buckets.dailyOfficial;
     const before = cloneJson(state);
+    const uncertain = Boolean(verificationUncertain || cp?.verificationUncertain);
     state[bucket][startDate] = {
       receipt: attemptToken(),
+      ...(uncertain ? { verificationUncertain: true } : {}),
       score: nonNegInt(score),
       rank: rankIdx(rank) >= 0 ? rank : null,
       words: nonNegInt(words),

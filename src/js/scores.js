@@ -10,11 +10,12 @@ const game = 'word-grid';
 export function finalScore(round, daily) {
   if (!round || typeof round !== 'object') return null;
   const { mode: board, gridSize, durationSec, ruleset, rivalId, dailyDate } = round;
-  if (round.synthetic || round.active || round.isPracticeDaily || !['quartz', 'classic'].includes(ruleset)) return null;
+  if (round.synthetic || round.active || round.isPracticeDaily || round.verificationUncertain || !['quartz', 'classic'].includes(ruleset)) return null;
   const value = board === 'rival' ? round.rivalSettlement?.playerNetScore : round.score;
   if (!Number.isSafeInteger(value) || value < 0 || value > (board === 'daily' ? 66020 : 212540)) return null;
   if (board === 'daily') {
     if (!daily?.savedAsOfficial || !daily.persisted || daily.practiceUnranked ||
+        daily.verificationUncertain || daily.entry?.verificationUncertain ||
         daily.entry?.score !== value || daily.entry.ruleset !== ruleset ||
         gridSize !== DAILY_DIG_CONFIG.gridSize || durationSec !== DAILY_DIG_CONFIG.durationSec ||
         !addLocalCalendarDays(dailyDate, 0)) return null;

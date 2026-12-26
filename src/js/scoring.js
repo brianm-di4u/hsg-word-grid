@@ -4,8 +4,8 @@
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
 
 import { ASSAY_RANKS, ASSAY_RANK_SCALE_K, GRID_CONFIGS, RELAXED_CONFIG, SCORING } from './config.js';
-import { normalizeWord } from './dict.js';
-import { countVeinHits, pathToWord } from './board.js';
+import { has as dictHas, normalizeWord } from './dict.js';
+import { countVeinHits, expandedPathLength, findBestPathForWord, isValidPath, pathToWord } from './board.js';
 
 export function baseLengthPoints(letterLength, gridSize = 4) {
   const cfg = GRID_CONFIGS[gridSize];
@@ -160,6 +160,213 @@ export function scoreClaimedWords(claims, opts = {}) {
     entries,
     totalPoints,
     awardedSpecimenCards,
+  };
+}
+
+// ── W6-P-N01: Shared Pure Path Validation, Scoring & Safe Checkpoint Recovery ─
+// Shared across commitWord, mountRound, and finalizeStaleDaily so live claims,
+// same-day restores, and overnight rollovers enforce identical path, spelling,
+// length, dictionary, uniqueness, ruleset, and once-per-card Specimen rules.
+export function validateAndScorePath(params = {}) {
+  const board = params.board || null;
+  const gridSize = params.gridSize === 5 ? 5 : params.gridSize === 4 ? 4 : (board?.gridSize === 5 ? 5 : 4);
+  const cfg = GRID_CONFIGS[gridSize] || GRID_CONFIGS[4];
+  const faces = Array.isArray(params.faces) ? params.faces : (Array.isArray(board?.faces) ? board.faces : null);
+  const path = Array.isArray(params.path) ? params.path : null;
+  if (!faces || faces.length !== cfg.cubes || !path || path.length === 0) {
+    return { accepted: false, reason: 'empty', word: '', expandedLength: 0, score: null };
+  }
+  if (path.length > cfg.cubes || !isValidPath(path, gridSize)) {
+    return { accepted: false, reason: 'invalid_path', word: '', expandedLength: 0, score: null };
+  }
+  const word = pathToWord(faces, path);
+  const expandedLength = expandedPathLength(faces, path);
+  if (params.expectedWord != null) {
+    const expected = normalizeWord(params.expectedWord);
+    if (!expected || word !== expected) {
+      return { accepted: false, reason: 'spelling_mismatch', word, expectedWord: expected, expandedLength, score: null };
+    }
+  }
+  if (expandedLength < cfg.minLen) {
+    return { accepted: false, reason: 'too_short', word, expandedLength, score: null };
+  }
+  if (params.foundSet && params.foundSet.has(word)) {
+    return { accepted: false, reason: 'already_claimed', word, expandedLength, score: null };
+  }
+  const solvedWords = params.solved?.words || board?.solved?.words || null;
+  const inSolved = Boolean(solvedWords && solvedWords.has(word));
+  const inDict = inSolved || Boolean(params.dict && dictHas(params.dict, word));
+  if (!inDict) {
+    return { accepted: false, reason: 'not_in_list', word, expandedLength, score: null };
+  }
+  const ruleset = params.ruleset === 'classic' ? 'classic' : 'quartz';
+  const veinIndices = Array.isArray(params.veinIndices)
+    ? params.veinIndices
+    : (Array.isArray(board?.veinIndices) ? board.veinIndices : []);
+  const score = scoreWord({
+    faces,
+    path,
+    gridSize,
+    veinIndices,
+    ruleset,
+    specimenMap: params.specimenMap || null,
+    awardedSpecimenCards: params.awardedSpecimenCards || null,
+  });
+  if (!score.validLength || !score.word) {
+    return { accepted: false, reason: 'too_short', word, expandedLength, score: null };
+  }
+  return {
+    accepted: true,
+    reason: null,
+    word: score.word,
+    path: [...path],
+    expandedLength,
+    score,
+  };
+}
+
+export function recoverSavedClaims(opts = {}) {
+  const board = opts.board || null;
+  const gridSize = opts.gridSize === 5 ? 5 : opts.gridSize === 4 ? 4 : (board?.gridSize === 5 ? 5 : 4);
+  const ruleset = opts.ruleset === 'classic' ? 'classic' : 'quartz';
+  const faces = Array.isArray(opts.faces) ? opts.faces : (Array.isArray(board?.faces) ? board.faces : null);
+  const veinIndices = Array.isArray(opts.veinIndices)
+    ? opts.veinIndices
+    : (Array.isArray(board?.veinIndices) ? board.veinIndices : []);
+  const solvedWords = opts.solved?.words || board?.solved?.words || null;
+  const maxClaims = Number.isInteger(opts.maxClaims) && opts.maxClaims > 0
+    ? opts.maxClaims
+    : (solvedWords ? Math.max(1, solvedWords.size) : 4096);
+
+  const explicitEntries = Array.isArray(opts.claimedPaths) ? opts.claimedPaths : [];
+  const legacyWords = Array.isArray(opts.foundWords) ? opts.foundWords : [];
+  const rejectedWords = Array.isArray(opts.rejectedClaimWords)
+    ? opts.rejectedClaimWords.map(normalizeWord).filter(Boolean)
+    : [];
+  const hadInvalidClaimedPaths = Boolean(opts.hadInvalidClaimedPaths);
+
+  const foundSet = new Set();
+  const explicitWordsSeen = new Set(rejectedWords);
+  const awardedSpecimenCards = new Set();
+  const claims = [];
+  const isolated = [];
+  let totalPoints = 0;
+  let uncertain = Boolean(opts.priorUncertain || hadInvalidClaimedPaths || rejectedWords.length > 0);
+
+  for (const rw of rejectedWords) {
+    isolated.push({ word: rw, path: null, reason: 'invalid_saved_path' });
+  }
+
+  for (let i = 0; i < explicitEntries.length; i++) {
+    const entry = explicitEntries[i];
+    const targetWord = normalizeWord(entry?.word || '');
+    const savedPath = Array.isArray(entry?.path) ? entry.path : null;
+    if (!targetWord || !savedPath || !savedPath.length) {
+      uncertain = true;
+      isolated.push({ word: targetWord, path: savedPath ? [...savedPath] : null, reason: 'malformed_claim' });
+      if (targetWord) explicitWordsSeen.add(targetWord);
+      continue;
+    }
+    if (foundSet.has(targetWord)) {
+      continue;
+    }
+    explicitWordsSeen.add(targetWord);
+    if (claims.length >= maxClaims) {
+      uncertain = true;
+      isolated.push({ word: targetWord, path: [...savedPath], reason: 'capacity_exceeded' });
+      continue;
+    }
+    const res = validateAndScorePath({
+      board,
+      faces,
+      path: savedPath,
+      expectedWord: targetWord,
+      gridSize,
+      veinIndices,
+      ruleset,
+      dict: opts.dict,
+      specimenMap: opts.specimenMap || null,
+      foundSet,
+      awardedSpecimenCards,
+    });
+    if (!res.accepted) {
+      uncertain = true;
+      isolated.push({ word: targetWord, path: [...savedPath], reason: res.reason });
+      continue;
+    }
+    foundSet.add(res.word);
+    if (res.score.specimenBonusAwarded && res.score.specimenCardId) {
+      awardedSpecimenCards.add(res.score.specimenCardId);
+    }
+    totalPoints += res.score.totalPoints;
+    claims.push({ ...res.score, path: res.path, source: 'resume' });
+  }
+
+  // Word-only reconstruction is strictly limited to genuine legacy checkpoints
+  // (no explicit claimedPaths and no rejected/damaged explicit claim entries).
+  const allowLegacyReconstruction =
+    explicitEntries.length === 0 && rejectedWords.length === 0 && !hadInvalidClaimedPaths;
+
+  for (let i = 0; i < legacyWords.length; i++) {
+    const targetWord = normalizeWord(legacyWords[i] || '');
+    if (!targetWord) {
+      uncertain = true;
+      isolated.push({ word: '', path: null, reason: 'malformed_word' });
+      continue;
+    }
+    if (foundSet.has(targetWord) || explicitWordsSeen.has(targetWord)) continue;
+    if (!allowLegacyReconstruction) {
+      uncertain = true;
+      isolated.push({ word: targetWord, path: null, reason: 'missing_explicit_path' });
+      continue;
+    }
+    if (claims.length >= maxClaims) {
+      uncertain = true;
+      isolated.push({ word: targetWord, path: null, reason: 'capacity_exceeded' });
+      continue;
+    }
+    const best = faces
+      ? findBestPathForWord(faces, targetWord, { gridSize, veinIndices, ruleset, rotation: 0 })
+      : null;
+    if (!best || !Array.isArray(best.path)) {
+      uncertain = true;
+      isolated.push({ word: targetWord, path: null, reason: 'not_on_board' });
+      continue;
+    }
+    const res = validateAndScorePath({
+      board,
+      faces,
+      path: best.path,
+      expectedWord: targetWord,
+      gridSize,
+      veinIndices,
+      ruleset,
+      dict: opts.dict,
+      specimenMap: opts.specimenMap || null,
+      foundSet,
+      awardedSpecimenCards,
+    });
+    if (!res.accepted) {
+      uncertain = true;
+      isolated.push({ word: targetWord, path: [...best.path], reason: res.reason });
+      continue;
+    }
+    foundSet.add(res.word);
+    if (res.score.specimenBonusAwarded && res.score.specimenCardId) {
+      awardedSpecimenCards.add(res.score.specimenCardId);
+    }
+    totalPoints += res.score.totalPoints;
+    claims.push({ ...res.score, path: res.path, source: 'resume_legacy' });
+  }
+
+  return {
+    claims,
+    totalPoints,
+    awardedSpecimenCards,
+    foundSet,
+    isolated,
+    uncertain,
+    usedLegacyReconstruction: allowLegacyReconstruction && claims.length > 0,
   };
 }
 
