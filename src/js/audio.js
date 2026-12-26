@@ -1034,6 +1034,7 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     }
     const env = makeGain(ctx, 0.0001, null);
     if (opts.voiceEnvs) opts.voiceEnvs.push(env);
+    if (opts.voiceSources) opts.voiceSources.push({ node: osc, start });
     env.gain.setValueAtTime(0.0001, start);
     env.gain.linearRampToValueAtTime(scaledLevel, start + a);
     env.gain.exponentialRampToValueAtTime(Math.max(0.0001, scaledLevel * 0.12), start + a + d);
@@ -1065,6 +1066,7 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     }
     const env = makeGain(ctx, 0.0001, null);
     if (opts.voiceEnvs) opts.voiceEnvs.push(env);
+    if (opts.voiceSources) opts.voiceSources.push({ node: src, start });
     env.gain.setValueAtTime(0.0001, start);
     env.gain.linearRampToValueAtTime(level, start + a);
     env.gain.exponentialRampToValueAtTime(0.0001, end);
@@ -2042,25 +2044,38 @@ export function createAudioEngine(options = {}) {
   function silenceVoices(voices, nowSec, fadeSec = 0.025) {
     let cancelledEnvs = 0;
     for (const entry of voices) {
-      if (!entry || !entry.envs) continue;
-      for (const env of entry.envs) {
-        const g = env && env.gain;
-        if (!g || !g.linearRampToValueAtTime) continue;
-        let held = false;
-        if (typeof g.cancelAndHoldAtTime === 'function') {
-          try {
-            g.cancelAndHoldAtTime(nowSec);
-            held = true;
-          } catch {}
+      if (!entry) continue;
+      if (entry.envs) {
+        for (const env of entry.envs) {
+          const g = env && env.gain;
+          if (!g || !g.linearRampToValueAtTime) continue;
+          let held = false;
+          if (typeof g.cancelAndHoldAtTime === 'function') {
+            try {
+              g.cancelAndHoldAtTime(nowSec);
+              held = true;
+            } catch {}
+          }
+          if (!held && typeof g.cancelScheduledValues === 'function') {
+            g.cancelScheduledValues(nowSec);
+            const cur = Number.isFinite(g.value) ? Math.max(0.0001, g.value) : 0.0001;
+            if (typeof g.setValueAtTime === 'function') g.setValueAtTime(cur, nowSec);
+          }
+          g.linearRampToValueAtTime(0.0001, nowSec + fadeSec);
+          if (typeof g.setValueAtTime === 'function') g.setValueAtTime(0, nowSec + fadeSec + 0.001);
+          cancelledEnvs++;
         }
-        if (!held && typeof g.cancelScheduledValues === 'function') {
-          g.cancelScheduledValues(nowSec);
-          const cur = Number.isFinite(g.value) ? Math.max(0.0001, g.value) : 0.0001;
-          if (typeof g.setValueAtTime === 'function') g.setValueAtTime(cur, nowSec);
+      }
+      if (entry.sources) {
+        for (const item of entry.sources) {
+          const srcNode = item && item.node;
+          if (!srcNode) continue;
+          const stopAt = item.start > nowSec ? nowSec : nowSec + fadeSec + 0.002;
+          try { if (typeof srcNode.stop === 'function') srcNode.stop(stopAt); } catch {}
+          if (item.start > nowSec) {
+            try { if (typeof srcNode.disconnect === 'function') srcNode.disconnect(); } catch {}
+          }
         }
-        g.linearRampToValueAtTime(0.0001, nowSec + fadeSec);
-        if (typeof g.setValueAtTime === 'function') g.setValueAtTime(0, nowSec + fadeSec + 0.001);
-        cancelledEnvs++;
       }
     }
     voices.length = 0;
@@ -2132,6 +2147,7 @@ export function createAudioEngine(options = {}) {
     pruneVoices(activeTumbleVoices, nowSec);
     pruneVoices(activeRotateVoices, nowSec);
     const voiceEnvs = [];
+    const voiceSources = [];
 
     if (id === 'tray_tumble' && activeTumbleVoices.length > 0) {
       silenceVoices(activeTumbleVoices, nowSec, 0.012);
@@ -2145,17 +2161,17 @@ export function createAudioEngine(options = {}) {
 
     if (id === 'trace_step' || id === 'trace_step_vein') {
       if (traceVoiceEnds.length >= AUDIO.maxTraceStepVoices) stealOldestVoice(traceVoiceEnds, nowSec);
-      traceVoiceEnds.push({ end: nowSec + 0.14, envs: voiceEnvs });
+      traceVoiceEnds.push({ end: nowSec + 0.14, envs: voiceEnvs, sources: voiceSources });
     }
 
     if (sfxVoiceEnds.length >= AUDIO.maxSfxVoices && !id.startsWith('claim_') && id !== 'round_end_resolve') {
       stealOldestVoice(sfxVoiceEnds, nowSec);
     }
-    const voiceEntry = { end: nowSec + 0.30, envs: voiceEnvs };
+    const voiceEntry = { end: nowSec + 0.30, envs: voiceEnvs, sources: voiceSources };
     sfxVoiceEnds.push(voiceEntry);
     if (id === 'specimen_card_flip' || id.startsWith('assay_outcome_')) {
       pruneVoices(assayVoices, nowSec);
-      assayVoices.push({ end: nowSec + 0.65, envs: voiceEnvs });
+      assayVoices.push({ end: nowSec + 0.65, envs: voiceEnvs, sources: voiceSources });
     }
 
     // Dynamic -3.5 dB music duck during active trace / claim / rank-up
@@ -2168,7 +2184,7 @@ export function createAudioEngine(options = {}) {
       graph,
       target.raw,
       nowSec + 0.002,
-      { ...cueOpts, pan: computedPan, motionProfile, voiceEnvs },
+      { ...cueOpts, pan: computedPan, motionProfile, voiceEnvs, voiceSources },
       cosmeticRng,
       modalRef,
     );
@@ -2176,11 +2192,11 @@ export function createAudioEngine(options = {}) {
       const spanMs = Math.max(240, Number(res.veinChimeDelayMs) || Number(res.maxLandingMs) || 284);
       const tumbleEnd = nowSec + (spanMs + 260) / 1000;
       voiceEntry.end = tumbleEnd;
-      activeTumbleVoices.push({ end: tumbleEnd, envs: voiceEnvs });
+      activeTumbleVoices.push({ end: tumbleEnd, envs: voiceEnvs, sources: voiceSources });
     } else if (id === 'tray_rotate') {
-      activeRotateVoices.push({ end: nowSec + 0.25, envs: voiceEnvs });
+      activeRotateVoices.push({ end: nowSec + 0.25, envs: voiceEnvs, sources: voiceSources });
     } else if (id === 'claim_specimen_bonus') {
-      activeBonusVoices.push({ end: nowSec + (Number(cueOpts.staggerSec) || 0) + 0.52, envs: voiceEnvs });
+      activeBonusVoices.push({ end: nowSec + (Number(cueOpts.staggerSec) || 0) + 0.52, envs: voiceEnvs, sources: voiceSources });
     }
     emitLog(target.raw, id, { ...res, vfxDriftMs: Number(cueOpts.vfxDriftMs) || 0 });
     return { played: true, id, ...res };

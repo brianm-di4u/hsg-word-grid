@@ -8,7 +8,7 @@ import {
 import { gameClock } from './clock.js';
 import { resolveCubeOrientationMode } from './board.js';
 import { computeTrayLayout } from './render.js';
-import { RIVAL_META, SHARED_CLAIM_TIE_LABEL, getRivalTacticalCue } from './rivals.js';
+import { RIVAL_META, SHARED_CLAIM_TIE_LABEL, getRivalTacticalCue, resolveRivalOutcome } from './rivals.js';
 import { bindTouchDedupButton } from './input.js';
 import { bindRovingGroup, createFocusManager, safeFocus } from './focus.js';
 import { formatTracePreviewAriaLabel } from './aria-grid.js';
@@ -627,14 +627,16 @@ export function createAssayCeremonyController(o = {}) {
   }
 
   function renderSettled(s) {
+    if (!s || ph === 'settled') return;
     const ls = $('beat1b-list'); clrK(ls);
     for (const cw of s.contestedWords || []) addChip(ls, cw);
     rev = (s.contestedWords || []).length;
     const pNet = s.playerNetScore ?? 0, rNet = s.rivalNetScore ?? 0;
-    const label = s.outcomeLabel || SHARED_CLAIM_TIE_LABEL;
+    const resolved = resolveRivalOutcome(s);
+    const label = s.outcomeLabel && resolved.outcome === s.outcome ? s.outcomeLabel : resolved.outcomeLabel;
     txt('tally-player-net', `Clear ${pNet}`); txt('tally-rival-net', `Clear ${rNet}`);
     txt('tally-contested-count', `✕ ${s.contestedCount ?? 0} (${s.playerContestedScore ?? 0} pts)`);
-    txt('rival-outcome-seal', label); atr('rival-outcome-seal', 'data-outcome', s.outcome || 'tie');
+    txt('rival-outcome-seal', label); atr('rival-outcome-seal', 'data-outcome', resolved.outcome);
     atr('rival-outcome-seal', 'aria-label', `${label}, Clear ${pNet} to ${rNet}`);
     if (doc?.activeElement === $('btn-beat1-skip')) safeFocus($('assay-heading'));
     hide('btn-beat1-skip', true);

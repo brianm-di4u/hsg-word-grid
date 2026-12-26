@@ -15,6 +15,25 @@ import {
 
 export const SHARED_CLAIM_TIE_LABEL = 'Shared Claim — Tie';
 
+export function resolveRivalOutcome(settlement) {
+  if (!settlement || typeof settlement !== 'object') {
+    return { outcome: 'tie', netMargin: 0, outcomeLabel: SHARED_CLAIM_TIE_LABEL };
+  }
+  const hasScores = Number.isFinite(settlement.playerNetScore) && Number.isFinite(settlement.rivalNetScore);
+  const netMargin = hasScores
+    ? settlement.playerNetScore - settlement.rivalNetScore
+    : Number.isFinite(settlement.netMargin)
+      ? settlement.netMargin
+      : (settlement.outcome === 'win' ? 1 : settlement.outcome === 'loss' ? -1 : 0);
+  const outcome = netMargin > 0 ? 'win' : netMargin < 0 ? 'loss' : 'tie';
+  const outcomeLabel = outcome === 'win'
+    ? 'Claim Won'
+    : outcome === 'loss'
+      ? 'Rival Prevails'
+      : SHARED_CLAIM_TIE_LABEL;
+  return { outcome, netMargin, outcomeLabel };
+}
+
 export const RIVAL_META = Object.freeze({
   boone: Object.freeze({
     id: 'boone',
@@ -607,14 +626,7 @@ export function settleRivalMatch(playerClaims, rivalPlan, opts = {}) {
     }
   }
 
-  const netMargin = playerNetScore - rivalNetScore;
-  const outcome = netMargin > 0 ? 'win' : netMargin < 0 ? 'loss' : 'tie';
-  const outcomeLabel =
-    outcome === 'win'
-      ? 'Claim Won'
-      : outcome === 'loss'
-        ? 'Rival Prevails'
-        : SHARED_CLAIM_TIE_LABEL;
+  const { outcome, netMargin, outcomeLabel } = resolveRivalOutcome({ playerNetScore, rivalNetScore });
 
   // ERR-09: Personal Assay Rank evaluates Gross Tray Haul (not Net Clear Claims)
   const cCommonVal =

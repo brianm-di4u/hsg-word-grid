@@ -20,7 +20,7 @@ import {
   computeCCommon, computeRelaxedHarvest, evaluateAssayRank, lookupSpecimenCardId,
   scoreWord, selectRelaxedGlintTarget, shouldClearRelaxedGlint,
 } from './scoring.js';
-import { getRivalClaimsUpTo, precommitRivalPlan, rootStem, settleRivalMatch } from './rivals.js';
+import { getRivalClaimsUpTo, precommitRivalPlan, resolveRivalOutcome, rootStem, settleRivalMatch } from './rivals.js';
 import { createParticlePool } from './particles.js';
 import { RENDER_MODES, createTrayRig } from './rig.js';
 import { createTrayRenderer, getCellRects } from './render.js';
@@ -251,6 +251,7 @@ export function createGameController(opts = {}) {
   let ariaGrid = null;
   let pauseReturnFocus = null;
   const unbinds = [];
+  const settledRivalOutcomes = new WeakSet();
 
   const R = {
     run: { id: 0, saved: null, settled: false, assayEntered: false, cancelled: false },
@@ -367,11 +368,18 @@ export function createGameController(opts = {}) {
       onCancelAudio: (fadeMs) => audio.cancelBeat1B(fadeMs),
       onExternalCancel: () => { rig.cancelAllCeremonies(); particles.purgeAll(); },
       onBeat1Settled: (st) => {
-        if (!doc.hidden && st.outcome !== 'tie') audio.playCue(st.outcome === 'loss' ? 'assay_outcome_loss' : 'assay_outcome_win', { outcome: st.outcome, margin: st.netMargin });
+        if (!st || destroyed || R.active || (R.rivalSettlement && R.rivalSettlement !== st)) return;
+        if (settledRivalOutcomes.has(st)) return;
+        settledRivalOutcomes.add(st);
+        const { outcome, netMargin, outcomeLabel } = resolveRivalOutcome(st);
+        if (!doc.hidden) {
+          if (outcome === 'win') audio.playCue('assay_outcome_win', { outcome: 'win', margin: netMargin });
+          else if (outcome === 'loss') audio.playCue('assay_outcome_loss', { outcome: 'loss', margin: netMargin });
+        }
         if (R.rivalSettlement === st) {
           scores?.finish(R);
           if (!doc.hidden) {
-            const lbl = st.outcomeLabel || 'Shared Claim — Tie';
+            const lbl = st.outcomeLabel && outcome === st.outcome ? st.outcomeLabel : outcomeLabel;
             ariaGrid.getAnnouncer().announcePolite(`${lbl}. Clear ${st.playerNetScore ?? 0} to ${st.rivalNetScore ?? 0}.`, { immediate: true });
           }
         }
