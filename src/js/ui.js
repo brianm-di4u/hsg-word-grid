@@ -158,10 +158,17 @@ export function formatTracePreviewModel(i = {}) {
   if (ph === 'tracing') {
     const w = String(i.word || '').toUpperCase(), el = Number.isFinite(i.expandedLength) ? i.expandedLength : w.length;
     const mm = String(i.mismatchLetter || '').trim().toUpperCase() || null;
-    const showTabChip = !mm && Boolean(i.isKeyboardTyping && Number(i.matchedPathCount) >= 2);
+    const pathCount = Math.max(1, Math.floor(Number(i.matchedPathCount) || 1));
+    const pathIndex = Math.max(0, Math.min(pathCount - 1, Math.floor(Number(i.matchedPathIndex) || 0)));
+    const showTabChip = !mm && Boolean(i.isKeyboardTyping && pathCount >= 2);
+    const wideTabChip = showTabChip && el <= 6 && pathCount < 10;
+    const tabChipText = showTabChip
+      ? (wideTabChip ? `Tab ${pathIndex + 1}/${pathCount} · Esc` : pathCount < 10 ? `Tab ${pathIndex + 1}/${pathCount}` : `${pathIndex + 1}/${pathCount} ↻`)
+      : null;
     return Object.freeze({
       phase: 'tracing', text: w, isLongWord: el >= 10, veinBadge: vb(Math.max(0, Math.floor(Number(i.veinHits) || 0))),
-      showTabChip, showClaimChip: !mm && Boolean(i.isTapChain && el >= minL && !showTabChip),
+      showTabChip, wideTabChip, tabChipText, pathCount, pathIndex,
+      showClaimChip: !mm && Boolean(i.isTapChain && el >= minL && !showTabChip),
       isKeyboardTyping: Boolean(i.isKeyboardTyping),
       mismatchLetter: mm,
       resultBadge: mm ? `✕ ${mm}` : null, specimenFlash: false, isOracleFree: true,
@@ -483,9 +490,22 @@ export function createLayoutHudController(o = {}) {
     cls('trace-pill', 'has-badges', hasVein || hasRight);
     cls('trace-pill', 'has-right-only', !hasVein && hasRight);
     cls('trace-pill', 'has-vein-only', hasVein && !hasRight);
+    cls('trace-pill', 'has-tab-wide', Boolean(m.wideTabChip));
     txt('trace-text', m.text); txt('trace-vein-badge', m.veinBadge || ''); hide('trace-vein-badge', !m.veinBadge);
     const te = $('trace-text'); if (te) te.scrollLeft = m.phase === 'tracing' ? (te.scrollWidth || 0) : 0;
-    txt('trace-tab-badge', m.showTabChip ? 'Tab ↻' : m.showClaimChip ? 'Bank' : '');
+    txt('trace-tab-badge', m.showTabChip ? (m.tabChipText || 'Tab ↻') : m.showClaimChip ? 'Bank' : '');
+    const tabEl = $('trace-tab-badge');
+    if (tabEl) {
+      if (m.showTabChip) {
+        tabEl.setAttribute('title', `Route ${m.pathIndex + 1} of ${m.pathCount} — Tab to switch, Escape to clear`);
+        tabEl.setAttribute('data-path-index', String(m.pathIndex + 1));
+        tabEl.setAttribute('data-path-count', String(m.pathCount));
+      } else {
+        tabEl.removeAttribute('title');
+        tabEl.removeAttribute('data-path-index');
+        tabEl.removeAttribute('data-path-count');
+      }
+    }
     hide('trace-tab-badge', !m.showTabChip && !m.showClaimChip); txt('trace-result-badge', m.resultBadge || '');
     cls('trace-result-badge', 'micro-badge--specimen', m.phase === 'specimen');
     cls('trace-result-badge', 'micro-badge--mismatch', isMm && m.phase === 'tracing');

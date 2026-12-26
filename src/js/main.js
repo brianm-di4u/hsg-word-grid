@@ -1618,6 +1618,7 @@ export function createGameController(opts = {}) {
       isKeyboardTyping: ins.fsmState === 'KEYBOARD_TYPE_ACTIVE',
       isTapChain: ins.fsmState === 'TAP_CHAIN_ACTIVE' || ins.fsmState === 'KEYBOARD_CURSOR_ACTIVE',
       matchedPathCount: ins.pathCount || 1,
+      matchedPathIndex: ins.pathIndex || 0,
       mismatchLetter: opt.mismatchLetter || null,
     });
   }
@@ -1640,6 +1641,7 @@ export function createGameController(opts = {}) {
       veinHits: vh, isKeyboardTyping: ev.fsmState === 'KEYBOARD_TYPE_ACTIVE',
       isTapChain: ev.fsmState === 'TAP_CHAIN_ACTIVE' || ev.fsmState === 'KEYBOARD_CURSOR_ACTIVE',
       matchedPathCount: ev.pathCount || 1,
+      matchedPathIndex: ev.pathIndex || 0,
     });
     if (ev.action === 'start' || ev.action === 'append' || ev.action === 'type' || ev.action === 'drag_start') {
       const tip = p[p.length - 1];

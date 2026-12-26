@@ -69,7 +69,11 @@ export function formatTracePreviewAriaLabel(model = {}) {
     const parts = [model.showClaimChip ? `Submit ${text}` : `Current word trace: ${text}`];
     if (mm) parts.push(`no adjacent ${mm}`);
     if (veinPart) parts.push(veinPart);
-    if (model.showTabChip) parts.push('Tab for alternate path');
+    if (model.showTabChip) {
+      const pc = Math.max(2, Math.floor(Number(model.pathCount ?? model.matchedPathCount) || 2));
+      const pi = Math.max(0, Math.min(pc - 1, Math.floor(Number(model.pathIndex ?? model.matchedPathIndex) || 0)));
+      parts.push(`path ${pi + 1} of ${pc}, Tab for alternate path, Escape to clear`);
+    }
     if (model.isKeyboardTyping) parts.push('Enter to submit');
     return parts.join(', ');
   }

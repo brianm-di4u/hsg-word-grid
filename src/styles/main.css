@@ -152,6 +152,10 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 .trace-pill.has-vein-only .micro-badge--vein{transform:translate3d(64px,0,0)}
 .trace-pill[data-phase="specimen"] .micro-badge--vein{transform:translate3d(-38px,0,0)}
 .micro-badge--tab{right:0;width:60px;background:var(--ch);color:var(--ink);border:1px solid var(--bd)}
+.trace-pill.has-tab-wide .micro-badge--tab{width:88px}
+.trace-pill.has-tab-wide.has-badges .trace-pill__text{margin-right:154px}
+.trace-pill.has-tab-wide.has-badges.has-right-only .trace-pill__text{margin-right:92px}
+.trace-pill.has-tab-wide .micro-badge--vein{transform:translate3d(-28px,0,0)}
 .micro-badge--result{left:calc(100% - 60px);width:60px;background:var(--scrim);color:var(--ink0)}
 .micro-badge--mismatch{background:var(--caut);color:var(--ink);border:1.5px dashed var(--och)}
 .micro-badge--specimen{width:98px;transform:translate3d(-38px,0,0);background:var(--spec);color:var(--ink0)}

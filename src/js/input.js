@@ -1643,9 +1643,18 @@ export function createInputController(options = {}) {
       return;
     }
 
-    // Tab: cycles alternate valid paths ONLY while keyboard typing buffer is non-empty!
-    // When empty (including KEYBOARD_CURSOR_ACTIVE with empty chain), NEVER preventDefault -> zero WCAG trap!
+    // Tab: cycles alternate valid paths ONLY while keyboard typing buffer has >=2 paths AND focus is on the tray/preview/body.
+    // When empty, single-path, or focused on an external HUD control, NEVER preventDefault -> zero WCAG trap!
     if (key === 'Tab') {
+      const targetTag = String(e.target?.tagName || '').toUpperCase();
+      const externalFocus =
+        Boolean(e.target) &&
+        e.target !== keyTarget &&
+        targetTag !== 'BODY' &&
+        targetTag !== 'HTML' &&
+        e.target.id !== 'btn-trace-preview' &&
+        (!gridElement || !isInsideElement(e.target, gridElement));
+      if (externalFocus) return;
       const res = handleTabCycle(Boolean(e.shiftKey));
       if (res.handled && typeof e.preventDefault === 'function') {
         e.preventDefault();
