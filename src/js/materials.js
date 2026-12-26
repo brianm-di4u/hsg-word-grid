@@ -446,6 +446,11 @@ export function drawProjectedOctagonBevel(ctx, outer, inner, state = 'idle', par
 
   // Shade each of the 8 trapezoidal bevel facets against fixed screen-space 315° NW light
   const facetColors = new Array(8);
+  const skyEdges = [];
+  const warmEdges = [];
+  const pineEdges = [];
+  const innerEdges = [];
+  const drawOptics = state !== 'assay_dim';
   for (let i = 0; i < 8; i++) {
     const j = (i + 1) % 8;
     const p0 = outer[i];
@@ -467,8 +472,8 @@ export function drawProjectedOctagonBevel(ctx, outer, inner, state = 'idle', par
 
     ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.moveTo(outer[i].x, outer[i].y);
-    ctx.lineTo(outer[j].x, outer[j].y);
+    ctx.moveTo(p0.x, p0.y);
+    ctx.lineTo(p1.x, p1.y);
     ctx.lineTo(inner[j].x, inner[j].y);
     ctx.lineTo(inner[i].x, inner[i].y);
     ctx.closePath();
@@ -476,33 +481,63 @@ export function drawProjectedOctagonBevel(ctx, outer, inner, state = 'idle', par
 
     // W1-S5-07: Directional clear Mount Ida quartz shoulder optics strictly on the outer bevel ring
     // (0% intrusion into central 72% matte face; assay_dim stays strictly flat-matte per CD-WF3-06).
-    if (state !== 'assay_dim') {
-      if (t > 0.32) {
-        // Broken cool mountain-sky specular catch on NW-facing bevel shoulder
-        ctx.strokeStyle = 'rgba(244, 251, 255, 0.72)';
-        ctx.lineWidth = Math.max(0.9, refSize * 0.022);
-        ctx.beginPath();
+    if (drawOptics) {
+      if (t > 0.32) skyEdges.push(i);
+      else if (t < -0.18) warmEdges.push(i);
+      else pineEdges.push(i);
+      if (t < 0.15) innerEdges.push(i);
+    }
+  }
+
+  // Emit batched clear-quartz shoulder optical strokes (at most 4 passes instead of 12 per-edge strokes)
+  if (drawOptics) {
+    if (skyEdges.length) {
+      ctx.strokeStyle = 'rgba(244, 251, 255, 0.72)';
+      ctx.lineWidth = Math.max(0.9, refSize * 0.022);
+      ctx.beginPath();
+      for (let k = 0; k < skyEdges.length; k++) {
+        const i = skyEdges[k];
+        const j = (i + 1) & 7;
         ctx.moveTo(outer[i].x, outer[i].y);
         ctx.lineTo(outer[j].x, outer[j].y);
-        ctx.stroke();
-      } else {
-        // Deeper pine/internal refraction fold hugging the outer bevel crease
-        ctx.strokeStyle = t < -0.18 ? 'rgba(74, 52, 34, 0.26)' : 'rgba(28, 46, 52, 0.26)';
-        ctx.lineWidth = Math.max(0.85, refSize * 0.020);
-        ctx.beginPath();
-        ctx.moveTo(outer[i].x, outer[i].y);
-        ctx.lineTo(outer[j].x, outer[j].y);
-        ctx.stroke();
       }
-      if (t < 0.15) {
-        // Subtle inner-bevel crystal depth return strictly along bevel-to-crown crease (outside 72% safe zone)
-        ctx.strokeStyle = 'rgba(26, 44, 50, 0.22)';
-        ctx.lineWidth = Math.max(0.75, refSize * 0.014);
-        ctx.beginPath();
+      ctx.stroke();
+    }
+    if (warmEdges.length) {
+      ctx.strokeStyle = 'rgba(74, 52, 34, 0.26)';
+      ctx.lineWidth = Math.max(0.85, refSize * 0.020);
+      ctx.beginPath();
+      for (let k = 0; k < warmEdges.length; k++) {
+        const i = warmEdges[k];
+        const j = (i + 1) & 7;
+        ctx.moveTo(outer[i].x, outer[i].y);
+        ctx.lineTo(outer[j].x, outer[j].y);
+      }
+      ctx.stroke();
+    }
+    if (pineEdges.length) {
+      ctx.strokeStyle = 'rgba(28, 46, 52, 0.26)';
+      ctx.lineWidth = Math.max(0.85, refSize * 0.020);
+      ctx.beginPath();
+      for (let k = 0; k < pineEdges.length; k++) {
+        const i = pineEdges[k];
+        const j = (i + 1) & 7;
+        ctx.moveTo(outer[i].x, outer[i].y);
+        ctx.lineTo(outer[j].x, outer[j].y);
+      }
+      ctx.stroke();
+    }
+    if (innerEdges.length) {
+      ctx.strokeStyle = 'rgba(26, 44, 50, 0.22)';
+      ctx.lineWidth = Math.max(0.75, refSize * 0.014);
+      ctx.beginPath();
+      for (let k = 0; k < innerEdges.length; k++) {
+        const i = innerEdges[k];
+        const j = (i + 1) & 7;
         ctx.moveTo(inner[i].x, inner[i].y);
         ctx.lineTo(inner[j].x, inner[j].y);
-        ctx.stroke();
       }
+      ctx.stroke();
     }
   }
 
@@ -550,6 +585,198 @@ export function drawProjectedOctagonBevel(ctx, outer, inner, state = 'idle', par
 
   ctx.restore();
   return { state, face: spec.face, facetColors, outer, inner };
+}
+
+// Batched mid-turn analytic 315° NW bevel renderer (W3-S4-02, W1-S5-07, CD-WF3-03, CD-WF0-22):
+// Preserves exact projected zero-overlap outer/inner octagon polygons and screen-fixed NW lighting
+// while reducing 25-cube raster calls from ~525 ops/frame to ~22 batched fills & strokes.
+export function drawBatchedProjectedOctagonBevels(ctx, items, thetaRad = 0, params = MATERIAL_PARAMS) {
+  if (!items || !items.length) return;
+  const statesMap = params.QUARTZ_STATES || QUARTZ_STATES;
+  const light = (params.LIGHTING && params.LIGHTING.dir) || LIGHTING.dir;
+  const signals = params.ON_QUARTZ_SIGNALS || ON_QUARTZ_SIGNALS;
+
+  // Compute the 8 analytic outward normals for the shared tray rotation angle once per frame
+  // Group into 4 NW-lighting shading bands over a base bevelMid outer octagon fill (halves Skia fills, 0 seam cracks!)
+  const bandHi = [];
+  const bandLit = [];
+  const bandShade = [];
+  const bandDeep = [];
+  let sumHi = 0, sumLit = 0, sumShade = 0, sumDeep = 0;
+  const skyEdges = [];
+  for (let i = 0; i < 8; i++) {
+    const ang = -Math.PI * 0.5 + i * (Math.PI * 0.25) + thetaRad;
+    const dot = Math.cos(ang) * light.x + Math.sin(ang) * light.y + 0.35 * light.z;
+    const t = Math.max(-1, Math.min(1, dot));
+    if (t > 0.55) { bandHi.push(i); sumHi += t; }
+    else if (t > 0.12) { bandLit.push(i); sumLit += t; }
+    else if (t < -0.45) { bandDeep.push(i); sumDeep += -t; }
+    else if (t < -0.12) { bandShade.push(i); sumShade += -t; }
+    if (t > 0.45) skyEdges.push(i);
+  }
+  const avgHi = bandHi.length ? sumHi / bandHi.length : 0;
+  const avgLit = bandLit.length ? sumLit / bandLit.length : 0;
+  const avgShade = bandShade.length ? sumShade / bandShade.length : 0;
+  const avgDeep = bandDeep.length ? sumDeep / bandDeep.length : 0;
+
+  // Group cubes by state (typically 1-3 active states across 25 cubes)
+  const byState = new Map();
+  let sumRefSize = 0;
+  let opticCount = 0;
+  for (let k = 0; k < items.length; k++) {
+    const it = items[k];
+    let list = byState.get(it.state);
+    if (!list) {
+      list = [];
+      byState.set(it.state, list);
+    }
+    list.push(it);
+    if (it.state !== 'assay_dim') {
+      sumRefSize += it.refSize || 50;
+      opticCount++;
+    }
+  }
+
+  const fillFacetBand = (group, edges, color) => {
+    if (!edges.length) return;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let k = 0; k < group.length; k++) {
+      const outer = group[k].outer;
+      const inner = group[k].inner;
+      for (let e = 0; e < edges.length; e++) {
+        const i = edges[e];
+        const j = (i + 1) & 7;
+        ctx.moveTo(outer[i].x, outer[i].y);
+        ctx.lineTo(outer[j].x, outer[j].y);
+        ctx.lineTo(inner[j].x, inner[j].y);
+        ctx.lineTo(inner[i].x, inner[i].y);
+        ctx.closePath();
+      }
+    }
+    ctx.fill();
+  };
+
+  ctx.save();
+  for (const [state, group] of byState) {
+    const spec = statesMap[state] || QUARTZ_STATES.idle;
+    ctx.globalAlpha = spec.globalAlpha != null ? spec.globalAlpha : 1.0;
+
+    // 1. Base outer octagon fill in bevelMid (covers neutral-lit facets seamlessly with 0 inter-facet hairline gaps)
+    ctx.fillStyle = spec.bevelMid;
+    ctx.beginPath();
+    for (let k = 0; k < group.length; k++) {
+      const outer = group[k].outer;
+      ctx.moveTo(outer[0].x, outer[0].y);
+      for (let v = 1; v < 8; v++) ctx.lineTo(outer[v].x, outer[v].y);
+      ctx.closePath();
+    }
+    ctx.fill();
+
+    // 2. At most 4 directional NW-lit & SE-shaded bevel facet bands
+    fillFacetBand(group, bandHi, lerpHex(spec.bevelMid, spec.bevelHighlight, avgHi));
+    fillFacetBand(group, bandLit, lerpHex(spec.bevelMid, spec.bevelHighlight, avgLit));
+    fillFacetBand(group, bandShade, lerpHex(spec.bevelMid, spec.bevelShadow, avgShade));
+    fillFacetBand(group, bandDeep, lerpHex(spec.bevelMid, spec.bevelShadow, avgDeep));
+
+    // 3. Batched flat frosted central top-table face (0% intrusion into 72% glyph safe zone)
+    ctx.fillStyle = spec.face;
+    ctx.beginPath();
+    for (let k = 0; k < group.length; k++) {
+      const inner = group[k].inner;
+      ctx.moveTo(inner[0].x, inner[0].y);
+      for (let v = 1; v < 8; v++) ctx.lineTo(inner[v].x, inner[v].y);
+      ctx.closePath();
+    }
+    ctx.fill();
+
+    // Glowing 2x Vein & 3x Bridge: batched inner prism rings + 4 diagonal corner ticks (ERR-02)
+    if (state === 'vein_2x' || state === 'bridge_3x' || state === 'bridge_3x_head') {
+      let grpRef = 0;
+      for (let k = 0; k < group.length; k++) grpRef += group[k].refSize || 50;
+      grpRef /= group.length;
+      ctx.strokeStyle = signals.veinInnerPrismRing;
+      ctx.lineWidth = Math.max(1, grpRef * 0.024);
+      ctx.beginPath();
+      for (let k = 0; k < group.length; k++) {
+        const it = group[k];
+        const o = it.outer;
+        const cx = it.cx;
+        const cy = it.cy;
+        ctx.moveTo(cx + (o[0].x - cx) * 0.84, cy + (o[0].y - cy) * 0.84);
+        for (let v = 1; v < 8; v++) {
+          ctx.lineTo(cx + (o[v].x - cx) * 0.84, cy + (o[v].y - cy) * 0.84);
+        }
+        ctx.closePath();
+      }
+      ctx.stroke();
+
+      ctx.lineWidth = Math.max(1, grpRef * 0.016);
+      ctx.beginPath();
+      for (let k = 0; k < group.length; k++) {
+        const it = group[k];
+        const o = it.outer;
+        const inn = it.inner;
+        const cx = it.cx;
+        const cy = it.cy;
+        ctx.moveTo(cx + (o[0].x - cx) * 0.76, cy + (o[0].y - cy) * 0.76);
+        for (let v = 1; v < 8; v++) {
+          ctx.lineTo(cx + (o[v].x - cx) * 0.76, cy + (o[v].y - cy) * 0.76);
+        }
+        ctx.closePath();
+        for (let e = 1; e < 8; e += 2) {
+          const nxt = (e + 1) & 7;
+          ctx.moveTo((inn[e].x + inn[nxt].x) * 0.5, (inn[e].y + inn[nxt].y) * 0.5);
+          ctx.lineTo((o[e].x + o[nxt].x) * 0.5, (o[e].y + o[nxt].y) * 0.5);
+        }
+      }
+      ctx.stroke();
+    }
+
+    // Active-Head (including composite 3x Bridge Head): strictly inset 2px dark mineral collar (RC-03)
+    if (state === 'active_head' || state === 'bridge_3x_head') {
+      const collarWidth = signals.activeHeadCollarWidthPx || 2;
+      ctx.strokeStyle = signals.activeHeadCollar;
+      ctx.lineWidth = collarWidth;
+      ctx.beginPath();
+      for (let k = 0; k < group.length; k++) {
+        const it = group[k];
+        const o = it.outer;
+        const cx = it.cx;
+        const cy = it.cy;
+        const refS = it.refSize || 50;
+        const insetFrac = refS > 0 ? Math.max(0, (refS - collarWidth) / refS) : 0.94;
+        ctx.moveTo(cx + (o[0].x - cx) * insetFrac, cy + (o[0].y - cy) * insetFrac);
+        for (let v = 1; v < 8; v++) {
+          ctx.lineTo(cx + (o[v].x - cx) * insetFrac, cy + (o[v].y - cy) * insetFrac);
+        }
+        ctx.closePath();
+      }
+      ctx.stroke();
+    }
+  }
+
+  // Crisp NW sky-catch shoulder glint across all active stones (single lightweight stroke)
+  if (opticCount > 0 && skyEdges.length) {
+    const avgRef = sumRefSize / opticCount;
+    ctx.globalAlpha = 1.0;
+    ctx.strokeStyle = 'rgba(244, 251, 255, 0.72)';
+    ctx.lineWidth = Math.max(0.9, avgRef * 0.022);
+    ctx.beginPath();
+    for (let k = 0; k < items.length; k++) {
+      const it = items[k];
+      if (it.state === 'assay_dim') continue;
+      const pts = it.outer;
+      for (let e = 0; e < skyEdges.length; e++) {
+        const i = skyEdges[e];
+        const j = (i + 1) & 7;
+        ctx.moveTo(pts[i].x, pts[i].y);
+        ctx.lineTo(pts[j].x, pts[j].y);
+      }
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 export function drawOctagonBevel(ctx, cx, cy, size, theta = 0, state = 'idle', params = MATERIAL_PARAMS) {

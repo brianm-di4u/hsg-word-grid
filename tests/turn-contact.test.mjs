@@ -76,7 +76,7 @@ export const tests = ['25d','high'].map(quality => ({
       await log(kind + ':release');
       if (kind === 'reduced') {
         await page.emulateMedia({reducedMotion:'reduce'});
-        await page.waitForFunction(() => !window.__game.getState().rotating, null, {timeout:3000});
+        await page.waitForFunction(() => !window.__game.getState().rotating, null, {timeout:t.gpu?3000:12000});
       } else await tick(50);
       const landed = await log(kind + ':stop');
       t.expect(landed.owner == null && !landed.moving, 'no held input at rest');

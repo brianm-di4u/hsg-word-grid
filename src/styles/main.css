@@ -267,7 +267,7 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .assay-word-row{flex:none;width:100%;min-height:44px;padding:6px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--folio);color:var(--ink);border:1.5px solid var(--bd);border-radius:6px;font-family:var(--f-ui);font-size:14px;font-weight:700;text-align:left;cursor:pointer}
 .assay-word-row__lead{display:inline-flex;align-items:center;gap:7px;min-width:0}
 .assay-word-row .choice-mark{visibility:hidden}
-.assay-word-row[aria-current="true"]{background:var(--cta);color:var(--ink0);border-color:var(--bd1);border-left-style:solid;border-left-width:6px}
+.assay-word-row[aria-current="true"]{background:var(--cta);color:var(--ink0);border-color:var(--bd1);border-left-style:solid;border-left-width:6px;padding-left:5.5px}
 .assay-word-row--contested{color:var(--canc);border-style:dashed;border-color:var(--canc)}
 .assay-word-row--contested .assay-word-row__word{text-decoration:line-through;text-decoration-thickness:1.5px}
 .assay-word-row--specimen-claimed{border-color:var(--spec2)}
@@ -362,7 +362,7 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .howto-actions{margin-top:4px;max-width:360px}
 .howto-card h3{margin:0 0 2px;font-family:var(--f-hd);font-size:15px;color:var(--ink0)}
 .howto-card p{margin:0;font-size:calc(14px * var(--ui-scale))}
-.assay-def-card{display:flex;flex-direction:column;gap:4px;padding:7px 9px;border-radius:6px;background:var(--scrim);border:1.5px solid var(--br2);flex:none}
+.assay-def-card{display:flex;flex-direction:column;gap:4px;padding:7px 9px;border-radius:6px;background:var(--scrim);border:1.5px solid var(--br2);flex:none;height:112px;overflow-y:auto}
 .assay-def-card__head{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
 .assay-def-card__word{font-family:var(--f-hd);font-size:14px;font-weight:700;letter-spacing:.03em;color:var(--ink0);white-space:nowrap}
 .assay-def-card__badge{font-size:11px;font-weight:700;padding:1px 6px;border-radius:4px;background:var(--folio);color:var(--ink2);border:1px solid var(--ced2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -664,6 +664,7 @@ html[data-motion="auto"] :is(.btn.is-pressed,.btn:active:not(:disabled))::before
 .assay-replay-bar .btn__surface,.next-dig-card .btn__surface{padding:2px 4px;line-height:1.1}
 .btn--replay-sub{min-width:54px}
 .assay-word-row{gap:4px;padding:4px 6px}
+.assay-word-row[aria-current="true"]{padding-left:1.5px}
 .assay-word-row__lead{gap:5px}.assay-word-row .choice-mark{width:14px;height:14px}
 .assay-word-row__word,.assay-word-row__meta{min-width:0}
 .assay-word-row__meta{flex-shrink:0;max-width:55%}

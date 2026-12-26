@@ -816,7 +816,7 @@ export const tests = [
       t.equal(s10Ok.screen, 'S10_ASSAY_BEAT1_2_SUMMARY', 'file:// Rival match enters S10 Showdown');
       t.equal(s10Ok.imgOk, true, 'file:// S10 Rival Showdown WebP decoded');
 
-      await t.game('act', 'toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
+      await t.page.click('#btn-s10-inspect');
       await t.game('act', 'selectAssayWord', 'QUARTZ');
       await stepMs(t, 400);
       await t.waitForStable(WAIT_TIMEOUT);
