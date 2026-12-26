@@ -78,7 +78,7 @@ export function createFocusManager(o = {}) {
   const clrConfirmInert = () => { for (const e of confirmInerts) setInert(e, false); confirmInerts = []; };
   const isConfirmVisible = (c) => {
     const el = c?.containerEl;
-    if (!el) return false;
+    if (!el) return true;
     if (el.isConnected === false) return false;
     if (el.hasAttribute?.('hidden') || el.getAttribute?.('aria-hidden') === 'true') return false;
     if (el.closest?.('[hidden],[aria-hidden="true"]')) return false;

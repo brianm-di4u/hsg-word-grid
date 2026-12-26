@@ -1383,7 +1383,8 @@ export function createUiController(o = {}) {
       });
     });
     onId('btn-reset-confirm-yes', async () => {
-      if (pendingReset || !focus.isInlineConfirmActive('reset-confirm') || $('reset-inline-confirm')?.hasAttribute('hidden')) return;
+      const rc = $('reset-inline-confirm');
+      if (pendingReset || (rc && (!focus.isInlineConfirmActive('reset-confirm') || rc.hasAttribute('hidden')))) return;
       cb.onUiClick?.('btn-reset-confirm-yes');
       // Waiting for the writer is cancellable. Recheck this prompt under
       // the lock, then close it only after the live settings have changed.

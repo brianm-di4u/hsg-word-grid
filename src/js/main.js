@@ -2975,12 +2975,13 @@ export function createGameController(opts = {}) {
       });
       return btn;
     };
+    const mkText = (s) => (typeof doc.createTextNode === 'function' ? doc.createTextNode(s) : Object.assign(doc.createElement('span'), { textContent: s }));
     if (!defs.isReady()) {
       if (specEarned && doc?.createElement) {
         if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
         const nb = makeSpecFieldNoteBtn();
         bodyEl.appendChild(nb);
-        bodyEl.appendChild(doc.createTextNode('Loading offline meaning…'));
+        bodyEl.appendChild(mkText('Loading offline meaning…'));
         if (hadNoteFocus) nb.focus?.({ preventScroll: true });
       } else {
         bodyEl.textContent = 'Loading offline meaning…';
@@ -2992,7 +2993,7 @@ export function createGameController(opts = {}) {
           if (specEarned && doc?.createElement) {
             if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
             bodyEl.appendChild(makeSpecFieldNoteBtn());
-            bodyEl.appendChild(doc.createTextNode('Valid word in Quartz Scramble.'));
+            bodyEl.appendChild(mkText('Valid word in Quartz Scramble.'));
           } else {
             bodyEl.textContent = 'Valid word in Quartz Scramble.';
           }
@@ -3013,7 +3014,7 @@ export function createGameController(opts = {}) {
         pos.textContent = s0.pos;
         bodyEl.appendChild(pos);
         const prefix = def.inflectionNote ? `(${def.inflectionNote}) ` : '';
-        bodyEl.appendChild(doc.createTextNode(`${prefix}${s0.gloss}`));
+        bodyEl.appendChild(mkText(`${prefix}${s0.gloss}`));
         if (hadNoteFocus && nb) nb.focus?.({ preventScroll: true });
       } else {
         const spPrefix = specEarned ? `Field Note: ${specCard.title} — ` : '';
@@ -3023,7 +3024,7 @@ export function createGameController(opts = {}) {
       if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
       const nb = makeSpecFieldNoteBtn();
       bodyEl.appendChild(nb);
-      bodyEl.appendChild(doc.createTextNode('Valid word in Quartz Scramble’s word list.'));
+      bodyEl.appendChild(mkText('Valid word in Quartz Scramble’s word list.'));
       if (hadNoteFocus) nb.focus?.({ preventScroll: true });
     } else {
       bodyEl.textContent = specEarned ? `Field Note: ${specCard.title} — Valid word in Quartz Scramble’s word list.` : 'Valid word in Quartz Scramble’s word list.';
