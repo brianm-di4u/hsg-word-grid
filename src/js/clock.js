@@ -595,14 +595,28 @@ export class RoundClockScheduler {
     }
   }
 
+  _snapshotAt(nowMs = this._clock.now()) {
+    const effectiveNow = this._paused && this._pauseStartedAtMs !== null
+      ? this._pauseStartedAtMs
+      : nowMs;
+    const rawElapsed = this._initialElapsedOffsetMs + (effectiveNow - this._startedAtMs - this._accumulatedPausedMs);
+    const elapsedMs = this._untimed
+      ? Math.max(0, rawElapsed)
+      : Math.max(0, Math.min(this._durationMs, rawElapsed));
+    const remainingMs = this._untimed ? Infinity : Math.max(0, this._durationMs - elapsedMs);
+    const wholeSec = this._untimed ? Infinity : Math.ceil(remainingMs / 1000);
+    return { nowMs: effectiveNow, elapsedMs, remainingMs, wholeSec };
+  }
+
   _tickAndReschedule() {
     if (!this._running || this._paused || this._expired) return;
 
-    const elapsedMs = this.getElapsedMs();
-    const remainingMs = this.getRemainingMs();
+    // Common atomic snapshot for expiry, phase catch-up, warnings, and second ticks (W4-P-N03).
+    const snap = this._snapshotAt(this._clock.now());
+    const { nowMs, elapsedMs, remainingMs, wholeSec } = snap;
     const EPS = 1e-6;
 
-    // 0. Exact 0:00.0 expiry takes precedence over catch-up cues (W1-P-N01, W6-S6-05).
+    // 0. Exact 0:00.0 expiry takes precedence over catch-up cues (W1-P-N01, W4-P-N03, W6-S6-05).
     if (!this._untimed && remainingMs <= EPS) {
       this._advanceDueMilestonesForExpiry();
       this._triggerExpiry();
@@ -628,6 +642,8 @@ export class RoundClockScheduler {
           index: lastIdx,
           timestampMs,
           elapsedMs,
+          remainingMs,
+          nowMs,
           collapsedCount,
           catchUp: stale,
           stale,
@@ -635,7 +651,7 @@ export class RoundClockScheduler {
       }
     }
 
-    // 2. Advance due Act boundaries; collapse elapsed boundaries to the current phase (W6-S6-05).
+    // 2. Advance due Act boundaries; collapse elapsed boundaries to the current phase and suppress overdue countdown warnings (W4-P-N03).
     const dueBoundaries = [];
     while (
       this._nextBoundaryIndex < this._actBoundaries.length &&
@@ -644,24 +660,33 @@ export class RoundClockScheduler {
       dueBoundaries.push(this._actBoundaries[this._nextBoundaryIndex++]);
     }
     if (dueBoundaries.length > 0 && this._running && !this._paused && !this._expired) {
-      const currentWholeSec = !this._untimed ? Math.ceil(this.getRemainingMs() / 1000) : Infinity;
       for (let i = 0; i < dueBoundaries.length; i++) {
         const boundary = dueBoundaries[i];
         const isLatest = i === dueBoundaries.length - 1;
         const lagMs = Math.max(0, elapsedMs - boundary.atElapsedMs);
+        const lastLightSec = boundary.id === 'last_light'
+          ? Math.round((this._durationMs - boundary.atElapsedMs) / 1000)
+          : 0;
         const staleBySec =
-          (boundary.id === 'final_15s' && currentWholeSec < 15) ||
-          (boundary.id === 'final_5s' && currentWholeSec < 5) ||
-          (boundary.id === 'last_light' && !isLatest) ||
+          (boundary.id === 'final_15s' && wholeSec < 15) ||
+          (boundary.id === 'final_5s' && wholeSec < 5) ||
+          (boundary.id === 'last_light' && (!isLatest || wholeSec < lastLightSec)) ||
           (boundary.id === 'midway' && !isLatest);
         const superseded = !isLatest || staleBySec;
         const catchUp = superseded || lagMs >= 1000;
+        // Pure countdown warnings (final_15s, final_5s) carry no persistent logical phase:
+        // suppress missed/superseded emissions right at the scheduler boundary.
+        if (superseded && (boundary.id === 'final_15s' || boundary.id === 'final_5s')) {
+          continue;
+        }
         if (this._callbacks.onActBoundary) {
           this._callbacks.onActBoundary({
             id: boundary.id,
             atElapsedMs: boundary.atElapsedMs,
             elapsedMs,
-            remainingMs: this.getRemainingMs(),
+            remainingMs,
+            wholeSec,
+            nowMs,
             catchUp,
             superseded,
           });
@@ -683,30 +708,22 @@ export class RoundClockScheduler {
       this._ghostTraceFired = true;
       this._ghostTraceAtMs = null;
       if (lagMs < 1000 && this._callbacks.onGhostTrace) {
-        this._callbacks.onGhostTrace({ elapsedMs, remainingMs: this.getRemainingMs() });
+        this._callbacks.onGhostTrace({ elapsedMs, remainingMs, nowMs });
       }
     }
 
     if (!this._running || this._paused || this._expired) return;
 
-    // 4. Re-check exact 0:00.0 expiry (Zero-Extension Auto-Commit)
-    const freshRemainingMs = this.getRemainingMs();
-    if (!this._untimed && freshRemainingMs <= EPS) {
-      this._advanceDueMilestonesForExpiry();
-      this._triggerExpiry();
-      return;
-    }
-
-    // 5. Fire whole-second countdown tick when displayed integer second changes
+    // 4. Fire whole-second countdown tick from the same atomic snapshot when displayed integer second changes
     if (!this._untimed) {
-      const wholeSec = Math.ceil(freshRemainingMs / 1000);
       if (this._lastDisplayedWholeSec === null || wholeSec < this._lastDisplayedWholeSec) {
         this._lastDisplayedWholeSec = wholeSec;
         if (this._callbacks.onSecondTick) {
           this._callbacks.onSecondTick({
             wholeSec,
-            remainingMs: freshRemainingMs,
-            elapsedMs: this.getElapsedMs(),
+            remainingMs,
+            elapsedMs,
+            nowMs,
           });
         }
       }

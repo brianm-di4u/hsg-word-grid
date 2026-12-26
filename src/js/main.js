@@ -1526,7 +1526,7 @@ export function createGameController(opts = {}) {
     }
     ui.updateHudSlots({
       mode: R.mode, ruleset: R.ruleset,
-      remainingMs: rel ? Infinity : scheduler.getRemainingMs(),
+      remainingMs: rel ? Infinity : (Number.isFinite(hudOpts.remainingMs) ? hudOpts.remainingMs : scheduler.getRemainingMs()),
       totalDurationMs: rel ? 180000 : (R.durationSec || SCORING.defaultDurationSec) * 1000,
       hourglassRunning: R.active && !rel && !R.manualPaused && ui.getScreen() === S.S07_ACTIVE_PLAY,
       reducedMotion: getMotion() === 'reduced',
@@ -2054,15 +2054,16 @@ export function createGameController(opts = {}) {
       untimed: rel, durationMs: fullMs, initialElapsedMs: initEl,
       rivalTimestampsMs: R.rivalPlan ? R.rivalPlan.claims.map((c) => c.foundAtMs) : [],
       ghostTraceDelayMs: allowGhost ? INPUT_GUARDS.visit1GhostTraceIdleMs : null,
-      onSecondTick: ({ remainingMs }) => {
+      onSecondTick: ({ wholeSec, remainingMs, elapsedMs }) => {
         if (destroyed || run !== R.run || run.cancelled || !R.active) return;
-        syncHud();
-        if (!R.rotateNudgeShown && !storage.getState().onboarding.hasUsedRotate && scheduler.getElapsedMs() >= 25000) {
+        syncHud({ remainingMs });
+        const curElapsed = Number.isFinite(elapsedMs) ? elapsedMs : scheduler.getElapsedMs();
+        if (!R.rotateNudgeShown && !storage.getState().onboarding.hasUsedRotate && curElapsed >= 25000) {
           R.rotateNudgeShown = true;
           setRotateNudge(true);
         }
         if (!rel && Number.isFinite(remainingMs)) {
-          const sec = Math.ceil(remainingMs / 1000);
+          const sec = Number.isFinite(wholeSec) ? wholeSec : Math.ceil(remainingMs / 1000);
           if (sec >= 1 && sec <= AUDIO.lastLightEscapementExclusiveSec && sec !== R.lastEscapementSec) {
             R.lastEscapementSec = sec;
             if (storage.getState().settings.audio.lowTimeAlert !== false) {
@@ -2073,23 +2074,23 @@ export function createGameController(opts = {}) {
         if (R.mode === 'daily' && !R.isPracticeDaily) storage.flushDailyCheckpoint({ rotation:R.rotation, remainingMs, paused: false });
         else saveCurrentActiveRun(false);
       },
-      onRivalPip: ({ index, stale }) => {
+      onRivalPip: ({ index, remainingMs, stale }) => {
         if (destroyed || run !== R.run || run.cancelled || !R.active || !R.rivalPlan) return;
         R.rivalClaims = Math.max(R.rivalClaims, index + 1);
-        syncHud();
+        syncHud({ remainingMs });
         if (stale) return;
         rig.triggerRivalPip(R.rivalId); ui.pulseRivalPip(R.rivalId); renderer.requestRender();
         audio.playCue('rival_claim_pip', { rivalId: R.rivalId, claims: R.rivalClaims, pan: ui.getLayout().rivalPanValue });
         ariaGrid.getAnnouncer().announceRivalClaims(R.rivalPlan.rivalName, R.rivalClaims);
       },
-      onActBoundary: ({ id, superseded }) => {
+      onActBoundary: ({ id, remainingMs, wholeSec, superseded }) => {
         if (destroyed || run !== R.run || run.cancelled || !R.active) return;
         if (id === 'midway') {
           if (superseded) R.midwayFired = true;
           else triggerMidway('clock');
         } else if (id === 'last_light') {
           const lastLightSec = getLastLightSec(R.durationSec);
-          R.isLastLight = true; rig.triggerLastLightEntry(untVeins()); renderer.requestRender(); syncHud();
+          R.isLastLight = true; rig.triggerLastLightEntry(untVeins()); renderer.requestRender(); syncHud({ remainingMs });
           audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());
           if (!superseded) {
             if (storage.getState().settings.audio.lowTimeAlert !== false) {
@@ -2098,7 +2099,8 @@ export function createGameController(opts = {}) {
             ariaGrid.getAnnouncer().announceTimerMilestone(lastLightSec, { isLastLight: true });
           }
         } else if (id === 'final_15s') {
-          if (superseded) return;
+          if (superseded || (Number.isFinite(wholeSec) && wholeSec !== 15)) return;
+          syncHud({ remainingMs });
           if (R.lastEscapementSec !== 15) {
             R.lastEscapementSec = 15;
             if (storage.getState().settings.audio.lowTimeAlert !== false) {
@@ -2107,7 +2109,15 @@ export function createGameController(opts = {}) {
           }
           ariaGrid.getAnnouncer().announceTimerMilestone(15);
         } else if (id === 'final_5s') {
-          if (!superseded) ariaGrid.getAnnouncer().announceTimerMilestone(5);
+          if (superseded || (Number.isFinite(wholeSec) && wholeSec !== 5)) return;
+          syncHud({ remainingMs });
+          if (R.lastEscapementSec !== 5) {
+            R.lastEscapementSec = 5;
+            if (storage.getState().settings.audio.lowTimeAlert !== false) {
+              audio.playCue('last_light_escapement', { sec: 5, finalFive: true });
+            }
+          }
+          ariaGrid.getAnnouncer().announceTimerMilestone(5);
         }
       },
       onGhostTrace: () => {

@@ -1434,7 +1434,14 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     if (opts.finalFive) {
       tone(680 * j.f, t + 0.095, att, 16 * j.dec, 12, 0.13 * scale * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.10 });
     }
-    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.22 * scale, pan: 0 };
+    return {
+      bus: 'sfxGameplayBus',
+      pitchRatio: j.f,
+      gain: 0.22 * scale,
+      pan: 0,
+      sec: Number.isFinite(opts.sec) ? opts.sec : null,
+      finalFive: Boolean(opts.finalFive),
+    };
   }
 
   // 22. round_end_resolve (0:00.0 resonant cedar knock + warm resolving D-Major chord, +120ms if autoBanked)
@@ -2138,6 +2145,9 @@ export function createAudioEngine(options = {}) {
     const cueMeta = {
       ...(id === 'relaxed_milestone'
         ? { harvestPct: Number.isFinite(cueOpts.harvestPct) ? cueOpts.harvestPct : null, isComplete: Boolean(cueOpts.isComplete) }
+        : {}),
+      ...(id === 'last_light_escapement'
+        ? { sec: Number.isFinite(cueOpts.sec) ? cueOpts.sec : null, finalFive: Boolean(cueOpts.finalFive) }
         : {}),
       ...(Number.isInteger(cueOpts.turnGen) ? { turnGen: cueOpts.turnGen } : {}),
     };
