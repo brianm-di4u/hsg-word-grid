@@ -373,6 +373,9 @@ export function createGameController(opts = {}) {
       onPauseAction: (act) => handlePauseAction(act),
       onResetSave: current => storage.transaction(() => current() && handleResetSave()),
       onNk07Seal: () => audio.playCue('nk07_crystal_chime', { year: 1967 }),
+      onCheckDeadline: () => enforceDeadline(),
+      onKeyConsumed: (ev) => input?.consumeKeyEvent?.(ev),
+      isHostDialogOpen: () => Boolean(scores?.isOpen?.()),
       onEscapeAction: (a) => (a === 'clear_chain' ? input.clearChain('escape') : a === 'pause' ? pauseRound('escape') : a === 'resume' && resumeRound('escape')),
       onOpenSettingsFromDrawer: (p) => openSet(p),
       onAssayViewToggle: (nxt) => { input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll({ immediate: true }); },
@@ -2423,12 +2426,25 @@ export function createGameController(opts = {}) {
     R.manualPaused = false;
     clearAnnouncements();
     ui.setScreen(S.S07_ACTIVE_PLAY); rig.openFromPause(); renderer.openFromPause(); input.setVeiled(false); scheduler.resume();
+    const ins = input.getState();
+    const preservedChain = Array.isArray(ins.chain) ? [...ins.chain] : [];
+    rig.setTraceChain(preservedChain);
+    renderer.setState({ tracePath: preservedChain });
     syncLayoutAll({ immediate: true }); renderer.renderFrame(); syncHud(); syncAria();
     syncActiveTracePreview();
     const ret = pauseReturnFocus;
     pauseReturnFocus = null;
     const canFocusEl = (el) => Boolean(el && el.isConnected !== false && !el.disabled && !el.hasAttribute?.('hidden'));
-    if (ret?.inGrid) {
+    if (preservedChain.length > 0 && ins.fsmState === 'KEYBOARD_TYPE_ACTIVE' && (!ret?.inGrid || ret?.id === 'btn-pause')) {
+      const tip = preservedChain[preservedChain.length - 1];
+      const vc = visualCoordsForLogical(tip);
+      const vIdx = vc.row * R.gridSize + vc.col;
+      supFoc = false; gFoc = true;
+      renderer.setState({ focusedVisualIndex: vIdx });
+      ariaGrid.setFocusedVisualIndex(vIdx, { focusDom: true });
+    } else if (preservedChain.length > 0 && ret?.id === 'btn-pause' && canFocusEl($('btn-trace-preview'))) {
+      $('btn-trace-preview').focus?.({ preventScroll: true });
+    } else if (ret?.inGrid) {
       const vIdx = Number.isInteger(ret.visualIndex) ? ret.visualIndex : ariaGrid.getFocusedVisualIndex();
       supFoc = false; gFoc = true;
       renderer.setState({ focusedVisualIndex: vIdx });
@@ -2438,7 +2454,7 @@ export function createGameController(opts = {}) {
     } else if (ret?.id && canFocusEl($(ret.id))) {
       $(ret.id).focus?.({ preventScroll: true });
     } else {
-      const fb = input.getState().chain.length > 0 ? $('btn-trace-preview') : $('btn-pause');
+      const fb = preservedChain.length > 0 ? $('btn-trace-preview') : $('btn-pause');
       if (canFocusEl(fb)) fb.focus?.({ preventScroll: true });
     }
     if (R.mode === 'daily' && !R.isPracticeDaily) flushCurrentDailyCheckpoint({ paused: false });

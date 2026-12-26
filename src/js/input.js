@@ -442,6 +442,7 @@ export function createInputController(options = {}) {
   const expiryHeldPointerIds = new Set();
   const stalePointerIds = new Set();
   const pressedKeys = new Set();
+  const consumedKeyEvents = new WeakSet();
   const heldKeysAtExpiry = new Set();
   let expiryTimestampMs = -Infinity;
   let lastExpiryPointerUpMs = -Infinity;
@@ -1538,9 +1539,13 @@ export function createInputController(options = {}) {
     heldKeysAtExpiry.clear();
   }
 
+  function consumeKeyEvent(ev) {
+    if (ev && typeof ev === 'object') consumedKeyEvents.add(ev);
+  }
+
   function handleKeyDown(e) {
-    // The summary and grid share a document listener. Skip owns its key.
-    if (destroyed || !e || (isAssay && e.defaultPrevented)) return;
+    // The summary and grid share a document listener. Skip and UI Escape own their keys.
+    if (destroyed || !e || consumedKeyEvents.has(e) || (isAssay && e.defaultPrevented)) return;
     if (isEditableFormTarget(e.target)) return;
 
     const key = typeof e.key === 'string' ? e.key : '';
@@ -1593,8 +1598,13 @@ export function createInputController(options = {}) {
       }
     }
 
-    // Escape: Clear active non-empty chain, else delegate to Pause/drawer precedence
+    // Escape: Clear active non-empty chain, else delegate to Pause/drawer precedence (W5-P-N02: single-owner & anti-repeat)
     if (key === 'Escape') {
+      if (e.defaultPrevented || consumedKeyEvents.has(e)) return;
+      if (e.repeat) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        return;
+      }
       if (!veiled && !isAssay && chain.length > 0) {
         if (typeof e.preventDefault === 'function') e.preventDefault();
         clearChain('escape');
@@ -2008,6 +2018,7 @@ export function createInputController(options = {}) {
     rotateTray,
     handleKeyDown,
     handleKeyUp,
+    consumeKeyEvent,
     clearPressedKeys,
     onRoundExpire,
     shouldBlockPostExpiryEvent,

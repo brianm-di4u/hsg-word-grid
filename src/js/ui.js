@@ -1336,14 +1336,32 @@ export function createUiController(o = {}) {
     }
 
     on(doc, 'keydown', (ev) => {
+      if (cb.isHostDialogOpen?.()) return;
       const cur = layoutHud.getScreen();
       if ((cur === S.S09_EXPIRY_AUTO_COMMIT || cur === S.S10_ASSAY_BEAT1_2_SUMMARY || cur === S.S11_ASSAY_BEAT3_FORENSICS) && focus.shouldBlockExpiryKey(ev)) {
         ev.preventDefault?.(); ev.stopPropagation?.(); return;
       }
       if (ev.key === 'Tab') focus.handleTabTrap(ev);
       else if (ev.key === 'Escape') {
+        if (ev.repeat) {
+          ev.preventDefault?.();
+          ev.stopImmediatePropagation?.();
+          cb.onKeyConsumed?.(ev);
+          return;
+        }
+        if (cur === S.S07_ACTIVE_PLAY && cb.onCheckDeadline?.()) {
+          ev.preventDefault?.();
+          ev.stopImmediatePropagation?.();
+          cb.onKeyConsumed?.(ev);
+          return;
+        }
         const act = focus.handleEscape({ isActivePlay: cur === S.S07_ACTIVE_PLAY, isPaused: cur === S.S08_PAUSED_VEILED, chainLength: cb.getChainLength ? cb.getChainLength() : 0 });
-        if (act !== 'noop') cb.onEscapeAction?.(act);
+        if (act !== 'noop') {
+          ev.preventDefault?.();
+          ev.stopImmediatePropagation?.();
+          cb.onKeyConsumed?.(ev);
+          cb.onEscapeAction?.(act);
+        }
       } else if (cur === S.S10_ASSAY_BEAT1_2_SUMMARY && (ev.key === 'Enter' || ev.key === ' ') && (ceremony.getPhase() === 'beat1a' || ceremony.getPhase() === 'beat1b')) {
         if (ceremony.skipBeat1().skipped) { ev.preventDefault?.(); ev.stopPropagation?.(); }
       }
