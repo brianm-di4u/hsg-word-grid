@@ -4,7 +4,7 @@
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let).
 
 import { GRID_CONFIGS, INPUT_GUARDS, LAYOUT } from './config.js';
-import { gameClock } from './clock.js';
+import { CLOCK_MODES, gameClock } from './clock.js';
 import {
   areAdjacent,
   expandedPathLength,
@@ -424,6 +424,7 @@ export function createInputController(options = {}) {
   let downLogicalIdx = -1;
   let pointerDownPos = null;
   let lastDragPos = null;
+  let gestureTsClockAligned = false;
   let lastChainChangeTs = -Infinity;
   let lastTapLogicalIdx = -1;
   let lastTapTs = -Infinity;
@@ -572,6 +573,7 @@ export function createInputController(options = {}) {
     beforeDrag = null;
     pointerDownPos = null;
     lastDragPos = null;
+    gestureTsClockAligned = false;
   }
 
   function retireOwnedPointerGesture(reason = 'override') {
@@ -870,6 +872,7 @@ export function createInputController(options = {}) {
     downLogicalIdx = hit.logicalIdx;
     pointerDownPos = { x: localPos.x, y: localPos.y };
     lastDragPos = { x: localPos.x, y: localPos.y };
+    gestureTsClockAligned = Number.isFinite(evtTs) && evtTs > 0 && Math.abs(evtTs - clock.now()) <= 50;
 
     if (gridElement && typeof gridElement.setPointerCapture === 'function' && pointerId != null) {
       try {
@@ -948,40 +951,68 @@ export function createInputController(options = {}) {
     beginPointerAt(localPos, e.pointerId, e.pointerType, evtTs);
   }
 
-  function handlePointerMove(e) {
-    if (destroyed || veiled || isAssay) return;
-    if (e.pointerId != null && retiredPointers.has(e.pointerId)) return;
-    if (checkDeadline()) return;
-    if (activePointerId === null || e.pointerId !== activePointerId) {
-      if (activePointerId === null && e.pointerType === 'mouse' && typeof callbacks.onHoverCell === 'function') {
-        const hoverPos = getLocalCoords(e);
-        const rotT = getActiveRotTransform();
-        const hit = resolveHitTest(hoverPos.x, hoverPos.y, getHitTestRotation(rotT), rotT);
-        setHoverLogical(hit ? hit.logicalIdx : -1);
-      }
-      return;
-    }
-    // Chorded mouse right-click while primary button is held clears & retires the drag cleanly (W4-S2-02)
-    if (e.pointerType === 'mouse' && (e.button === 2 || ((Number(e.buttons) || 0) & 2) !== 0)) {
-      if (typeof e.preventDefault === 'function') e.preventDefault();
-      clearChain('right_click');
-      return;
-    }
-    // Tap-Only tremor assist disables pointermove drag extension completely (WF-5 §5A.3)
-    if (tapOnly || downLogicalIdx < 0) return;
+  function getDeadlineInfo() {
+    if (isAssay || typeof callbacks.getDeadlineInfo !== 'function') return null;
+    const info = callbacks.getDeadlineInfo();
+    return info && info.active && Number.isFinite(info.cutoffMs) ? info : null;
+  }
 
-    const samples = getCoalescedPointerEvents(e);
-    const rotTransform = getActiveRotTransform();
-    const hitRot = getHitTestRotation(rotTransform);
-    const projectedRects = resolveProjectedRects();
-    const deadzone = computeDragDeadzonePx(layout.cubeSize);
+  function isSamplePastCutoff(sampleTs, samples, deadlineInfo) {
+    if (!deadlineInfo || !deadlineInfo.active || !Number.isFinite(deadlineInfo.cutoffMs)) return false;
+    if (deadlineInfo.remainingMs <= 1e-6) return true;
+    if (!Number.isFinite(sampleTs) || sampleTs <= 0) return false;
+    // Multi-sample coalesced batch straddling the authoritative cutoff: clip samples past cutoffMs
+    if (Array.isArray(samples) && samples.length > 1) {
+      const firstTs = eventTimestamp(samples[0]);
+      if (Number.isFinite(firstTs) && firstTs <= deadlineInfo.cutoffMs + 1e-6) {
+        return sampleTs > deadlineInfo.cutoffMs + 1e-6;
+      }
+      return false;
+    }
+    // Single-sample monotonic virtual-clock trace aligned with clock.now()
+    if (deadlineInfo.clockMode === CLOCK_MODES.FROZEN_DETERMINISTIC && gestureTsClockAligned) {
+      return sampleTs > deadlineInfo.cutoffMs + 1e-6;
+    }
+    return false;
+  }
+
+  // Shared swept-step routine for both handlePointerMove and final in-time handlePointerUp (W4-S2-03, W6-S5-07)
+  function sweepActiveDragSamples(samples, opts = {}) {
+    const {
+      rotTransform = null,
+      hitRot = rotation,
+      projectedRects = null,
+      updateLeadStub = false,
+      allowPendingPromotion = false,
+    } = opts;
+    const deadzone = allowPendingPromotion ? computeDragDeadzonePx(layout.cubeSize) : 0;
+    const deadlineInfo = getDeadlineInfo();
+    let clippedLate = false;
 
     for (let s = 0; s < samples.length; s++) {
+      if (checkDeadline()) {
+        return { expired: true, clippedLate };
+      }
       const sample = samples[s];
       const currPos = getLocalCoords(sample);
       const sampleTs = eventTimestamp(sample);
 
-      if (fsmState === L3_INPUT_STATES.POINTER_DOWN_PENDING) {
+      if (
+        gestureTsClockAligned &&
+        samples.length === 1 &&
+        Number.isFinite(sampleTs) &&
+        Math.abs(sampleTs - clock.now()) > 50
+      ) {
+        // Synthetic virtual-clock test advancing event.timeStamp independently of frozen clock
+        gestureTsClockAligned = false;
+      }
+      // Clip coalesced or terminal samples strictly past the authoritative monotonic round cutoff
+      if (isSamplePastCutoff(sampleTs, samples, deadlineInfo)) {
+        clippedLate = true;
+        break;
+      }
+
+      if (allowPendingPromotion && fsmState === L3_INPUT_STATES.POINTER_DOWN_PENDING) {
         const distFromDown = Math.hypot(currPos.x - pointerDownPos.x, currPos.y - pointerDownPos.y);
         const hoverHit = resolveHitTest(currPos.x, currPos.y, hitRot, rotTransform);
         const enteredAdjacent =
@@ -1039,8 +1070,8 @@ export function createInputController(options = {}) {
           }
         }
 
-        // Update elastic Z-Layer 2 under-face lead-stub (clamped <= 0.42*S inside rig)
-        if (rig && typeof rig.setLeadStub === 'function' && chain.length > 0) {
+        // Update elastic Z-Layer 2 under-face lead-stub ONLY during live pointermove (never on terminal release)
+        if (updateLeadStub && rig && typeof rig.setLeadStub === 'function' && chain.length > 0) {
           const headVIdx = logicalToVisualIndex(chain[chain.length - 1], layout.gridSize, hitRot);
           const rectsForStub = projectedRects || getCellRects(layout);
           const headRect = rectsForStub[headVIdx];
@@ -1056,6 +1087,42 @@ export function createInputController(options = {}) {
         lastDragPos = currPos;
       }
     }
+    return { expired: false, clippedLate };
+  }
+
+  function handlePointerMove(e) {
+    if (destroyed || veiled || isAssay) return;
+    if (e.pointerId != null && retiredPointers.has(e.pointerId)) return;
+    if (checkDeadline()) return;
+    if (activePointerId === null || e.pointerId !== activePointerId) {
+      if (activePointerId === null && e.pointerType === 'mouse' && typeof callbacks.onHoverCell === 'function') {
+        const hoverPos = getLocalCoords(e);
+        const rotT = getActiveRotTransform();
+        const hit = resolveHitTest(hoverPos.x, hoverPos.y, getHitTestRotation(rotT), rotT);
+        setHoverLogical(hit ? hit.logicalIdx : -1);
+      }
+      return;
+    }
+    // Chorded mouse right-click while primary button is held clears & retires the drag cleanly (W4-S2-02)
+    if (e.pointerType === 'mouse' && (e.button === 2 || ((Number(e.buttons) || 0) & 2) !== 0)) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      clearChain('right_click');
+      return;
+    }
+    // Tap-Only tremor assist disables pointermove drag extension completely (WF-5 §5A.3)
+    if (tapOnly || downLogicalIdx < 0) return;
+
+    const samples = getCoalescedPointerEvents(e);
+    const rotTransform = getActiveRotTransform();
+    const hitRot = getHitTestRotation(rotTransform);
+    const projectedRects = resolveProjectedRects();
+    sweepActiveDragSamples(samples, {
+      rotTransform,
+      hitRot,
+      projectedRects,
+      updateLeadStub: true,
+      allowPendingPromotion: true,
+    });
   }
 
   function handlePointerLeave() {
@@ -1117,12 +1184,40 @@ export function createInputController(options = {}) {
     const prevDownIdx = downLogicalIdx;
     const wasDrag = fsmState === L3_INPUT_STATES.DRAG_TRACE_ACTIVE;
     const pinned = turnContact, waitForStop = deferTap;
-    if (wasDrag && lastDragPos && (localPos.x !== lastDragPos.x || localPos.y !== lastDragPos.y)) {
-      // The browser can deliver the last segment only on pointerup.
-      handlePointerMove(e);
+    const releasedId = activePointerId;
+
+    // Share the exact swept-step routine on the final in-time pointerup sample of an active drag (W4-S2-03, W6-S5-07)
+    if (wasDrag && !tapOnly && !veiled && !isAssay && prevDownIdx >= 0) {
+      const upSamples = getCoalescedPointerEvents(e);
+      const hasMovement =
+        upSamples.length > 1 ||
+        !lastDragPos ||
+        localPos.x !== lastDragPos.x ||
+        localPos.y !== lastDragPos.y;
+      if (hasMovement) {
+        const rotTransform = getActiveRotTransform();
+        const hitRot = getHitTestRotation(rotTransform);
+        const projectedRects = resolveProjectedRects();
+        const sweepRes = sweepActiveDragSamples(upSamples, {
+          rotTransform,
+          hitRot,
+          projectedRects,
+          updateLeadStub: false,
+          allowPendingPromotion: false,
+        });
+        if (sweepRes.expired || isAssay) {
+          if (releasedId != null && expiryHeldPointerIds.has(releasedId)) {
+            expiryHeldPointerIds.delete(releasedId);
+            lastExpiryPointerUpMs = clock.now();
+          }
+          resetPointerTracking();
+          releaseCaptureSafe(releasedId);
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          return;
+        }
+      }
     }
 
-    const releasedId = activePointerId;
     resetPointerTracking();
     releaseCaptureSafe(releasedId);
 
@@ -1148,7 +1243,7 @@ export function createInputController(options = {}) {
 
     fsmState = prePointerDownFsmState;
     if (waitForStop) {
-      pendingRotatePointer = { logicalIdx: prevDownIdx, evtTs, localPos, roundId };
+      pendingRotatePointer = { pointerId: releasedId, logicalIdx: prevDownIdx, evtTs, localPos, roundId };
       return;
     }
     // Discrete tap (mouse click, touch tap, or Tap-Only)
@@ -1166,6 +1261,22 @@ export function createInputController(options = {}) {
     if (e && e.pointerId != null && retiredPointers.has(e.pointerId)) {
       if (e.type !== 'lostpointercapture') retiredPointers.delete(e.pointerId);
       return;
+    }
+    if (e && e.pointerId != null) {
+      if (
+        pendingOpeningInput &&
+        pendingOpeningInput.pointerId === e.pointerId &&
+        (e.type !== 'lostpointercapture' || !pendingOpeningInput.released)
+      ) {
+        pendingOpeningInput = null;
+      }
+      if (
+        pendingRotatePointer &&
+        pendingRotatePointer.pointerId === e.pointerId &&
+        e.type !== 'lostpointercapture'
+      ) {
+        pendingRotatePointer = null;
+      }
     }
     if (checkDeadline()) {
       if (e && e.type !== 'lostpointercapture' && e.pointerId != null && expiryHeldPointerIds.has(e.pointerId)) {

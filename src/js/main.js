@@ -1193,6 +1193,7 @@ export function createGameController(opts = {}) {
       isHostDialogOpen: () => Boolean(scores?.isOpen?.()),
       isInputBlocked: () => isBoardInputBlocked(),
       onCheckDeadline: () => enforceDeadline(),
+      getDeadlineInfo: () => scheduler.getDeadlineInfo(),
       isTumbling: () => Boolean(renderer.isTumbling && renderer.isTumbling()),
       getTumbleElapsedMs: () => Number(renderer.peekRenderStats?.().tumbleElapsedMs) || 0,
       onSkipTumble: () => skipActiveTumble(),
@@ -2630,6 +2631,7 @@ export function createGameController(opts = {}) {
       const cm = commitWord(exp.autoCommitPath, 'auto_commit', { skipVisuals: true, silentReject: true });
       if (cm.accepted && cm.claim) R.autoBanked = cm.claim.totalPoints;
     }
+    syncHud({ remainingMs: 0, silent: true });
     const expAt = clk.now();
     audio.clearPauseState({ sync: false });
     audio.playCue('round_end_resolve', { mode: R.mode, autoBanked: R.autoBanked > 0, autoBankedPoints: R.autoBanked });

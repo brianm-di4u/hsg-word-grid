@@ -343,6 +343,29 @@ export class RoundClockScheduler {
     return Math.max(0, this._durationMs - this.getElapsedMs());
   }
 
+  // Atomic monotonic cutoff snapshot for coalesced pointer sample clipping (W6-S5-07)
+  getDeadlineInfo() {
+    const clockMode = typeof this._clock.getMode === 'function' ? this._clock.getMode() : 'virtual';
+    const now = this._clock.now();
+    if (!this._running || this._paused || this._expired || this._untimed) {
+      return {
+        active: false,
+        remainingMs: this._untimed ? Infinity : 0,
+        cutoffMs: this._untimed ? Infinity : now,
+        clockNow: now,
+        clockMode,
+      };
+    }
+    const snap = this._snapshotAt(now);
+    return {
+      active: true,
+      remainingMs: snap.remainingMs,
+      cutoffMs: snap.nowMs + snap.remainingMs,
+      clockNow: snap.nowMs,
+      clockMode,
+    };
+  }
+
   getAccumulatedPausedMs() {
     if (this._paused && this._pauseStartedAtMs !== null) {
       return this._accumulatedPausedMs + Math.max(0, this._clock.now() - this._pauseStartedAtMs);
