@@ -2667,7 +2667,8 @@ export function createGameController(opts = {}) {
 
   function verifiedSummary() {
     const s = R.lastDailySummary;
-    if (s && !s.isPractice && !storage.ownsDailyResult(s.dateStr, R.run.receipt)) {
+    if (!s) return s;
+    if (!s.isPractice && !storage.ownsDailyResult(s.dateStr, R.run.receipt)) {
       s.isPractice = R.isPracticeDaily = true;
       s.dailyStreak = 0;
       const note = $('assay-best-note'), badge = $('assay-mode-badge');
@@ -2676,6 +2677,16 @@ export function createGameController(opts = {}) {
       ui.setAssayForensicsMeta({ isPracticeDaily:true });
       if (inAssayScreen()) syncAssayBar();
       scores?.refresh();
+    } else if (!s.isPractice) {
+      const cur = storage.getState().dailyStreak?.current || 0;
+      if (cur > 0 && s.dailyStreak !== cur) {
+        s.dailyStreak = cur;
+        const note = $('assay-best-note');
+        if (note && !storage.isNewerVersionBlocked() && storage.isStorageAvailable()) {
+          note.textContent = `Official Daily Dig locked · Streak: ${cur} ${cur === 1 ? 'day' : 'days'}`;
+          note.hidden = false;
+        }
+      }
     }
     return s;
   }

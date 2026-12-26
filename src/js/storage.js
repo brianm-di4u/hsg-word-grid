@@ -43,7 +43,7 @@ function isValidDateString(s) {
   if (typeof s !== 'string' || !DATE_RE.test(s)) return false;
   const [y, m, d] = s.split('-').map(Number);
   if (m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(y, m - 1, d);
+  const dt = new Date(y, m - 1, d, 12, 0, 0, 0);
   return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
 }
 
@@ -55,7 +55,7 @@ export function getLocalDateString(dateOrEpochMs = Date.now()) {
 export function addLocalCalendarDays(dateStr, deltaDays) {
   if (!isValidDateString(dateStr)) return null;
   const [y, m, d] = dateStr.split('-').map(Number);
-  return getLocalDateString(new Date(y, m - 1, d + deltaDays));
+  return getLocalDateString(new Date(y, m - 1, d + deltaDays, 12, 0, 0, 0));
 }
 
 function normalizeWordList(arr) {
@@ -210,6 +210,7 @@ function sanitizeDailyMap(raw, ruleset) {
   if (!isObj(raw)) return out;
   for (const [d, v] of Object.entries(raw)) {
     if (!isValidDateString(d) || !isObj(v)) continue;
+    if (v.isPractice === true || v.practiceUnranked === true) continue;
     out[d] = {
       ...(typeof v.receipt === 'string' ? {receipt:v.receipt} : {}),
       score: nonNegInt(v.score),
@@ -223,6 +224,77 @@ function sanitizeDailyMap(raw, ruleset) {
     };
   }
   return out;
+}
+
+// W6-P-N02 (CD-WF6-17): Reconcile dailyStreak from deduplicated verified local calendar dates
+// across daily_official and daily_classic, preserving supported legacy pre-history and greater best.
+export function reconcileDailyStreak(dailyOfficial, dailyClassic, priorStreaks = [], opts = {}) {
+  const allowLegacyPrefix = opts.allowLegacyPrefix !== false;
+  const dateSet = new Set();
+  if (isObj(dailyOfficial)) {
+    for (const d of Object.keys(dailyOfficial)) {
+      const v = dailyOfficial[d];
+      if (isValidDateString(d) && isObj(v) && v.isPractice !== true && v.practiceUnranked !== true) dateSet.add(d);
+    }
+  }
+  if (isObj(dailyClassic)) {
+    for (const d of Object.keys(dailyClassic)) {
+      const v = dailyClassic[d];
+      if (isValidDateString(d) && isObj(v) && v.isPractice !== true && v.practiceUnranked !== true) dateSet.add(d);
+    }
+  }
+  const dates = Array.from(dateSet).sort();
+  if (dates.length === 0) {
+    return { current: 0, best: 0, lastOfficialDate: null };
+  }
+
+  const runEndLen = new Map();
+  const runStartAt = new Map();
+  let runLen = 0;
+  let runStart = dates[0];
+  let maxRun = 0;
+  let firstRunRecordedLen = 1;
+  for (let i = 0; i < dates.length; i++) {
+    const d = dates[i];
+    if (i > 0 && addLocalCalendarDays(dates[i - 1], 1) === d) {
+      runLen += 1;
+    } else {
+      runLen = 1;
+      runStart = d;
+    }
+    runEndLen.set(d, runLen);
+    runStartAt.set(d, runStart);
+    if (runStart === dates[0]) firstRunRecordedLen = runLen;
+    if (runLen > maxRun) maxRun = runLen;
+  }
+
+  const earliestDate = dates[0];
+  const latestDate = dates[dates.length - 1];
+  const tailRun = runEndLen.get(latestDate) || 1;
+  const tailStart = runStartAt.get(latestDate);
+
+  const priors = Array.isArray(priorStreaks) ? priorStreaks : [priorStreaks];
+  let legacyPrefix = 0;
+  let historicalBest = 0;
+  for (const raw of priors) {
+    if (!isObj(raw)) continue;
+    const pCur = nonNegInt(raw.current);
+    const pBest = Math.max(pCur, nonNegInt(raw.best));
+    if (pBest > historicalBest) historicalBest = pBest;
+    if (!allowLegacyPrefix) continue;
+    const pLast = isValidDateString(raw.lastOfficialDate) ? raw.lastOfficialDate : null;
+    if (!pLast || pCur <= 0) continue;
+    if (runEndLen.has(pLast) && runStartAt.get(pLast) === earliestDate) {
+      const ext = pCur - runEndLen.get(pLast);
+      if (ext > legacyPrefix) legacyPrefix = ext;
+    } else if (addLocalCalendarDays(pLast, 1) === earliestDate) {
+      if (pCur > legacyPrefix) legacyPrefix = pCur;
+    }
+  }
+
+  const current = tailStart === earliestDate ? tailRun + legacyPrefix : tailRun;
+  const best = Math.max(historicalBest, maxRun, firstRunRecordedLen + legacyPrefix, current);
+  return { current, best, lastOfficialDate: latestDate };
 }
 
 function sanitizeDailyCp(raw) {
@@ -407,8 +479,10 @@ export function sanitizeSave(raw) {
   const daily_classic = sanitizeDailyMap(raw.daily_classic, 'classic');
 
   // Enforce OQ-WF6-03: at most one official entry per calendar date across both buckets
+  let hadDuplicateDate = false;
   for (const d of Object.keys(daily_classic)) {
     if (hasOwn(daily_official, d)) {
+      hadDuplicateDate = true;
       const offTs = daily_official[d].completedAtEpochMs || 0;
       const clsTs = daily_classic[d].completedAtEpochMs || 0;
       if (clsTs > 0 && (offTs === 0 || clsTs < offTs)) delete daily_official[d];
@@ -416,13 +490,9 @@ export function sanitizeSave(raw) {
     }
   }
 
-  const rs = isObj(raw.dailyStreak) ? raw.dailyStreak : {};
-  const curStreak = nonNegInt(rs.current);
-  const dailyStreak = {
-    current: curStreak,
-    best: Math.max(curStreak, nonNegInt(rs.best)),
-    lastOfficialDate: isValidDateString(rs.lastOfficialDate) ? rs.lastOfficialDate : null,
-  };
+  const dailyStreak = reconcileDailyStreak(daily_official, daily_classic, [raw.dailyStreak], {
+    allowLegacyPrefix: !hadDuplicateDate,
+  });
 
   const rivals = {};
   const rr = isObj(raw.rivals) ? raw.rivals : {};
@@ -549,21 +619,7 @@ export function mergeSaves(localRaw, remoteRaw) {
     else if (cls) daily_classic[d] = cls;
   }
 
-  const ld = local.dailyStreak.lastOfficialDate;
-  const rd = remote.dailyStreak.lastOfficialDate;
-  let lastOfficialDate = ld;
-  let current = local.dailyStreak.current;
-  if (rd && (!ld || rd > ld)) {
-    lastOfficialDate = rd;
-    current = remote.dailyStreak.current;
-  } else if (rd && ld && rd === ld) {
-    current = Math.max(local.dailyStreak.current, remote.dailyStreak.current);
-  }
-  const dailyStreak = {
-    current,
-    best: Math.max(local.dailyStreak.best, remote.dailyStreak.best, current),
-    lastOfficialDate,
-  };
+  const dailyStreak = reconcileDailyStreak(daily_official, daily_classic, [local.dailyStreak, remote.dailyStreak]);
 
   let dailyInProgress = null;
   const doneDate = (d) => Boolean(d && (daily_official[d] || daily_classic[d]));
@@ -1208,12 +1264,7 @@ export function createStorageManager(options = {}) {
       specimensFound: nonNegInt(specimensFound),
     };
 
-    const prev = state.dailyStreak.lastOfficialDate;
-    if (prev !== startDate && (!prev || startDate > prev)) {
-      state.dailyStreak.current = prev && addLocalCalendarDays(prev, 1) === startDate ? state.dailyStreak.current + 1 : 1;
-      state.dailyStreak.lastOfficialDate = startDate;
-      state.dailyStreak.best = Math.max(state.dailyStreak.best, state.dailyStreak.current);
-    }
+    state.dailyStreak = reconcileDailyStreak(state.daily_official, state.daily_classic, [state.dailyStreak]);
     state.onboarding.roundsCompleted += 1;
     if (state.dailyInProgress && state.dailyInProgress.startDate === startDate) state.dailyInProgress = null;
 

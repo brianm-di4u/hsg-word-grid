@@ -956,7 +956,12 @@ test('W6-S6-01: corrupt JSON repairs cleanly and sanitizer clamps NaN/out-of-ran
   assert.equal(dirty.daily_official['2026-02-30'], undefined);
   assert.equal(dirty.daily_official['2026-12-02'].score, 45);
   assert.equal(dirty.daily_classic['2026-12-02'], undefined, 'sanitizer enforces 1 official daily per date (earlier timestamp wins)');
-  assert.deepEqual(dirty.dailyStreak, { current: 0, best: 0, lastOfficialDate: null });
+  assert.deepEqual(dirty.dailyStreak, { current: 1, best: 1, lastOfficialDate: '2026-12-02' }, 'W6-P-N02: v1 recovery reconciles streak from surviving verified official bucket');
+  assert.deepEqual(
+    sanitizeSave({ schemaVersion: 1, dailyStreak: { current: -3, best: NaN, lastOfficialDate: 'not-a-date' } }).dailyStreak,
+    { current: 0, best: 0, lastOfficialDate: null },
+    'invalid dailyStreak without verified dates clamps to zero/null',
+  );
   assert.equal(dirty.rivals.unknownRival, undefined);
   assert.deepEqual(dirty.rivals.boone, { wins: 0, losses: 3, ties: 0, bestMargin: -4 });
   assert.deepEqual(dirty.relaxed, { completedTrays: 0, bestHarvestPct: 100 });
