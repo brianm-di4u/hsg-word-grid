@@ -68,13 +68,22 @@ export function createFocusManager(o = {}) {
   const doc = o.document || (typeof document !== 'undefined' ? document : null);
   const clk = o.clock || gameClock;
   const expMs = Number.isFinite(o.expiryGuardMs) && o.expiryGuardMs >= 0 ? o.expiryGuardMs : INPUT_GUARDS.expiryGuardMs;
-  let layer = null, cfm = null, inerts = [], expAt = -Infinity;
+  let layer = null, cfm = null, inerts = [], confirmInerts = [], expAt = -Infinity;
   // Wall-clock time a layer or inline confirm last closed (Android Back guard: a Back swipe's first touch can land on the sheet first).
   let closedAt = -Infinity;
   const wallNow = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
   const held = new Set();
 
   const clrInert = () => { for (const e of inerts) setInert(e, false); inerts = []; };
+  const clrConfirmInert = () => { for (const e of confirmInerts) setInert(e, false); confirmInerts = []; };
+  const isConfirmVisible = (c) => {
+    const el = c?.containerEl;
+    if (!el) return false;
+    if (el.isConnected === false) return false;
+    if (el.hasAttribute?.('hidden') || el.getAttribute?.('aria-hidden') === 'true') return false;
+    if (el.closest?.('[hidden],[aria-hidden="true"]')) return false;
+    return true;
+  };
   const restore = (r) => {
     if (!r) return false;
     if (r.el && r.el.isConnected !== false && visFocus(r.el)) return safeFocus(r.el);
@@ -87,6 +96,7 @@ export function createFocusManager(o = {}) {
   };
 
   function openLayer(s = {}) {
+    if (cfm) dismissInlineConfirm('owner_changed');
     const inh = layer ? { el: layer.el, id: layer.retId, fallbackIds: layer.fallbackIds } : null;
     if (layer) {
       const p = layer; layer = null; clrInert();
@@ -110,19 +120,33 @@ export function createFocusManager(o = {}) {
 
   function closeLayer(r = 'close') {
     if (!layer) return false;
-    const c = layer; layer = null; cfm = null; clrInert(); closedAt = wallNow();
+    if (cfm) dismissInlineConfirm('owner_changed');
+    const c = layer; layer = null; clrInert(); closedAt = wallNow();
     c.onClose?.(r);
     if (r !== 'replaced') restore({ el: c.el, id: c.retId, fallbackIds: c.fallbackIds });
     return true;
   }
 
   function openInlineConfirm(s = {}) {
+    if (cfm) dismissInlineConfirm('replaced');
     const trig = s.returnFocusEl || doc?.activeElement || null;
     cfm = {
       id: s.id || 'confirm', containerEl: s.containerEl || null,
       el: trig, retId: s.returnFocusId || trig?.id || null,
+      fallbackIds: Array.isArray(s.fallbackIds) ? s.fallbackIds : null,
+      ownerScreen: s.ownerScreen || null,
+      ownerTabId: s.ownerTabId || null,
+      ownerRunId: s.ownerRunId !== undefined ? s.ownerRunId : null,
       onDismiss: typeof s.onDismiss === 'function' ? s.onDismiss : null,
     };
+    if (Array.isArray(s.backgroundEls)) {
+      clrConfirmInert();
+      for (const e of s.backgroundEls) {
+        if (!e || e === cfm.containerEl || e.contains?.(cfm.containerEl) || inerts.includes(e)) continue;
+        setInert(e, true);
+        confirmInerts.push(e);
+      }
+    }
     const init = s.initialFocusEl || getFocusableElements(cfm.containerEl)[0];
     if (init) safeFocus(init);
     return cfm;
@@ -130,14 +154,38 @@ export function createFocusManager(o = {}) {
 
   function dismissInlineConfirm(r = 'cancel') {
     if (!cfm) return false;
-    const c = cfm; cfm = null; closedAt = wallNow();
+    const c = cfm; cfm = null; clrConfirmInert(); closedAt = wallNow();
     c.onDismiss?.(r);
-    if (r !== 'confirmed') restore({ el: c.el, id: c.retId });
+    if (r !== 'confirmed' && r !== 'replaced' && r !== 'owner_changed') {
+      restore({ el: c.el, id: c.retId, fallbackIds: c.fallbackIds });
+    }
     return true;
+  }
+
+  function isInlineConfirmActive(id = null) {
+    if (!cfm) return false;
+    if (!isConfirmVisible(cfm)) {
+      dismissInlineConfirm('owner_changed');
+      return false;
+    }
+    return id ? cfm.id === id : true;
+  }
+
+  function retireInlineConfirm(scope = {}) {
+    if (!cfm) return false;
+    const screenMismatch = Boolean(scope.screen && cfm.ownerScreen && cfm.ownerScreen !== scope.screen);
+    const tabMismatch = Boolean(scope.tabId && cfm.ownerTabId && cfm.ownerTabId !== scope.tabId);
+    const runMismatch = scope.runId !== undefined && cfm.ownerRunId !== null && cfm.ownerRunId !== scope.runId;
+    if (scope.force || screenMismatch || tabMismatch || runMismatch || !isConfirmVisible(cfm)) {
+      dismissInlineConfirm('owner_changed');
+      return true;
+    }
+    return false;
   }
 
   function handleTabTrap(ev) {
     if (!ev || ev.key !== 'Tab') return false;
+    if (cfm && !isConfirmVisible(cfm)) dismissInlineConfirm('owner_changed');
     const sc = cfm?.containerEl || layer?.containerEl;
     if (!sc) return false;
     const ls = getFocusableElements(sc);
@@ -152,8 +200,9 @@ export function createFocusManager(o = {}) {
   }
 
   function handleEscape(ctx = {}) {
+    const activeConfirm = isInlineConfirmActive();
     const a = resolveEscapeAction({
-      hasInlineConfirm: Boolean(cfm || ctx.hasInlineConfirm),
+      hasInlineConfirm: Boolean(activeConfirm || ctx.hasInlineConfirm),
       hasTopLayer: Boolean(layer || ctx.hasTopLayer),
       isActivePlay: Boolean(ctx.isActivePlay),
       isPaused: Boolean(ctx.isPaused),
@@ -177,13 +226,15 @@ export function createFocusManager(o = {}) {
     return Boolean(ev.repeat || held.has(k) || (Number.isFinite(expAt) && clk.now() - expAt < expMs));
   }
   const clearExpiryGuard = () => { expAt = -Infinity; held.clear(); };
-  const reset = () => { cfm = null; layer = null; clrInert(); clearExpiryGuard(); };
+  const reset = () => { cfm = null; layer = null; clrConfirmInert(); clrInert(); clearExpiryGuard(); };
 
   return {
     getActiveLayer: () => (layer ? { id: layer.id, containerEl: layer.containerEl } : null),
-    hasActiveLayer: () => Boolean(layer), hasInlineConfirm: () => Boolean(cfm),
+    getActiveInlineConfirm: () => (isInlineConfirmActive() ? { id: cfm.id, ownerScreen: cfm.ownerScreen, ownerTabId: cfm.ownerTabId, ownerRunId: cfm.ownerRunId } : null),
+    hasActiveLayer: () => Boolean(layer), hasInlineConfirm: () => isInlineConfirmActive(),
+    isInlineConfirmActive, retireInlineConfirm,
     msSinceClose: () => wallNow() - closedAt,
-    getInertCount: () => inerts.length,
+    getInertCount: () => inerts.length + confirmInerts.length,
     openLayer, closeLayer, openInlineConfirm, dismissInlineConfirm,
     handleTabTrap, handleEscape, armExpiryGuard, recordKeyUp, shouldBlockExpiryKey, clearExpiryGuard, reset,
   };

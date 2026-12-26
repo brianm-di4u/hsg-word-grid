@@ -2000,6 +2000,7 @@ export function createGameController(opts = {}) {
     if (R.run) R.run.cancelled = true;
     const run = { id: ++roundSeq, saved: opt.savedTray || null, settled: false, assayEntered: false, cancelled: false };
     storage.leaveDaily();
+    ui.focus.dismissInlineConfirm('owner_changed');
     cancelAll(); scheduler.stop();
     ariaGrid.getAnnouncer().resetRivalThrottle();
     // Reset all transient input state and cursor before installing the new tray faces (W2-S4-01).
@@ -2441,6 +2442,7 @@ export function createGameController(opts = {}) {
 
   function resumeRound(reason = 'manual') {
     if (!R.active || ui.getScreen() !== S.S08_PAUSED_VEILED) return false;
+    ui.focus.dismissInlineConfirm('owner_changed');
     R.manualPaused = false;
     hideBackNote();
     clearAnnouncements();
@@ -2485,13 +2487,33 @@ export function createGameController(opts = {}) {
     return true;
   }
 
-  function hideRelaxedConfirm() { $('confirm-relaxed')?.setAttribute('hidden', ''); $('workbench-rail')?.classList?.remove('has-confirm'); }
+  let relaxedConfirmRun = null;
+  function hideRelaxedConfirm() {
+    relaxedConfirmRun = null;
+    $('confirm-relaxed')?.setAttribute('hidden', '');
+    $('workbench-rail')?.classList?.remove('has-confirm');
+  }
   function showRelaxedConfirm() {
-    if (R.mode !== 'relaxed' || R.claims.length < RELAXED_CONFIG.minWordsToAssay) return false;
+    if (!R.active || R.mode !== 'relaxed' || ui.getScreen() !== S.S07_ACTIVE_PLAY || R.claims.length < RELAXED_CONFIG.minWordsToAssay) return false;
     hideBackNote();
     clearAnnouncements();
-    $('confirm-relaxed')?.removeAttribute('hidden'); $('workbench-rail')?.classList?.add('has-confirm');
-    ui.focus.openInlineConfirm({ id: 'relaxed-confirm', containerEl: $('confirm-relaxed'), initialFocusEl: $('btn-relaxed-confirm-yes'), onDismiss: hideRelaxedConfirm });
+    relaxedConfirmRun = R.run;
+    const prevEl = doc?.activeElement && doc.activeElement !== doc.body ? doc.activeElement : $('btn-finish-assay');
+    const bgEls = [$('hud-top'), $('hud-trace-row'), $('tray-stage'), $('hud-deck'), $('desktop-ledger'), $('hud-hourglass-card')].filter(Boolean);
+    $('confirm-relaxed')?.removeAttribute('hidden');
+    $('workbench-rail')?.classList?.add('has-confirm');
+    ui.focus.openInlineConfirm({
+      id: 'relaxed-confirm',
+      containerEl: $('confirm-relaxed'),
+      backgroundEls: bgEls,
+      ownerScreen: S.S07_ACTIVE_PLAY,
+      ownerRunId: R.run?.id ?? null,
+      returnFocusEl: prevEl,
+      returnFocusId: prevEl?.id || 'btn-finish-assay',
+      fallbackIds: ['btn-finish-assay'],
+      initialFocusEl: $('btn-relaxed-confirm-no'),
+      onDismiss: hideRelaxedConfirm,
+    });
     return true;
   }
 
@@ -2575,7 +2597,7 @@ export function createGameController(opts = {}) {
       R.rivalClaims = Math.max(R.rivalClaims, getRivalClaimsUpTo(R.rivalPlan, scheduler.getElapsedMs()).claimsFiled);
     }
     disarmBackGuard(); hideBackNote(); // a finished round has nothing left to lose, so Back leaves at once
-    R.active = false; stopHourglassTicker(); scheduler.stop(); clearGhost(); setRotateNudge(false); hideRelaxedConfirm();
+    R.active = false; stopHourglassTicker(); scheduler.stop(); clearGhost(); setRotateNudge(false); ui.focus.dismissInlineConfirm('owner_changed'); hideRelaxedConfirm();
     ui.clearHudTimers();
     audio.cancelSpecimenBonus();
     audio.cancelTrayRotate();
@@ -3355,6 +3377,7 @@ export function createGameController(opts = {}) {
     if (R.run) R.run.cancelled = true;
     storage.leaveDaily();
     disarmBackGuard(); hideBackNote();
+    ui.focus.dismissInlineConfirm('owner_changed');
     cancelAll(); scheduler.stop(); R.active = false; R.prevChainVeinHits = 0; hideRelaxedConfirm(); clrFoc(); supFoc = false; pauseReturnFocus = null;
     input.resetForNewRound({ reason: 'return_title', veiled: true });
     rig.setTraceChain([]); rig.clearLeadStub();
@@ -3554,14 +3577,42 @@ export function createGameController(opts = {}) {
     click('btn-s06-back', () => returnToTitle());
     click('btn-trace-preview', () => { if (ui.getScreen() === S.S07_ACTIVE_PLAY && !enforceDeadline()) input.claimFromTracePreview(); });
     click('btn-finish-assay', () => showRelaxedConfirm());
-    click('btn-relaxed-confirm-yes', () => { ui.focus.dismissInlineConfirm('confirmed'); expireRound({ skipAutoCommit: true, immediateAssay: true }); });
+    click('btn-relaxed-confirm-yes', () => {
+      if (!ui.focus.isInlineConfirmActive('relaxed-confirm') || !R.active || R.mode !== 'relaxed' || R.run !== relaxedConfirmRun) {
+        ui.focus.dismissInlineConfirm('owner_changed');
+        return;
+      }
+      ui.focus.dismissInlineConfirm('confirmed');
+      expireRound({ skipAutoCommit: true, immediateAssay: true });
+    });
     click('btn-relaxed-confirm-no', () => ui.focus.dismissInlineConfirm('cancel'));
     click('btn-pause-resume-rail', () => resumeRound('rail_button'));
-    click('btn-pause-daily-save', () => { if (R.mode === 'daily' && !R.isPracticeDaily) ui.requestPauseAction('daily_save_exit', { mode: 'daily', isPracticeDaily: false }); });
-    click('btn-pause-daily-finish', () => { if (R.mode === 'daily' && !R.isPracticeDaily) ui.requestPauseAction('daily_finish_early', { mode: 'daily', isPracticeDaily: false }); });
-    click('btn-pause-save-exit', () => { if (!(R.mode === 'daily' && !R.isPracticeDaily)) ui.requestPauseAction('save_exit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily) }); });
-    click('btn-pause-restart', () => ui.requestPauseAction('restart', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), dailyDate: R.dailyDate, claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
-    click('btn-pause-quit', () => ui.requestPauseAction('quit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
+    click('btn-pause-daily-save', () => {
+      if (R.mode === 'daily' && !R.isPracticeDaily) {
+        const run = R.run;
+        ui.requestPauseAction('daily_save_exit', { mode: 'daily', isPracticeDaily: false, runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && R.mode === 'daily' && !R.isPracticeDaily && ui.getScreen() === S.S08_PAUSED_VEILED) });
+      }
+    });
+    click('btn-pause-daily-finish', () => {
+      if (R.mode === 'daily' && !R.isPracticeDaily) {
+        const run = R.run;
+        ui.requestPauseAction('daily_finish_early', { mode: 'daily', isPracticeDaily: false, runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && R.mode === 'daily' && !R.isPracticeDaily && ui.getScreen() === S.S08_PAUSED_VEILED) });
+      }
+    });
+    click('btn-pause-save-exit', () => {
+      if (!(R.mode === 'daily' && !R.isPracticeDaily)) {
+        const run = R.run;
+        ui.requestPauseAction('save_exit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && ui.getScreen() === S.S08_PAUSED_VEILED) });
+      }
+    });
+    click('btn-pause-restart', () => {
+      const run = R.run;
+      ui.requestPauseAction('restart', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), dailyDate: R.dailyDate, claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs(), runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && ui.getScreen() === S.S08_PAUSED_VEILED) });
+    });
+    click('btn-pause-quit', () => {
+      const run = R.run;
+      ui.requestPauseAction('quit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs(), runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && ui.getScreen() === S.S08_PAUSED_VEILED) });
+    });
     click('btn-assay-title', () => returnToTitle());
     click('btn-copy-daily', () => { handleCopyDailySummary(); });
     click('btn-heartbreaker', () => { const w = $('btn-heartbreaker')?.getAttribute('data-word'); if (w) openAssayTarget({ word: w, tab: 'finds', focusRow: true }); });

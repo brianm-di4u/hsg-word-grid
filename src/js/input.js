@@ -865,6 +865,8 @@ export function createInputController(options = {}) {
 
   function handlePointerDown(e) {
     if (destroyed) return;
+    if (typeof callbacks.isHostDialogOpen === 'function' && callbacks.isHostDialogOpen()) return;
+    if (typeof callbacks.isInputBlocked === 'function' && callbacks.isInputBlocked()) return;
     if (e.pointerId != null && stalePointerIds.has(e.pointerId)) {
       stalePointerIds.delete(e.pointerId);
     }

@@ -1031,6 +1031,7 @@ export function createUiController(o = {}) {
   }
 
   function openPauseVeil(p = {}) {
+    focus.dismissInlineConfirm('owner_changed');
     const mode = p.mode || 'solo';
     const isOfficialDaily = mode === 'daily' && !p.isPracticeDaily;
     const isPracticeDaily = mode === 'daily' && Boolean(p.isPracticeDaily);
@@ -1067,7 +1068,7 @@ export function createUiController(o = {}) {
       cb.onPauseAction?.(act); return { confirmed: true, prompted: false };
     }
     const isPracticeDaily = Boolean(ctx.isPracticeDaily);
-    pendP = act;
+    pendP = { action: act, runId: ctx.runId ?? null, validate: typeof ctx.validate === 'function' ? ctx.validate : null };
     txt('pause-confirm-text', ctx.prompt || (act === 'daily_finish_early'
       ? (isPracticeDaily ? 'Finish this Practice Daily tray early and assay your words?' : 'Finish today’s official Daily Dig early and lock in your current words?')
       : act === 'restart'
@@ -1079,7 +1080,29 @@ export function createUiController(o = {}) {
       : act === 'restart' ? 'btn-pause-restart'
       : act === 'quit' ? 'btn-pause-quit'
       : 'btn-pause-save-exit');
-    focus.openInlineConfirm({ id: 'pause-confirm', containerEl: $('pause-inline-confirm'), returnFocusEl: $(returnFocusId), returnFocusId, initialFocusEl: $('btn-pause-confirm-no'), onDismiss: () => { hide('pause-inline-confirm', true); pendP = null; } });
+    const pauseBg = [
+      $('btn-pause-resume-rail'),
+      $('pause-rail')?.querySelector?.('[role="tablist"]'),
+      $('ppanel-controls')?.querySelector?.('.pause-actions'),
+      $('ppanel-options'),
+      $('ppanel-rules'),
+      $('hud-top'),
+      $('hud-trace-row'),
+      $('tray-stage'),
+      $('hud-deck'),
+    ].filter(Boolean);
+    focus.openInlineConfirm({
+      id: 'pause-confirm',
+      containerEl: $('pause-inline-confirm'),
+      backgroundEls: pauseBg,
+      ownerScreen: S.S08_PAUSED_VEILED,
+      ownerTabId: 'ptab-controls',
+      ownerRunId: ctx.runId ?? null,
+      returnFocusEl: $(returnFocusId),
+      returnFocusId,
+      initialFocusEl: $('btn-pause-confirm-no'),
+      onDismiss: () => { hide('pause-inline-confirm', true); pendP = null; },
+    });
     return { confirmed: false, prompted: true };
   }
 
@@ -1187,7 +1210,11 @@ export function createUiController(o = {}) {
     return spRet;
   }
 
-  const setSTab = (t) => { const k = t === 'howto' ? 'howto' : 'settings'; setGrp('s05-tabs', 'data-stab', k); hide('rpanel-howto', k !== 'howto'); hide('rpanel-settings', k !== 'settings'); };
+  const setSTab = (t) => {
+    const k = t === 'howto' ? 'howto' : 'settings';
+    focus.retireInlineConfirm({ tabId: `rtab-${k}` });
+    setGrp('s05-tabs', 'data-stab', k); hide('rpanel-howto', k !== 'howto'); hide('rpanel-settings', k !== 'settings');
+  };
   function openSettings(p = {}) {
     const fromPlay = layoutHud.getScreen() === S.S07_ACTIVE_PLAY;
     const tab = p.tab === 'howto' ? 'howto' : 'settings'; setSTab(tab);
@@ -1320,13 +1347,29 @@ export function createUiController(o = {}) {
       cb.onUiClick?.('btn-reset-save');
       pendingReset = null;
       hide('reset-inline-confirm', false);
-      focus.openInlineConfirm({ id: 'reset-confirm', containerEl: $('reset-inline-confirm'), initialFocusEl: $('btn-reset-confirm-no'), onDismiss: () => {
-        pendingReset = null;
-        hide('reset-inline-confirm', true);
-      } });
+      const resetBg = [
+        $('sheet-settings')?.querySelector?.('.sheet__head'),
+        $('s05-tabs'),
+        $('btn-reset-save'),
+        ...Array.from($('rpanel-settings')?.children || []).filter((ch) => !ch.classList?.contains?.('reset-zone')),
+      ].filter(Boolean);
+      focus.openInlineConfirm({
+        id: 'reset-confirm',
+        containerEl: $('reset-inline-confirm'),
+        backgroundEls: resetBg,
+        ownerScreen: S.S05_RULES_AND_SETTINGS,
+        ownerTabId: 'rtab-settings',
+        returnFocusEl: $('btn-reset-save'),
+        returnFocusId: 'btn-reset-save',
+        initialFocusEl: $('btn-reset-confirm-no'),
+        onDismiss: () => {
+          pendingReset = null;
+          hide('reset-inline-confirm', true);
+        },
+      });
     });
     onId('btn-reset-confirm-yes', async () => {
-      if (pendingReset || $('reset-inline-confirm')?.hasAttribute('hidden')) return;
+      if (pendingReset || !focus.isInlineConfirmActive('reset-confirm') || $('reset-inline-confirm')?.hasAttribute('hidden')) return;
       cb.onUiClick?.('btn-reset-confirm-yes');
       // Waiting for the writer is cancellable. Recheck this prompt under
       // the lock, then close it only after the live settings have changed.
@@ -1344,11 +1387,25 @@ export function createUiController(o = {}) {
       }
     });
     onId('btn-reset-confirm-no', () => { cb.onUiClick?.('btn-reset-confirm-no'); focus.dismissInlineConfirm('cancel'); });
-    onId('btn-pause-confirm-yes', () => { cb.onUiClick?.('btn-pause-confirm-yes'); const a = pendP; focus.dismissInlineConfirm('confirmed'); if (a) cb.onPauseAction?.(a); });
+    onId('btn-pause-confirm-yes', () => {
+      if (!focus.isInlineConfirmActive('pause-confirm') || !pendP) return;
+      const pending = pendP;
+      if (pending.validate && !pending.validate()) {
+        focus.dismissInlineConfirm('owner_changed');
+        return;
+      }
+      cb.onUiClick?.('btn-pause-confirm-yes');
+      focus.dismissInlineConfirm('confirmed');
+      cb.onPauseAction?.(pending.action);
+    });
     onId('btn-pause-confirm-no', () => { cb.onUiClick?.('btn-pause-confirm-no'); focus.dismissInlineConfirm('cancel'); });
 
     const pPairs = [['ptab-controls', 'ppanel-controls'], ['ptab-options', 'ppanel-options'], ['ptab-rules', 'ppanel-rules']];
-    for (const [tid] of pPairs) onId(tid, () => { cb.onUiClick?.(tid); for (const [t2, p2] of pPairs) { const on = t2 === tid; atr(t2, 'aria-selected', on ? 'true' : 'false'); atr(t2, 'tabindex', on ? '0' : '-1'); hide(p2, !on); } });
+    for (const [tid] of pPairs) onId(tid, () => {
+      focus.retireInlineConfirm({ tabId: tid });
+      cb.onUiClick?.(tid);
+      for (const [t2, p2] of pPairs) { const on = t2 === tid; atr(t2, 'aria-selected', on ? 'true' : 'false'); atr(t2, 'tabindex', on ? '0' : '-1'); hide(p2, !on); }
+    });
 
     for (const b of $('s03-mode-tabs')?.querySelectorAll?.('[data-mode-tab]') || []) on(b, 'click', () => { cb.onUiClick?.(b.id || 's03-mode-tab'); setup.mode = b.getAttribute('data-mode-tab'); syncDrawer(); });
     onId('opt-grid-4', () => { cb.onUiClick?.('opt-grid-4'); setup.gridSize = 4; syncDrawer(); }); onId('opt-grid-5', () => { cb.onUiClick?.('opt-grid-5'); setup.gridSize = 5; syncDrawer(); });
@@ -1366,6 +1423,12 @@ export function createUiController(o = {}) {
     on(doc, 'keydown', (ev) => {
       if (cb.isHostDialogOpen?.()) return;
       const cur = layoutHud.getScreen();
+      if (focus.isInlineConfirmActive() && ev.repeat && (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar')) {
+        ev.preventDefault?.();
+        ev.stopImmediatePropagation?.();
+        cb.onKeyConsumed?.(ev);
+        return;
+      }
       if ((cur === S.S09_EXPIRY_AUTO_COMMIT || cur === S.S10_ASSAY_BEAT1_2_SUMMARY || cur === S.S11_ASSAY_BEAT3_FORENSICS) && focus.shouldBlockExpiryKey(ev)) {
         ev.preventDefault?.(); ev.stopPropagation?.(); return;
       }
@@ -1397,13 +1460,18 @@ export function createUiController(o = {}) {
     on(doc, 'keyup', (ev) => focus.recordKeyUp(ev.key));
   }
 
+  function setScreen(n) {
+    focus.retireInlineConfirm({ screen: n });
+    return layoutHud.setScreen(n);
+  }
+
   function destroy() { cancelAllCeremonies(); focus.reset(); while (unbinds.length) { try { unbinds.pop()(); } catch {} } }
 
   return {
     layoutHud, focus, ceremony, getScreen: layoutHud.getScreen, getLayout: layoutHud.getLayout,
     getModeSetup: () => ({ ...setup }), getS06State: () => ({ ...s06 }), getAssaySnapshot: () => ({ ...snap }),
     setAssayForensicsMeta: (m = {}) => { Object.assign(snap, m); },
-    applyPreferences, applyViewportLayout: layoutHud.applyViewportLayout, setScreen: layoutHud.setScreen,
+    applyPreferences, applyViewportLayout: layoutHud.applyViewportLayout, setScreen,
     updateTracePreview: layoutHud.updateTracePreview, updateHudSlots: layoutHud.updateHudSlots,
     pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, pulseRankPromotion: layoutHud.pulseRankPromotion,
     pulseRivalPip: layoutHud.pulseRivalPip, applyRivalPipPose: layoutHud.applyRivalPipPose,
