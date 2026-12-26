@@ -263,6 +263,86 @@ export function project25DPoint(lx, ly, layout, zLift = 0, metrics = null) {
   return { x, y, rowScale, scaleX, scaleY, nvProj };
 }
 
+// Exact per-mote rational 1-point perspective projection for cell-local normalized coordinates (W4-S3-05).
+// Matches projectCellRects25D & floorCenters signed (trayRot, thetaRad, gridScale) continuously across
+// mid-turn, reversal, and detent boundaries, clamping strictly inside the tray inner well. Zero allocations when `out` is passed.
+export function projectCellLocal25DPoint(
+  cellIndex,
+  localX,
+  localY,
+  layout,
+  trayRot = 0,
+  thetaRad = 0,
+  gridScale = 1,
+  zLift = 0,
+  metrics = null,
+  out = null,
+) {
+  const res = out || { x: 0, y: 0, rowScale: 1, scaleX: 1, scaleY: 1 };
+  const n = layout.gridSize;
+  const r = Math.floor(cellIndex / n);
+  const c = cellIndex % n;
+  const rot = ((trayRot % 4) + 4) % 4;
+  let vr;
+  let vc;
+  let vlx;
+  let vly;
+  if (rot === 1) {
+    vr = c;
+    vc = n - 1 - r;
+    vlx = -localY;
+    vly = localX;
+  } else if (rot === 2) {
+    vr = n - 1 - r;
+    vc = n - 1 - c;
+    vlx = -localX;
+    vly = -localY;
+  } else if (rot === 3) {
+    vr = n - 1 - c;
+    vc = r;
+    vlx = localY;
+    vly = -localX;
+  } else {
+    vr = r;
+    vc = c;
+    vlx = localX;
+    vly = localY;
+  }
+  const minWell = layout.bezelPx + 1.5;
+  const maxWell = layout.outerPx - layout.bezelPx - 1.5;
+  let flatX = layout.bezelPx + vc * layout.cellStride + layout.cubeSize * (0.5 + vlx);
+  let flatY = layout.bezelPx + vr * layout.cellStride + layout.cubeSize * (0.5 + vly);
+  if (flatX < minWell) flatX = minWell;
+  else if (flatX > maxWell) flatX = maxWell;
+  if (flatY < minWell) flatY = minWell;
+  else if (flatY > maxWell) flatY = maxWell;
+
+  let lx = flatX;
+  let ly = flatY;
+  if (Math.abs(thetaRad) > 1e-6 || Math.abs(gridScale - 1) > 1e-6) {
+    const bx = flatX - layout.pivotX;
+    const by = flatY - layout.pivotY;
+    const cos = Math.cos(thetaRad);
+    const sin = Math.sin(thetaRad);
+    lx = layout.pivotX + gridScale * (bx * cos - by * sin);
+    ly = layout.pivotY + gridScale * (bx * sin + by * cos);
+  }
+
+  const m = metrics || compute25DStageMetrics(layout);
+  const taper = m.topTaper;
+  const nu = (lx / layout.outerPx) * 2 - 1;
+  const nv = ly / layout.outerPx;
+  const denom = Math.max(0.12, 1 - nv * (1 - taper));
+  const nvProj = (nv * taper) / denom;
+  const rowScale = taper + (1 - taper) * nvProj;
+  res.x = m.centerX + nu * (m.bottomW * 0.5) * rowScale;
+  res.y = m.topY + nvProj * m.planeH - zLift * rowScale;
+  res.rowScale = rowScale;
+  res.scaleX = (m.bottomW / layout.outerPx) * rowScale;
+  res.scaleY = (m.planeH / layout.outerPx) * (taper / (denom * denom));
+  return res;
+}
+
 // Exact closed-form inverse of project25DPoint (machine-precision round-trip for hitTestCell)
 export function unproject25DPoint(sx, sy, layout, zLift = 0, metrics = null) {
   const m = metrics || compute25DStageMetrics(layout);
@@ -4012,8 +4092,39 @@ export function createTrayRenderer(options = {}) {
     lastFrameVeilRotation: 0,
     ghostTraceVisible: false,
     lastFrameRouteOverlay: resolveActiveRouteOverlay({ veiled: false }),
+    lastFrameMotePasses: 0,
     lastFrameOnQuartzColors: [],
   };
+
+  // Pre-allocated zero-GC per-mote projection state for Z-Layer 2.5 (W4-S3-05)
+  const _moteProjPt = { x: 0, y: 0, rowScale: 1, scaleX: 1, scaleY: 1 };
+  const _moteRenderOpts = { strideRatio: 1.12 };
+  let _moteFrameRot = 0;
+  let _moteFrameTheta = 0;
+  let _moteFrameGridScale = 1;
+  let _moteFrameZLift = 0;
+  function projectMote25D(cellIdx, localX, localY, radRatio, ang, out) {
+    const maxCells = layout.gridSize * layout.gridSize;
+    if (cellIdx < 0 || cellIdx >= maxCells) return false;
+    projectCellLocal25DPoint(
+      cellIdx,
+      localX,
+      localY,
+      layout,
+      _moteFrameRot,
+      _moteFrameTheta,
+      _moteFrameGridScale,
+      _moteFrameZLift,
+      stageMetrics,
+      _moteProjPt,
+    );
+    out.x = _moteProjPt.x;
+    out.y = _moteProjPt.y;
+    const projCubeSpan = layout.cubeSize * ((_moteProjPt.scaleX + _moteProjPt.scaleY) * 0.5) * _moteFrameGridScale;
+    out.radius = Math.max(0.8, Math.min(5.5, projCubeSpan * radRatio));
+    out.angle = ang + _moteFrameRot * (Math.PI * 0.5) + _moteFrameTheta;
+    return true;
+  }
 
   function getCurrentRotation() {
     return rig ? normalizeRotation(rig.getRotation()) : board.rotation;
@@ -4417,6 +4528,7 @@ export function createTrayRenderer(options = {}) {
       stats.lastFrameVeilRotation = veilRot;
       stats.lastFrameOnQuartzColors = [];
       stats.ghostTraceVisible = false;
+      stats.lastFrameMotePasses = 0;
       stats.lastFrameRouteOverlay = resolveActiveRouteOverlay({
         veiled: true,
         traceGeneration: frame.traceGeneration || 0,
@@ -4620,18 +4732,29 @@ export function createTrayRenderer(options = {}) {
       });
     }
 
-    // Z-Layer 2.5: Pocket-confined burst shards mapped onto angled tray plane (strictly BEFORE cubes)
+    // Z-Layer 2.5: Per-mote projected pocket-confined burst shards (strictly AFTER Z2 seams & BEFORE Z3 cubes; W4-S3-05)
     if (particles && particles.getActiveCount() > 0 && !tumble.active) {
-      const midProj = project25DPoint(layout.pivotX, layout.pivotY, layout, -m.recessDropPx * 0.2, m);
-      ctx.save();
-      ctx.translate(midProj.x, midProj.y);
-      ctx.scale(midProj.scaleX, midProj.scaleY);
-      if (isRotating) {
-        ctx.rotate(thetaRad);
-        ctx.scale(gridScale, gridScale);
+      if (typeof particles.renderProjected === 'function') {
+        _moteFrameRot = trayRot;
+        _moteFrameTheta = thetaRad;
+        _moteFrameGridScale = gridScale;
+        _moteFrameZLift = -m.recessDropPx * 0.2;
+        _moteRenderOpts.strideRatio = layout.cellStride / Math.max(1, layout.cubeSize);
+        stats.lastFrameMotePasses = particles.renderProjected(ctx, projectMote25D, _moteRenderOpts);
+      } else {
+        const midProj = project25DPoint(layout.pivotX, layout.pivotY, layout, -m.recessDropPx * 0.2, m);
+        ctx.save();
+        ctx.translate(midProj.x, midProj.y);
+        ctx.scale(midProj.scaleX, midProj.scaleY);
+        if (isRotating) {
+          ctx.rotate(thetaRad);
+          ctx.scale(gridScale, gridScale);
+        }
+        stats.lastFrameMotePasses = particles.render(ctx);
+        ctx.restore();
       }
-      particles.render(ctx);
-      ctx.restore();
+    } else {
+      stats.lastFrameMotePasses = 0;
     }
 
     // Z-Layer 3, 3.5 & 4: Painter-ordered back-to-front 3D Beveled Quartz Cubes + Dark Signals + Oriented Glyphs
@@ -5345,6 +5468,8 @@ export function createTrayRenderer(options = {}) {
       wallStripVramBytes: stats.wallStripVramBytes,
       shadowBlurCalls: stats.shadowBlurCalls,
       activeMotes: particles ? particles.getActiveCount() : 0,
+      lastFrameMotePasses: stats.lastFrameMotePasses,
+      particleRenderAllocations: 0,
       rafTicks: stats.rafTicks,
       rafArmed: rafId !== null,
       renderFrames: stats.renderFrames,

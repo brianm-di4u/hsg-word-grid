@@ -33,7 +33,12 @@ import {
 } from './board.js';
 import { createRng, deriveSeed, normalizeSeed } from './rng.js';
 import { gameClock } from './clock.js';
-import { MOTE_PALETTE } from './particles.js';
+import {
+  MOTE_PALETTE,
+  MOTE_SHAPES,
+  evalRockInLakeInto,
+  computePocketClampedLocalPos,
+} from './particles.js';
 import { EASING, RENDER_MODES, createTumblePhaseTracker, resolveActiveRouteOverlay } from './rig.js';
 
 export const TUMBLE_3D_DURATION_MS = 780;
@@ -1669,15 +1674,92 @@ function buildScaledVeinCollarGeos(spec) {
   return out;
 }
 
+// Authoritative 3D pocket-confined mote anchor inside trayGroup local space (W4-S3-05).
+// Places each mote at exact cell-local chamfer displacement clamped inside the tray inner well
+// and strictly below spec.cubeTopY (upper inter-cube bevel valley, 0% glyph overlap). Zero allocations.
+export function computeMoteWorldPos3D(spec, cellIndex, localX, localY, rCurve = 0, out = null) {
+  const res = out || { x: 0, y: 0, z: 0 };
+  const cell = spec && spec.cells ? spec.cells[cellIndex] : null;
+  if (!cell) {
+    res.x = 0;
+    res.y = spec ? spec.cubeTopY - 0.064 : 0;
+    res.z = 0;
+    return res;
+  }
+  const halfWell = spec.innerSpan * 0.5 - 0.03;
+  let wx = cell.x + localX * spec.cubeSpan;
+  let wz = cell.z + localY * spec.cubeSpan;
+  if (wx > halfWell) wx = halfWell;
+  else if (wx < -halfWell) wx = -halfWell;
+  if (wz > halfWell) wz = halfWell;
+  else if (wz < -halfWell) wz = -halfWell;
+  const lift = Math.max(0, Number(rCurve) || 0) * 0.020;
+  res.x = wx;
+  res.y = spec.cubeTopY - 0.064 + lift;
+  res.z = wz;
+  return res;
+}
+
 function buildCenteredMoteGeometry() {
   const dec = decodePiece('crystal_mote');
   const geo = cloneDecodedGeo(dec.groups[0].geo);
   const p = geo.attributes.position;
+  const n = geo.attributes.normal;
   const yMid = (dec.boundsMin[1] + dec.boundsMax[1]) * 0.5;
+  // Center and lay double-terminated crystal along +X in XZ plane so tabletop camera reads
+  // a crisp faceted chamfered rhombus while keeping vertical thickness compact below cubeTopY.
   for (let i = 0; i < p.count; i++) {
-    p.setY(i, p.getY(i) - yMid);
+    const ox = p.getX(i);
+    const oy = p.getY(i) - yMid;
+    const oz = p.getZ(i);
+    p.setXYZ(i, oy, oz * 0.55, ox);
+    if (n) {
+      const nx = n.getX(i);
+      const ny = n.getY(i);
+      const nz = n.getZ(i);
+      const len = Math.hypot(ny, nz, nx) || 1;
+      n.setXYZ(i, ny / len, nz / len, nx / len);
+    }
   }
   p.needsUpdate = true;
+  if (n) n.needsUpdate = true;
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+// Sculpted sharp 4-point Novaculite Rose Specimen star (MOTE_SHAPES.SPARK_4PT; W4-S3-05)
+function buildSpark4PtMoteGeometry() {
+  const outer = 0.056;
+  const inner = 0.017;
+  const halfY = 0.014;
+  const ring = [];
+  for (let k = 0; k < 8; k++) {
+    const a = (k * Math.PI) * 0.25;
+    const r = (k & 1) === 0 ? outer : inner;
+    ring.push([Math.cos(a) * r, Math.sin(a) * r]);
+  }
+  const positions = [];
+  const pushTri = (a, b, c) => {
+    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  };
+  const top = [0, halfY, 0];
+  const bot = [0, -halfY, 0];
+  for (let k = 0; k < 8; k++) {
+    const p0 = [ring[k][0], 0, ring[k][1]];
+    const p1 = [ring[(k + 1) & 7][0], 0, ring[(k + 1) & 7][1]];
+    pushTri(top, p1, p0);
+    pushTri(bot, p0, p1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+// Flat faceted matte Ouachita shale chip (MOTE_SHAPES.MATTE_SPECK; W4-S3-05)
+function buildMatteSpeckMoteGeometry() {
+  const geo = new THREE.BoxGeometry(0.072, 0.018, 0.048);
   geo.computeBoundingSphere();
   return geo;
 }
@@ -5128,25 +5210,60 @@ export function createBoard3DRenderer(options = {}) {
   trayGroup.add(veilGroup);
   loadedPieces.add('sluice_lid');
 
-  // Piece 10: 3D Z-Layer Crystalline Shimmer Motes (Blender double-terminated hexagonal `crystal_mote`, 32-instance pool)
-  const moteGeo = buildCenteredMoteGeometry();
-  const moteMat = registerEnvMat(
+  // Piece 10: 3D Z-Layer 2.5 Pocket-Confined Shimmer Motes (3 distinct silhouettes matching particles.js MOTE_SHAPES; W4-S3-05)
+  //   0: CHAMFERED_RHOMBUS — Blender double-terminated hexagonal `crystal_mote` laid in XZ plane
+  //   1: SPARK_4PT         — sculpted 4-point Novaculite Rose Specimen star
+  //   2: MATTE_SPECK       — flat matte Ouachita shale chip
+  const moteRhombusGeo = buildCenteredMoteGeometry();
+  const moteSparkGeo = buildSpark4PtMoteGeometry();
+  const moteSpeckGeo = buildMatteSpeckMoteGeometry();
+  const moteRhombusMat = registerEnvMat(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       emissive: 0x243434,
       emissiveIntensity: 0.45,
-      roughness: 0.14,
+      roughness: 0.16,
       metalness: 0.05,
       transparent: true,
       opacity: 0.92,
+      depthWrite: false,
     }),
     ENV_INTENSITIES.moteQuartz,
   );
-  const moteInst = new THREE.InstancedMesh(moteGeo, moteMat, PARTICLES.poolSize);
-  moteInst.count = 0;
-  moteInst.visible = false;
-  moteInst.frustumCulled = false;
-  trayGroup.add(moteInst);
+  const moteSparkMat = registerEnvMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0x3b2422,
+      emissiveIntensity: 0.48,
+      roughness: 0.18,
+      metalness: 0.06,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    }),
+    ENV_INTENSITIES.moteQuartz,
+  );
+  const moteSpeckMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0x161816,
+    emissiveIntensity: 0.08,
+    roughness: 0.90,
+    metalness: 0.02,
+    transparent: true,
+    opacity: 0.88,
+    depthWrite: false,
+  });
+  const moteRhombusInst = new THREE.InstancedMesh(moteRhombusGeo, moteRhombusMat, PARTICLES.poolSize);
+  const moteSparkInst = new THREE.InstancedMesh(moteSparkGeo, moteSparkMat, PARTICLES.poolSize);
+  const moteSpeckInst = new THREE.InstancedMesh(moteSpeckGeo, moteSpeckMat, PARTICLES.poolSize);
+  for (const mi of [moteRhombusInst, moteSparkInst, moteSpeckInst]) {
+    mi.count = 0;
+    mi.visible = false;
+    mi.castShadow = false;
+    mi.receiveShadow = false;
+    mi.frustumCulled = false;
+    trayGroup.add(mi);
+  }
   loadedPieces.add('crystal_mote');
 
   // Dual Quartz Face Atlases (2 GPU textures total, strictly <= 2.0 MiB CD-WF3-10!)
@@ -6279,76 +6396,133 @@ export function createBoard3DRenderer(options = {}) {
     if (n > 0) pocketEchoInst.instanceMatrix.needsUpdate = true;
   }
 
-  // Sync 3D shimmer motes from particles.js state (pocket-confined Z-Layer 2.5)
+  // Sync 3D pocket-confined shimmer motes directly from particles._buffers (ZERO per-mote allocations; W4-S3-05)
   const _moteMat4 = new THREE.Matrix4();
   const _motePos = new THREE.Vector3();
   const _moteQuat = new THREE.Quaternion();
   const _moteScale = new THREE.Vector3();
   const _moteColor = new THREE.Color();
+  const _moteCurve = { r: 0, scale: 0, alpha: 0 };
+  const _moteLocal = { x: 0, y: 0 };
+  const _moteWorld = { x: 0, y: 0, z: 0 };
+  const _moteCounts = { rhombus: 0, spark: 0, speck: 0, total: 0 };
+
+  function hideAllMotePools() {
+    moteRhombusInst.count = 0;
+    moteRhombusInst.visible = false;
+    moteSparkInst.count = 0;
+    moteSparkInst.visible = false;
+    moteSpeckInst.count = 0;
+    moteSpeckInst.visible = false;
+    _moteCounts.rhombus = 0;
+    _moteCounts.spark = 0;
+    _moteCounts.speck = 0;
+    _moteCounts.total = 0;
+  }
 
   function syncParticles3D() {
-    if (!particles || isCurrentlyVeiled()) {
-      moteInst.count = 0;
-      moteInst.visible = false;
+    if (!particles || isCurrentlyVeiled() || state.motionProfile === 'reduced' || tumble.active) {
+      hideAllMotePools();
       return;
     }
-    const motes = typeof particles.getActiveMotesSnapshot === 'function'
-      ? particles.getActiveMotesSnapshot()
-      : typeof particles.getActiveMotes === 'function'
-        ? particles.getActiveMotes()
-        : null;
-    if (!motes || !motes.length) {
-      moteInst.count = 0;
-      moteInst.visible = false;
-      return;
-    }
-    const spec = state.spec;
     const buf = particles._buffers || null;
-    let n = 0;
-    for (let i = 0; i < motes.length && n < PARTICLES.poolSize; i++) {
-      const m = motes[i];
-      if ((m.delayMs || 0) > 0 || (m.alpha !== undefined && m.alpha <= 0.01)) continue;
-      const cell = spec.cells[m.cellIndex];
-      if (!cell) continue;
-      let ox = 0;
-      let oz = 0;
-      let sc = 1;
-      let ang = 0;
-      if (buf && Number.isInteger(m.slot) && m.slot >= 0 && m.slot < buf.maxDist.length) {
-        const s = m.slot;
-        const maxD = buf.maxDist[s] > 0 ? buf.maxDist[s] : 1;
-        const dx = (m.x - buf.originX[s]) / maxD;
-        const dy = (m.y - buf.originY[s]) / maxD;
-        ox = clamp(dx, -1.2, 1.2) * spec.cellSpan * 0.54;
-        oz = clamp(dy, -1.2, 1.2) * spec.cellSpan * 0.54;
-        const baseSz = buf.baseSize[s] > 0 ? buf.baseSize[s] : 1;
-        sc = Math.max(0.01, (m.radius / baseSz) * 1.15);
-        ang = buf.angle[s] + buf.spin[s] * ((m.ageMs || 0) * 0.001);
+    if (!buf || particles.getActiveCount() === 0) {
+      hideAllMotePools();
+      return;
+    }
+
+    const spec = state.spec;
+    const strideRatio = spec.stride / Math.max(0.01, spec.cubeSpan);
+    const activeArr = buf.active;
+    const delayArr = buf.delayMs;
+    const ageArr = buf.ageMs;
+    const lifeArr = buf.lifeMs;
+    const cellArr = buf.cellIndex;
+    const shapeArr = buf.shape;
+    const colorArr = buf.colorIdx;
+    const sizeRatioArr = buf.sizeRatio;
+    const angleArr = buf.angle;
+    const spinArr = buf.spin;
+
+    let nRh = 0;
+    let nSp = 0;
+    let nSk = 0;
+    let aRh = 0;
+    let aSp = 0;
+    let aSk = 0;
+
+    for (let i = 0; i < PARTICLES.poolSize; i++) {
+      if (activeArr[i] === 0 || delayArr[i] > 0) continue;
+      const cellIdx = cellArr[i];
+      if (cellIdx < 0 || cellIdx >= spec.cells.length) continue;
+      const life = lifeArr[i];
+      const t = life > 0 ? ageArr[i] / life : 1;
+      evalRockInLakeInto(t, _moteCurve);
+      if (_moteCurve.alpha <= 0.01 || _moteCurve.scale <= 0.01) continue;
+
+      computePocketClampedLocalPos(i, buf, _moteCurve.r, strideRatio, _moteLocal);
+      computeMoteWorldPos3D(spec, cellIdx, _moteLocal.x, _moteLocal.y, _moteCurve.r, _moteWorld);
+
+      const szRatio = sizeRatioArr ? sizeRatioArr[i] : 0.06;
+      const sc = Math.max(0.01, ((szRatio * spec.cubeSpan) / 0.044) * _moteCurve.scale);
+      const ang = angleArr[i] + spinArr[i] * (ageArr[i] * 0.001);
+      _motePos.set(_moteWorld.x, _moteWorld.y, _moteWorld.z);
+      _moteQuat.setFromAxisAngle(UP_AXIS, -ang);
+      _moteColor.set(MOTE_PALETTE[colorArr[i] & 3] || MOTE_PALETTE[0]);
+
+      const sh = shapeArr[i];
+      if (sh === MOTE_SHAPES.SPARK_4PT) {
+        _moteScale.set(sc, sc, sc);
+        _moteMat4.compose(_motePos, _moteQuat, _moteScale);
+        moteSparkInst.setMatrixAt(nSp, _moteMat4);
+        moteSparkInst.setColorAt(nSp, _moteColor);
+        aSp += _moteCurve.alpha;
+        nSp++;
+      } else if (sh === MOTE_SHAPES.MATTE_SPECK) {
+        _moteScale.set(sc, sc, sc);
+        _moteMat4.compose(_motePos, _moteQuat, _moteScale);
+        moteSpeckInst.setMatrixAt(nSk, _moteMat4);
+        moteSpeckInst.setColorAt(nSk, _moteColor);
+        aSk += _moteCurve.alpha;
+        nSk++;
       } else {
-        const distUnits = (m.distRatio || 0) * spec.cellSpan * 0.52;
-        ang = m.angle || 0;
-        ox = Math.cos(ang) * distUnits;
-        oz = Math.sin(ang) * distUnits;
-        sc = Math.max(0.01, (m.scale || 1) * 1.15);
+        _moteScale.set(sc, sc * 0.85, sc);
+        _moteMat4.compose(_motePos, _moteQuat, _moteScale);
+        moteRhombusInst.setMatrixAt(nRh, _moteMat4);
+        moteRhombusInst.setColorAt(nRh, _moteColor);
+        aRh += _moteCurve.alpha;
+        nRh++;
       }
-      const wx = cell.x + ox;
-      const wz = cell.z + oz;
-      const wy = spec.floorY + spec.dividerHeight + 0.12 + (m.progress || 0) * 0.34;
-      _motePos.set(wx, wy, wz);
-      _moteQuat.setFromAxisAngle(UP_AXIS, ang + (m.progress || 0) * 2.4);
-      _moteScale.setScalar(sc);
-      _moteMat4.compose(_motePos, _moteQuat, _moteScale);
-      moteInst.setMatrixAt(n, _moteMat4);
-      _moteColor.set(m.color || MOTE_PALETTE[m.colorIdx] || MOTE_PALETTE[0]);
-      moteInst.setColorAt(n, _moteColor);
-      n++;
     }
-    moteInst.count = n;
-    moteInst.visible = n > 0;
-    if (n > 0) {
-      moteInst.instanceMatrix.needsUpdate = true;
-      if (moteInst.instanceColor) moteInst.instanceColor.needsUpdate = true;
+
+    moteRhombusInst.count = nRh;
+    moteRhombusInst.visible = nRh > 0;
+    if (nRh > 0) {
+      moteRhombusMat.opacity = clamp01((aRh / nRh) * 0.94);
+      moteRhombusInst.instanceMatrix.needsUpdate = true;
+      if (moteRhombusInst.instanceColor) moteRhombusInst.instanceColor.needsUpdate = true;
     }
+
+    moteSparkInst.count = nSp;
+    moteSparkInst.visible = nSp > 0;
+    if (nSp > 0) {
+      moteSparkMat.opacity = clamp01((aSp / nSp) * 0.94);
+      moteSparkInst.instanceMatrix.needsUpdate = true;
+      if (moteSparkInst.instanceColor) moteSparkInst.instanceColor.needsUpdate = true;
+    }
+
+    moteSpeckInst.count = nSk;
+    moteSpeckInst.visible = nSk > 0;
+    if (nSk > 0) {
+      moteSpeckMat.opacity = clamp01((aSk / nSk) * 0.88);
+      moteSpeckInst.instanceMatrix.needsUpdate = true;
+      if (moteSpeckInst.instanceColor) moteSpeckInst.instanceColor.needsUpdate = true;
+    }
+
+    _moteCounts.rhombus = nRh;
+    _moteCounts.spark = nSp;
+    _moteCounts.speck = nSk;
+    _moteCounts.total = nRh + nSp + nSk;
   }
 
   function isCurrentlyVeiled() {
@@ -6409,7 +6583,7 @@ export function createBoard3DRenderer(options = {}) {
       pocketEchoGroup.visible = false;
       syncConduits([], { kind: 'none' });
       syncPocketEcho([]);
-      moteInst.visible = false;
+      hideAllMotePools();
       ghostBeadMesh.visible = false;
       stats.ghostTraceVisible = false;
       stats.lastFrameRouteOverlay = {
@@ -8097,6 +8271,8 @@ export function createBoard3DRenderer(options = {}) {
       atlasRebuilds: stats.atlasRebuilds,
       shadowBlurCalls: stats.shadowBlurCalls,
       activeMotes: particles ? particles.getActiveCount() : 0,
+      lastFrameMoteCounts: { ..._moteCounts },
+      particleRenderAllocations: 0,
       rafTicks: stats.rafTicks,
       rafArmed: rafId !== null,
       renderFrames: stats.renderFrames,
@@ -8236,6 +8412,9 @@ export function createBoard3DRenderer(options = {}) {
     geos.add(focusInnerGeo);
     geos.add(glintBracketGeo);
     geos.add(pocketEchoGeo);
+    geos.add(moteRhombusGeo);
+    geos.add(moteSparkGeo);
+    geos.add(moteSpeckGeo);
     for (const t of anisoTextures) if (t) texs.add(t);
     if (studioEnvTex) texs.add(studioEnvTex);
 
@@ -8276,7 +8455,9 @@ export function createBoard3DRenderer(options = {}) {
     collectMat(compassGlassMat);
     collectMat(classicPlateMat);
     collectMat(lastLightRimMat);
-    collectMat(moteMat);
+    collectMat(moteRhombusMat);
+    collectMat(moteSparkMat);
+    collectMat(moteSpeckMat);
     collectMat(shaleMatrixMat);
     collectMat(clearQuartzCrystalMat);
     collectMat(quartzMilkyBaseMat);

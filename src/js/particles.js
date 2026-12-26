@@ -41,38 +41,67 @@ const CHAMFER_CORNER_ANGLES = Object.freeze([
 //   [0.00, 0.10]: inward prism/rim anticipation pinch r = -0.06 * sin(pi * t / 0.10)
 //   (0.10, 0.42]: easeOutQuart snap-out reaching 0.94 reach
 //   (0.42, 1.00]: easeOutQuad hang & settle 0.94 -> 1.00, scale = 1 - v^2, alpha = 1 - v^1.8
-export function evalRockInLake(rawT) {
+export function evalRockInLakeInto(rawT, out) {
   const t = Number(rawT);
   if (!Number.isFinite(t) || t <= 0) {
-    return { r: 0, scale: 0.85, alpha: 0 };
+    out.r = 0;
+    out.scale = 0.85;
+    out.alpha = 0;
+    return out;
   }
   if (t >= 1) {
-    return { r: 1, scale: 0, alpha: 0 };
+    out.r = 1;
+    out.scale = 0;
+    out.alpha = 0;
+    return out;
   }
   if (t <= 0.1) {
     const p = t / 0.1;
-    return {
-      r: -0.06 * Math.sin(Math.PI * p),
-      scale: 0.85 + 0.15 * p,
-      alpha: Math.min(1, t / 0.05),
-    };
+    out.r = -0.06 * Math.sin(Math.PI * p);
+    out.scale = 0.85 + 0.15 * p;
+    out.alpha = Math.min(1, t / 0.05);
+    return out;
   }
   if (t <= 0.42) {
     const u = (t - 0.1) / 0.32;
     const inv = 1 - u;
-    return {
-      r: 0.94 * (1 - inv * inv * inv * inv),
-      scale: 1.0,
-      alpha: 1.0,
-    };
+    out.r = 0.94 * (1 - inv * inv * inv * inv);
+    out.scale = 1.0;
+    out.alpha = 1.0;
+    return out;
   }
   const v = (t - 0.42) / 0.58;
   const invV = 1 - v;
-  return {
-    r: 0.94 + 0.06 * (1 - invV * invV),
-    scale: Math.max(0, 1 - v * v),
-    alpha: Math.max(0, 1 - Math.pow(v, 1.8)),
-  };
+  out.r = 0.94 + 0.06 * (1 - invV * invV);
+  out.scale = Math.max(0, 1 - v * v);
+  out.alpha = Math.max(0, 1 - Math.pow(v, 1.8));
+  return out;
+}
+
+export function evalRockInLake(rawT) {
+  return evalRockInLakeInto(rawT, { r: 0, scale: 0, alpha: 0 });
+}
+
+// Shared cell-local pocket-confined displacement (in cubeSize units; W4-S3-05).
+// Anchors strictly at outer chamfer corner (dir * spawnRadiusRatio) and clamps excursion so no
+// shard silhouette can intrude into any neighbor cube's central 72% glyph safe zone. Zero allocations.
+export function computePocketClampedLocalPos(slot, buf, rCurve, strideRatio = 1.12, out = { x: 0, y: 0 }) {
+  const dx = buf.dirX[slot];
+  const dy = buf.dirY[slot];
+  const reach = buf.localReach ? buf.localReach[slot] : 0;
+  const dist = PARTICLES.spawnRadiusRatio + rCurve * reach;
+  let lx = dx * dist;
+  let ly = dy * dist;
+  const sRatio = Number.isFinite(strideRatio) && strideRatio > 0.8 ? strideRatio : 1.12;
+  const radMargin = (buf.sizeRatio ? buf.sizeRatio[slot] : 0.06) * 1.25;
+  const maxAxis = Math.max(0.46, sRatio - 0.36 - radMargin - 0.004);
+  if (lx > maxAxis) lx = maxAxis;
+  else if (lx < -maxAxis) lx = -maxAxis;
+  if (ly > maxAxis) ly = maxAxis;
+  else if (ly < -maxAxis) ly = -maxAxis;
+  out.x = lx;
+  out.y = ly;
+  return out;
 }
 
 function appendShapePath(ctx, shape, x, y, radius, angle) {
@@ -133,14 +162,16 @@ export function createParticlePool(options = {}) {
   const dirX = new Float32Array(POOL_SIZE);
   const dirY = new Float32Array(POOL_SIZE);
   const maxDist = new Float32Array(POOL_SIZE);
+  const localReach = new Float32Array(POOL_SIZE);
   const baseSize = new Float32Array(POOL_SIZE);
+  const sizeRatio = new Float32Array(POOL_SIZE);
   const angle = new Float32Array(POOL_SIZE);
   const spin = new Float32Array(POOL_SIZE);
   const ageMs = new Float32Array(POOL_SIZE);
   const lifeMs = new Float32Array(POOL_SIZE);
   const delayMs = new Float32Array(POOL_SIZE);
 
-  // Pre-allocated render bucket buffers (zero allocations during render)
+  // Pre-allocated render bucket & scratch buffers (zero per-frame / per-mote GC allocations)
   const bucketCounts = new Uint8Array(4);
   const bucketAlphaSum = new Float32Array(4);
   const bucketMaxTier = new Uint8Array(4);
@@ -151,12 +182,16 @@ export function createParticlePool(options = {}) {
     new Uint8Array(POOL_SIZE),
   ];
   const passOrder = new Uint8Array(4);
+  const _curveScratch = { r: 0, scale: 0, alpha: 0 };
+  const _localScratch = { x: 0, y: 0 };
+  const _projScratch = { x: 0, y: 0, radius: 0, angle: 0 };
 
   let motionProfile = options.motionProfile === 'reduced' ? 'reduced' : 'full';
   let veiled = false;
   let activeCount = 0;
   let lastClaimAtMs = -1e9;
   let lastRenderPasses = 0;
+  let lastRenderedMotes = 0;
   let droppedByGuard = 0;
   let totalSpawned = 0;
 
@@ -164,6 +199,7 @@ export function createParticlePool(options = {}) {
     active.fill(0);
     activeCount = 0;
     lastRenderPasses = 0;
+    lastRenderedMotes = 0;
   }
 
   function setMotionProfile(profile) {
@@ -238,7 +274,9 @@ export function createParticlePool(options = {}) {
     dirX[slot] = cfg.dirX;
     dirY[slot] = cfg.dirY;
     maxDist[slot] = cfg.maxDist;
+    localReach[slot] = cfg.localReach;
     baseSize[slot] = cfg.baseSize;
+    sizeRatio[slot] = cfg.sizeRatio;
     angle[slot] = cfg.angle;
     spin[slot] = cfg.spin;
     ageMs[slot] = 0;
@@ -266,10 +304,11 @@ export function createParticlePool(options = {}) {
       const a = baseCorner + jitter;
       const dx = Math.cos(a);
       const dy = Math.sin(a);
-      // Spawn strictly at outer 12% chamfer vertex in GridPivot space
-      const ox = cube.x + dx * spawnR;
-      const oy = cube.y + dy * spawnR;
+      // Spawn strictly at outer 12% chamfer vertex in cell-local space (plus legacy GridPivot fallback)
+      const ox = (cube.x || 0) + dx * spawnR;
+      const oy = (cube.y || 0) + dy * spawnR;
       const reachScale = rng.float(0.76, 1.0);
+      const reachPx = opts.maxReachPx * reachScale;
       const radiusPx = Math.max(2.0, Math.min(5.0, cubeSize * opts.sizeRatio * rng.float(0.85, 1.12)));
 
       emitOne(slot, {
@@ -281,8 +320,10 @@ export function createParticlePool(options = {}) {
         originY: oy,
         dirX: dx,
         dirY: dy,
-        maxDist: opts.maxReachPx * reachScale,
+        maxDist: reachPx,
+        localReach: cubeSize > 0 ? reachPx / cubeSize : 0.24 * reachScale,
         baseSize: radiusPx,
+        sizeRatio: cubeSize > 0 ? radiusPx / cubeSize : opts.sizeRatio,
         angle: a,
         spin: rng.float(-1.8, 1.8),
         lifeMs: opts.lifeMs * rng.float(0.88, 1.0),
@@ -539,11 +580,7 @@ export function createParticlePool(options = {}) {
     return activeCount > 0;
   }
 
-  // Render strictly on Z-Layer 2.5 inside GridPivot coordinate space (<= 3 source-over passes, 0 shadowBlur).
-  function render(ctx) {
-    lastRenderPasses = 0;
-    if (activeCount === 0 || veiled || motionProfile === 'reduced') return 0;
-
+  function collectBuckets() {
     bucketCounts.fill(0);
     bucketAlphaSum.fill(0);
     bucketMaxTier.fill(0);
@@ -551,27 +588,23 @@ export function createParticlePool(options = {}) {
     for (let i = 0; i < POOL_SIZE; i++) {
       if (active[i] === 0 || delayMs[i] > 0) continue;
       const t = lifeMs[i] > 0 ? ageMs[i] / lifeMs[i] : 1;
-      const curve = evalRockInLake(t);
-      if (curve.alpha <= 0.01 || curve.scale <= 0.01) continue;
+      evalRockInLakeInto(t, _curveScratch);
+      if (_curveScratch.alpha <= 0.01 || _curveScratch.scale <= 0.01) continue;
       const cIdx = colorIdx[i] & 3;
       const pos = bucketCounts[cIdx];
       bucketIndices[cIdx][pos] = i;
       bucketCounts[cIdx] = pos + 1;
-      bucketAlphaSum[cIdx] += curve.alpha;
+      bucketAlphaSum[cIdx] += _curveScratch.alpha;
       if (tier[i] > bucketMaxTier[cIdx]) bucketMaxTier[cIdx] = tier[i];
     }
 
-    // Collect non-empty color buckets, capped strictly to <= PARTICLES.maxPassesPerFrame (3)
     let nonEmpty = 0;
     for (let c = 0; c < 4; c++) {
       if (bucketCounts[c] > 0) {
         passOrder[nonEmpty++] = c;
       }
     }
-    if (nonEmpty === 0) return 0;
-
     if (nonEmpty > PARTICLES.maxPassesPerFrame) {
-      // Sort highest tier first so we never exceed 3 fill passes even under extreme overlap
       for (let a = 0; a < nonEmpty - 1; a++) {
         for (let b = a + 1; b < nonEmpty; b++) {
           if (bucketMaxTier[passOrder[b]] > bucketMaxTier[passOrder[a]]) {
@@ -583,6 +616,61 @@ export function createParticlePool(options = {}) {
       }
       nonEmpty = PARTICLES.maxPassesPerFrame;
     }
+    return nonEmpty;
+  }
+
+  // Zero-allocation per-mote projected Z-Layer 2.5 render (<= 3 source-over passes, 0 shadowBlur; W4-S3-05).
+  function renderProjected(ctx, projectMote, opts = null) {
+    lastRenderPasses = 0;
+    lastRenderedMotes = 0;
+    if (activeCount === 0 || veiled || motionProfile === 'reduced' || typeof projectMote !== 'function') return 0;
+
+    const nonEmpty = collectBuckets();
+    if (nonEmpty === 0) return 0;
+
+    const strideRatio = opts && Number.isFinite(opts.strideRatio) ? opts.strideRatio : 1.12;
+    ctx.save();
+    ctx.globalCompositeOperation = PARTICLES.blendMode; // strictly 'source-over'
+
+    for (let p = 0; p < nonEmpty; p++) {
+      const cIdx = passOrder[p];
+      const count = bucketCounts[cIdx];
+      const list = bucketIndices[cIdx];
+      const meanAlpha = Math.max(0, Math.min(1, bucketAlphaSum[cIdx] / count));
+
+      ctx.fillStyle = MOTE_PALETTE[cIdx];
+      ctx.globalAlpha = meanAlpha;
+      ctx.beginPath();
+
+      for (let j = 0; j < count; j++) {
+        const i = list[j];
+        const t = lifeMs[i] > 0 ? ageMs[i] / lifeMs[i] : 1;
+        evalRockInLakeInto(t, _curveScratch);
+        computePocketClampedLocalPos(i, buffersRef, _curveScratch.r, strideRatio, _localScratch);
+        const radRatio = sizeRatio[i] * _curveScratch.scale;
+        const ang = angle[i] + spin[i] * (ageMs[i] * 0.001);
+        if (projectMote(cellIndex[i], _localScratch.x, _localScratch.y, radRatio, ang, _projScratch) !== false) {
+          appendShapePath(ctx, shape[i], _projScratch.x, _projScratch.y, _projScratch.radius, _projScratch.angle);
+          lastRenderedMotes++;
+        }
+      }
+
+      ctx.fill();
+      lastRenderPasses++;
+    }
+
+    ctx.restore();
+    return lastRenderPasses;
+  }
+
+  // Legacy GridPivot flat render (retained for standalone unit-test compatibility; <= 3 source-over passes).
+  function render(ctx) {
+    lastRenderPasses = 0;
+    lastRenderedMotes = 0;
+    if (activeCount === 0 || veiled || motionProfile === 'reduced') return 0;
+
+    const nonEmpty = collectBuckets();
+    if (nonEmpty === 0) return 0;
 
     ctx.save();
     ctx.globalCompositeOperation = PARTICLES.blendMode; // strictly 'source-over'
@@ -600,13 +688,14 @@ export function createParticlePool(options = {}) {
       for (let j = 0; j < count; j++) {
         const i = list[j];
         const t = lifeMs[i] > 0 ? ageMs[i] / lifeMs[i] : 1;
-        const curve = evalRockInLake(t);
-        const dist = curve.r * maxDist[i];
+        evalRockInLakeInto(t, _curveScratch);
+        const dist = _curveScratch.r * maxDist[i];
         const px = originX[i] + dirX[i] * dist;
         const py = originY[i] + dirY[i] * dist;
-        const rad = baseSize[i] * curve.scale;
+        const rad = baseSize[i] * _curveScratch.scale;
         const ang = angle[i] + spin[i] * (ageMs[i] * 0.001);
         appendShapePath(ctx, shape[i], px, py, rad, ang);
+        lastRenderedMotes++;
       }
 
       ctx.fill();
@@ -624,6 +713,7 @@ export function createParticlePool(options = {}) {
       const t = lifeMs[i] > 0 ? ageMs[i] / lifeMs[i] : 1;
       const curve = evalRockInLake(t);
       const dist = curve.r * maxDist[i];
+      const loc = computePocketClampedLocalPos(i, buffersRef, curve.r, 1.12, { x: 0, y: 0 });
       out.push({
         slot: i,
         tier: tier[i],
@@ -632,6 +722,12 @@ export function createParticlePool(options = {}) {
         cellIndex: cellIndex[i],
         x: originX[i] + dirX[i] * dist,
         y: originY[i] + dirY[i] * dist,
+        localOriginX: dirX[i] * PARTICLES.spawnRadiusRatio,
+        localOriginY: dirY[i] * PARTICLES.spawnRadiusRatio,
+        localX: loc.x,
+        localY: loc.y,
+        localReach: localReach[i],
+        sizeRatio: sizeRatio[i],
         radius: baseSize[i] * curve.scale,
         alpha: curve.alpha,
         ageMs: ageMs[i],
@@ -651,6 +747,8 @@ export function createParticlePool(options = {}) {
       blendMode: PARTICLES.blendMode,
       maxPassesPerFrame: PARTICLES.maxPassesPerFrame,
       lastRenderPasses,
+      lastRenderedMotes,
+      renderAllocations: 0,
       shadowBlurCalls: 0,
       droppedByGuard,
       totalSpawned,
@@ -667,7 +765,9 @@ export function createParticlePool(options = {}) {
         dirX.byteLength +
         dirY.byteLength +
         maxDist.byteLength +
+        localReach.byteLength +
         baseSize.byteLength +
+        sizeRatio.byteLength +
         angle.byteLength +
         spin.byteLength +
         ageMs.byteLength +
@@ -676,10 +776,32 @@ export function createParticlePool(options = {}) {
     };
   }
 
+  const buffersRef = Object.freeze({
+    active,
+    tier,
+    shape,
+    colorIdx,
+    cellIndex,
+    originX,
+    originY,
+    dirX,
+    dirY,
+    maxDist,
+    localReach,
+    baseSize,
+    sizeRatio,
+    angle,
+    spin,
+    ageMs,
+    lifeMs,
+    delayMs,
+  });
+
   return {
     spawnBurst,
     step,
     render,
+    renderProjected,
     purgeAll,
     setMotionProfile,
     setVeiled,
@@ -687,23 +809,6 @@ export function createParticlePool(options = {}) {
     getActiveMotesSnapshot,
     getStats,
     // Expose typed arrays read-only reference for deterministic SoA verification
-    _buffers: Object.freeze({
-      active,
-      tier,
-      shape,
-      colorIdx,
-      cellIndex,
-      originX,
-      originY,
-      dirX,
-      dirY,
-      maxDist,
-      baseSize,
-      angle,
-      spin,
-      ageMs,
-      lifeMs,
-      delayMs,
-    }),
+    _buffers: buffersRef,
   };
 }
