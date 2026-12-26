@@ -1030,7 +1030,7 @@ export function scheduleMusicRange(ctx, graph, startBar, endBar, stateId, opts =
 }
 
 // ── Shared Open-Air Ambience Bed Builder (Strictly <= 750 Hz, 0% Active Water) ──
-function createAmbienceNodes(ctx, graph, ambId, startTime, durationSec, rng) {
+function createAmbienceNodes(ctx, graph, ambId, startTime, durationSec, rng, destBusOverride = null) {
   const canonical = resolveAudioTarget(ambId).id;
   const nodes = [];
   const end = durationSec ? startTime + durationSec : null;
@@ -1043,7 +1043,7 @@ function createAmbienceNodes(ctx, graph, ambId, startTime, durationSec, rng) {
     const g = makeGain(ctx, level, null);
     src.connect(flt);
     flt.connect(g);
-    graph.routeVoice(g, { bus: 'ambience', pan });
+    graph.routeVoice(g, destBusOverride ? { bus: 'ambience', pan, destBusOverride } : { bus: 'ambience', pan });
     src.start(startTime, rng.float(0, 1.8));
     if (end) src.stop(end + 0.05);
     nodes.push(src, flt, g);
@@ -1836,12 +1836,25 @@ export async function renderAudioOffline(name, seconds = 2.0, wantWav = false, o
   const modalRef = { idx: -1 };
   let built = { formBars: 0, distinctBars: 0, pitches: 0, notes: 0 };
 
+  const cutAtSec = Number.isFinite(Number(opts.cutAtSec)) && Number(opts.cutAtSec) > 0 && Number(opts.cutAtSec) < durSec
+    ? Number(opts.cutAtSec)
+    : null;
+  const cutFadeSec = Math.max(0.004, Math.min(AUDIO.suspendRampMs / 1000, Number(opts.cutFadeSec) || 0.009));
+  const offlineVoices = [];
+  const offlineAmbNodes = [];
+  const genPlain = cutAtSec !== null ? makeGain(oc, 1.0, graph.buses.music) : null;
+  const genString = cutAtSec !== null ? makeGain(oc, 1.0, graph.buses.musicString) : null;
+  const genAmb = cutAtSec !== null ? makeGain(oc, 1.0, graph.buses.ambience) : null;
+  const offlineTracker = cutAtSec !== null
+    ? { voices: offlineVoices, playGen: 1, plainDest: genPlain, stringDest: genString }
+    : null;
+
   if (target.kind === 'mix') {
     if (target.id === 'mix:act3-bridge-specimen') {
       const cfg = getMusicScoreConfig('STATE_LAST_LIGHT', mergedOpts);
       const bars = Math.max(1, Math.ceil(durSec / ((60 / cfg.bpm) * 4)) + 1);
-      built = scheduleMusicRange(oc, graph, 0, bars, 'STATE_LAST_LIGHT', { ...mergedOpts, rng, maxEndTime: durSec });
-      createAmbienceNodes(oc, graph, 'active_sluice', 0, Math.min(0.4, durSec), rng);
+      built = scheduleMusicRange(oc, graph, 0, bars, 'STATE_LAST_LIGHT', { ...mergedOpts, rng, maxEndTime: durSec, musicTracker: offlineTracker });
+      offlineAmbNodes.push(...createAmbienceNodes(oc, graph, 'active_sluice', 0, Math.min(0.4, durSec), rng, genAmb));
       playCueOnGraph(oc, graph, 'claim_bridge_3x', 0.05, mergedOpts, rng, modalRef);
       playCueOnGraph(oc, graph, 'claim_specimen_bonus', 0.145, mergedOpts, rng, modalRef);
       playCueOnGraph(oc, graph, 'assay_rank_up', 0.23, { ...mergedOpts, tier: 5 }, rng, modalRef);
@@ -1852,8 +1865,8 @@ export async function renderAudioOffline(name, seconds = 2.0, wantWav = false, o
     } else if (target.id === 'mix:act3-rival-strikethrough') {
       const cfg = getMusicScoreConfig('STATE_LAST_LIGHT', { ...mergedOpts, rivalId: mergedOpts.rivalId || 'mercer' });
       const bars = Math.max(1, Math.ceil(durSec / ((60 / cfg.bpm) * 4)) + 1);
-      built = scheduleMusicRange(oc, graph, 0, bars, 'STATE_LAST_LIGHT', { ...mergedOpts, rivalId: mergedOpts.rivalId || 'mercer', rng, maxEndTime: durSec });
-      createAmbienceNodes(oc, graph, 'assay_porch', 0, durSec, rng);
+      built = scheduleMusicRange(oc, graph, 0, bars, 'STATE_LAST_LIGHT', { ...mergedOpts, rivalId: mergedOpts.rivalId || 'mercer', rng, maxEndTime: durSec, musicTracker: offlineTracker });
+      offlineAmbNodes.push(...createAmbienceNodes(oc, graph, 'assay_porch', 0, durSec, rng, genAmb));
       playCueOnGraph(oc, graph, 'round_end_resolve', 0.02, mergedOpts, rng, modalRef);
       playCueOnGraph(oc, graph, 'rival_claim_pip', 0.06, { ...mergedOpts, pan: 0.55 }, rng, modalRef);
       for (let i = 0; i < AUDIO.beat1BMaxAudioTicks; i++) {
@@ -1868,9 +1881,9 @@ export async function renderAudioOffline(name, seconds = 2.0, wantWav = false, o
       // specimen + rank-up + escapement + rival showdown + Beat 1B + music + ambience)
       const cfg = getMusicScoreConfig('STATE_LAST_LIGHT', { ...mergedOpts, rivalId: mergedOpts.rivalId || 'mercer' });
       const bars = Math.max(1, Math.ceil(durSec / ((60 / cfg.bpm) * 4)) + 1);
-      built = scheduleMusicRange(oc, graph, 0, bars, 'STATE_LAST_LIGHT', { ...mergedOpts, rivalId: mergedOpts.rivalId || 'mercer', rng, maxEndTime: durSec });
-      createAmbienceNodes(oc, graph, 'active_sluice', 0, Math.min(0.6, durSec), rng);
-      createAmbienceNodes(oc, graph, 'assay_porch', 0, durSec, rng);
+      built = scheduleMusicRange(oc, graph, 0, bars, 'STATE_LAST_LIGHT', { ...mergedOpts, rivalId: mergedOpts.rivalId || 'mercer', rng, maxEndTime: durSec, musicTracker: offlineTracker });
+      offlineAmbNodes.push(...createAmbienceNodes(oc, graph, 'active_sluice', 0, Math.min(0.6, durSec), rng, genAmb));
+      offlineAmbNodes.push(...createAmbienceNodes(oc, graph, 'assay_porch', 0, durSec, rng, genAmb));
       playCueOnGraph(oc, graph, 'claim_vein_2x', 0.04, mergedOpts, rng, modalRef);
       playCueOnGraph(oc, graph, 'claim_specimen_bonus', 0.055, mergedOpts, rng, modalRef);
       playCueOnGraph(oc, graph, 'claim_bridge_3x', 0.06, mergedOpts, rng, modalRef);
@@ -1895,9 +1908,9 @@ export async function renderAudioOffline(name, seconds = 2.0, wantWav = false, o
         if (sub.kind === 'music') {
           const cfg = getMusicScoreConfig(sub.id, mergedOpts);
           const bars = Math.max(1, Math.ceil(durSec / ((60 / cfg.bpm) * 4)) + 1);
-          built = scheduleMusicRange(oc, graph, 0, bars, sub.id, { ...mergedOpts, rng, maxEndTime: durSec });
+          built = scheduleMusicRange(oc, graph, 0, bars, sub.id, { ...mergedOpts, rng, maxEndTime: durSec, musicTracker: offlineTracker });
         } else if (sub.kind === 'ambience') {
-          createAmbienceNodes(oc, graph, sub.id, 0, durSec, rng);
+          offlineAmbNodes.push(...createAmbienceNodes(oc, graph, sub.id, 0, durSec, rng, genAmb));
         } else {
           playCueOnGraph(oc, graph, sub.id, at, mergedOpts, rng, modalRef);
         }
@@ -1907,20 +1920,88 @@ export async function renderAudioOffline(name, seconds = 2.0, wantWav = false, o
     const cfg = getMusicScoreConfig(target.id, mergedOpts);
     const barSec = (60 / cfg.bpm) * 4;
     const totalBars = Math.max(1, Math.ceil(durSec / barSec) + 1);
-    built = scheduleMusicRange(oc, graph, 0, totalBars, target.id, { ...mergedOpts, rng, originTime: 0.02, maxEndTime: durSec });
+    built = scheduleMusicRange(oc, graph, 0, totalBars, target.id, { ...mergedOpts, rng, originTime: 0.02, maxEndTime: durSec, musicTracker: offlineTracker });
   } else if (target.kind === 'ambience') {
-    createAmbienceNodes(oc, graph, target.id, 0, durSec, rng);
+    offlineAmbNodes.push(...createAmbienceNodes(oc, graph, target.id, 0, durSec, rng, genAmb));
   } else {
     const step = Number.isFinite(Number(opts.step)) ? Number(opts.step) : (1 + (Math.abs(seed) % 8));
     const tier = Number.isFinite(Number(opts.tier)) ? Number(opts.tier) : (Math.abs(seed) % 6);
     playCueOnGraph(oc, graph, target.raw, 0.015, { ...mergedOpts, ...opts, step, tier }, rng, modalRef);
   }
 
+  let cutFutureStopped = 0;
+  if (cutAtSec !== null) {
+    for (const v of offlineVoices) {
+      if (!v) continue;
+      if (v.startSec > cutAtSec + 1e-6) {
+        cutFutureStopped++;
+        if (v.env?.gain) {
+          v.env.gain.cancelScheduledValues(cutAtSec);
+          v.env.gain.setValueAtTime(0, cutAtSec);
+        }
+        try { v.node?.stop?.(cutAtSec); } catch {}
+        try { v.node?.disconnect?.(); } catch {}
+      } else if (v.endSec > cutAtSec + 1e-6) {
+        try { v.node?.stop?.(cutAtSec + cutFadeSec + 0.002); } catch {}
+      }
+    }
+    for (const gNode of [genPlain, genString, genAmb]) {
+      if (!gNode?.gain) continue;
+      gNode.gain.setValueAtTime(1.0, cutAtSec);
+      gNode.gain.linearRampToValueAtTime(0.0001, cutAtSec + cutFadeSec);
+      gNode.gain.setValueAtTime(0, cutAtSec + cutFadeSec + 0.001);
+    }
+    graph.retirePlayReverb(cutAtSec, cutFadeSec);
+    if (opts.postCutCue) {
+      const cueAt = Number.isFinite(Number(opts.postCutCueAtSec)) ? Number(opts.postCutCueAtSec) : (cutAtSec + 0.002);
+      playCueOnGraph(oc, graph, opts.postCutCue, cueAt, { ...mergedOpts, forceDry: true }, rng, modalRef);
+    }
+  }
+
   const buf = await oc.startRendering();
   const L = buf.getChannelData(0);
   const R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
-  const stats = measureStereoBuffer(L, R, buf.sampleRate || sr);
-  const wav = wantWav ? encodeStereoWavBase64(L, R, buf.sampleRate || sr) : null;
+  const actualSr = buf.sampleRate || sr;
+  const stats = measureStereoBuffer(L, R, actualSr);
+  const wav = wantWav ? encodeStereoWavBase64(L, R, actualSr) : null;
+
+  let postCutStats = null;
+  if (cutAtSec !== null) {
+    // Allow 15ms beyond ramp end for Chromium's 6ms DynamicsCompressor pre-delay + 40Hz HPF impulse decay
+    const postFadeStartSec = Number((cutAtSec + cutFadeSec + 0.015).toFixed(4));
+    const startIdx = Math.min(L.length, Math.ceil(postFadeStartSec * actualSr));
+    let postPeak = 0;
+    let postSq = 0;
+    let postClips = 0;
+    const postLen = Math.max(1, L.length - startIdx);
+    for (let i = startIdx; i < L.length; i++) {
+      const p = Math.max(Math.abs(L[i]), Math.abs(R[i]));
+      if (p > postPeak) postPeak = p;
+      if (p >= 0.999) postClips++;
+      const m = (L[i] + R[i]) * 0.5;
+      postSq += m * m;
+    }
+    const windowRms1s = [];
+    for (let w = startIdx; w < L.length; w += actualSr) {
+      const wEnd = Math.min(L.length, w + actualSr);
+      let we = 0;
+      for (let i = w; i < wEnd; i++) {
+        const m = (L[i] + R[i]) * 0.5;
+        we += m * m;
+      }
+      windowRms1s.push(Number(Math.sqrt(we / Math.max(1, wEnd - w)).toFixed(6)));
+    }
+    postCutStats = {
+      cutAtSec,
+      fadeSec: cutFadeSec,
+      postFadeStartSec,
+      cutFutureStopped,
+      postFadePeak: Number(postPeak.toFixed(6)),
+      postFadeRms: Number(Math.sqrt(postSq / postLen).toFixed(6)),
+      postFadeClips: postClips,
+      windowRms1s,
+    };
+  }
 
   return {
     ok: true,
@@ -1936,6 +2017,7 @@ export async function renderAudioOffline(name, seconds = 2.0, wantWav = false, o
     stereo: stats.stereo,
     secs: stats.secs,
     wav,
+    ...(postCutStats ? { postCutStats } : {}),
     built: {
       formBars: built.formBars || 0,
       distinctBars: built.distinctBars || 0,
@@ -1995,7 +2077,10 @@ export function createAudioEngine(options = {}) {
     : clamp01(AUDIO.defaultAmbienceVolume, 0.55);
   let motionProfile = options.motionProfile === 'reduced' ? 'reduced' : 'full';
   let paused = false;
-  let hidden = Boolean(doc && doc.hidden);
+  let tabHidden = Boolean(doc && doc.hidden);
+  let hostQuiet = false;
+  const isHidden = () => tabHidden || hostQuiet;
+  let settlementCut = false;
 
   let musicState = 'STATE_TITLE_PORCH';
   let musicMeta = { rivalId: null, ruleset: 'quartz' };
@@ -2006,8 +2091,18 @@ export function createAudioEngine(options = {}) {
   let nextBarIndex = 0;
   let nextBarTime = 0;
   let playGeneration = 1;
+  let musicGenSeq = 0;
+  let activeMusicGen = null;
+  const retiringMusicGens = [];
+  let retiredMusicGenCount = 0;
+  let lastBarOriginSec = 0;
+  let lastBarSec = 0;
+  let lastBeatSec = 0;
+  let lastTransitionCutSec = null;
+  let lastTransitionMode = 'init';
   let motifCache = Object.create(null);
   let activeAmbNodes = [];
+  let activeAmbGenGain = null;
   const cosmeticRng = createRng(deriveSeed(options.seed ?? 20261202, 'live-audio'));
   const modalRef = { idx: -1 };
 
@@ -2066,7 +2161,7 @@ export function createAudioEngine(options = {}) {
       graph = createAudioGraph(ctx, { sfxVolume, musicVolume, ambienceVolume, muted, seed: options.seed ?? 20261202 });
       if ('onstatechange' in ctx) {
         ctx.onstatechange = () => {
-          if (!destroyed && ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted') && !muted && !hidden && !paused && unlocked) {
+          if (!destroyed && ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted') && !muted && !isHidden() && !paused && unlocked) {
             // Re-arm gesture recovery automatically on iOS interruptions (CD-WF4-10)
             recoverContext();
           }
@@ -2200,8 +2295,127 @@ export function createAudioEngine(options = {}) {
     return totalEnvs;
   }
 
-  function retireMusicVoices(nowSec, fadeSec = 0.012) {
+  function ensureActiveMusicGen() {
+    if (!ctx || !graph) return null;
+    const cfg = getMusicScoreConfig(musicState, { ...musicMeta, motionProfile });
+    if (
+      activeMusicGen &&
+      !activeMusicGen.retiring &&
+      activeMusicGen.playGen === playGeneration &&
+      activeMusicGen.state === musicState &&
+      activeMusicGen.rivalId === musicMeta.rivalId &&
+      activeMusicGen.ruleset === musicMeta.ruleset
+    ) {
+      return activeMusicGen;
+    }
+    const plainGain = makeGain(ctx, 1.0, graph.buses.music);
+    const stringGain = makeGain(ctx, 1.0, graph.buses.musicString);
+    activeMusicGen = {
+      id: ++musicGenSeq,
+      playGen: playGeneration,
+      state: musicState,
+      rivalId: musicMeta.rivalId,
+      ruleset: musicMeta.ruleset,
+      bpm: cfg.bpm,
+      plainGain,
+      stringGain,
+      voices: [],
+      retiring: false,
+      retiredAtSec: null,
+      pendingCutSec: null,
+      fadeEndSec: Infinity,
+    };
+    return activeMusicGen;
+  }
+
+  function pruneRetiringMusicGens(nowSec) {
+    let write = 0;
+    for (let i = 0; i < retiringMusicGens.length; i++) {
+      const gen = retiringMusicGens[i];
+      if (gen && gen.fadeEndSec > nowSec + 1e-6) {
+        retiringMusicGens[write++] = gen;
+      } else if (gen) {
+        try { gen.plainGain?.disconnect?.(); } catch {}
+        try { gen.stringGain?.disconnect?.(); } catch {}
+        gen.voices.length = 0;
+      }
+    }
+    retiringMusicGens.length = write;
+  }
+
+  function retireMusicGeneration(gen, nowSec, fadeSec = 0.012, cutAtSec = nowSec) {
+    if (!gen) return;
     const clampedFade = Math.max(0.004, Math.min(AUDIO.suspendRampMs / 1000, Number(fadeSec) || 0.012));
+    const effectiveCut = Math.max(nowSec, Number.isFinite(cutAtSec) ? cutAtSec : nowSec);
+    const isDeferred = effectiveCut > nowSec + 1e-6;
+    const wasAlreadyRetiring = gen.retiring;
+    let hasSoundingBeforeCut = false;
+
+    for (const v of gen.voices) {
+      if (!v) continue;
+      if (v.startSec >= effectiveCut - 1e-6) {
+        if (v.env) fadeGainNodeToZero(v.env, nowSec, clampedFade, true);
+        if (v.node) {
+          try { if (typeof v.node.stop === 'function') v.node.stop(nowSec); } catch {}
+          try { if (typeof v.node.disconnect === 'function') v.node.disconnect(); } catch {}
+        }
+        v.endSec = nowSec;
+      } else if (v.endSec > effectiveCut + 1e-6) {
+        hasSoundingBeforeCut = true;
+        if (!isDeferred) {
+          if (v.env) fadeGainNodeToZero(v.env, nowSec, clampedFade, false);
+          if (v.node) {
+            try { if (typeof v.node.stop === 'function') v.node.stop(nowSec + clampedFade + 0.002); } catch {}
+          }
+          v.endSec = nowSec + clampedFade + 0.002;
+        } else {
+          if (v.node) {
+            try { if (typeof v.node.stop === 'function') v.node.stop(effectiveCut + clampedFade + 0.002); } catch {}
+          }
+          v.endSec = effectiveCut + clampedFade + 0.002;
+        }
+      }
+    }
+
+    for (const sub of [gen.plainGain, gen.stringGain]) {
+      if (!sub || !sub.gain) continue;
+      if (!hasSoundingBeforeCut && !isDeferred) {
+        fadeGainNodeToZero(sub, nowSec, clampedFade, true);
+        try { sub.disconnect?.(); } catch {}
+      } else if (!isDeferred) {
+        fadeGainNodeToZero(sub, nowSec, clampedFade, false);
+      } else {
+        const g = sub.gain;
+        if (typeof g.cancelScheduledValues === 'function') g.cancelScheduledValues(effectiveCut);
+        if (typeof g.setValueAtTime === 'function') g.setValueAtTime(1.0, effectiveCut);
+        if (typeof g.linearRampToValueAtTime === 'function') g.linearRampToValueAtTime(0.0001, effectiveCut + clampedFade);
+        if (typeof g.setValueAtTime === 'function') g.setValueAtTime(0, effectiveCut + clampedFade + 0.001);
+      }
+    }
+
+    gen.retiring = true;
+    gen.retiredAtSec = nowSec;
+    gen.pendingCutSec = isDeferred ? effectiveCut : null;
+    gen.fadeEndSec = (!hasSoundingBeforeCut && !isDeferred) ? nowSec : (effectiveCut + clampedFade + 0.004);
+    if (!wasAlreadyRetiring) retiredMusicGenCount++;
+    if (gen === activeMusicGen) activeMusicGen = null;
+    if (gen.fadeEndSec > nowSec + 1e-6) {
+      if (!retiringMusicGens.includes(gen)) retiringMusicGens.push(gen);
+    } else {
+      const idx = retiringMusicGens.indexOf(gen);
+      if (idx >= 0) retiringMusicGens.splice(idx, 1);
+      gen.voices.length = 0;
+    }
+  }
+
+  function retireMusicVoices(nowSec, fadeSec = 0.012, opts = {}) {
+    const clampedFade = Math.max(0.004, Math.min(AUDIO.suspendRampMs / 1000, Number(fadeSec) || 0.012));
+    if (activeMusicGen) {
+      retireMusicGeneration(activeMusicGen, nowSec, clampedFade, nowSec);
+    }
+    for (const gen of [...retiringMusicGens]) {
+      retireMusicGeneration(gen, nowSec, clampedFade, nowSec);
+    }
     for (const v of activeMusicVoices) {
       if (!v) continue;
       const isFuture = v.startSec > nowSec + 1e-6;
@@ -2217,6 +2431,11 @@ export function createAudioEngine(options = {}) {
     }
     activeMusicVoices.length = 0;
     nextBarTime = 0;
+    lastBarOriginSec = 0;
+    lastBarSec = 0;
+    lastBeatSec = 0;
+    if (opts.resetBarIndex !== false) nextBarIndex = 0;
+    pruneRetiringMusicGens(nowSec);
   }
 
   function findMaxOverlap(groups, candStart, candEnd, predicate) {
@@ -2274,10 +2493,28 @@ export function createAudioEngine(options = {}) {
     if (peakParts > concurrentPeakMusicParts) concurrentPeakMusicParts = peakParts;
   }
 
-  function stopAmbienceSources() {
+  function stopAmbienceSources(fadeSec = 0) {
+    const nowSec = ctx ? ctx.currentTime : 0;
+    const clampedFade = fadeSec > 0 ? Math.max(0.004, Math.min(AUDIO.suspendRampMs / 1000, fadeSec)) : 0;
+    if (activeAmbGenGain) {
+      if (clampedFade > 0 && ctx) {
+        fadeGainNodeToZero(activeAmbGenGain, nowSec, clampedFade, false);
+      } else {
+        fadeGainNodeToZero(activeAmbGenGain, nowSec, 0.004, true);
+        try { activeAmbGenGain.disconnect?.(); } catch {}
+      }
+      activeAmbGenGain = null;
+    }
     for (const n of activeAmbNodes) {
-      try { if (typeof n.stop === 'function') n.stop(); } catch {}
-      try { if (typeof n.disconnect === 'function') n.disconnect(); } catch {}
+      try {
+        if (typeof n.stop === 'function') {
+          if (clampedFade > 0 && ctx) n.stop(nowSec + clampedFade + 0.002);
+          else n.stop();
+        }
+      } catch {}
+      if (clampedFade <= 0) {
+        try { if (typeof n.disconnect === 'function') n.disconnect(); } catch {}
+      }
     }
     activeAmbNodes = [];
   }
@@ -2289,23 +2526,29 @@ export function createAudioEngine(options = {}) {
     }
   }
 
-  function haltContinuousLoop() {
+  function haltContinuousLoop(fadeSec = 0) {
     haltMusicLoop();
-    stopAmbienceSources();
+    stopAmbienceSources(fadeSec);
   }
 
   function retirePlayGeneration(reason = 'cover', fadeSec = Math.min(0.012, AUDIO.suspendRampMs / 1000)) {
     const clampedFade = Math.max(0.004, Math.min(AUDIO.suspendRampMs / 1000, Number(fadeSec) || 0.012));
     playGeneration += 1;
-    haltContinuousLoop();
+    haltContinuousLoop(clampedFade);
     const nowSec = ctx ? ctx.currentTime : 0;
     if (ctx) {
-      retireMusicVoices(nowSec, clampedFade);
+      retireMusicVoices(nowSec, clampedFade, { resetBarIndex: true });
       retireMatchingGroups(() => true, nowSec, clampedFade, 'cancel', reason, true);
     } else {
       activeMusicVoices.length = 0;
       activeSfxGroups.length = 0;
+      activeMusicGen = null;
+      retiringMusicGens.length = 0;
       nextBarTime = 0;
+      nextBarIndex = 0;
+      lastBarOriginSec = 0;
+      lastBarSec = 0;
+      lastBeatSec = 0;
     }
     if (graph && ctx) {
       graph.retirePlayReverb(nowSec, clampedFade);
@@ -2314,44 +2557,61 @@ export function createAudioEngine(options = {}) {
   }
 
   function shouldRunMusic() {
-    return !destroyed && unlocked && !muted && !paused && !hidden && musicVolume > 0;
+    return !destroyed && unlocked && !muted && !paused && !isHidden() && !settlementCut && musicVolume > 0;
   }
 
   function shouldRunAmbience() {
-    return !destroyed && unlocked && !muted && !paused && !hidden && ambienceVolume > 0;
+    return !destroyed && unlocked && !muted && !paused && !isHidden() && !settlementCut && ambienceVolume > 0;
   }
 
   function startAmbienceIfEligible() {
-    stopAmbienceSources();
+    stopAmbienceSources(0);
     if (!shouldRunAmbience() || !ctx || !graph) return;
     // Fade active_sluice to silence in Act 3 Last-Light (WF-4 §4B)
     if (musicState === 'STATE_LAST_LIGHT' && ambienceState === 'active_sluice') return;
-    activeAmbNodes = createAmbienceNodes(ctx, graph, ambienceState, ctx.currentTime + 0.02, null, cosmeticRng);
+    activeAmbGenGain = makeGain(ctx, 1.0, graph.buses.ambience);
+    activeAmbNodes = createAmbienceNodes(ctx, graph, ambienceState, ctx.currentTime + 0.02, null, cosmeticRng, activeAmbGenGain);
   }
 
   function pumpMusic() {
     if (!shouldRunMusic() || !ctx || !graph || ctx.state !== 'running') return;
     const now = ctx.currentTime;
     pruneMusicVoices(now);
+    pruneRetiringMusicGens(now);
     // Clamp nextBarTime on resume so throttled/suspended intervals NEVER bunch notes (CD-WF4-10)
     if (nextBarTime < now + 0.02) nextBarTime = now + 0.02;
     const lookahead = now + 0.10; // 100ms lookahead
     let guard = 0;
     while (nextBarTime < lookahead && guard++ < 4) {
+      const gen = ensureActiveMusicGen();
+      if (!gen) break;
+      const barOrigin = nextBarTime;
       const barVoices = [];
       const res = scheduleMusicRange(ctx, graph, nextBarIndex, nextBarIndex + 1, musicState, {
         ...musicMeta,
         motionProfile,
         rng: cosmeticRng,
         motifCache,
-        originTime: nextBarTime,
-        musicTracker: { voices: barVoices, playGen: playGeneration },
+        originTime: barOrigin,
+        musicTracker: {
+          voices: barVoices,
+          playGen: playGeneration,
+          musicGenId: gen.id,
+          plainDest: gen.plainGain,
+          stringDest: gen.stringGain,
+        },
       });
       if (barVoices.length > 0) {
-        for (const v of barVoices) activeMusicVoices.push(v);
+        for (const v of barVoices) {
+          activeMusicVoices.push(v);
+          gen.voices.push(v);
+        }
         const onsets = [...new Set(barVoices.map((v) => v.startSec))];
         updateMusicPartPeakTelemetry(onsets);
       }
+      lastBarOriginSec = barOrigin;
+      lastBarSec = res.barSec;
+      lastBeatSec = res.barSec / 4;
       nextBarTime += res.barSec;
       nextBarIndex++;
     }
@@ -2365,7 +2625,7 @@ export function createAudioEngine(options = {}) {
       return;
     }
     if (!ensureContext()) return;
-    if (graph && !paused && !muted && !hidden) {
+    if (graph && !paused && !muted && !isHidden()) {
       graph.ensureFreshPlayReverb();
     }
     if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
@@ -2389,13 +2649,13 @@ export function createAudioEngine(options = {}) {
   }
 
   function recoverContext() {
-    if (destroyed || !ctx || muted || hidden || paused) return false;
+    if (destroyed || !ctx || muted || isHidden() || paused) return false;
     if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
       try {
         const p = ctx.resume?.();
         if (p && typeof p.then === 'function') {
           p.then(() => {
-            if (!destroyed && ctx && !muted && !hidden && !paused) {
+            if (!destroyed && ctx && !muted && !isHidden() && !paused) {
               nextBarTime = Math.max(nextBarTime, ctx.currentTime + 0.02);
               syncContinuousLoop();
             }
@@ -2411,7 +2671,7 @@ export function createAudioEngine(options = {}) {
     if (destroyed) return false;
     unlocked = true;
     if (!ensureContext()) return false;
-    if (!paused) {
+    if (!paused && !isHidden() && !settlementCut) {
       recoverContext();
       syncContinuousLoop();
     }
@@ -2473,9 +2733,9 @@ export function createAudioEngine(options = {}) {
       ...(Number.isInteger(cueOpts.turnGen) ? { turnGen: cueOpts.turnGen } : {}),
     };
 
-    if (muted || hidden || (paused && !allowedWhilePaused)) {
+    if (muted || isHidden() || (paused && !allowedWhilePaused)) {
       emitLog(target.raw, id, { ...cueMeta, pan: computedPan, gain: 0, skipped: true });
-      return { played: false, reason: muted ? 'muted' : hidden ? 'hidden' : 'paused' };
+      return { played: false, reason: muted ? 'muted' : isHidden() ? 'hidden' : 'paused' };
     }
 
     if (isAudition) unlocked = true;
@@ -2484,7 +2744,7 @@ export function createAudioEngine(options = {}) {
       emitLog(target.raw, id, { ...cueMeta, pan: computedPan, gain: 0, noContext: true });
       return { played: false, reason: 'no_context' };
     }
-    if (!muted && !hidden) {
+    if (!muted && !isHidden()) {
       if (graph.getLevels().muted) graph.setMuted(false, c.currentTime, 0.005);
       if (c.state === 'suspended' || c.state === 'interrupted') {
         try { c.resume?.().catch?.(() => {}); } catch {}
@@ -2650,19 +2910,80 @@ export function createAudioEngine(options = {}) {
     return { played: true, id, groupId: group.id, ...res, schedulingOffsetMs, vfxDriftMs: measuredDriftMs };
   }
 
+  const ACTIVE_PLAY_STATES = new Set([
+    'STATE_SURFACE_PANNING',
+    'STATE_VEIN_DRIVE',
+    'STATE_LAST_LIGHT',
+  ]);
+
   function setMusicState(nextState, meta = {}) {
     const resolved = resolveAudioTarget(nextState).id;
-    const nextRival = meta.rivalId !== undefined ? meta.rivalId : musicMeta.rivalId;
-    const nextRuleset = meta.ruleset !== undefined ? meta.ruleset : musicMeta.ruleset;
-    const changed = resolved !== musicState || nextRival !== musicMeta.rivalId || nextRuleset !== musicMeta.ruleset;
-    musicState = MUSIC_SET.has(resolved) ? resolved : 'STATE_SURFACE_PANNING';
-    musicMeta = { rivalId: nextRival || null, ruleset: nextRuleset === 'classic' ? 'classic' : 'quartz' };
-    if (changed) {
+    const targetState = MUSIC_SET.has(resolved) ? resolved : 'STATE_SURFACE_PANNING';
+    const nextRival = meta.rivalId !== undefined ? (meta.rivalId || null) : musicMeta.rivalId;
+    const nextRuleset = meta.ruleset !== undefined ? (meta.ruleset === 'classic' ? 'classic' : 'quartz') : musicMeta.ruleset;
+    const prevState = musicState;
+    const prevRival = musicMeta.rivalId;
+    const prevRuleset = musicMeta.ruleset;
+    const rebase = Boolean(meta.rebase);
+    const changed = targetState !== prevState || nextRival !== prevRival || nextRuleset !== prevRuleset;
+
+    if (!meta.keepSettlementCut) settlementCut = false;
+    musicState = targetState;
+    musicMeta = { rivalId: nextRival, ruleset: nextRuleset };
+
+    if (changed || rebase) {
+      const nowSec = ctx ? ctx.currentTime : 0;
+      const canCommonBeat = !rebase
+        && changed
+        && ctx
+        && graph
+        && ctx.state === 'running'
+        && shouldRunMusic()
+        && ACTIVE_PLAY_STATES.has(prevState)
+        && ACTIVE_PLAY_STATES.has(targetState)
+        && prevState !== targetState
+        && prevRival === nextRival
+        && activeMusicGen
+        && !activeMusicGen.retiring
+        && lastBarSec > 0
+        && lastBeatSec > 0
+        && nextBarTime > nowSec + 0.02;
+
       motifCache = Object.create(null);
-      if (ctx) retireMusicVoices(ctx.currentTime, 0.015);
-      else { activeMusicVoices.length = 0; nextBarTime = 0; }
-      if (musicState === 'STATE_LAST_LIGHT' && ambienceState === 'active_sluice') stopAmbienceSources();
-      if (shouldRunMusic() || shouldRunAmbience()) syncContinuousLoop();
+
+      if (canCommonBeat) {
+        const minCut = nowSec + 0.02;
+        const steps = Math.max(1, Math.ceil((minCut - lastBarOriginSec - 1e-6) / lastBeatSec));
+        const cutSec = Math.min(nextBarTime, Number((lastBarOriginSec + steps * lastBeatSec).toFixed(6)));
+        retireMusicGeneration(activeMusicGen, nowSec, Math.min(0.012, AUDIO.suspendRampMs / 1000), cutSec);
+        pruneMusicVoices(nowSec);
+        nextBarTime = cutSec;
+        nextBarIndex = 0;
+        lastTransitionCutSec = cutSec;
+        lastTransitionMode = 'common_beat';
+        ensureActiveMusicGen();
+        if (musicState === 'STATE_LAST_LIGHT' && ambienceState === 'active_sluice') {
+          stopAmbienceSources(Math.min(0.012, AUDIO.suspendRampMs / 1000));
+        }
+        if (shouldRunMusic() || shouldRunAmbience()) syncContinuousLoop();
+      } else {
+        lastTransitionCutSec = ctx ? Number(nowSec.toFixed(6)) : null;
+        lastTransitionMode = rebase ? 'rebase' : 'hard_cut';
+        if (ctx) retireMusicVoices(nowSec, Math.min(0.012, AUDIO.suspendRampMs / 1000), { resetBarIndex: true });
+        else {
+          activeMusicVoices.length = 0;
+          activeMusicGen = null;
+          retiringMusicGens.length = 0;
+          nextBarTime = 0;
+          nextBarIndex = 0;
+        }
+        if (musicState === 'STATE_LAST_LIGHT' && ambienceState === 'active_sluice') {
+          stopAmbienceSources(Math.min(0.012, AUDIO.suspendRampMs / 1000));
+        }
+        if (shouldRunMusic() || shouldRunAmbience()) syncContinuousLoop();
+      }
+    } else if (shouldRunMusic() && schedulerTimer === null) {
+      syncContinuousLoop();
     }
     return musicState;
   }
@@ -2689,7 +3010,7 @@ export function createAudioEngine(options = {}) {
       retirePlayGeneration('mute', AUDIO.suspendRampMs / 1000);
       if (graph && ctx) graph.setMuted(true, ctx.currentTime, AUDIO.suspendRampMs / 1000);
     } else {
-      if (!paused && !hidden) {
+      if (!paused && !isHidden()) {
         if (graph && ctx) {
           graph.ensureFreshPlayReverb();
           graph.setMuted(false, ctx.currentTime, AUDIO.suspendRampMs / 1000);
@@ -2774,6 +3095,19 @@ export function createAudioEngine(options = {}) {
     if (ctx) retireMatchingGroups((g) => g.cue === 'tray_tumble', ctx.currentTime, 0.015, 'cancel', 'cancel_all_ceremonies');
   }
 
+  // W4-S5-01: Immediate state cut on round expiry / mount cover so zero outgoing attacks bleed through 650/180ms dwell
+  function cutForSettlement(reason = 'settlement') {
+    settlementCut = true;
+    paused = false;
+    const fadeSec = Math.min(0.012, AUDIO.suspendRampMs / 1000);
+    retirePlayGeneration(reason, fadeSec);
+    if (graph && ctx && !muted && !isHidden()) {
+      graph.ensureFreshPlayReverb();
+      if (graph.getLevels().muted) graph.setMuted(false, ctx.currentTime, 0.005);
+    }
+    return true;
+  }
+
   // Voluntary Pause: <= 15ms dry+wet retirement + 0% idle CPU hibernation + deliberate <= 55ms manual latch (W6-S5-10 / ERR-07)
   function suspendForPause(reason = 'manual') {
     const isManual = reason !== 'visibilitychange' && reason !== 'window_blur' && reason !== 'silent';
@@ -2787,7 +3121,7 @@ export function createAudioEngine(options = {}) {
 
   function resumeFromPause(reason = 'manual') {
     paused = false;
-    if (!muted && !hidden) {
+    if (!muted && !isHidden()) {
       if (graph && ctx) {
         graph.ensureFreshPlayReverb();
         if (graph.getLevels().muted) graph.setMuted(false, ctx.currentTime, 0.006);
@@ -2803,7 +3137,7 @@ export function createAudioEngine(options = {}) {
   function clearPauseState(opts = {}) {
     const wasPaused = paused;
     paused = false;
-    if (!muted && !hidden && graph && ctx) {
+    if (!muted && !isHidden() && graph && ctx) {
       graph.ensureFreshPlayReverb();
       if (graph.getLevels().muted) graph.setMuted(false, ctx.currentTime, 0.006);
     }
@@ -2819,7 +3153,8 @@ export function createAudioEngine(options = {}) {
 
   // document.hidden / pagehide / hosted dialog: <= 15ms dry+wet retirement + ctx.suspend() + 0% idle CPU (W6-S5-10 / ERR-07)
   function suspendForHidden(reason = 'hidden') {
-    hidden = true;
+    if (reason === 'scores' || reason === 'host') hostQuiet = true;
+    else tabHidden = true;
     retirePlayGeneration(reason, AUDIO.suspendRampMs / 1000);
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
     if (graph && ctx) {
@@ -2829,7 +3164,7 @@ export function createAudioEngine(options = {}) {
       } else {
         suspendTimerId = clock.setTimeout(() => {
           suspendTimerId = null;
-          if (hidden && ctx) {
+          if (isHidden() && ctx) {
             try { ctx.suspend?.().catch?.(() => {}); } catch {}
           }
         }, AUDIO.suspendRampMs + 1);
@@ -2839,8 +3174,10 @@ export function createAudioEngine(options = {}) {
     return true;
   }
 
-  function resumeFromVisible() {
-    hidden = false;
+  function resumeFromVisible(reason = 'visible') {
+    if (reason === 'scores' || reason === 'host') hostQuiet = false;
+    else tabHidden = false;
+    if (isHidden()) return true;
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
     // Keep play audio, reverb & AudioContext completely shut while still paused (W6-S5-10)
     if (paused) return true;
@@ -2871,15 +3208,15 @@ export function createAudioEngine(options = {}) {
     };
     const onGesture = () => {
       if (!unlocked) unlock();
-      else if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted') && !muted && !hidden && !paused) recoverContext();
+      else if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted') && !muted && !isHidden() && !paused) recoverContext();
     };
     if (doc) {
       on(doc, 'pointerdown', onGesture, { passive: true });
       on(doc, 'keydown', onGesture, { passive: true });
     }
     if (win) {
-      on(win, 'pageshow', () => { if (!doc?.hidden) resumeFromVisible(); });
-      on(win, 'focus', () => { if (!doc?.hidden && !hidden && !paused && unlocked && !muted) recoverContext(); });
+      on(win, 'pageshow', () => { if (!doc?.hidden) resumeFromVisible('visible'); });
+      on(win, 'focus', () => { if (!doc?.hidden && !isHidden() && !paused && unlocked && !muted) recoverContext(); });
     }
   }
   bindLifecycleListeners();
@@ -2892,10 +3229,19 @@ export function createAudioEngine(options = {}) {
     };
   }
 
+  function countScheduledFutureMusic(nowSec) {
+    let future = 0;
+    for (const v of activeMusicVoices) {
+      if (v && v.startSec > nowSec + 1e-6 && v.endSec > nowSec + 1e-6) future++;
+    }
+    return future;
+  }
+
   function getVoiceBudgetState() {
     const nowSec = ctx ? ctx.currentTime : 0;
     pruneSfxGroups(nowSec);
     pruneMusicVoices(nowSec);
+    pruneRetiringMusicGens(nowSec);
     const activeGroups = activeSfxGroups.map((g) => ({
       id: g.id,
       cue: g.cue,
@@ -2917,6 +3263,9 @@ export function createAudioEngine(options = {}) {
     }
     return {
       playGeneration,
+      musicGenId: activeMusicGen ? activeMusicGen.id : musicGenSeq,
+      retiredMusicGenCount,
+      scheduledFutureMusicCount: countScheduledFutureMusic(nowSec),
       maxSfxGroups: AUDIO.maxSfxVoices,
       maxTraceGroups: AUDIO.maxTraceStepVoices,
       maxMusicParts: AUDIO.maxMusicVoices,
@@ -2943,6 +3292,7 @@ export function createAudioEngine(options = {}) {
     if (ctx) {
       pruneSfxGroups(nowSec);
       pruneMusicVoices(nowSec);
+      pruneRetiringMusicGens(nowSec);
     }
     let activeTumbleVoiceCount = 0;
     let activeTraceGroupCount = 0;
@@ -2955,16 +3305,27 @@ export function createAudioEngine(options = {}) {
       unlocked,
       muted,
       paused,
-      hidden,
+      hidden: isHidden(),
+      tabHidden,
+      hostQuiet,
+      settlementCut,
       sfxVolume,
       musicVolume,
       ambienceVolume,
       motionProfile,
       musicState,
+      musicMeta: { ...musicMeta },
       ambienceState,
       rivalId: musicMeta.rivalId,
       ruleset: musicMeta.ruleset,
       playGeneration,
+      musicGenId: activeMusicGen ? activeMusicGen.id : musicGenSeq,
+      retiredMusicGenCount,
+      scheduledFutureMusicCount: countScheduledFutureMusic(nowSec),
+      lastTransitionCutSec,
+      lastTransitionMode,
+      nextBarIndex,
+      nextBarTime,
       schedulerActive: schedulerTimer !== null,
       activeAmbienceNodeCount: activeAmbNodes.length,
       activeTumbleVoiceCount,
@@ -3012,6 +3373,7 @@ export function createAudioEngine(options = {}) {
     cancelTrayRotate,
     cancelSpecimenBonus,
     cancelAllCeremonies,
+    cutForSettlement,
     suspendForPause,
     resumeFromPause,
     clearPauseState,

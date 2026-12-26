@@ -426,7 +426,7 @@ export function createGameController(opts = {}) {
     onSummary: () => ui.getScreen() === S.S10_ASSAY_BEAT1_2_SUMMARY,
     quiet: active => {
       if (active) { clearAnnouncements(); ui.clearHudTimers(); audio.suspendForHidden('scores'); }
-      else if (!doc.hidden) audio.resumeFromVisible();
+      else audio.resumeFromVisible('scores');
     },
   });
 
@@ -2021,7 +2021,7 @@ export function createGameController(opts = {}) {
     const run = { id: ++roundSeq, saved: opt.savedTray || null, settled: false, assayEntered: false, cancelled: false };
     storage.leaveDaily();
     ui.focus.dismissInlineConfirm('owner_changed');
-    cancelAll(); scheduler.stop();
+    cancelAll(); audio.cutForSettlement('mount_round'); scheduler.stop();
     ariaGrid.getAnnouncer().resetRivalThrottle();
     // Reset all transient input state and cursor before installing the new tray faces (W2-S4-01).
     gFoc = false; supFoc = false; pauseReturnFocus = null;
@@ -2170,7 +2170,7 @@ export function createGameController(opts = {}) {
     setRotateNudge(false);
     ui.setScreen(S.S07_ACTIVE_PLAY); hideRelaxedConfirm(); syncLayoutAll({ immediate: true });
     const allowGhost = storage.getState().onboarding.roundsCompleted === 0 && (R.mode === 'solo' || R.mode === 'relaxed');
-    audio.setMusicState(resolveCurrentPlayMusicState(initRemMs), currentMusicMeta());
+    audio.setMusicState(resolveCurrentPlayMusicState(initRemMs), { ...currentMusicMeta(), rebase: true });
     audio.setAmbience(rel ? 'relaxed_creek_bed' : 'active_sluice');
     audio.clearPauseState();
     audio.playCue('sluice_veil_open', { mode: R.mode, gridSize: R.gridSize });
@@ -2645,7 +2645,7 @@ export function createGameController(opts = {}) {
     }
     syncHud({ remainingMs: 0, silent: true });
     const expAt = clk.now();
-    audio.clearPauseState({ sync: false });
+    audio.cutForSettlement('round_expiry');
     audio.playCue('round_end_resolve', { mode: R.mode, autoBanked: R.autoBanked > 0, autoBankedPoints: R.autoBanked });
     clearAnnouncements();
     ariaGrid.getAnnouncer().announceAssertive(R.autoBanked > 0 ? `Time is up. Auto-banked ${R.autoBanked} points.` : 'Time is up. Assaying sluice.');
@@ -2842,7 +2842,7 @@ export function createGameController(opts = {}) {
     rig.cancelAllCeremonies();
     audio.resetBeat1BWave();
     audio.setAmbience('assay_porch');
-    audio.setMusicState('STATE_ASSAY_RESOLUTION', { rivalId: null, ruleset: R.ruleset });
+    audio.setMusicState('STATE_ASSAY_RESOLUTION', { rivalId: null, ruleset: R.ruleset, rebase: true });
     audio.clearPauseState();
     rig.openFromPause();
     renderer.openFromPause();
@@ -3500,7 +3500,7 @@ export function createGameController(opts = {}) {
     showEmptyPreview();
     ariaGrid.stripForVeil({ preserveAssertive: false }); ui.focus.closeLayer('replaced');
     ui.setScreen(S.S02_TITLE_BENCH); refreshTitle(); if (rendererInitialized) renderer.renderFrame();
-    audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
+    audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz', rebase: true });
     audio.setAmbience('title_bench');
     audio.clearPauseState();
     return getState();
@@ -3842,7 +3842,7 @@ export function createGameController(opts = {}) {
           input.abortActiveDrag('visibilitychange');
         }
       } else {
-        if (!scores?.isOpen()) audio.resumeFromVisible();
+        audio.resumeFromVisible('visible');
       }
     });
     if (win) {
