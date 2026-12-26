@@ -1501,9 +1501,9 @@ export function createInputController(options = {}) {
     const turnRoundId = roundId;
     if (rig && typeof rig.rotate === 'function') {
       rig.rotate(stepDir, {
-        onDetent: (orient) => {
+        onDetent: (orient, meta) => {
           if (turnRoundId !== roundId) return;
-          callbacks.onTurnDetent?.(orient, turnRoundId);
+          callbacks.onTurnDetent?.(orient, turnRoundId, meta);
         },
         onComplete: () => {
           if (turnRoundId !== roundId) return;
@@ -1516,7 +1516,8 @@ export function createInputController(options = {}) {
       ariaGrid.getAnnouncer().announceRotation(stepDir);
     }
 
-    emitChainChange({ action: 'rotate', dir: stepDir, rotation: nextRotation, chainPreserved });
+    const turnGen = typeof rig?.getTurnGen === 'function' ? rig.getTurnGen() : 0;
+    emitChainChange({ action: 'rotate', dir: stepDir, rotation: nextRotation, chainPreserved, turnGen });
     const result = {
       dir: stepDir,
       prevRotation,
@@ -1524,6 +1525,7 @@ export function createInputController(options = {}) {
       chainPreserved,
       chain: [...chain],
       focusedVisualIndex,
+      turnGen,
     };
     if (typeof callbacks.onRotate === 'function') {
       callbacks.onRotate(result);

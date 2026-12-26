@@ -519,7 +519,7 @@ test('W3-P-N01 (rig): snapVeilClosed commits accepted quarter silently; rapid bu
         assert.deepEqual(detents, [want], `queued reversal fires exactly ONE detent at ${want}`);
       }
 
-      // Direct reversal: + - at 0/40 ms -> reverses cleanly to startQ and fires 1 detent on arrival
+      // Direct reversal: + - at 0/40 ms -> reverses cleanly to startQ without ever reaching a new notch (0 ghost detents per W4-S2-12 / porch-compass-commit)
       {
         const rig = createTrayRig({ clock: clk, gridSize: 4, cubeSize: 54, rotation: startQ });
         const detents = [];
@@ -530,7 +530,7 @@ test('W3-P-N01 (rig): snapVeilClosed commits accepted quarter silently; rapid bu
         assert.equal(rig.isRotating(), false);
         assert.equal(rig.getRotation(), startQ, `direct reversal start=${startQ} sign=${sign}`);
         assert.equal(rig.getCompassOrientation(), startQ);
-        assert.deepEqual(detents, [startQ], `direct reversal fires 1 detent on return to ${startQ}`);
+        assert.deepEqual(detents, [], `direct early reversal back to ${startQ} emits 0 ghost detents (W4-S2-12)`);
       }
 
       // Double reversal: + at 0, - at 40, + at 50 -> smoothly retargets forward from live theta WITHOUT crossing 0!

@@ -191,7 +191,7 @@ function makeLiveReductionTest(quality) {
       await t.waitFrames(2);
       await verifyCellParity(0, 0, 'right-left reversal settled by live OS reduce');
       const revDetents = await p.evaluate(() => window.__game.getAudioLog().filter((e) => e.event === 'tray_rotate_detent').length);
-      t.equal(revDetents, 1, 'exactly 1 brass detent on reversal live reduction');
+      t.equal(revDetents, 0, '0 ghost brass detents on early reversal live reduction (W4-S2-12)');
 
       // Immediately play on the reduced settled board: held NEA, Last Light, NEAR = 6 once, duplicate echo, numbered Assay
       await act('setTimeRemaining', 25000);

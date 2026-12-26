@@ -1391,7 +1391,9 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
   // 18. tray_rotate (110ms dry cedar pivot slide 260-580 Hz + 145ms matte-brass compass detent 2.1 kHz)
   if (id === 'tray_rotate') {
     const j = jitter(rng, 14);
-    const phase = opts.phase === 'slide' || opts.phase === 'detent' ? opts.phase : 'full';
+    const phase = opts.phase === 'slide' || opts.phase === 'detent'
+      ? opts.phase
+      : (target.raw === 'tray_rotate_detent' ? 'detent' : 'full');
     if (!reduced && phase !== 'detent') {
       noiseHit(t, 10, 65 * j.dec, 30, 0.20 * j.g, 'bandpass', 260 * j.flt, 1.4, { bus: 'ui', wetSend: 0.10 }, 580 * j.flt, j.off);
     }
@@ -2133,19 +2135,22 @@ export function createAudioEngine(options = {}) {
       ? cueOpts.pan
       : (Number.isFinite(col) && gSize > 1 ? ((col / (gSize - 1)) * 2 - 1) * 0.32 : 0);
 
-    const cueMeta = id === 'relaxed_milestone'
-      ? { harvestPct: Number.isFinite(cueOpts.harvestPct) ? cueOpts.harvestPct : null, isComplete: Boolean(cueOpts.isComplete) }
-      : null;
+    const cueMeta = {
+      ...(id === 'relaxed_milestone'
+        ? { harvestPct: Number.isFinite(cueOpts.harvestPct) ? cueOpts.harvestPct : null, isComplete: Boolean(cueOpts.isComplete) }
+        : {}),
+      ...(Number.isInteger(cueOpts.turnGen) ? { turnGen: cueOpts.turnGen } : {}),
+    };
 
     if (muted || hidden || (!isAudition && paused && id !== 'sluice_veil_pause_shut' && id !== 'veil_resume_open' && id !== 'ui_click')) {
-      emitLog(target.raw, id, { ...(cueMeta || {}), pan: computedPan, gain: 0, skipped: true });
+      emitLog(target.raw, id, { ...cueMeta, pan: computedPan, gain: 0, skipped: true });
       return { played: false, reason: muted ? 'muted' : hidden ? 'hidden' : 'paused' };
     }
 
     if (isAudition) unlocked = true;
     const c = ensureContext();
     if (!c || !graph) {
-      emitLog(target.raw, id, { ...(cueMeta || {}), pan: computedPan, gain: 0, noContext: true });
+      emitLog(target.raw, id, { ...cueMeta, pan: computedPan, gain: 0, noContext: true });
       return { played: false, reason: 'no_context' };
     }
     if (c.state === 'suspended' || c.state === 'interrupted') {
@@ -2190,11 +2195,21 @@ export function createAudioEngine(options = {}) {
       graph.duckMusic(nowSec, id.startsWith('claim_') ? 0.24 : 0.14);
     }
 
+    const scheduledAtSec = nowSec + 0.002;
+    const schedulingOffsetMs = Number(((scheduledAtSec - nowSec) * 1000).toFixed(3));
+    const eventTimeMs = Number.isFinite(cueOpts.eventTimeMs) ? Number(cueOpts.eventTimeMs) : null;
+    const overshootMs = Number.isFinite(cueOpts.overshootMs) ? Number(cueOpts.overshootMs) : 0;
+    const measuredDriftMs = Number.isFinite(cueOpts.vfxDriftMs)
+      ? Number(cueOpts.vfxDriftMs)
+      : (eventTimeMs !== null
+          ? Number(((nowMs - eventTimeMs) + overshootMs + schedulingOffsetMs).toFixed(3))
+          : schedulingOffsetMs);
+
     const res = playCueOnGraph(
       c,
       graph,
       target.raw,
-      nowSec + 0.002,
+      scheduledAtSec,
       { ...cueOpts, pan: computedPan, motionProfile, voiceEnvs, voiceSources },
       cosmeticRng,
       modalRef,
@@ -2205,12 +2220,21 @@ export function createAudioEngine(options = {}) {
       voiceEntry.end = tumbleEnd;
       activeTumbleVoices.push({ end: tumbleEnd, envs: voiceEnvs, sources: voiceSources });
     } else if (id === 'tray_rotate') {
-      activeRotateVoices.push({ end: nowSec + 0.25, envs: voiceEnvs, sources: voiceSources });
+      const rotWindowSec = res.phase === 'detent' ? 0.08 : 0.16;
+      activeRotateVoices.push({ end: nowSec + rotWindowSec, envs: voiceEnvs, sources: voiceSources });
     } else if (id === 'claim_specimen_bonus') {
       activeBonusVoices.push({ end: nowSec + (Number(cueOpts.staggerSec) || 0) + 0.52, envs: voiceEnvs, sources: voiceSources });
     }
-    emitLog(target.raw, id, { ...res, vfxDriftMs: Number(cueOpts.vfxDriftMs) || 0 });
-    return { played: true, id, ...res };
+    emitLog(target.raw, id, {
+      ...cueMeta,
+      ...res,
+      audioCtxNowSec: Number(nowSec.toFixed(6)),
+      scheduledAtSec: Number(scheduledAtSec.toFixed(6)),
+      schedulingOffsetMs,
+      vfxDriftMs: measuredDriftMs,
+      ...(eventTimeMs !== null ? { eventTimeMs } : {}),
+    });
+    return { played: true, id, ...res, schedulingOffsetMs, vfxDriftMs: measuredDriftMs };
   }
 
   function setMusicState(nextState, meta = {}) {

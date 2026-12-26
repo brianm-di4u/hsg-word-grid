@@ -492,6 +492,8 @@ export function createTrayRig(options = {}) {
   let rotation = normalizeRotation(options.rotation || 0);
   let acceptedRotation = rotation;
   let compassOrientation = rotation;
+  let lastDetentOrientation = rotation;
+  let turnGen = 0;
 
   // Rotation state (160ms canonical, 145ms compass detent, queue depth 1)
   const rotAnim = {
@@ -505,6 +507,7 @@ export function createTrayRig(options = {}) {
     queuedTurns: 0,
     queuedOptions: null,
     compassDetentFired: false,
+    turnGen: 0,
     onDetent: null,
     onComplete: null,
   };
@@ -657,6 +660,8 @@ export function createTrayRig(options = {}) {
       rotation = normalizeRotation(cfg.rotation);
       acceptedRotation = rotation;
       compassOrientation = rotation;
+      lastDetentOrientation = rotation;
+      turnGen++;
     }
     if (resetMarks) {
       retireAttemptMarks({ clearSettling: true });
@@ -664,18 +669,23 @@ export function createTrayRig(options = {}) {
       trace.headIdx = -1;
       trace.leadStub = null;
       traceGeneration++;
+      turnGen++;
     }
   }
 
   function settleRotation({ silent = false } = {}) {
     const hadActive = rotAnim.active;
     const detentFired = rotAnim.compassDetentFired;
+    const prevDetent = lastDetentOrientation;
+    const activeTurnGen = rotAnim.turnGen || turnGen;
     const onDetent = rotAnim.onDetent;
     const onComplete = rotAnim.onComplete;
     const changed = hadActive || rotation !== acceptedRotation || compassOrientation !== acceptedRotation;
 
     rotation = acceptedRotation;
     compassOrientation = acceptedRotation;
+    lastDetentOrientation = acceptedRotation;
+    if (silent || !hadActive) turnGen++;
     rotAnim.active = false;
     rotAnim.dir = 0;
     rotAnim.elapsedMs = 0;
@@ -685,13 +695,20 @@ export function createTrayRig(options = {}) {
     rotAnim.queuedTurns = 0;
     rotAnim.queuedOptions = null;
     rotAnim.compassDetentFired = false;
+    rotAnim.turnGen = turnGen;
     rotAnim.onDetent = null;
     rotAnim.onComplete = null;
     if (!isVeiled()) l2State = L2_STATES.RESTING_ALIGNED;
 
     if (!silent && hadActive) {
-      if (!detentFired && !isVeiled() && typeof onDetent === 'function') {
-        onDetent(compassOrientation);
+      const changedNotch = compassOrientation !== prevDetent;
+      if (!detentFired && changedNotch && !isVeiled() && typeof onDetent === 'function') {
+        onDetent(compassOrientation, {
+          turnGen: activeTurnGen,
+          immediate: true,
+          notchTimeMs: clock.now(),
+          overshootMs: 0,
+        });
       }
       if (typeof onComplete === 'function') {
         onComplete(rotation);
@@ -894,12 +911,15 @@ export function createTrayRig(options = {}) {
     if (isVeiled()) return false;
 
     acceptedRotation = normalizeRotation(acceptedRotation + stepDir);
+    turnGen++;
     const nextDetent = typeof opts.onDetent === 'function' ? opts.onDetent : rotAnim.onDetent;
     const nextComplete = typeof opts.onComplete === 'function' ? opts.onComplete : rotAnim.onComplete;
 
     if (motionProfile === 'reduced') {
+      const changedNotch = acceptedRotation !== lastDetentOrientation;
       rotation = acceptedRotation;
       compassOrientation = rotation;
+      lastDetentOrientation = rotation;
       rotAnim.active = false;
       rotAnim.dir = 0;
       rotAnim.elapsedMs = 0;
@@ -909,10 +929,13 @@ export function createTrayRig(options = {}) {
       rotAnim.queuedTurns = 0;
       rotAnim.queuedOptions = null;
       rotAnim.compassDetentFired = false;
+      rotAnim.turnGen = turnGen;
       rotAnim.onDetent = null;
       rotAnim.onComplete = null;
       l2State = L2_STATES.RESTING_ALIGNED;
-      if (typeof nextDetent === 'function') nextDetent(compassOrientation);
+      if (changedNotch && typeof nextDetent === 'function') {
+        nextDetent(compassOrientation, { turnGen, immediate: true, notchTimeMs: clock.now(), overshootMs: 0 });
+      }
       if (typeof nextComplete === 'function') nextComplete(rotation);
       return true;
     }
@@ -935,6 +958,7 @@ export function createTrayRig(options = {}) {
         rotAnim.queuedTurns = 0;
         rotAnim.queuedOptions = null;
         rotAnim.compassDetentFired = false;
+        rotAnim.turnGen = turnGen;
         l2State = stepDir > 0 ? L2_STATES.ROTATING_CW : L2_STATES.ROTATING_CCW;
         return true;
       }
@@ -942,6 +966,7 @@ export function createTrayRig(options = {}) {
       const turns = rotAnim.queuedTurns + stepDir;
       rotAnim.queuedTurns = Math.abs(turns) === 3 ? -Math.sign(turns) : turns;
       rotAnim.queuedOptions = null;
+      rotAnim.turnGen = turnGen;
       rotAnim.onDetent = nextDetent || null;
       rotAnim.onComplete = nextComplete || null;
       return true;
@@ -957,6 +982,7 @@ export function createTrayRig(options = {}) {
     rotAnim.queuedTurns = 0;
     rotAnim.queuedOptions = null;
     rotAnim.compassDetentFired = false;
+    rotAnim.turnGen = turnGen;
     rotAnim.onDetent = typeof opts.onDetent === 'function' ? opts.onDetent : null;
     rotAnim.onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
     l2State = stepDir > 0 ? L2_STATES.ROTATING_CW : L2_STATES.ROTATING_CCW;
@@ -1362,7 +1388,16 @@ export function createTrayRig(options = {}) {
         if (!rotAnim.compassDetentFired && rotAnim.queuedTurns === 0 && rotAnim.elapsedMs >= detentAtMs) {
           rotAnim.compassDetentFired = true;
           compassOrientation = acceptedRotation;
-          if (!isVeiled() && rotAnim.onDetent) rotAnim.onDetent(compassOrientation);
+          const changedNotch = compassOrientation !== lastDetentOrientation;
+          lastDetentOrientation = compassOrientation;
+          if (changedNotch && !isVeiled() && rotAnim.onDetent) {
+            rotAnim.onDetent(compassOrientation, {
+              turnGen: rotAnim.turnGen,
+              immediate: false,
+              notchTimeMs: clock.now(),
+              overshootMs: Math.max(0, rotAnim.elapsedMs - detentAtMs),
+            });
+          }
         }
 
         if (rotAnim.elapsedMs >= rotAnim.durationMs) {
@@ -1384,8 +1419,12 @@ export function createTrayRig(options = {}) {
           } else {
             rotation = acceptedRotation;
             compassOrientation = acceptedRotation;
+            const prevDetent = lastDetentOrientation;
+            lastDetentOrientation = compassOrientation;
             const onDetent = rotAnim.onDetent;
             const detentFired = rotAnim.compassDetentFired;
+            const activeTurnGen = rotAnim.turnGen;
+            const overshootMs = Math.max(0, rotAnim.elapsedMs - detentAtMs);
             const cb = rotAnim.onComplete;
             rotAnim.active = false;
             rotAnim.dir = 0;
@@ -1399,7 +1438,14 @@ export function createTrayRig(options = {}) {
             rotAnim.onDetent = null;
             rotAnim.onComplete = null;
             l2State = L2_STATES.RESTING_ALIGNED;
-            if (!detentFired && !isVeiled() && onDetent) onDetent(compassOrientation);
+            if (!detentFired && compassOrientation !== prevDetent && !isVeiled() && onDetent) {
+              onDetent(compassOrientation, {
+                turnGen: activeTurnGen,
+                immediate: false,
+                notchTimeMs: clock.now(),
+                overshootMs,
+              });
+            }
             if (cb) cb(rotation);
           }
         }
@@ -1841,6 +1887,7 @@ export function createTrayRig(options = {}) {
       rotation,
       acceptedRotation,
       compassOrientation,
+      turnGen,
       rotating: rotAnim.active,
       thetaRad,
       gridScale: rotationScale(thetaRad),
@@ -1911,6 +1958,7 @@ export function createTrayRig(options = {}) {
     getRotation: () => rotation,
     getAcceptedRotation: () => acceptedRotation,
     getCompassOrientation: () => compassOrientation,
+    getTurnGen: () => turnGen,
     getRotationRad,
     getRotationScale,
     getCornerRigAlpha,

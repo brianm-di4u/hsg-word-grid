@@ -252,6 +252,7 @@ export function createGameController(opts = {}) {
   let pauseReturnFocus = null;
   const unbinds = [];
   const settledRivalOutcomes = new WeakSet();
+  let invalidatedTurnGen = -1;
 
   const R = {
     run: { id: 0, saved: null, settled: false, assayEntered: false, cancelled: false },
@@ -679,6 +680,11 @@ export function createGameController(opts = {}) {
     });
   }
 
+  function invalidateTurnDetents() {
+    const cur = typeof rig?.getTurnGen === 'function' ? rig.getTurnGen() : 0;
+    if (cur > invalidatedTurnGen) invalidatedTurnGen = cur;
+  }
+
   function reconcileTurnForRendererChange() {
     if (rig.isRotating()) {
       audio.cancelTrayRotate();
@@ -687,6 +693,7 @@ export function createGameController(opts = {}) {
     if (R.board && rig.getRotation() !== R.rotation) {
       rig.configure({ rotation: R.rotation });
     }
+    invalidateTurnDetents();
   }
 
   function rehydrateSwappedRenderer(wasVeiled) {
@@ -1195,10 +1202,19 @@ export function createGameController(opts = {}) {
         if (prev !== 'keyboard' && R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && !input.getState().chain.length) showEmptyPreview();
         audio.playCue('ui_focus_brush', { row: vr, col: vc, gridSize: R.gridSize });
       },
-      onTurnDetent: (orient, roundId) => {
+      onTurnDetent: (orient, roundId, meta) => {
         if (destroyed || rig.isVeiled()) return;
         if (roundId !== undefined && roundId !== R.run?.id) return;
-        audio.playCue('tray_rotate_detent', { rotation: orient, phase: 'detent' });
+        const liveGen = typeof rig.getTurnGen === 'function' ? rig.getTurnGen() : 0;
+        const turnGen = Number.isInteger(meta?.turnGen) ? meta.turnGen : liveGen;
+        if (meta?.turnGen !== undefined && (meta.turnGen !== liveGen || meta.turnGen <= invalidatedTurnGen)) return;
+        audio.playCue('tray_rotate_detent', {
+          rotation: orient,
+          phase: 'detent',
+          turnGen,
+          eventTimeMs: Number.isFinite(meta?.notchTimeMs) ? meta.notchTimeMs : clk.now(),
+          overshootMs: Number.isFinite(meta?.overshootMs) ? meta.overshootMs : 0,
+        });
       },
       onTurnSettled: () => {
         turnSettledInStep = true;
@@ -1217,7 +1233,13 @@ export function createGameController(opts = {}) {
         setRotateNudge(false);
         storage.updateOnboarding({ hasUsedRotate: true });
         if (getMotion() !== 'reduced') {
-          audio.playCue('tray_rotate', { dir: res.dir, rotation: res.nextRotation, phase: 'slide' });
+          audio.playCue('tray_rotate', {
+            dir: res.dir,
+            rotation: res.nextRotation,
+            phase: 'slide',
+            turnGen: res.turnGen,
+            eventTimeMs: clk.now(),
+          });
         }
         if (gFoc) renderer.setState({ focusedVisualIndex: res.focusedVisualIndex });
         else renderer.requestRender();
@@ -1957,6 +1979,7 @@ export function createGameController(opts = {}) {
     rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: 0 });
     rig.setTraceChain([]); rig.clearLeadStub();
     rig.setRenderMode(RENDER_MODES.VEILED); rig.snapVeilClosed(); renderer.snapVeilClosed();
+    invalidateTurnDetents();
     input.setLayout(renderer.getLayout());
     input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: 0, roundId: run.id });
     input.setAssayMode(false); input.setVeiled(true);
@@ -2296,6 +2319,7 @@ export function createGameController(opts = {}) {
     // Finish the accepted turn silently under the lid before rendering the veiled frame.
     rig.snapVeilClosed();
     if (rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
+    invalidateTurnDetents();
     renderer.snapVeilClosed();
     ariaGrid.stripForVeil({ preserveAssertive: false });
     ui.updateTracePreview({ phase: 'covered', gridSize: R.gridSize, ruleset: R.ruleset });
@@ -2436,6 +2460,7 @@ export function createGameController(opts = {}) {
     audio.cancelTrayRotate();
     rig.settleRotation({ silent: true });
     if (rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
+    invalidateTurnDetents();
     if (R.glintCube >= 0) { R.glintCube = -1; renderer.setState({ glintCellIndex: -1 }); }
     const exp = input.onRoundExpire(run.id);
     R.autoBanked = 0;
@@ -3184,6 +3209,7 @@ export function createGameController(opts = {}) {
     input.resetForNewRound({ reason: 'return_title', veiled: true });
     rig.setTraceChain([]); rig.clearLeadStub();
     rig.snapVeilClosed();
+    invalidateTurnDetents();
     if (rendererInitialized) {
       renderer.setState({ tracePath: [], assayPath: [], hoverLogicalIndex: -1, focusedVisualIndex: -1 });
       renderer.snapVeilClosed();

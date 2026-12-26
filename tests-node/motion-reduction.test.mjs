@@ -460,7 +460,7 @@ test('W4-S2-09 (w4s2-live-reduction): settings setMotion(reduced) mid-flight & d
     assert.equal(revSettled.presentedRotation, 0, 'presented angle resolved to 0');
     assert.equal(revSettled.rotating, false, 'rotation sweep cleared immediately');
     assert.equal(Math.abs(revSettled.thetaRad) < 1e-6, true, 'thetaRad === 0');
-    assert.equal(ctrl.hooks.getAudioLog().filter((e) => e.event === 'tray_rotate_detent').length, 1, 'exactly 1 detent catch on reversal settlement');
+    assert.equal(ctrl.hooks.getAudioLog().filter((e) => e.event === 'tray_rotate_detent').length, 0, '0 ghost detents on early reversal settlement (W4-S2-12)');
 
     // Explicit Full relaunch even while OS prefers reduced restores normal flight
     ctrl.act('setMotion', 'full');
