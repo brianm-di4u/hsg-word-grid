@@ -1507,7 +1507,14 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
   if (id === 'relaxed_milestone') {
     const j = jitter(rng, 4);
     [62, 69, 74].forEach((m, i) => tone(midiToHz(m) * j.f, t + i * 0.035, 8, 150, 220, 0.15 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.22 }, null, 2000));
-    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.18, pan: 0 };
+    return {
+      bus: 'sfxGameplayBus',
+      pitchRatio: j.f,
+      gain: 0.18,
+      pan: 0,
+      harvestPct: Number.isFinite(opts.harvestPct) ? opts.harvestPct : null,
+      isComplete: Boolean(opts.isComplete),
+    };
   }
 
   if (id === 'relaxed_glint') {
@@ -2126,15 +2133,19 @@ export function createAudioEngine(options = {}) {
       ? cueOpts.pan
       : (Number.isFinite(col) && gSize > 1 ? ((col / (gSize - 1)) * 2 - 1) * 0.32 : 0);
 
+    const cueMeta = id === 'relaxed_milestone'
+      ? { harvestPct: Number.isFinite(cueOpts.harvestPct) ? cueOpts.harvestPct : null, isComplete: Boolean(cueOpts.isComplete) }
+      : null;
+
     if (muted || hidden || (!isAudition && paused && id !== 'sluice_veil_pause_shut' && id !== 'veil_resume_open' && id !== 'ui_click')) {
-      emitLog(target.raw, id, { pan: computedPan, gain: 0, skipped: true });
+      emitLog(target.raw, id, { ...(cueMeta || {}), pan: computedPan, gain: 0, skipped: true });
       return { played: false, reason: muted ? 'muted' : hidden ? 'hidden' : 'paused' };
     }
 
     if (isAudition) unlocked = true;
     const c = ensureContext();
     if (!c || !graph) {
-      emitLog(target.raw, id, { pan: computedPan, gain: 0, noContext: true });
+      emitLog(target.raw, id, { ...(cueMeta || {}), pan: computedPan, gain: 0, noContext: true });
       return { played: false, reason: 'no_context' };
     }
     if (c.state === 'suspended' || c.state === 'interrupted') {

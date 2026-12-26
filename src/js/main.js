@@ -1484,14 +1484,23 @@ export function createGameController(opts = {}) {
     });
   }
 
-  function syncHud() {
+  function syncHud(hudOpts = {}) {
     const rel = R.mode === 'relaxed';
+    const silent = Boolean(hudOpts.silent);
     let pulse = false;
+    let completedNow = false;
     if (rel && R.harvestInfo) {
       for (const m of R.harvestInfo.finishPulseMilestonesReached) {
-        if (!R.relaxedPulsed.has(m)) { R.relaxedPulsed.add(m); pulse = true; }
+        if (!R.relaxedPulsed.has(m)) {
+          R.relaxedPulsed.add(m);
+          if (!silent) pulse = true;
+        }
       }
-      if (pulse) audio.playCue('relaxed_milestone', { harvestPct: R.harvestInfo.pct });
+      if (R.harvestInfo.isComplete && R.harvestInfo.totalCommonCount > 0 && R.claims.length > 0 && !R.relaxedPulsed.has(1)) {
+        R.relaxedPulsed.add(1);
+        if (!silent) { pulse = true; completedNow = true; }
+      }
+      if (pulse) audio.playCue('relaxed_milestone', { harvestPct: R.harvestInfo.pct, isComplete: completedNow });
     }
     ui.updateHudSlots({
       mode: R.mode, ruleset: R.ruleset,
@@ -1826,8 +1835,8 @@ export function createGameController(opts = {}) {
           }
         } : undefined,
       });
-      if (nextRankIdx > prevRankIdx && nextRankIdx >= 0) {
-        if (R.mode !== 'relaxed') ui.pulseRankPromotion();
+      if (R.mode !== 'relaxed' && nextRankIdx > prevRankIdx && nextRankIdx >= 0) {
+        ui.pulseRankPromotion();
         audio.playCue('assay_rank_up', {
           tier: nextRankIdx, rank: R.rankInfo.currentRank.id,
           staggerSec: KINEMATICS.MICRO_STAGGER_MS.rankPulse / 1000,
@@ -1836,7 +1845,7 @@ export function createGameController(opts = {}) {
       }
       ariaGrid.getAnnouncer().announceClaim(sc);
     }
-    syncHud(); renderLedger(); syncAria();
+    syncHud({ silent: isRes || Boolean(opt.skipVisuals) }); renderLedger(); syncAria();
     return { accepted: true, claim };
   }
 
