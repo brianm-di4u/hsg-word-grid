@@ -2125,7 +2125,18 @@ export function createGameController(opts = {}) {
           startDate:R.dailyDate, ruleset:R.ruleset, boardSeed:R.board.dailySeedString || R.board.seed,
           durationMs:opt.remainingMs ?? fullMs, resume:opt.dailyCheckpoint, orientationMode:R.orientationMode,
         });
-        if (!cp?.official) R.isPracticeDaily = true;
+        if (!cp?.official) {
+          R.isPracticeDaily = true;
+          if (opt.dailyCheckpoint || R.claims.length > 0 || R.midwayFired || R.isLastLight) {
+            const freshPrep = {
+              mode: 'daily', gridSize: R.gridSize, ruleset: R.ruleset,
+              durationSec: DAILY_DIG_CONFIG.durationSec, board: R.board,
+              dailyDate: R.dailyDate, synthetic: R.synthetic,
+            };
+            mountRound(freshPrep, { isPracticeDaily: true });
+            opt = { ...opt, remainingMs: fullMs, dailyCheckpoint: null };
+          }
+        }
         if (cp?.checkpoint) {
           opt.remainingMs = cp.checkpoint.remainingMs;
           R.rotation = cp.checkpoint.rotation;
@@ -2136,7 +2147,7 @@ export function createGameController(opts = {}) {
         }
         if (opt.remainingMs === 0) {
           R.active=true;
-          expireRound({ skipAutoCommit:true, immediateAssay:true, roundId: run.id });
+          expireRound({ skipAutoCommit:true, immediateAssay:true, roundId: R.run.id });
         } else beginActivePlay({ ...opt, admitted:true });
         return getState();
       });
@@ -2281,9 +2292,8 @@ export function createGameController(opts = {}) {
     } else if (!(R.mode === 'daily' && !R.isPracticeDaily)) {
       saveCurrentActiveRun(false);
     }
-    if (!rel && scheduler.getRemainingMs() <= getLastLightSec(R.durationSec) * 1000) {
+    if (!rel && (R.isLastLight || scheduler.getRemainingMs() <= getLastLightSec(R.durationSec) * 1000)) {
       R.isLastLight = true; rig.triggerLastLightEntry(untVeins());
-      audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());
     }
     syncHud(); syncAria(); renderer.requestRender();
     startHourglassTicker();
