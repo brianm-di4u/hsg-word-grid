@@ -29,7 +29,7 @@ import { createAriaGridOverlay } from './aria-grid.js';
 import { createInputController } from './input.js';
 import { SCREENS, SHEET_SCREENS, createUiController, formatRivalShortName, resolveEffectiveMotion } from './ui.js';
 import { computeSpecimenCounts, createSpecimenCaseController } from './specimen-ui.js';
-import { createAudioEngine } from './audio.js';
+import { createAudioEngine, resolveActivePlayMusicState } from './audio.js';
 import { MESHES_DATA_SCRIPT_SRC, createArtLoader } from './art.js';
 import { createDefsController, orderContextualSenses } from './defs.js';
 import { updateHourglassSvg } from './hourglass.js';
@@ -319,6 +319,19 @@ export function createGameController(opts = {}) {
     };
   };
   const currentMusicMeta = () => ({ rivalId: R.mode === 'rival' ? R.rivalId : null, ruleset: R.ruleset });
+  const resolveCurrentPlayMusicState = (remMsArg) => {
+    const rel = R.mode === 'relaxed';
+    const remMs = Number.isFinite(remMsArg) ? remMsArg : (rel ? Infinity : scheduler.getRemainingMs());
+    return resolveActivePlayMusicState({
+      mode: R.mode,
+      durationSec: R.durationSec || SCORING.defaultDurationSec,
+      remainingMs: remMs,
+      lastLightSec: getLastLightSec(R.durationSec),
+      isLastLight: R.isLastLight,
+      midwayFired: R.midwayFired,
+      rankIndex: Number.isInteger(R.rankInfo?.rankIndex) ? R.rankInfo.rankIndex : -1,
+    });
+  };
   const openSet = (p = {}) => { ensureRendererReady({ renderInitial: true }); syncSettingsUi(); const st = storage.getStatus(); ui.openSettings({ ...p, newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable }); };
   const setRotateNudge = (on) => { $('btn-rotate-cw')?.classList?.toggle('is-rotate-nudge', Boolean(on)); };
   const clearAnnouncements = () => { ariaGrid?.getAnnouncer?.().clearAll(); };
@@ -1994,7 +2007,7 @@ export function createGameController(opts = {}) {
     rig.triggerBrassGleam();
     renderer.requestRender();
     audio.playCue('midway_milestone', { mode: R.mode, reason });
-    audio.setMusicState('STATE_VEIN_DRIVE', currentMusicMeta());
+    audio.setMusicState(resolveCurrentPlayMusicState(), currentMusicMeta());
     return true;
   }
 
@@ -2039,6 +2052,15 @@ export function createGameController(opts = {}) {
       return run.opening;
     }
     const initEl = !rel && Number.isFinite(opt.remainingMs) ? Math.max(0, fullMs - opt.remainingMs) : 0;
+    const initRemMs = rel ? Infinity : Math.max(0, fullMs - initEl);
+    if (!rel) {
+      if (initRemMs <= fullMs / 2 || (Number.isInteger(R.rankInfo?.rankIndex) && R.rankInfo.rankIndex >= 1)) {
+        R.midwayFired = true;
+      }
+      if (initRemMs <= getLastLightSec(R.durationSec) * 1000) {
+        R.isLastLight = true;
+      }
+    }
     if ($('practice-mark')) $('practice-mark').hidden = !R.isPracticeDaily;
     R.active = true;
     R.manualPaused = false;
@@ -2046,7 +2068,7 @@ export function createGameController(opts = {}) {
     setRotateNudge(false);
     ui.setScreen(S.S07_ACTIVE_PLAY); hideRelaxedConfirm(); syncLayoutAll({ immediate: true });
     const allowGhost = storage.getState().onboarding.roundsCompleted === 0 && (R.mode === 'solo' || R.mode === 'relaxed');
-    audio.setMusicState(rel ? 'STATE_RELAXED_CREEK' : 'STATE_SURFACE_PANNING', currentMusicMeta());
+    audio.setMusicState(resolveCurrentPlayMusicState(initRemMs), currentMusicMeta());
     audio.setAmbience(rel ? 'relaxed_creek_bed' : 'active_sluice');
     audio.clearPauseState();
     audio.playCue('sluice_veil_open', { mode: R.mode, gridSize: R.gridSize });
@@ -2372,6 +2394,8 @@ export function createGameController(opts = {}) {
     if (R.mode === 'daily' && !R.isPracticeDaily) flushCurrentDailyCheckpoint({ paused: false });
     else saveCurrentActiveRun(false);
     startHourglassTicker();
+    audio.setMusicState(resolveCurrentPlayMusicState(), currentMusicMeta());
+    audio.setAmbience(R.mode === 'relaxed' ? 'relaxed_creek_bed' : 'active_sluice');
     audio.resumeFromPause(reason);
     return true;
   }
@@ -3771,11 +3795,15 @@ export function createGameController(opts = {}) {
         const ms = typeof payload === 'number' ? payload : Number(p.ms);
         scheduler.setRemainingMs(ms);
         if (R.active && R.mode !== 'relaxed') {
-          if (ms <= getLastLightSec(R.durationSec) * 1000) clearGhost();
-          if (ms <= getLastLightSec(R.durationSec) * 1000 && !R.isLastLight) {
+          const lastLightMs = getLastLightSec(R.durationSec) * 1000;
+          const fullMs = (R.durationSec || SCORING.defaultDurationSec) * 1000;
+          if (ms <= lastLightMs) clearGhost();
+          if (ms <= lastLightMs && !R.isLastLight) {
             R.isLastLight = true; rig.triggerLastLightEntry(untVeins());
-            audio.setMusicState('STATE_LAST_LIGHT', currentMusicMeta());
+          } else if (ms <= fullMs / 2 && !R.midwayFired) {
+            R.midwayFired = true;
           }
+          audio.setMusicState(resolveCurrentPlayMusicState(ms), currentMusicMeta());
           if (R.mode === 'rival' && R.rivalPlan) R.rivalClaims = getRivalClaimsUpTo(R.rivalPlan, Math.max(0, R.durationSec * 1000 - ms)).claimsFiled;
           syncHud(); renderer.requestRender();
           // Save a changed clock immediately. A pagehide can be the last
@@ -3849,6 +3877,8 @@ export function createGameController(opts = {}) {
   // Android Back guard (see armBackGuard). {android:true|false} turns the Android behaviour (the guard and the html.android
   // edge insets) on or off for tests; {arm:true} arms it now if a round is live.
   hooks.pickCell = (x,y) => renderer.hitTestCell(x,y)?.logicalIdx ?? null;
+  hooks.getAudioBudget = () => audio.getVoiceBudgetState();
+  hooks.playAudioCue = (cue, o) => audio.playCue(cue, o);
   hooks.backGuard = (o) => {
     if (o && typeof o.android === 'boolean') {
       BG.android = o.android;

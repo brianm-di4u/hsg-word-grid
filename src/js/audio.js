@@ -302,23 +302,38 @@ export function createAudioGraph(ctx, opts = {}) {
   const masterHpf = makeFilter(ctx, 'highpass', 45, 0.707, 0, masterPresence);
   const busSummer = makeGain(ctx, AUDIO.buses.masterSummer * masterVol, masterHpf);
 
-  // Shared 0.30s open-air cedar-porch Convolver
-  const reverbIn = makeGain(ctx, 1.0, null);
-  let convolver = null;
-  const reverbWet = makeGain(ctx, 0.65, busSummer);
-  if (typeof ctx.createConvolver === 'function') {
-    convolver = ctx.createConvolver();
-    convolver.normalize = false;
-    convolver.buffer = createPorchImpulseResponse(ctx, seed);
-    reverbIn.connect(convolver);
-    convolver.connect(reverbWet);
-  } else {
-    reverbIn.connect(reverbWet);
+  // Shared 0.30s open-air cedar-porch Convolver (replaceable per play generation so cover/pause cuts wet tail <= 15ms)
+  const porchIrBuffer = typeof ctx.createConvolver === 'function' ? createPorchImpulseResponse(ctx, seed) : null;
+  let activeReverbIn = null;
+  let activeConvolver = null;
+  let activeReverbWet = null;
+  let playReverbRetired = false;
+  let reverbRetiredCount = 0;
+  let lastRetireFadeMs = 0;
+
+  function buildPlayReverbChain() {
+    const revIn = makeGain(ctx, 1.0, null);
+    let conv = null;
+    const revWet = makeGain(ctx, 0.65, busSummer);
+    if (porchIrBuffer && typeof ctx.createConvolver === 'function') {
+      conv = ctx.createConvolver();
+      conv.normalize = false;
+      conv.buffer = porchIrBuffer;
+      revIn.connect(conv);
+      conv.connect(revWet);
+    } else {
+      revIn.connect(revWet);
+    }
+    activeReverbIn = revIn;
+    activeConvolver = conv;
+    activeReverbWet = revWet;
+    playReverbRetired = false;
   }
+  buildPlayReverbChain();
 
   // 1. musicBus (0.28): -3.0 dB @ 2.6 kHz scoop, -4 dB > 6 kHz shelf, dynamic -3.5 dB swipe duck
   const musicOutGain = makeGain(ctx, AUDIO.buses.music * musicVol, busSummer);
-  const musicWetSend = makeGain(ctx, 0.18, reverbIn);
+  const musicWetSend = makeGain(ctx, 0.18, activeReverbIn);
   musicOutGain.connect(musicWetSend);
   const musicDuckGain = makeGain(ctx, 1.0, musicOutGain);
   const musicDuckFilter = makeFilter(ctx, 'peaking', 1800, 0.85, 0, musicDuckGain);
@@ -339,12 +354,51 @@ export function createAudioGraph(ctx, opts = {}) {
   // 3. sfxGameplayBus (0.62): LPF 10.5 kHz + shared wet master tracking sfxVolume
   const sfxGameplayLpf = makeFilter(ctx, 'lowpass', 10500, 0.707, 0, busSummer);
   const sfxGameplayBus = makeGain(ctx, AUDIO.buses.sfxGameplay * sfxVol, sfxGameplayLpf);
-  const sfxGameplayWetMaster = makeGain(ctx, AUDIO.buses.sfxGameplay * sfxVol, reverbIn);
+  const sfxGameplayWetMaster = makeGain(ctx, AUDIO.buses.sfxGameplay * sfxVol, activeReverbIn);
 
   // 4. sfxUiBus (0.48) + dedicated beat1bBus for 40ms skip/cancel fade
   const sfxUiBus = makeGain(ctx, AUDIO.buses.sfxUi * sfxVol, busSummer);
-  const sfxUiWetMaster = makeGain(ctx, AUDIO.buses.sfxUi * sfxVol, reverbIn);
+  const sfxUiWetMaster = makeGain(ctx, AUDIO.buses.sfxUi * sfxVol, activeReverbIn);
   const beat1bBus = makeGain(ctx, 1.0, sfxUiBus);
+
+  function retirePlayReverb(atTime = ctx.currentTime, fadeSec = AUDIO.suspendRampMs / 1000) {
+    const t = Math.max(0, Number(atTime) || 0);
+    const fade = Math.max(0.004, Math.min(AUDIO.suspendRampMs / 1000, Number(fadeSec) || (AUDIO.suspendRampMs / 1000)));
+    if (activeReverbWet && !playReverbRetired) {
+      const g = activeReverbWet.gain;
+      if (g && g.linearRampToValueAtTime) {
+        let held = false;
+        if (typeof g.cancelAndHoldAtTime === 'function') {
+          try { g.cancelAndHoldAtTime(t); held = true; } catch {}
+        }
+        if (!held && typeof g.cancelScheduledValues === 'function') {
+          g.cancelScheduledValues(t);
+          if (typeof g.setValueAtTime === 'function') g.setValueAtTime(Math.max(0.0001, Number.isFinite(g.value) ? g.value : 0.65), t);
+        }
+        g.linearRampToValueAtTime(0.0001, t + fade);
+        if (typeof g.setValueAtTime === 'function') g.setValueAtTime(0, t + fade + 0.001);
+      } else if (g) {
+        g.value = 0;
+      }
+      try { musicWetSend.disconnect(); } catch {}
+      try { sfxGameplayWetMaster.disconnect(); } catch {}
+      try { sfxUiWetMaster.disconnect(); } catch {}
+      playReverbRetired = true;
+      reverbRetiredCount += 1;
+      lastRetireFadeMs = Number((fade * 1000).toFixed(3));
+      return true;
+    }
+    return false;
+  }
+
+  function ensureFreshPlayReverb() {
+    if (!playReverbRetired) return false;
+    buildPlayReverbChain();
+    try { musicWetSend.connect(activeReverbIn); } catch {}
+    try { sfxGameplayWetMaster.connect(activeReverbIn); } catch {}
+    try { sfxUiWetMaster.connect(activeReverbIn); } catch {}
+    return true;
+  }
 
   const noiseBuffer = createSharedNoiseBuffer(ctx, seed);
 
@@ -428,12 +482,13 @@ export function createAudioGraph(ctx, opts = {}) {
   }
 
   function routeVoice(sourceNode, opt = {}) {
-    const destBus = opt.bus === 'ui' ? sfxUiBus
-      : opt.bus === 'beat1b' ? beat1bBus
-      : opt.bus === 'music_string' ? musicStringBus
-      : opt.bus === 'music' ? musicBus
-      : opt.bus === 'ambience' ? ambienceBus
-      : sfxGameplayBus;
+    const destBus = opt.destBusOverride
+      || (opt.bus === 'ui' ? sfxUiBus
+        : opt.bus === 'beat1b' ? beat1bBus
+        : opt.bus === 'music_string' ? musicStringBus
+        : opt.bus === 'music' ? musicBus
+        : opt.bus === 'ambience' ? ambienceBus
+        : sfxGameplayBus);
 
     let tail = sourceNode;
     // Top-row subtle -1.5 dB @ 4 kHz distance shelf
@@ -453,10 +508,11 @@ export function createAudioGraph(ctx, opts = {}) {
     tail.connect(destBus);
 
     const wet = Number(opt.wetSend) || 0;
-    if (wet > 0 && opt.bus !== 'music' && opt.bus !== 'music_string' && opt.bus !== 'ambience') {
+    if (wet > 0 && !opt.forceDry && !playReverbRetired && opt.bus !== 'music' && opt.bus !== 'music_string' && opt.bus !== 'ambience') {
       const wetTarget = opt.bus === 'ui' || opt.bus === 'beat1b' ? sfxUiWetMaster : sfxGameplayWetMaster;
       const send = makeGain(ctx, wet, wetTarget);
       tail.connect(send);
+      if (Array.isArray(opt.wetSends)) opt.wetSends.push(send);
     }
     return tail;
   }
@@ -472,8 +528,8 @@ export function createAudioGraph(ctx, opts = {}) {
       sfxGameplay: sfxGameplayBus,
       sfxUi: sfxUiBus,
       beat1b: beat1bBus,
-      reverbIn,
-      reverbWet,
+      get reverbIn() { return activeReverbIn; },
+      get reverbWet() { return activeReverbWet; },
       masterSummer: busSummer,
       masterMuteGate,
     },
@@ -491,13 +547,16 @@ export function createAudioGraph(ctx, opts = {}) {
     },
     compressor,
     waveShaper,
-    convolver,
+    get convolver() { return activeConvolver; },
     noiseBuffer,
     setVolumes,
     setMuted,
     duckMusic,
     fadeBeat1B,
     routeVoice,
+    retirePlayReverb,
+    ensureFreshPlayReverb,
+    getReverbStats: () => ({ retired: playReverbRetired, reverbRetiredCount, lastRetireFadeMs }),
     getLevels: () => ({ sfxVolume: sfxVol, musicVolume: musicVol, ambienceVolume: ambVol, masterVolume: masterVol, muted }),
   };
 }
@@ -677,6 +736,18 @@ export function getMusicScoreConfig(stateId, opts = {}) {
   };
 }
 
+export function resolveActivePlayMusicState(opts = {}) {
+  if (opts.mode === 'relaxed') return 'STATE_RELAXED_CREEK';
+  const durMs = Math.max(1000, (Number(opts.durationSec) || 180) * 1000);
+  const remMs = Number.isFinite(opts.remainingMs) ? Math.max(0, opts.remainingMs) : durMs;
+  const llMs = Math.max(1000, (Number(opts.lastLightSec) || 30) * 1000);
+  if (opts.isLastLight || remMs <= llMs) return 'STATE_LAST_LIGHT';
+  if (opts.midwayFired || remMs <= durMs / 2 || (Number.isInteger(opts.rankIndex) && opts.rankIndex >= 1)) {
+    return 'STATE_VEIN_DRIVE';
+  }
+  return 'STATE_SURFACE_PANNING';
+}
+
 function scaleDegreeMidi(mode, degree, octaveShift = 0) {
   const sc = SCALES[mode] || SCALES.D_MAJOR;
   const idx = ((degree % 7) + 7) % 7;
@@ -684,11 +755,32 @@ function scaleDegreeMidi(mode, degree, octaveShift = 0) {
   return quantizeToTwoSharp(sc.tonic + sc.intervals[idx] + oct * 12);
 }
 
-function playMusicVoice(ctx, graph, inst, t, midi, dur, level, pan = 0) {
+function playMusicVoice(ctx, graph, inst, t, midi, dur, level, pan = 0, track = null) {
   const safeMidi = quantizeToTwoSharp(midi);
   const f = midiToHz(safeMidi);
   const env = makeGain(ctx, 0.0001, null);
   const g = env.gain;
+  const recordSource = (node, startSec, endSec, voiceEnv) => {
+    if (!track) return;
+    if (track.envs && voiceEnv) track.envs.push(voiceEnv);
+    if (track.sources) track.sources.push({ node, start: startSec, end: endSec });
+    if (track.voices) {
+      track.voices.push({
+        node,
+        env: voiceEnv || env,
+        part: track.part || inst,
+        startSec,
+        endSec,
+        playGen: track.playGen ?? 0,
+      });
+    }
+    if (track.bounds) {
+      if (startSec < track.bounds.minStartSec) track.bounds.minStartSec = startSec;
+      if (endSec > track.bounds.maxEndSec) track.bounds.maxEndSec = endSec;
+    }
+  };
+  const routePlain = track && track.plainDest ? { bus: 'music', pan, destBusOverride: track.plainDest } : { bus: 'music', pan };
+  const routeString = track && track.stringDest ? { bus: 'music_string', pan, destBusOverride: track.stringDest } : { bus: 'music_string', pan };
 
   if (inst === 'wood_bass') {
     const end = t + Math.max(0.16, Math.min(dur * 0.92, 0.95));
@@ -697,13 +789,14 @@ function playMusicVoice(ctx, graph, inst, t, midi, dur, level, pan = 0) {
     g.exponentialRampToValueAtTime(0.0001, end);
     const lpf = makeFilter(ctx, 'lowpass', 480, 0.8, 0, null);
     env.connect(lpf);
-    graph.routeVoice(lpf, { bus: 'music', pan });
+    graph.routeVoice(lpf, routePlain);
     const o1 = ctx.createOscillator();
     o1.type = 'sine';
     o1.frequency.setValueAtTime(f, t);
     o1.connect(env);
     o1.start(t);
     o1.stop(end + 0.03);
+    recordSource(o1, t, end + 0.03, env);
     const o2 = ctx.createOscillator();
     o2.type = 'triangle';
     o2.frequency.setValueAtTime(f * 2, t);
@@ -711,6 +804,7 @@ function playMusicVoice(ctx, graph, inst, t, midi, dur, level, pan = 0) {
     o2.connect(h2);
     o2.start(t);
     o2.stop(end + 0.03);
+    recordSource(o2, t, end + 0.03, null);
     return;
   }
 
@@ -722,13 +816,14 @@ function playMusicVoice(ctx, graph, inst, t, midi, dur, level, pan = 0) {
     g.linearRampToValueAtTime(0.0001, end);
     const lpf = makeFilter(ctx, 'lowpass', 680, 0.7, 0, null);
     env.connect(lpf);
-    graph.routeVoice(lpf, { bus: 'music', pan });
+    graph.routeVoice(lpf, routePlain);
     const o = ctx.createOscillator();
     o.type = 'sine';
     o.frequency.setValueAtTime(f, t);
     o.connect(env);
     o.start(t);
     o.stop(end + 0.04);
+    recordSource(o, t, end + 0.04, env);
     return;
   }
 
@@ -767,9 +862,10 @@ function playMusicVoice(ctx, graph, inst, t, midi, dur, level, pan = 0) {
     const pickOff = (((t * 1.37 + safeMidi * 0.13) % 1.4) + 1.4) % 1.4;
     pickSrc.start(t, pickOff);
     pickSrc.stop(t + 0.012);
+    recordSource(pickSrc, t, t + 0.012, pickEnv);
   }
 
-  graph.routeVoice(voiceSum, { bus: 'music_string', pan });
+  graph.routeVoice(voiceSum, routeString);
 
   const o1 = ctx.createOscillator();
   o1.type = inst === 'dulcimer' ? 'triangle' : 'sawtooth';
@@ -778,6 +874,7 @@ function playMusicVoice(ctx, graph, inst, t, midi, dur, level, pan = 0) {
   o1.connect(g1);
   o1.start(t);
   o1.stop(end + 0.03);
+  recordSource(o1, t, end + 0.03, env);
 
   const o2 = ctx.createOscillator();
   o2.type = 'triangle';
@@ -787,6 +884,7 @@ function playMusicVoice(ctx, graph, inst, t, midi, dur, level, pan = 0) {
   o2.connect(g2);
   o2.start(t);
   o2.stop(end + 0.03);
+  recordSource(o2, t, end + 0.03, null);
 }
 
 function buildBarPlan(cfg) {
@@ -810,6 +908,8 @@ export function scheduleMusicRange(ctx, graph, startBar, endBar, stateId, opts =
   const originTime = Number.isFinite(opts.originTime) ? opts.originTime : 0;
   const rng = opts.rng || createRng(deriveSeed(opts.seed ?? 1, cfg.stateId, opts.rivalId || 'solo'));
   const motifCache = opts.motifCache || Object.create(null);
+  const baseTrack = opts.musicTracker || null;
+  const partTrack = (part) => (baseTrack ? { ...baseTrack, part } : null);
 
   const pitches = new Set();
   const barSigs = new Set();
@@ -828,7 +928,7 @@ export function scheduleMusicRange(ctx, graph, startBar, endBar, stateId, opts =
     const bassStep = (st, m, gScale = 1) => {
       const at = t0 + st * stepSec;
       if (opts.maxEndTime && at >= opts.maxEndTime) return;
-      playMusicVoice(ctx, graph, 'wood_bass', at, m, beatSec * 1.4, cfg.bassGain * gScale, 0);
+      playMusicVoice(ctx, graph, 'wood_bass', at, m, beatSec * 1.4, cfg.bassGain * gScale, 0, partTrack('bass'));
       pitches.add(m);
       notes++;
     };
@@ -852,7 +952,7 @@ export function scheduleMusicRange(ctx, graph, startBar, endBar, stateId, opts =
     // Voice 2 (optional): Subtle Open-D Pine Air Pad (dropped in Act 3 & Pure Classic)
     if (cfg.airPad && B.first && b % 2 === 0) {
       const padNote = scaleDegreeMidi(cfg.mode, B.d, -1);
-      playMusicVoice(ctx, graph, 'air_pad', t0, padNote, barSec * 1.8, 0.12, rng.float(-0.2, 0.2));
+      playMusicVoice(ctx, graph, 'air_pad', t0, padNote, barSec * 1.8, 0.12, rng.float(-0.2, 0.2), partTrack('pad'));
       pitches.add(padNote);
       notes++;
     }
@@ -865,7 +965,7 @@ export function scheduleMusicRange(ctx, graph, startBar, endBar, stateId, opts =
       for (const st of compSteps) {
         const at = t0 + st * stepSec;
         if (opts.maxEndTime && at >= opts.maxEndTime) continue;
-        playMusicVoice(ctx, graph, cfg.compInst, at, compMidi, stepSec * 1.6, cfg.leadGain * 0.42, -0.22);
+        playMusicVoice(ctx, graph, cfg.compInst, at, compMidi, stepSec * 1.6, cfg.leadGain * 0.42, -0.22, partTrack('comp'));
         pitches.add(compMidi);
         notes++;
       }
@@ -909,7 +1009,7 @@ export function scheduleMusicRange(ctx, graph, startBar, endBar, stateId, opts =
       while (midi > 81) midi -= 12;
       while (midi < 57) midi += 12;
       midi = quantizeToTwoSharp(midi);
-      playMusicVoice(ctx, graph, cfg.leadInst, at, midi, n.len * stepSec * 0.95, cfg.leadGain * rng.float(0.88, 1.0), 0.18);
+      playMusicVoice(ctx, graph, cfg.leadInst, at, midi, n.len * stepSec * 0.95, cfg.leadGain * rng.float(0.88, 1.0), 0.18, partTrack('lead'));
       pitches.add(midi);
       sigParts.push(`${n.st}.${midi}`);
       notes++;
@@ -1020,6 +1120,12 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
   const row = opts.row;
   const gridSize = opts.gridSize || 4;
 
+  const noteBounds = (start, end) => {
+    if (!opts.voiceBounds) return;
+    if (start < opts.voiceBounds.minStartSec) opts.voiceBounds.minStartSec = start;
+    if (end > opts.voiceBounds.maxEndSec) opts.voiceBounds.maxEndSec = end;
+  };
+
   const tone = (freq, start, aMs, dMs, rMs, level, type = 'sine', route = {}, pitchEnd = null, lpFreq = null) => {
     const a = Math.max(0.001, aMs / 1000);
     const d = Math.max(0.005, dMs / 1000);
@@ -1034,7 +1140,8 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     }
     const env = makeGain(ctx, 0.0001, null);
     if (opts.voiceEnvs) opts.voiceEnvs.push(env);
-    if (opts.voiceSources) opts.voiceSources.push({ node: osc, start });
+    if (opts.voiceSources) opts.voiceSources.push({ node: osc, start, end: end + 0.02 });
+    noteBounds(start, end);
     env.gain.setValueAtTime(0.0001, start);
     env.gain.linearRampToValueAtTime(scaledLevel, start + a);
     env.gain.exponentialRampToValueAtTime(Math.max(0.0001, scaledLevel * 0.12), start + a + d);
@@ -1046,7 +1153,7 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
       tail.connect(fl);
       tail = fl;
     }
-    graph.routeVoice(tail, { pan, row, gridSize, ...route });
+    graph.routeVoice(tail, { pan, row, gridSize, wetSends: opts.voiceWetSends, forceDry: Boolean(opts.forceDry), ...route });
     osc.start(start);
     osc.stop(end + 0.02);
   };
@@ -1066,13 +1173,14 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     }
     const env = makeGain(ctx, 0.0001, null);
     if (opts.voiceEnvs) opts.voiceEnvs.push(env);
-    if (opts.voiceSources) opts.voiceSources.push({ node: src, start });
+    if (opts.voiceSources) opts.voiceSources.push({ node: src, start, end: end + 0.02 });
+    noteBounds(start, end);
     env.gain.setValueAtTime(0.0001, start);
     env.gain.linearRampToValueAtTime(level, start + a);
     env.gain.exponentialRampToValueAtTime(0.0001, end);
     src.connect(flt);
     flt.connect(env);
-    graph.routeVoice(env, { pan, row, gridSize, ...route });
+    graph.routeVoice(env, { pan, row, gridSize, wetSends: opts.voiceWetSends, forceDry: Boolean(opts.forceDry), ...route });
     src.start(start, offset);
     src.stop(end + 0.02);
   };
@@ -1256,10 +1364,10 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.22, pan: 0 };
   }
 
-  // 16. sluice_veil_pause_shut (55ms non-blocking cedar-latch shut click)
+  // 16. sluice_veil_pause_shut (<= 55ms non-blocking cedar-latch shut click)
   if (id === 'sluice_veil_pause_shut') {
     const j = jitter(rng, 16);
-    tone(260 * j.f, t, 1, 35 * j.dec, 20, 0.22 * j.g, 'triangle', { bus: 'ui', wetSend: 0.08 }, 150, 1200);
+    tone(260 * j.f, t, 1, 30 * j.dec, 19, 0.22 * j.g, 'triangle', { bus: 'ui', wetSend: 0.08 }, 150, 1200);
     tone(1420 * j.f, t, 1, 18 * j.dec, 12, 0.11 * j.g, 'sine', { bus: 'ui', wetSend: 0.08 });
     return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.22, pan: 0 };
   }
@@ -1570,8 +1678,11 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
   if (id === 'audition_music_slider') {
     // ERR-07: <= 300ms warm D-Major dulcimer triad audition (works even while paused in S08)
     const j = jitter(rng, 4);
+    const audTrack = (opts.voiceEnvs || opts.voiceSources || opts.voiceBounds)
+      ? { envs: opts.voiceEnvs, sources: opts.voiceSources, bounds: opts.voiceBounds }
+      : null;
     [62, 66, 69].forEach((m, i) => {
-      playMusicVoice(ctx, graph, 'dulcimer', t + i * 0.025, m, 0.22, 0.20 * j.g, (i - 1) * 0.18);
+      playMusicVoice(ctx, graph, 'dulcimer', t + i * 0.025, m, 0.22, 0.20 * j.g, (i - 1) * 0.18, audTrack);
     });
     return { bus: 'musicBus', pitchRatio: j.f, gain: 0.20, pan: 0 };
   }
@@ -1635,6 +1746,7 @@ function encodeStereoWavBase64(L, R, sampleRate) {
 export function measureStereoBuffer(L, R, sampleRate) {
   const n = L.length;
   let peak = 0;
+  let clippedSamples = 0;
   let midSq = 0;
   let sideSq = 0;
   let runSilence = 0;
@@ -1649,6 +1761,7 @@ export function measureStereoBuffer(L, R, sampleRate) {
       const r = R[i];
       const p = Math.max(Math.abs(l), Math.abs(r));
       if (p > peak) peak = p;
+      if (p >= 0.999) clippedSamples++;
       const m = (l + r) * 0.5;
       const d = (l - r) * 0.5;
       e += m * m;
@@ -1668,6 +1781,7 @@ export function measureStereoBuffer(L, R, sampleRate) {
   const toDb = (x) => Number((20 * Math.log10(Math.max(x, 1e-9))).toFixed(1));
   return {
     peak: Number(peak.toFixed(4)),
+    clippedSamples,
     rms: Number(rms.toFixed(4)),
     peakDb: toDb(peak),
     rmsDb: toDb(rms),
@@ -1814,6 +1928,7 @@ export async function renderAudioOffline(name, seconds = 2.0, wantWav = false, o
     resolvedName: target.id,
     seconds: durSec,
     peak: stats.peak,
+    clippedSamples: stats.clippedSamples,
     rms: stats.rms,
     peakDb: stats.peakDb,
     rmsDb: stats.rmsDb,
@@ -1831,7 +1946,28 @@ export async function renderAudioOffline(name, seconds = 2.0, wantWav = false, o
   };
 }
 
-// ── Live Runtime Audio Engine (Hibernation, iOS 'interrupted' Recovery, Voice Caps) ──
+const TRACE_CUES = new Set([
+  'trace_step',
+  'trace_step_vein',
+  'trace_bridge_lock',
+  'trace_peel',
+  'trace_clear',
+]);
+
+function classifyCuePriority(id, cueOpts = {}) {
+  if (id === 'round_end_resolve' || id === 'sluice_veil_pause_shut' || id === 'veil_resume_open') return 4.0;
+  if (id === 'reject_too_short' || id === 'reject_already_claimed' || id === 'reject_not_in_dict' || id === 'trace_mismatch') return 3.2;
+  if (id === 'last_light_entry') return 3.0;
+  if (id === 'last_light_escapement') return cueOpts.finalFive ? 3.0 : 0.5;
+  if (id.startsWith('claim_') && id !== 'claim_specimen_bonus') return 3.0;
+  if (id === 'rival_claim_pip' || id === 'assay_path_ripple' || id === 'ui_focus_brush') return 0.5;
+  if (id === 'trace_bridge_lock') return 1.5;
+  if (id === 'trace_step_vein') return 1.2;
+  if (id === 'trace_step' || id === 'trace_peel' || id === 'trace_clear' || id === 'beat1b_strike_tick') return 1.0;
+  return 2.0;
+}
+
+// ── Live Runtime Audio Engine (Hibernation, iOS 'interrupted' Recovery, Unified Voice Budget) ──
 export function createAudioEngine(options = {}) {
   const clock = options.clock || gameClock;
   const win = options.window !== undefined ? options.window : (typeof window !== 'undefined' ? window : null);
@@ -1869,15 +2005,25 @@ export function createAudioEngine(options = {}) {
   let suspendTimerId = null;
   let nextBarIndex = 0;
   let nextBarTime = 0;
+  let playGeneration = 1;
   let motifCache = Object.create(null);
   let activeAmbNodes = [];
   const cosmeticRng = createRng(deriveSeed(options.seed ?? 20261202, 'live-audio'));
   const modalRef = { idx: -1 };
 
-  // Partitioned voice & throttle state (<= 4 music + <= 8 SFX = <= 12 total)
-  const sfxVoiceEnds = [];
-  const traceVoiceEnds = [];
-  const activeTumbleVoices = [], activeRotateVoices = [], activeBonusVoices = [], assayVoices = [];
+  // Unified single-identity SFX/trace & music voice budget state (<= 4 music + <= 8 SFX incl. <= 4 trace)
+  const activeSfxGroups = [];
+  const activeMusicVoices = [];
+  const budgetLedger = [];
+  let nextGroupId = 1;
+  let concurrentPeakSfxGroups = 0;
+  let concurrentPeakTraceGroups = 0;
+  let concurrentPeakMusicParts = 0;
+  let stealCount = 0;
+  let cancelCount = 0;
+  let suppressedCount = 0;
+  let lastRetireFadeMs = 0;
+
   let lastTraceStepMs = -Infinity;
   let lastTraceVeinMs = -Infinity;
   let lastRivalPipMs = -Infinity;
@@ -1898,8 +2044,14 @@ export function createAudioEngine(options = {}) {
       gain: Number.isFinite(meta.gain) ? Number(meta.gain.toFixed(3)) : 0,
       muted,
       vfxDriftMs: Number.isFinite(meta.vfxDriftMs) ? meta.vfxDriftMs : 0,
+      playGeneration,
       ...meta,
     });
+  }
+
+  function recordBudgetEvent(entry) {
+    budgetLedger.push(entry);
+    if (budgetLedger.length > 200) budgetLedger.shift();
   }
 
   function ensureContext() {
@@ -1924,6 +2076,204 @@ export function createAudioEngine(options = {}) {
     return ctx;
   }
 
+  function fadeGainNodeToZero(node, nowSec, fadeSec, immediateSilence = false) {
+    const g = node && node.gain;
+    if (!g) return false;
+    if (immediateSilence) {
+      if (typeof g.cancelScheduledValues === 'function') g.cancelScheduledValues(nowSec);
+      else if (typeof g.cancelAndHoldAtTime === 'function') { try { g.cancelAndHoldAtTime(nowSec); } catch {} }
+      if (typeof g.setValueAtTime === 'function') g.setValueAtTime(0, nowSec);
+      else g.value = 0;
+      return true;
+    }
+    if (!g.linearRampToValueAtTime) {
+      g.value = 0;
+      return true;
+    }
+    let held = false;
+    if (typeof g.cancelAndHoldAtTime === 'function') {
+      try {
+        g.cancelAndHoldAtTime(nowSec);
+        held = true;
+      } catch {}
+    }
+    if (!held && typeof g.cancelScheduledValues === 'function') {
+      g.cancelScheduledValues(nowSec);
+      const cur = Number.isFinite(g.value) ? Math.max(0.0001, g.value) : 0.0001;
+      if (typeof g.setValueAtTime === 'function') g.setValueAtTime(cur, nowSec);
+    }
+    g.linearRampToValueAtTime(0.0001, nowSec + fadeSec);
+    if (typeof g.setValueAtTime === 'function') g.setValueAtTime(0, nowSec + fadeSec + 0.001);
+    return true;
+  }
+
+  function pruneSfxGroups(nowSec) {
+    let write = 0;
+    for (let i = 0; i < activeSfxGroups.length; i++) {
+      if (activeSfxGroups[i].endSec > nowSec + 1e-6) activeSfxGroups[write++] = activeSfxGroups[i];
+    }
+    activeSfxGroups.length = write;
+  }
+
+  function pruneMusicVoices(nowSec) {
+    let write = 0;
+    for (let i = 0; i < activeMusicVoices.length; i++) {
+      if (activeMusicVoices[i].endSec > nowSec + 1e-6) activeMusicVoices[write++] = activeMusicVoices[i];
+    }
+    activeMusicVoices.length = write;
+  }
+
+  function retireGroup(group, nowSec, fadeSec, action = 'cancel', reason = 'retire') {
+    if (!group) return { cancelledEnvs: 0, endSec: nowSec, unstarted: true };
+    const clampedFade = Math.max(0.004, Number(fadeSec) || 0.008);
+    const targetEnd = nowSec + clampedFade + 0.001;
+
+    // If already retiring and already finishing at or before targetEnd, keep existing retirement
+    if (group.retiring && group.endSec <= targetEnd + 1e-6) {
+      return { cancelledEnvs: 0, endSec: group.endSec, unstarted: group.endSec <= nowSec + 1e-6 };
+    }
+
+    const unstarted = group.firstStartSec > nowSec + 1e-6;
+    let cancelledEnvs = 0;
+
+    for (const env of group.envs) {
+      if (fadeGainNodeToZero(env, nowSec, clampedFade, unstarted)) cancelledEnvs++;
+    }
+    for (const wet of group.wetSends) {
+      const wg = wet && wet.gain;
+      if (unstarted) {
+        if (wg) wg.value = 0;
+        try { if (typeof wet.disconnect === 'function') wet.disconnect(); } catch {}
+      } else if (wg && typeof wg.setValueAtTime === 'function' && typeof wg.linearRampToValueAtTime === 'function') {
+        wg.setValueAtTime(Math.max(0.0001, Number.isFinite(wg.value) ? wg.value : 0.0001), nowSec);
+        wg.linearRampToValueAtTime(0.0001, nowSec + clampedFade);
+        wg.setValueAtTime(0, nowSec + clampedFade + 0.001);
+      } else if (wg) {
+        wg.value = 0;
+      }
+    }
+    for (const item of group.sources) {
+      const srcNode = item && item.node;
+      if (!srcNode) continue;
+      if (unstarted || item.start > nowSec + 1e-6) {
+        try { if (typeof srcNode.stop === 'function') srcNode.stop(nowSec); } catch {}
+        try { if (typeof srcNode.disconnect === 'function') srcNode.disconnect(); } catch {}
+      } else {
+        try { if (typeof srcNode.stop === 'function') srcNode.stop(nowSec + clampedFade + 0.002); } catch {}
+      }
+    }
+
+    group.retiring = true;
+    group.retiredAtSec = nowSec;
+    group.endSec = unstarted ? nowSec : targetEnd;
+    if (unstarted) {
+      const idx = activeSfxGroups.indexOf(group);
+      if (idx >= 0) activeSfxGroups.splice(idx, 1);
+    }
+
+    if (action === 'steal') stealCount++;
+    else cancelCount++;
+
+    recordBudgetEvent({
+      action,
+      reason,
+      cue: group.cue,
+      groupId: group.id,
+      priority: group.priority,
+      unstarted,
+      atSec: Number(nowSec.toFixed(6)),
+      endSec: Number(group.endSec.toFixed(6)),
+      fadeMs: Number((unstarted ? 0 : clampedFade * 1000).toFixed(3)),
+    });
+    return { cancelledEnvs, endSec: group.endSec, unstarted };
+  }
+
+  function retireMatchingGroups(predicate, nowSec, fadeSec, action = 'cancel', reason = 'cancel', includeRetiring = false) {
+    let totalEnvs = 0;
+    const snapshot = [...activeSfxGroups];
+    for (const group of snapshot) {
+      if (!predicate(group)) continue;
+      if (group.retiring && !includeRetiring) continue;
+      totalEnvs += retireGroup(group, nowSec, fadeSec, action, reason).cancelledEnvs;
+    }
+    pruneSfxGroups(nowSec);
+    return totalEnvs;
+  }
+
+  function retireMusicVoices(nowSec, fadeSec = 0.012) {
+    const clampedFade = Math.max(0.004, Math.min(AUDIO.suspendRampMs / 1000, Number(fadeSec) || 0.012));
+    for (const v of activeMusicVoices) {
+      if (!v) continue;
+      const isFuture = v.startSec > nowSec + 1e-6;
+      if (v.env) fadeGainNodeToZero(v.env, nowSec, clampedFade, isFuture);
+      if (v.node) {
+        if (isFuture) {
+          try { if (typeof v.node.stop === 'function') v.node.stop(nowSec); } catch {}
+          try { if (typeof v.node.disconnect === 'function') v.node.disconnect(); } catch {}
+        } else if (v.endSec > nowSec + 1e-6) {
+          try { if (typeof v.node.stop === 'function') v.node.stop(nowSec + clampedFade + 0.002); } catch {}
+        }
+      }
+    }
+    activeMusicVoices.length = 0;
+    nextBarTime = 0;
+  }
+
+  function findMaxOverlap(groups, candStart, candEnd, predicate) {
+    const times = [candStart];
+    for (const g of groups) {
+      if (!predicate(g)) continue;
+      if (g.bookedAtSec > candStart + 1e-6 && g.bookedAtSec < candEnd - 1e-6) times.push(g.bookedAtSec);
+    }
+    let maxCount = 0;
+    let maxAt = candStart;
+    for (const t of times) {
+      let c = 0;
+      for (const g of groups) {
+        if (!predicate(g)) continue;
+        if (g.bookedAtSec <= t + 1e-6 && g.endSec > t + 1e-6) c++;
+      }
+      if (c > maxCount) {
+        maxCount = c;
+        maxAt = t;
+      }
+    }
+    return { maxCount, maxAt };
+  }
+
+  function updateSfxPeakTelemetry() {
+    if (activeSfxGroups.length === 0) return;
+    let peakAll = 0;
+    let peakTrace = 0;
+    for (const anchor of activeSfxGroups) {
+      const t = anchor.bookedAtSec;
+      let cAll = 0;
+      let cTrace = 0;
+      for (const g of activeSfxGroups) {
+        if (g.bookedAtSec <= t + 1e-6 && g.endSec > t + 1e-6) {
+          cAll++;
+          if (g.isTrace) cTrace++;
+        }
+      }
+      if (cAll > peakAll) peakAll = cAll;
+      if (cTrace > peakTrace) peakTrace = cTrace;
+    }
+    if (peakAll > concurrentPeakSfxGroups) concurrentPeakSfxGroups = peakAll;
+    if (peakTrace > concurrentPeakTraceGroups) concurrentPeakTraceGroups = peakTrace;
+  }
+
+  function updateMusicPartPeakTelemetry(sampleTimes) {
+    let peakParts = 0;
+    for (const t of sampleTimes) {
+      const parts = new Set();
+      for (const v of activeMusicVoices) {
+        if (v.startSec <= t + 1e-6 && v.endSec > t + 1e-6) parts.add(v.part);
+      }
+      if (parts.size > peakParts) peakParts = parts.size;
+    }
+    if (peakParts > concurrentPeakMusicParts) concurrentPeakMusicParts = peakParts;
+  }
+
   function stopAmbienceSources() {
     for (const n of activeAmbNodes) {
       try { if (typeof n.stop === 'function') n.stop(); } catch {}
@@ -1942,6 +2292,25 @@ export function createAudioEngine(options = {}) {
   function haltContinuousLoop() {
     haltMusicLoop();
     stopAmbienceSources();
+  }
+
+  function retirePlayGeneration(reason = 'cover', fadeSec = Math.min(0.012, AUDIO.suspendRampMs / 1000)) {
+    const clampedFade = Math.max(0.004, Math.min(AUDIO.suspendRampMs / 1000, Number(fadeSec) || 0.012));
+    playGeneration += 1;
+    haltContinuousLoop();
+    const nowSec = ctx ? ctx.currentTime : 0;
+    if (ctx) {
+      retireMusicVoices(nowSec, clampedFade);
+      retireMatchingGroups(() => true, nowSec, clampedFade, 'cancel', reason, true);
+    } else {
+      activeMusicVoices.length = 0;
+      activeSfxGroups.length = 0;
+      nextBarTime = 0;
+    }
+    if (graph && ctx) {
+      graph.retirePlayReverb(nowSec, clampedFade);
+    }
+    lastRetireFadeMs = Number((clampedFade * 1000).toFixed(3));
   }
 
   function shouldRunMusic() {
@@ -1963,18 +2332,26 @@ export function createAudioEngine(options = {}) {
   function pumpMusic() {
     if (!shouldRunMusic() || !ctx || !graph || ctx.state !== 'running') return;
     const now = ctx.currentTime;
+    pruneMusicVoices(now);
     // Clamp nextBarTime on resume so throttled/suspended intervals NEVER bunch notes (CD-WF4-10)
     if (nextBarTime < now + 0.02) nextBarTime = now + 0.02;
     const lookahead = now + 0.10; // 100ms lookahead
     let guard = 0;
     while (nextBarTime < lookahead && guard++ < 4) {
+      const barVoices = [];
       const res = scheduleMusicRange(ctx, graph, nextBarIndex, nextBarIndex + 1, musicState, {
         ...musicMeta,
         motionProfile,
         rng: cosmeticRng,
         motifCache,
         originTime: nextBarTime,
+        musicTracker: { voices: barVoices, playGen: playGeneration },
       });
+      if (barVoices.length > 0) {
+        for (const v of barVoices) activeMusicVoices.push(v);
+        const onsets = [...new Set(barVoices.map((v) => v.startSec))];
+        updateMusicPartPeakTelemetry(onsets);
+      }
       nextBarTime += res.barSec;
       nextBarIndex++;
     }
@@ -1988,6 +2365,9 @@ export function createAudioEngine(options = {}) {
       return;
     }
     if (!ensureContext()) return;
+    if (graph && !paused && !muted && !hidden) {
+      graph.ensureFreshPlayReverb();
+    }
     if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
       try { ctx.resume?.().catch?.(() => {}); } catch {}
     }
@@ -2009,13 +2389,13 @@ export function createAudioEngine(options = {}) {
   }
 
   function recoverContext() {
-    if (destroyed || !ctx || muted || hidden) return false;
+    if (destroyed || !ctx || muted || hidden || paused) return false;
     if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
       try {
         const p = ctx.resume?.();
         if (p && typeof p.then === 'function') {
           p.then(() => {
-            if (!destroyed && ctx) {
+            if (!destroyed && ctx && !muted && !hidden && !paused) {
               nextBarTime = Math.max(nextBarTime, ctx.currentTime + 0.02);
               syncContinuousLoop();
             }
@@ -2031,71 +2411,11 @@ export function createAudioEngine(options = {}) {
     if (destroyed) return false;
     unlocked = true;
     if (!ensureContext()) return false;
-    recoverContext();
-    syncContinuousLoop();
+    if (!paused) {
+      recoverContext();
+      syncContinuousLoop();
+    }
     return true;
-  }
-
-  function pruneVoices(arr, nowSec) {
-    let write = 0;
-    for (let i = 0; i < arr.length; i++) {
-      if (arr[i].end > nowSec) arr[write++] = arr[i];
-    }
-    arr.length = write;
-  }
-
-  function stealOldestVoice(arr, nowSec) {
-    const old = arr.shift();
-    if (!old || !old.envs) return;
-    for (const env of old.envs) {
-      const g = env && env.gain;
-      if (g && g.cancelScheduledValues && g.linearRampToValueAtTime) {
-        g.cancelScheduledValues(nowSec);
-        g.setValueAtTime(Math.max(0.0001, g.value || 0.0001), nowSec);
-        g.linearRampToValueAtTime(0.0001, nowSec + 0.012);
-      }
-    }
-  }
-
-  function silenceVoices(voices, nowSec, fadeSec = 0.025) {
-    let cancelledEnvs = 0;
-    for (const entry of voices) {
-      if (!entry) continue;
-      if (entry.envs) {
-        for (const env of entry.envs) {
-          const g = env && env.gain;
-          if (!g || !g.linearRampToValueAtTime) continue;
-          let held = false;
-          if (typeof g.cancelAndHoldAtTime === 'function') {
-            try {
-              g.cancelAndHoldAtTime(nowSec);
-              held = true;
-            } catch {}
-          }
-          if (!held && typeof g.cancelScheduledValues === 'function') {
-            g.cancelScheduledValues(nowSec);
-            const cur = Number.isFinite(g.value) ? Math.max(0.0001, g.value) : 0.0001;
-            if (typeof g.setValueAtTime === 'function') g.setValueAtTime(cur, nowSec);
-          }
-          g.linearRampToValueAtTime(0.0001, nowSec + fadeSec);
-          if (typeof g.setValueAtTime === 'function') g.setValueAtTime(0, nowSec + fadeSec + 0.001);
-          cancelledEnvs++;
-        }
-      }
-      if (entry.sources) {
-        for (const item of entry.sources) {
-          const srcNode = item && item.node;
-          if (!srcNode) continue;
-          const stopAt = item.start > nowSec ? nowSec : nowSec + fadeSec + 0.002;
-          try { if (typeof srcNode.stop === 'function') srcNode.stop(stopAt); } catch {}
-          if (item.start > nowSec) {
-            try { if (typeof srcNode.disconnect === 'function') srcNode.disconnect(); } catch {}
-          }
-        }
-      }
-    }
-    voices.length = 0;
-    return cancelledEnvs;
   }
 
   function playCue(rawName, cueOpts = {}) {
@@ -2103,6 +2423,7 @@ export function createAudioEngine(options = {}) {
     const id = target.id;
     const nowMs = clock.now();
     const isAudition = id === 'audition_sfx_slider' || id === 'audition_music_slider' || id === 'audition_ambience_slider';
+    const allowedWhilePaused = isAudition || id === 'sluice_veil_pause_shut' || id === 'veil_resume_open' || id === 'ui_click';
 
     // Beat 1B >= 48ms & <= 16 ticks guard (ERR-01)
     if (id === 'beat1b_strike_tick') {
@@ -2152,7 +2473,7 @@ export function createAudioEngine(options = {}) {
       ...(Number.isInteger(cueOpts.turnGen) ? { turnGen: cueOpts.turnGen } : {}),
     };
 
-    if (muted || hidden || (!isAudition && paused && id !== 'sluice_veil_pause_shut' && id !== 'veil_resume_open' && id !== 'ui_click')) {
+    if (muted || hidden || (paused && !allowedWhilePaused)) {
       emitLog(target.raw, id, { ...cueMeta, pan: computedPan, gain: 0, skipped: true });
       return { played: false, reason: muted ? 'muted' : hidden ? 'hidden' : 'paused' };
     }
@@ -2163,49 +2484,113 @@ export function createAudioEngine(options = {}) {
       emitLog(target.raw, id, { ...cueMeta, pan: computedPan, gain: 0, noContext: true });
       return { played: false, reason: 'no_context' };
     }
-    if (c.state === 'suspended' || c.state === 'interrupted') {
-      try { c.resume?.().catch?.(() => {}); } catch {}
+    if (!muted && !hidden) {
+      if (graph.getLevels().muted) graph.setMuted(false, c.currentTime, 0.005);
+      if (c.state === 'suspended' || c.state === 'interrupted') {
+        try { c.resume?.().catch?.(() => {}); } catch {}
+      }
     }
 
     const nowSec = c.currentTime;
-    pruneVoices(sfxVoiceEnds, nowSec);
-    pruneVoices(traceVoiceEnds, nowSec);
-    pruneVoices(activeTumbleVoices, nowSec);
-    pruneVoices(activeRotateVoices, nowSec);
-    const voiceEnvs = [];
-    const voiceSources = [];
+    pruneSfxGroups(nowSec);
+    pruneMusicVoices(nowSec);
 
-    if (id === 'tray_tumble' && activeTumbleVoices.length > 0) {
-      silenceVoices(activeTumbleVoices, nowSec, 0.012);
-    }
-    if (id === 'tray_rotate' && activeRotateVoices.length > 0) {
-      silenceVoices(activeRotateVoices, nowSec, 0.010);
-    }
-    if (id === 'claim_specimen_bonus' && activeBonusVoices.length > 0) {
-      silenceVoices(activeBonusVoices, nowSec, 0.010);
-    }
+    const isTrace = TRACE_CUES.has(id);
+    const priority = classifyCuePriority(id, cueOpts);
+    let scheduledAtSec = nowSec + 0.002;
+    const maxOnsetSec = nowSec + 0.012; // Strictly <= 15ms onset error budget
 
-    if (id === 'trace_step' || id === 'trace_step_vein') {
-      if (traceVoiceEnds.length >= AUDIO.maxTraceStepVoices) stealOldestVoice(traceVoiceEnds, nowSec);
-      traceVoiceEnds.push({ end: nowSec + 0.14, envs: voiceEnvs, sources: voiceSources });
+    // Retire obsolete singleton accents (cancels unstarted staggered bonus at 0ms before launch!)
+    if (id === 'tray_tumble') {
+      retireMatchingGroups((g) => g.cue === 'tray_tumble', nowSec, 0.010, 'cancel', 'superseded');
+    } else if (id === 'tray_rotate') {
+      retireMatchingGroups((g) => g.cue === 'tray_rotate', nowSec, 0.008, 'cancel', 'superseded');
+    } else if (id === 'claim_specimen_bonus') {
+      retireMatchingGroups((g) => g.cue === 'claim_specimen_bonus', nowSec, 0.008, 'cancel', 'superseded');
     }
 
-    if (sfxVoiceEnds.length >= AUDIO.maxSfxVoices && !id.startsWith('claim_') && id !== 'round_end_resolve') {
-      stealOldestVoice(sfxVoiceEnds, nowSec);
+    // Reserve 2 slots for high-priority resolve / rejection / earned claims by suppressing optional layers under load
+    if (priority < 1.0) {
+      const ov = findMaxOverlap(activeSfxGroups, scheduledAtSec, scheduledAtSec + 0.25, () => true);
+      if (ov.maxCount >= Math.max(1, AUDIO.maxSfxVoices - 2)) {
+        suppressedCount++;
+        recordBudgetEvent({
+          action: 'suppress',
+          reason: 'priority_reserve',
+          cue: id,
+          priority,
+          atSec: Number(nowSec.toFixed(6)),
+          activeCount: ov.maxCount,
+        });
+        emitLog(target.raw, id, { ...cueMeta, pan: computedPan, gain: 0, skipped: true, reason: 'voice_budget_suppressed' });
+        return { played: false, reason: 'voice_budget_suppressed' };
+      }
     }
-    const voiceEntry = { end: nowSec + 0.30, envs: voiceEnvs, sources: voiceSources };
-    sfxVoiceEnds.push(voiceEntry);
-    if (id === 'specimen_card_flip' || id.startsWith('assay_outcome_')) {
-      pruneVoices(assayVoices, nowSec);
-      assayVoices.push({ end: nowSec + 0.65, envs: voiceEnvs, sources: voiceSources });
+
+    const ensureBudgetSlot = (cap, predicate, isTraceCap) => {
+      for (let guard = 0; guard < 12; guard++) {
+        const { maxCount, maxAt } = findMaxOverlap(activeSfxGroups, scheduledAtSec, scheduledAtSec + 1.0, predicate);
+        if (maxCount < cap) return true;
+
+        // First check if waiting briefly for an already-retiring group within <= 12ms solves the overlap
+        let earliestRetiringEnd = Infinity;
+        for (const g of activeSfxGroups) {
+          if (!predicate(g) || !g.retiring) continue;
+          if (g.bookedAtSec <= maxAt + 1e-6 && g.endSec > maxAt + 1e-6 && g.endSec > scheduledAtSec + 1e-6 && g.endSec <= maxOnsetSec + 1e-6) {
+            if (g.endSec < earliestRetiringEnd) earliestRetiringEnd = g.endSec;
+          }
+        }
+        if (Number.isFinite(earliestRetiringEnd)) {
+          scheduledAtSec = earliestRetiringEnd;
+          continue;
+        }
+
+        // Otherwise pick lowest-priority non-retiring victim (prefer unstarted first for 0ms cancel-before-launch!)
+        const candidates = activeSfxGroups.filter((g) => (
+          predicate(g) &&
+          !g.retiring &&
+          g.bookedAtSec <= maxAt + 1e-6 &&
+          g.endSec > maxAt + 1e-6 &&
+          (isTraceCap || g.priority <= priority)
+        ));
+        if (candidates.length === 0) return false;
+
+        candidates.sort((a, b) => {
+          const aUnstarted = a.firstStartSec > nowSec + 1e-6 ? 0 : 1;
+          const bUnstarted = b.firstStartSec > nowSec + 1e-6 ? 0 : 1;
+          if (aUnstarted !== bUnstarted) return aUnstarted - bUnstarted;
+          if (a.priority !== b.priority) return a.priority - b.priority;
+          if (a.bookedAtSec !== b.bookedAtSec) return a.bookedAtSec - b.bookedAtSec;
+          return a.id - b.id;
+        });
+
+        const victim = candidates[0];
+        const res = retireGroup(victim, nowSec, 0.006, 'steal', isTraceCap ? 'trace_cap' : 'sfx_cap');
+        if (!res.unstarted && res.endSec > scheduledAtSec) {
+          scheduledAtSec = Math.min(maxOnsetSec, res.endSec);
+        }
+      }
+      return findMaxOverlap(activeSfxGroups, scheduledAtSec, scheduledAtSec + 1.0, predicate).maxCount < cap;
+    };
+
+    if (isTrace && !ensureBudgetSlot(AUDIO.maxTraceStepVoices, (g) => g.isTrace, true)) {
+      suppressedCount++;
+      recordBudgetEvent({ action: 'suppress', reason: 'trace_cap_full', cue: id, priority, atSec: Number(nowSec.toFixed(6)) });
+      emitLog(target.raw, id, { ...cueMeta, pan: computedPan, gain: 0, skipped: true, reason: 'voice_budget_suppressed' });
+      return { played: false, reason: 'voice_budget_suppressed' };
+    }
+    if (!ensureBudgetSlot(AUDIO.maxSfxVoices, () => true, false)) {
+      suppressedCount++;
+      recordBudgetEvent({ action: 'suppress', reason: 'sfx_cap_full', cue: id, priority, atSec: Number(nowSec.toFixed(6)) });
+      emitLog(target.raw, id, { ...cueMeta, pan: computedPan, gain: 0, skipped: true, reason: 'voice_budget_suppressed' });
+      return { played: false, reason: 'voice_budget_suppressed' };
     }
 
     // Dynamic -3.5 dB music duck during active trace / claim / rank-up
-    if (id.startsWith('trace_step') || id === 'trace_bridge_lock' || id.startsWith('claim_') || id === 'assay_rank_up') {
+    if (!paused && (id.startsWith('trace_step') || id === 'trace_bridge_lock' || id.startsWith('claim_') || id === 'assay_rank_up')) {
       graph.duckMusic(nowSec, id.startsWith('claim_') ? 0.24 : 0.14);
     }
 
-    const scheduledAtSec = nowSec + 0.002;
     const schedulingOffsetMs = Number(((scheduledAtSec - nowSec) * 1000).toFixed(3));
     const eventTimeMs = Number.isFinite(cueOpts.eventTimeMs) ? Number(cueOpts.eventTimeMs) : null;
     const overshootMs = Number.isFinite(cueOpts.overshootMs) ? Number(cueOpts.overshootMs) : 0;
@@ -2215,36 +2600,54 @@ export function createAudioEngine(options = {}) {
           ? Number(((nowMs - eventTimeMs) + overshootMs + schedulingOffsetMs).toFixed(3))
           : schedulingOffsetMs);
 
+    const voiceEnvs = [];
+    const voiceWetSends = [];
+    const voiceSources = [];
+    const voiceBounds = { minStartSec: Infinity, maxEndSec: 0 };
+    const forceDry = Boolean(cueOpts.forceDry) || (paused && allowedWhilePaused);
+
     const res = playCueOnGraph(
       c,
       graph,
       target.raw,
       scheduledAtSec,
-      { ...cueOpts, pan: computedPan, motionProfile, voiceEnvs, voiceSources },
+      { ...cueOpts, pan: computedPan, motionProfile, voiceEnvs, voiceWetSends, voiceSources, voiceBounds, forceDry },
       cosmeticRng,
       modalRef,
     );
-    if (id === 'tray_tumble') {
-      const spanMs = Math.max(240, Number(res.veinChimeDelayMs) || Number(res.maxLandingMs) || 284);
-      const tumbleEnd = nowSec + (spanMs + 260) / 1000;
-      voiceEntry.end = tumbleEnd;
-      activeTumbleVoices.push({ end: tumbleEnd, envs: voiceEnvs, sources: voiceSources });
-    } else if (id === 'tray_rotate') {
-      const rotWindowSec = res.phase === 'detent' ? 0.08 : 0.16;
-      activeRotateVoices.push({ end: nowSec + rotWindowSec, envs: voiceEnvs, sources: voiceSources });
-    } else if (id === 'claim_specimen_bonus') {
-      activeBonusVoices.push({ end: nowSec + (Number(cueOpts.staggerSec) || 0) + 0.52, envs: voiceEnvs, sources: voiceSources });
-    }
+
+    const firstStartSec = Number.isFinite(voiceBounds.minStartSec) ? voiceBounds.minStartSec : scheduledAtSec;
+    const actualEndSec = Math.max(firstStartSec + 0.02, voiceBounds.maxEndSec || 0);
+    const group = {
+      id: nextGroupId++,
+      cue: id,
+      isTrace,
+      priority,
+      bookedAtSec: scheduledAtSec,
+      firstStartSec,
+      endSec: actualEndSec,
+      retiring: false,
+      retiredAtSec: null,
+      playGen: playGeneration,
+      envs: voiceEnvs,
+      wetSends: voiceWetSends,
+      sources: voiceSources,
+    };
+    activeSfxGroups.push(group);
+    updateSfxPeakTelemetry();
+
     emitLog(target.raw, id, {
       ...cueMeta,
       ...res,
+      groupId: group.id,
       audioCtxNowSec: Number(nowSec.toFixed(6)),
       scheduledAtSec: Number(scheduledAtSec.toFixed(6)),
+      endSec: Number(actualEndSec.toFixed(6)),
       schedulingOffsetMs,
       vfxDriftMs: measuredDriftMs,
       ...(eventTimeMs !== null ? { eventTimeMs } : {}),
     });
-    return { played: true, id, ...res, schedulingOffsetMs, vfxDriftMs: measuredDriftMs };
+    return { played: true, id, groupId: group.id, ...res, schedulingOffsetMs, vfxDriftMs: measuredDriftMs };
   }
 
   function setMusicState(nextState, meta = {}) {
@@ -2256,6 +2659,8 @@ export function createAudioEngine(options = {}) {
     musicMeta = { rivalId: nextRival || null, ruleset: nextRuleset === 'classic' ? 'classic' : 'quartz' };
     if (changed) {
       motifCache = Object.create(null);
+      if (ctx) retireMusicVoices(ctx.currentTime, 0.015);
+      else { activeMusicVoices.length = 0; nextBarTime = 0; }
       if (musicState === 'STATE_LAST_LIGHT' && ambienceState === 'active_sluice') stopAmbienceSources();
       if (shouldRunMusic() || shouldRunAmbience()) syncContinuousLoop();
     }
@@ -2280,17 +2685,28 @@ export function createAudioEngine(options = {}) {
 
   function setMuted(nextMuted) {
     muted = Boolean(nextMuted);
-    if (graph && ctx) graph.setMuted(muted, ctx.currentTime, AUDIO.suspendRampMs / 1000);
-    if (muted) haltContinuousLoop();
-    else syncContinuousLoop();
+    if (muted) {
+      retirePlayGeneration('mute', AUDIO.suspendRampMs / 1000);
+      if (graph && ctx) graph.setMuted(true, ctx.currentTime, AUDIO.suspendRampMs / 1000);
+    } else {
+      if (!paused && !hidden) {
+        if (graph && ctx) {
+          graph.ensureFreshPlayReverb();
+          graph.setMuted(false, ctx.currentTime, AUDIO.suspendRampMs / 1000);
+        }
+        recoverContext();
+        syncContinuousLoop();
+      }
+    }
     emitLog(muted ? 'audio_muted' : 'audio_unmuted', muted ? 'audio_muted' : 'audio_unmuted', { gain: muted ? 0 : 1 });
     return muted;
   }
 
   function cancelTrayRotate(fadeMs = 12) {
     const clampedMs = Math.max(4, Number(fadeMs) || 12);
-    const fadeSec = clampedMs / 1000;
-    const cancelledEnvs = ctx ? silenceVoices(activeRotateVoices, ctx.currentTime, fadeSec) : (activeRotateVoices.length = 0, 0);
+    const cancelledEnvs = ctx
+      ? retireMatchingGroups((g) => g.cue === 'tray_rotate', ctx.currentTime, clampedMs / 1000, 'cancel', 'cancel_tray_rotate')
+      : 0;
     return { cancelled: cancelledEnvs > 0, cancelledEnvs, fadeMs: Math.round(clampedMs) };
   }
 
@@ -2298,8 +2714,7 @@ export function createAudioEngine(options = {}) {
     motionProfile = next === 'reduced' ? 'reduced' : 'full';
     if (motionProfile === 'reduced') {
       cancelTrayRotate(10);
-      if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
-      else activeTumbleVoices.length = 0;
+      if (ctx) retireMatchingGroups((g) => g.cue === 'tray_tumble', ctx.currentTime, 0.015, 'cancel', 'reduced_motion');
     }
   }
 
@@ -2310,16 +2725,26 @@ export function createAudioEngine(options = {}) {
 
   function cancelBeat1B(fadeMs = AUDIO.beat1BCancelFadeMs) {
     beat1BTicksThisWave = 0;
-    if (ctx) silenceVoices(assayVoices, ctx.currentTime, fadeMs / 1000);
-    if (graph && ctx) graph.fadeBeat1B(ctx.currentTime, fadeMs);
-    emitLog('beat1b_cancel_fade', 'beat1b_cancel_fade', { fadeMs });
+    const clampedMs = Math.max(4, Number(fadeMs) || AUDIO.beat1BCancelFadeMs);
+    if (ctx) {
+      retireMatchingGroups(
+        (g) => g.cue === 'beat1b_strike_tick' || g.cue === 'specimen_card_flip' || g.cue.startsWith('assay_outcome_'),
+        ctx.currentTime,
+        clampedMs / 1000,
+        'cancel',
+        'cancel_beat1b',
+      );
+    }
+    if (graph && ctx) graph.fadeBeat1B(ctx.currentTime, clampedMs);
+    emitLog('beat1b_cancel_fade', 'beat1b_cancel_fade', { fadeMs: clampedMs });
   }
 
   // W6-S5-04: Cancel future-scheduled tray_tumble clatters/Vein chime and play crisp 30ms cedar-settle click
   function cancelTumble(fadeMs = 25, cancelOpts = {}) {
     const clampedMs = Math.max(5, Number(fadeMs) || 25);
-    const fadeSec = clampedMs / 1000;
-    const cancelledEnvs = ctx ? silenceVoices(activeTumbleVoices, ctx.currentTime, fadeSec) : (activeTumbleVoices.length = 0, 0);
+    const cancelledEnvs = ctx
+      ? retireMatchingGroups((g) => g.cue === 'tray_tumble', ctx.currentTime, clampedMs / 1000, 'cancel', 'cancel_tumble')
+      : 0;
     const emitClick = cancelOpts.silent !== true && cancelOpts.settleClick !== false;
     emitLog('tumble_cancel', 'tumble_cancel', {
       bus: 'sfxGameplayBus',
@@ -2336,7 +2761,9 @@ export function createAudioEngine(options = {}) {
 
   function cancelSpecimenBonus(fadeMs = 12) {
     const ms = Math.max(4, Number(fadeMs) || 12);
-    const n = ctx ? silenceVoices(activeBonusVoices, ctx.currentTime, ms / 1000) : (activeBonusVoices.length = 0, 0);
+    const n = ctx
+      ? retireMatchingGroups((g) => g.cue === 'claim_specimen_bonus', ctx.currentTime, ms / 1000, 'cancel', 'cancel_specimen_bonus')
+      : 0;
     return { cancelled: n > 0, cancelledEnvs: n, fadeMs: Math.round(ms) };
   }
 
@@ -2344,24 +2771,29 @@ export function createAudioEngine(options = {}) {
     cancelBeat1B(AUDIO.beat1BCancelFadeMs);
     cancelTrayRotate(12);
     cancelSpecimenBonus(12);
-    if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
-    else activeTumbleVoices.length = 0;
+    if (ctx) retireMatchingGroups((g) => g.cue === 'tray_tumble', ctx.currentTime, 0.015, 'cancel', 'cancel_all_ceremonies');
   }
 
-  // Voluntary Pause: 0% idle CPU hibernation + non-blocking 55ms shut foley (ERR-07)
+  // Voluntary Pause: <= 15ms dry+wet retirement + 0% idle CPU hibernation + deliberate <= 55ms manual latch (W6-S5-10 / ERR-07)
   function suspendForPause(reason = 'manual') {
+    const isManual = reason !== 'visibilitychange' && reason !== 'window_blur' && reason !== 'silent';
     paused = true;
-    haltContinuousLoop();
-    cancelTrayRotate(12);
-    cancelSpecimenBonus(12);
-    if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
-    else activeTumbleVoices.length = 0;
-    playCue('sluice_veil_pause_shut', { reason });
+    retirePlayGeneration('pause', Math.min(0.012, AUDIO.suspendRampMs / 1000));
+    if (isManual) {
+      playCue('sluice_veil_pause_shut', { reason, forceDry: true });
+    }
     return true;
   }
 
   function resumeFromPause(reason = 'manual') {
     paused = false;
+    if (!muted && !hidden) {
+      if (graph && ctx) {
+        graph.ensureFreshPlayReverb();
+        if (graph.getLevels().muted) graph.setMuted(false, ctx.currentTime, 0.006);
+      }
+      recoverContext();
+    }
     playCue('veil_resume_open', { reason });
     syncContinuousLoop();
     return true;
@@ -2371,23 +2803,24 @@ export function createAudioEngine(options = {}) {
   function clearPauseState(opts = {}) {
     const wasPaused = paused;
     paused = false;
+    if (!muted && !hidden && graph && ctx) {
+      graph.ensureFreshPlayReverb();
+      if (graph.getLevels().muted) graph.setMuted(false, ctx.currentTime, 0.006);
+    }
     if (
       opts.sync !== false &&
       (wasPaused || (shouldRunMusic() && schedulerTimer === null) || (shouldRunAmbience() && activeAmbNodes.length === 0))
     ) {
+      recoverContext();
       syncContinuousLoop();
     }
     return wasPaused;
   }
 
-  // document.hidden / pagehide: 15ms ramp + ctx.suspend() + clearInterval + ambience disconnect (ERR-07)
+  // document.hidden / pagehide / hosted dialog: <= 15ms dry+wet retirement + ctx.suspend() + 0% idle CPU (W6-S5-10 / ERR-07)
   function suspendForHidden(reason = 'hidden') {
     hidden = true;
-    haltContinuousLoop();
-    cancelTrayRotate(12);
-    cancelSpecimenBonus(12);
-    if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.015);
-    else activeTumbleVoices.length = 0;
+    retirePlayGeneration(reason, AUDIO.suspendRampMs / 1000);
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
     if (graph && ctx) {
       graph.setMuted(true, ctx.currentTime, AUDIO.suspendRampMs / 1000);
@@ -2409,7 +2842,10 @@ export function createAudioEngine(options = {}) {
   function resumeFromVisible() {
     hidden = false;
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
+    // Keep play audio, reverb & AudioContext completely shut while still paused (W6-S5-10)
+    if (paused) return true;
     if (graph && ctx && !muted) {
+      graph.ensureFreshPlayReverb();
       graph.setMuted(false, ctx.currentTime, AUDIO.suspendRampMs / 1000);
       recoverContext();
     }
@@ -2423,7 +2859,7 @@ export function createAudioEngine(options = {}) {
       : channel === 'ambience'
         ? 'audition_ambience_slider'
         : 'audition_sfx_slider';
-    return playCue(cue, {});
+    return playCue(cue, { forceDry: paused });
   }
 
   // Attach persistent gesture & iOS 'interrupted' recovery listeners (CD-WF4-10)
@@ -2435,7 +2871,7 @@ export function createAudioEngine(options = {}) {
     };
     const onGesture = () => {
       if (!unlocked) unlock();
-      else if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted') && !muted && !hidden) recoverContext();
+      else if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted') && !muted && !hidden && !paused) recoverContext();
     };
     if (doc) {
       on(doc, 'pointerdown', onGesture, { passive: true });
@@ -2443,7 +2879,7 @@ export function createAudioEngine(options = {}) {
     }
     if (win) {
       on(win, 'pageshow', () => { if (!doc?.hidden) resumeFromVisible(); });
-      on(win, 'focus', () => { if (!doc?.hidden && !hidden && unlocked && !muted) recoverContext(); });
+      on(win, 'focus', () => { if (!doc?.hidden && !hidden && !paused && unlocked && !muted) recoverContext(); });
     }
   }
   bindLifecycleListeners();
@@ -2456,10 +2892,65 @@ export function createAudioEngine(options = {}) {
     };
   }
 
+  function getVoiceBudgetState() {
+    const nowSec = ctx ? ctx.currentTime : 0;
+    pruneSfxGroups(nowSec);
+    pruneMusicVoices(nowSec);
+    const activeGroups = activeSfxGroups.map((g) => ({
+      id: g.id,
+      cue: g.cue,
+      isTrace: g.isTrace,
+      priority: g.priority,
+      bookedAtSec: g.bookedAtSec,
+      startSec: g.firstStartSec,
+      endSec: g.endSec,
+      retiring: g.retiring,
+      playGen: g.playGen,
+      envCount: g.envs.length,
+      wetSendCount: g.wetSends.length,
+      sourceCount: g.sources.length,
+    }));
+    const revStats = graph ? graph.getReverbStats() : { retired: false, reverbRetiredCount: 0, lastRetireFadeMs: 0 };
+    const activeParts = new Set();
+    for (const v of activeMusicVoices) {
+      if (v.startSec <= nowSec + 1e-6 && v.endSec > nowSec + 1e-6) activeParts.add(v.part);
+    }
+    return {
+      playGeneration,
+      maxSfxGroups: AUDIO.maxSfxVoices,
+      maxTraceGroups: AUDIO.maxTraceStepVoices,
+      maxMusicParts: AUDIO.maxMusicVoices,
+      activeSfxGroups: activeSfxGroups.length,
+      activeTraceGroups: activeSfxGroups.filter((g) => g.isTrace).length,
+      activeMusicVoices: activeMusicVoices.length,
+      activeMusicParts: activeParts.size,
+      concurrentPeakSfxGroups,
+      concurrentPeakTraceGroups,
+      concurrentPeakMusicParts,
+      stealCount,
+      cancelCount,
+      suppressedCount,
+      reverbRetired: revStats.retired,
+      reverbRetiredCount: revStats.reverbRetiredCount,
+      lastRetireFadeMs: lastRetireFadeMs || revStats.lastRetireFadeMs,
+      activeGroups,
+      ledger: budgetLedger.slice(),
+    };
+  }
+
   function getDebugState() {
-    if (ctx) pruneVoices(activeTumbleVoices, ctx.currentTime);
+    const nowSec = ctx ? ctx.currentTime : 0;
+    if (ctx) {
+      pruneSfxGroups(nowSec);
+      pruneMusicVoices(nowSec);
+    }
     let activeTumbleVoiceCount = 0;
-    for (const entry of activeTumbleVoices) activeTumbleVoiceCount += entry.envs ? entry.envs.length : 0;
+    let activeTraceGroupCount = 0;
+    for (const g of activeSfxGroups) {
+      if (g.isTrace) activeTraceGroupCount++;
+      if (!g.retiring && g.cue === 'tray_tumble') activeTumbleVoiceCount += g.envs.length;
+    }
+    const revStats = graph ? graph.getReverbStats() : { retired: false, reverbRetiredCount: 0, lastRetireFadeMs: 0 };
     return {
       unlocked,
       muted,
@@ -2473,9 +2964,22 @@ export function createAudioEngine(options = {}) {
       ambienceState,
       rivalId: musicMeta.rivalId,
       ruleset: musicMeta.ruleset,
+      playGeneration,
       schedulerActive: schedulerTimer !== null,
       activeAmbienceNodeCount: activeAmbNodes.length,
       activeTumbleVoiceCount,
+      activeSfxGroupCount: activeSfxGroups.length,
+      activeTraceGroupCount,
+      activeMusicVoiceCount: activeMusicVoices.length,
+      concurrentPeakSfxGroups,
+      concurrentPeakTraceGroups,
+      concurrentPeakMusicParts,
+      stealCount,
+      cancelCount,
+      suppressedCount,
+      reverbRetired: revStats.retired,
+      reverbRetiredCount: revStats.reverbRetiredCount,
+      lastRetireFadeMs: lastRetireFadeMs || revStats.lastRetireFadeMs,
       ctxState: ctx ? ctx.state : 'uninitialized',
       beat1BTicksThisWave,
     };
@@ -2484,12 +2988,7 @@ export function createAudioEngine(options = {}) {
   function destroy() {
     destroyed = true;
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
-    haltContinuousLoop();
-    if (activeTumbleVoices.length > 0 && ctx) silenceVoices(activeTumbleVoices, ctx.currentTime, 0.01);
-    else activeTumbleVoices.length = 0;
-    if (activeRotateVoices.length > 0 && ctx) silenceVoices(activeRotateVoices, ctx.currentTime, 0.01);
-    else activeRotateVoices.length = 0;
-    cancelSpecimenBonus(10);
+    retirePlayGeneration('destroy', 0.01);
     while (unbinds.length) { try { unbinds.pop()(); } catch {} }
     if (ctx) {
       try { ctx.onstatechange = null; } catch {}
@@ -2522,6 +3021,7 @@ export function createAudioEngine(options = {}) {
     recoverContext,
     audioList,
     audioRender: (name, seconds, wantWav, opts) => renderAudioOffline(name, seconds, wantWav, opts),
+    getVoiceBudgetState,
     getDebugState,
     destroy,
   };
