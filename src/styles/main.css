@@ -137,6 +137,7 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 .trace-pill[data-phase="claim"]{background:var(--cta);border-color:var(--bd1);color:var(--ink0)}
 .trace-pill[data-phase="specimen"]{background:var(--spec);border-color:var(--bd);color:var(--ink0)}
 .trace-pill[data-phase="reject"]{background:var(--caut);border-color:var(--och);color:var(--ink)}
+.trace-pill.is-mismatch{border-style:dashed;border-color:var(--och)}
 .trace-pill__text{flex:1;min-width:0;height:100%;line-height:33px;text-align:center;font-size:16px;font-weight:800;letter-spacing:.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .trace-pill[data-phase="tracing"] .trace-pill__text{text-overflow:clip}
 .trace-pill[data-phase="empty"] .trace-pill__text,.trace-pill[data-phase="reject"] .trace-pill__text{font-size:13px;font-weight:600;letter-spacing:0;display:grid;align-content:center;line-height:1.14;white-space:normal}
@@ -152,6 +153,7 @@ html[data-contrast="high"] .hud-capsule{border:2px solid var(--bd)}
 .trace-pill[data-phase="specimen"] .micro-badge--vein{transform:translate3d(-38px,0,0)}
 .micro-badge--tab{right:0;width:60px;background:var(--ch);color:var(--ink);border:1px solid var(--bd)}
 .micro-badge--result{left:calc(100% - 60px);width:60px;background:var(--scrim);color:var(--ink0)}
+.micro-badge--mismatch{background:var(--caut);color:var(--ink);border:1.5px dashed var(--och)}
 .micro-badge--specimen{width:98px;transform:translate3d(-38px,0,0);background:var(--spec);color:var(--ink0)}
 .tray-wrap{position:relative;width:var(--tray-size);height:var(--tray-size);border-radius:10px;background:var(--ced);border:2px solid var(--br2);box-shadow:0 10px 26px rgba(7,11,8,.60);overflow:hidden;touch-action:none}
 .tray-wrap[data-renderer="webgl3d"]{background:var(--bg);border-color:rgba(140,118,82,.32);box-shadow:0 10px 24px rgba(7,11,8,.42)}
@@ -528,6 +530,7 @@ html[data-motion="auto"] :is(.btn.is-pressed,.btn:active:not(:disabled))::before
 @media (forced-colors: active){
 *{forced-color-adjust:auto}.btn::before{display:none}.btn{border:2px solid ButtonBorder;padding:0}.btn__surface{clip-path:none}
 .tab-btn,.seg-btn,.switch-row,.switch-track,.rival-card,.assay-word-row,.trace-pill{border:2px solid ButtonBorder}
+.trace-pill.is-mismatch,.micro-badge--mismatch{border-style:dashed}
 .tab-btn[aria-selected="true"],.btn[aria-pressed="true"],.seg-btn[aria-checked="true"],.rival-card[aria-checked="true"],.assay-word-row[aria-current="true"],.crystal-seal-btn.is-gleam,.crystal-seal-btn[data-acknowledged="true"]{forced-color-adjust:none;border-color:Highlight;background-color:Highlight;color:HighlightText}
 :is(.tab-btn[aria-selected="true"],.btn[aria-pressed="true"],.seg-btn[aria-checked="true"],.rival-card[aria-checked="true"],.assay-word-row[aria-current="true"],.crystal-seal-btn.is-gleam,.crystal-seal-btn[data-acknowledged="true"]) *{forced-color-adjust:none}
 .tab-btn[aria-selected="true"]{border-bottom-width:5px;box-shadow:none}

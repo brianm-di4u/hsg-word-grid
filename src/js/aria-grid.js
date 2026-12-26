@@ -64,8 +64,10 @@ export function formatTracePreviewAriaLabel(model = {}) {
   const rs = model.ruleset === 'classic' ? 'classic' : 'quartz';
   const vh = rs === 'classic' ? 0 : Math.max(0, Math.floor(Number(model.veinHits) || 0));
   const veinPart = vh >= 2 ? '3x Vein Bridge' : vh === 1 ? '2x Quartz Vein' : '';
+  const mm = String(model.mismatchLetter || '').trim().toUpperCase();
   if (ph === 'tracing' && text) {
     const parts = [model.showClaimChip ? `Submit ${text}` : `Current word trace: ${text}`];
+    if (mm) parts.push(`no adjacent ${mm}`);
     if (veinPart) parts.push(veinPart);
     if (model.showTabChip) parts.push('Tab for alternate path');
     if (model.isKeyboardTyping) parts.push('Enter to submit');
@@ -140,9 +142,11 @@ export function createLiveAnnouncer(options = {}) {
   }
 
   let pendingPoliteText = null;
+  let pendingPoliteKind = null;
   let politeTimerId = null;
   let politeGen = 0;
   let lastRivalAnnounceMs = -Infinity;
+  let lastMismatchAnnounceMs = -Infinity;
   const log = [];
 
   function writeRegion(el, text) {
@@ -159,6 +163,8 @@ export function createLiveAnnouncer(options = {}) {
       politeTimerId = null;
     }
     pendingPoliteText = null;
+    pendingPoliteKind = null;
+    lastMismatchAnnounceMs = -Infinity;
     if (politeEl) politeEl.textContent = '';
   }
 
@@ -171,6 +177,7 @@ export function createLiveAnnouncer(options = {}) {
     if (pendingPoliteText === null) return null;
     const msg = pendingPoliteText;
     pendingPoliteText = null;
+    pendingPoliteKind = null;
     writeRegion(politeEl, msg);
     log.push({ tier: 'polite', text: msg, tMs: clock.now() });
     return msg;
@@ -179,8 +186,13 @@ export function createLiveAnnouncer(options = {}) {
   function announcePolite(message, opts = {}) {
     const clean = String(message || '').trim();
     if (!clean) return false;
+    const kind = opts.kind || 'general';
 
-    if (opts.kind === 'rival') {
+    if (kind === 'rival') {
+      // Never let a peripheral rival tally overwrite a pending player claim or refusal in the debounce window (W5-S5-04).
+      if (pendingPoliteText !== null && pendingPoliteKind !== 'rival') {
+        return false;
+      }
       const now = clock.now();
       if (now - lastRivalAnnounceMs < rivalThrottleMs) {
         return false;
@@ -192,6 +204,7 @@ export function createLiveAnnouncer(options = {}) {
     politeGen += 1;
     const gen = politeGen;
     pendingPoliteText = clean;
+    pendingPoliteKind = kind;
     if (politeTimerId !== null) {
       clock.clearTimeout(politeTimerId);
       politeTimerId = null;
@@ -231,7 +244,7 @@ export function createLiveAnnouncer(options = {}) {
     else if (Number(sc.veinHits) === 1) parts.push('2x Quartz Vein');
     const sp = sc.specimenBonusAwarded !== undefined ? Boolean(sc.specimenBonusAwarded) : Boolean(sc.isSpecimen);
     if (sp) parts.push('Hot Springs Specimen, +5 included');
-    return announcePolite(`${parts.join(', ')}${sp ? '!' : '.'}`);
+    return announcePolite(`${parts.join(', ')}${sp ? '!' : '.'}`, { kind: 'claim' });
   }
 
   function announceRejection(reason, opts = {}) {
@@ -250,9 +263,15 @@ export function createLiveAnnouncer(options = {}) {
       const letter = String(opts.letter || '').trim().toUpperCase();
       const prefix = String(opts.prefix || '').trim().toUpperCase();
       msg = letter ? (prefix ? `No adjacent ${letter} after ${prefix}.` : `No ${letter} on tray.`) : 'Letter not available on tray.';
+      // Leading-edge bounded throttle (400ms): first refused extension announces immediately so fast recovery
+      // (e.g., PINX + E + Enter) never drops the refusal, while rapid repeated mismatches coalesce (W4-P-N04).
+      const now = clock.now();
+      const isLeading = now - lastMismatchAnnounceMs >= politeDebounceMs;
+      if (isLeading) lastMismatchAnnounceMs = now;
+      return announcePolite(msg, { kind: 'rejection', immediate: isLeading });
     }
     if (!msg) return false;
-    return announcePolite(msg, { immediate: reason !== 'type_mismatch' });
+    return announcePolite(msg, { kind: 'rejection', immediate: true });
   }
 
   function announceTimerMilestone(remainingSec, opts = {}) {
@@ -315,7 +334,7 @@ export function createLiveAnnouncer(options = {}) {
     getAssertiveElement: () => assertiveEl,
     getPendingPolite: () => pendingPoliteText,
     getLog: () => [...log],
-    resetRivalThrottle: () => { lastRivalAnnounceMs = -Infinity; },
+    resetRivalThrottle: () => { lastRivalAnnounceMs = -Infinity; lastMismatchAnnounceMs = -Infinity; },
     destroy,
   };
 }

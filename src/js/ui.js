@@ -143,7 +143,11 @@ export function formatAdaptiveOnboardingCue(g = 4, inp = 'hybrid', tapOnly = fal
   return `Drag ${m}+ letters and lift`;
 }
 
-export function formatRejectionCopy(r, g = 4) {
+export function formatRejectionCopy(r, g = 4, letter = '') {
+  if (r === 'type_mismatch') {
+    const l = String(letter || '').trim().toUpperCase();
+    return l ? `No ${l} on tray` : 'Letter not on tray';
+  }
   return r === 'too_short' ? (g === 5 ? 'Need 4+ letters on 5×5' : 'Need 3+ letters') : r === 'already_claimed' ? 'Already claimed' : 'Not in word list';
 }
 
@@ -153,12 +157,14 @@ export function formatTracePreviewModel(i = {}) {
   const vb = (h) => (rs === 'classic' ? null : h >= 2 ? '◇—◇ 3x' : h === 1 ? '◇ 2x' : null);
   if (ph === 'tracing') {
     const w = String(i.word || '').toUpperCase(), el = Number.isFinite(i.expandedLength) ? i.expandedLength : w.length;
-    const showTabChip = Boolean(i.isKeyboardTyping && Number(i.matchedPathCount) >= 2);
+    const mm = String(i.mismatchLetter || '').trim().toUpperCase() || null;
+    const showTabChip = !mm && Boolean(i.isKeyboardTyping && Number(i.matchedPathCount) >= 2);
     return Object.freeze({
       phase: 'tracing', text: w, isLongWord: el >= 10, veinBadge: vb(Math.max(0, Math.floor(Number(i.veinHits) || 0))),
-      showTabChip, showClaimChip: Boolean(i.isTapChain && el >= minL && !showTabChip),
+      showTabChip, showClaimChip: !mm && Boolean(i.isTapChain && el >= minL && !showTabChip),
       isKeyboardTyping: Boolean(i.isKeyboardTyping),
-      resultBadge: null, specimenFlash: false, isOracleFree: true,
+      mismatchLetter: mm,
+      resultBadge: mm ? `✕ ${mm}` : null, specimenFlash: false, isOracleFree: true,
     });
   }
   if (ph === 'claim') {
@@ -168,14 +174,16 @@ export function formatTracePreviewModel(i = {}) {
     return Object.freeze({
       phase: fl ? 'specimen' : 'claim', text, isLongWord: text.length >= 10,
       veinBadge: vb(Math.max(0, Math.floor(Number(i.veinHits) || 0))), showTabChip: false, showClaimChip: false,
+      mismatchLetter: null,
       resultBadge: fl ? '✦ +5 Specimen!' : `+${pts}`, specimenFlash: sp, isOracleFree: true,
     });
   }
   if (ph === 'covered') {
-    return Object.freeze({ phase: 'covered', text: '', isLongWord: false, veinBadge: null, showTabChip: false, showClaimChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
+    return Object.freeze({ phase: 'covered', text: '', isLongWord: false, veinBadge: null, showTabChip: false, showClaimChip: false, mismatchLetter: null, resultBadge: null, specimenFlash: false, isOracleFree: true });
   }
   if (ph === 'reject') {
-    return Object.freeze({ phase: 'reject', text: formatRejectionCopy(i.reason, g), isLongWord: false, veinBadge: null, showTabChip: false, showClaimChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
+    const mm = i.reason === 'type_mismatch' ? (String(i.mismatchLetter || i.letter || '').trim().toUpperCase() || null) : null;
+    return Object.freeze({ phase: 'reject', text: formatRejectionCopy(i.reason, g, mm || ''), isLongWord: false, veinBadge: null, showTabChip: false, showClaimChip: false, mismatchLetter: mm, resultBadge: null, specimenFlash: false, isOracleFree: true });
   }
   const text = i.emptyNotice ? String(i.emptyNotice)
     : i.glintActive
@@ -183,7 +191,7 @@ export function formatTracePreviewModel(i = {}) {
     : i.showRivalRuleCue
       ? (rs === 'classic' ? `Contested words cancel to 0 pts — find unique ${minL}+ letter words!` : `Contested words cancel to 0 pts — find unique ${minL}+ letter veins!`)
     : i.showRound1Cue ? formatAdaptiveOnboardingCue(g, i.primaryInput || 'hybrid', Boolean(i.tapOnly)) : '';
-  return Object.freeze({ phase: 'empty', text, isLongWord: false, veinBadge: null, showTabChip: false, showClaimChip: false, resultBadge: null, specimenFlash: false, isOracleFree: true });
+  return Object.freeze({ phase: 'empty', text, isLongWord: false, veinBadge: null, showTabChip: false, showClaimChip: false, mismatchLetter: null, resultBadge: null, specimenFlash: false, isOracleFree: true });
 }
 
 export function formatClockMMSS(ms) {
@@ -318,7 +326,7 @@ export function createLayoutHudController(o = {}) {
   const isRed = typeof o.isReducedMotion === 'function' ? o.isReducedMotion : () => false;
   const { $, hide, txt, atr, cls } = makeDom(doc);
   let cur = S.S02_TITLE_BENCH, lay = computeViewportLayout({ vw: win ? win.innerWidth : 360, dvh: win ? win.innerHeight : 560 });
-  let tId = null, dId = null, rId = null, sfId = null, rpId = null, anims = 0, pendingSpec = null, pGen = 0;
+  let tId = null, dId = null, rId = null, sfId = null, rpId = null, mmId = null, anims = 0, pendingSpec = null, pGen = 0;
 
   function applyRivalPipPose(pose = null) {
     const av = $('btn-rival-pip')?.querySelector?.('.rival-pip__avatar');
@@ -334,8 +342,13 @@ export function createLayoutHudController(o = {}) {
     }
   }
 
+  const clearMismatchTimer = () => {
+    if (mmId !== null) { clk.clearTimeout(mmId); mmId = null; }
+  };
+
   const cancelPendingTraceBonus = () => {
     pGen++;
+    clearMismatchTimer();
     if (tId !== null) { clk.clearTimeout(tId); tId = null; anims = Math.max(0, anims - 1); }
     pendingSpec = null;
   };
@@ -350,6 +363,9 @@ export function createLayoutHudController(o = {}) {
     cls('hud-specimen-pip', 'is-flash', false);
     cls('btn-rival-pip', 'is-pip-pulse', false);
     cls('hud-words-badge', 'is-dup-pulse', false);
+    cls('trace-pill', 'is-mismatch', false);
+    $('trace-pill')?.removeAttribute?.('data-mismatch');
+    cls('trace-result-badge', 'micro-badge--mismatch', false);
     const ls = $('desktop-ledger-list');
     if (ls?.children) for (const li of ls.children) li.classList?.remove('is-dup-pulse');
     applyRivalPipPose(null);
@@ -449,6 +465,7 @@ export function createLayoutHudController(o = {}) {
 
   function updateTracePreview(i = {}) {
     if (!i.specimenFlashing) cancelPendingTraceBonus();
+    else clearMismatchTimer();
     const sp = i.specimenBonusAwarded !== undefined ? Boolean(i.specimenBonusAwarded) : Boolean(i.isSpecimen);
     if (i.phase === 'claim' && sp && !i.specimenFlashing && isRed()) {
       const m = updateTracePreview({ ...i, isSpecimen: true, specimenBonusAwarded: true, specimenFlashing: true });
@@ -458,7 +475,11 @@ export function createLayoutHudController(o = {}) {
     }
     const m = formatTracePreviewModel(i);
     const hasVein = Boolean(m.veinBadge), hasRight = Boolean(m.showTabChip || m.showClaimChip || m.resultBadge);
+    const isMm = Boolean(m.mismatchLetter);
     atr('trace-pill', 'data-phase', m.phase); cls('trace-pill', 'is-long-word', m.isLongWord);
+    cls('trace-pill', 'is-mismatch', isMm);
+    if (isMm) atr('trace-pill', 'data-mismatch', m.mismatchLetter);
+    else $('trace-pill')?.removeAttribute?.('data-mismatch');
     cls('trace-pill', 'has-badges', hasVein || hasRight);
     cls('trace-pill', 'has-right-only', !hasVein && hasRight);
     cls('trace-pill', 'has-vein-only', hasVein && !hasRight);
@@ -466,10 +487,21 @@ export function createLayoutHudController(o = {}) {
     const te = $('trace-text'); if (te) te.scrollLeft = m.phase === 'tracing' ? (te.scrollWidth || 0) : 0;
     txt('trace-tab-badge', m.showTabChip ? 'Tab ↻' : m.showClaimChip ? 'Bank' : '');
     hide('trace-tab-badge', !m.showTabChip && !m.showClaimChip); txt('trace-result-badge', m.resultBadge || '');
-    cls('trace-result-badge', 'micro-badge--specimen', m.phase === 'specimen'); hide('trace-result-badge', !m.resultBadge);
+    cls('trace-result-badge', 'micro-badge--specimen', m.phase === 'specimen');
+    cls('trace-result-badge', 'micro-badge--mismatch', isMm && m.phase === 'tracing');
+    hide('trace-result-badge', !m.resultBadge);
     atr('btn-trace-preview', 'aria-label', formatTracePreviewAriaLabel({
-      ...m, word: i.word, ruleset: i.ruleset, veinHits: i.veinHits, points: i.points, isSpecimen: sp, specimenBonusAwarded: sp,
+      ...m, word: i.word, ruleset: i.ruleset, veinHits: i.veinHits, points: i.points, isSpecimen: sp, specimenBonusAwarded: sp, mismatchLetter: m.mismatchLetter,
     }));
+    if (m.phase === 'tracing' && isMm) {
+      const g = pGen;
+      const restoreInput = { ...i, mismatchLetter: null };
+      mmId = clk.setTimeout(() => {
+        mmId = null;
+        if (g !== pGen || cur !== S.S07_ACTIVE_PLAY) return;
+        updateTracePreview(restoreInput);
+      }, 650);
+    }
     if (i.phase === 'claim' && sp && !i.specimenFlashing) {
       const g = pGen;
       pendingSpec = i;
@@ -803,6 +835,7 @@ export function createUiController(o = {}) {
   let snap = { mode: 'solo', rank: null, score: 0, forensicsTab: 'finds', selectedWord: null, scrollTop: 0, rotation: 0, filterLetter: null, filterCount: 0, newerVersionBlocked: false, statelessReadOnly: false };
   const unbinds = [], bg = () => [$('screen-title'), $('screen-workbench')].filter(Boolean);
   const openSheet = (scr, sid, retEl, retId, initEl, onClose, fallbackIds) => {
+    cb.onOverlayOpen?.(scr);
     layoutHud.setScreen(scr);
     focus.openLayer({
       id: scr, containerEl: $(sid), backgroundEls: bg(),

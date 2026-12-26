@@ -407,6 +407,7 @@ export function createGameController(opts = {}) {
       onModeDrawerRivalsReady: (listEl) => art.mountRivalDrawerPortraits(listEl),
       onRivalShowdownMounted: (rid, imgEl) => art.mountRivalImg(imgEl, rid),
       onCubeOrientationChange: (val) => applySettings({ cubeOrientation: val }),
+      onOverlayOpen: () => clearAnnouncements(),
       onUiClick: (id) => {
         if (id === 'btn-beat1-skip') clearAnnouncements();
         audio.playCue('ui_click', { id });
@@ -1203,8 +1204,7 @@ export function createGameController(opts = {}) {
         if (ev?.reason === 'escape') audio.playCue('trace_clear', { reason: ev.reason });
       },
       onTypeMismatch: (ev) => {
-        audio.playCue('trace_mismatch', { letter: ev?.letter });
-        ariaGrid.getAnnouncer().announceRejection('type_mismatch', ev);
+        emitAttemptFeedback({ kind: 'mismatch', letter: ev?.letter, prefix: ev?.prefix, path: ev?.path });
       },
       onPathCycle: (ev) => audio.playCue('trace_path_cycle', { index: ev?.index, total: ev?.total }),
       onCursorMove: ({ vr, vc, vIdx }) => {
@@ -1589,7 +1589,7 @@ export function createGameController(opts = {}) {
     });
   }
 
-  function syncActiveTracePreview() {
+  function syncActiveTracePreview(opt = {}) {
     const ins = input.getState();
     const p = ins.chain || [];
     if (!p.length || !R.board) { showEmptyPreview(); return; }
@@ -1604,6 +1604,7 @@ export function createGameController(opts = {}) {
       isKeyboardTyping: ins.fsmState === 'KEYBOARD_TYPE_ACTIVE',
       isTapChain: ins.fsmState === 'TAP_CHAIN_ACTIVE' || ins.fsmState === 'KEYBOARD_CURSOR_ACTIVE',
       matchedPathCount: ins.pathCount || 1,
+      mismatchLetter: opt.mismatchLetter || null,
     });
   }
 
@@ -1764,6 +1765,103 @@ export function createGameController(opts = {}) {
     return out;
   }
 
+  let attemptFeedbackGen = 0;
+
+  // Unified attempt-aware feedback coordinator for typed mismatch & submission outcomes (W4-P-N04 / W5-S5-04).
+  function emitAttemptFeedback(outcome) {
+    if (!outcome || destroyed) return false;
+    const runId = R.run?.id;
+    const isCovered = !R.active || ui.getScreen() !== S.S07_ACTIVE_PLAY || rig.isVeiled();
+    if (outcome.kind === 'mismatch') {
+      if (isCovered || !R.board) return false;
+      attemptFeedbackGen += 1;
+      const letter = String(outcome.letter || '').trim().toUpperCase();
+      const ins = input.getState();
+      const hasChain = Array.isArray(ins.chain) && ins.chain.length > 0;
+      const prefix = hasChain ? (ins.word || pathToWord(R.board.faces, ins.chain)) : String(outcome.prefix || '').trim().toUpperCase();
+      audio.playCue('trace_mismatch', { letter });
+      if (hasChain) {
+        syncActiveTracePreview({ mismatchLetter: letter });
+      } else {
+        ui.updateTracePreview({
+          phase: 'reject',
+          reason: 'type_mismatch',
+          letter,
+          mismatchLetter: letter,
+          gridSize: R.gridSize,
+          ruleset: R.ruleset,
+        });
+      }
+      ariaGrid.getAnnouncer().announceRejection('type_mismatch', { letter, prefix });
+      return true;
+    }
+    if (outcome.kind === 'reject') {
+      if (isCovered) return false;
+      attemptFeedbackGen += 1;
+      const { reason, path, word, expandedLength } = outcome;
+      audio.cancelSpecimenBonus();
+      if (reason === 'too_short') {
+        rig.triggerRejection('too_short', path);
+        renderer.requestRender();
+        ui.updateTracePreview({ phase: 'reject', reason: 'too_short', gridSize: R.gridSize, ruleset: R.ruleset });
+        audio.playCue('reject_too_short', { word, expandedLength });
+        ariaGrid.getAnnouncer().announceRejection('too_short', { gridSize: R.gridSize, word });
+      } else if (reason === 'already_claimed') {
+        rig.triggerRejection('already_claimed', path);
+        renderer.requestRender();
+        ui.updateTracePreview({ phase: 'reject', reason: 'already_claimed', gridSize: R.gridSize, ruleset: R.ruleset });
+        ui.pulseDuplicateWordFeedback(word);
+        audio.playCue('reject_already_claimed', { word });
+        ariaGrid.getAnnouncer().announceRejection('already_claimed', { word });
+      } else if (reason === 'not_in_list') {
+        rig.triggerRejection('not_in_dict', path, centersForPath(path));
+        renderer.requestRender();
+        ui.updateTracePreview({ phase: 'reject', reason: 'not_in_list', gridSize: R.gridSize, ruleset: R.ruleset });
+        audio.playCue('reject_not_in_dict', { word });
+        ariaGrid.getAnnouncer().announceRejection('not_in_list', { word });
+      }
+      return true;
+    }
+    if (outcome.kind === 'claim') {
+      attemptFeedbackGen += 1;
+      const gen = attemptFeedbackGen;
+      const { sc, path, prevRankIdx, nextRankIdx } = outcome;
+      const spPaid = Boolean(sc.specimenBonusAwarded);
+      audio.cancelSpecimenBonus();
+      rig.triggerWordClaim({
+        path, wordLength: sc.letterLength, isVein: sc.veinHits === 1, isBridge: sc.isBridge,
+        isSpecimen: spPaid, cubes: centersForPath(path), nowMs: clk.now(),
+      });
+      renderer.setState({ tracePath: [] }); renderer.requestRender();
+      const claimCue = sc.isBridge ? 'claim_bridge_3x'
+        : sc.veinHits === 1 ? 'claim_vein_2x'
+        : sc.letterLength >= 7 ? 'claim_long_7_plus'
+        : sc.letterLength >= 5 ? 'claim_medium_5_6'
+        : 'claim_short_3_4';
+      audio.playCue(claimCue, { word: sc.word, points: sc.totalPoints, letterLength: sc.letterLength });
+      ui.updateTracePreview({
+        phase: 'claim', word: sc.word, points: sc.totalPoints, gridSize: R.gridSize,
+        ruleset: R.ruleset, veinHits: sc.veinHits, isSpecimen: spPaid, specimenBonusAwarded: spPaid,
+        onSpecimenFlash: spPaid ? () => {
+          if (!destroyed && gen === attemptFeedbackGen && R.active && R.run?.id === runId && ui.getScreen() === S.S07_ACTIVE_PLAY && !rig.isVeiled()) {
+            audio.playCue('claim_specimen_bonus', { cardId: sc.specimenCardId, word: sc.word, staggerSec: 0 });
+          }
+        } : undefined,
+      });
+      if (R.mode !== 'relaxed' && nextRankIdx > prevRankIdx && nextRankIdx >= 0) {
+        ui.pulseRankPromotion();
+        audio.playCue('assay_rank_up', {
+          tier: nextRankIdx, rank: R.rankInfo.currentRank.id,
+          staggerSec: KINEMATICS.MICRO_STAGGER_MS.rankPulse / 1000,
+        });
+        if (nextRankIdx >= 1 && !R.midwayFired) triggerMidway('quartz_seam');
+      }
+      ariaGrid.getAnnouncer().announceClaim(sc);
+      return true;
+    }
+    return false;
+  }
+
   function commitWord(path, source = 'tap', opt = {}) {
     if (source !== 'auto_commit' && !opt.isResume && enforceDeadline()) return { accepted: false, reason: 'expired' };
     if (source !== 'auto_commit' && !opt.isResume && !R.active) return { accepted: false, reason: 'inactive' };
@@ -1772,34 +1870,15 @@ export function createGameController(opts = {}) {
     const word = pathToWord(R.board.faces, path);
     const expLen = expandedPathLength(R.board.faces, path);
     if (expLen < GRID_CONFIGS[R.gridSize].minLen) {
-      if (!opt.silentReject) {
-        audio.cancelSpecimenBonus();
-        rig.triggerRejection('too_short', path); renderer.requestRender();
-        ui.updateTracePreview({ phase: 'reject', reason: 'too_short', gridSize: R.gridSize, ruleset: R.ruleset });
-        audio.playCue('reject_too_short', { word, expandedLength: expLen });
-        ariaGrid.getAnnouncer().announceRejection('too_short', { gridSize: R.gridSize, word });
-      }
+      if (!opt.silentReject) emitAttemptFeedback({ kind: 'reject', reason: 'too_short', path, word, expandedLength: expLen });
       return { accepted: false, reason: 'too_short', word };
     }
     if (R.foundSet.has(word)) {
-      if (!opt.silentReject) {
-        audio.cancelSpecimenBonus();
-        rig.triggerRejection('already_claimed', path); renderer.requestRender();
-        ui.updateTracePreview({ phase: 'reject', reason: 'already_claimed', gridSize: R.gridSize, ruleset: R.ruleset });
-        ui.pulseDuplicateWordFeedback(word); audio.playCue('reject_already_claimed', { word });
-        ariaGrid.getAnnouncer().announceRejection('already_claimed', { word });
-      }
+      if (!opt.silentReject) emitAttemptFeedback({ kind: 'reject', reason: 'already_claimed', path, word, expandedLength: expLen });
       return { accepted: false, reason: 'already_claimed', word };
     }
     if (!R.board.solved?.words?.has(word) && !(dict && dictHas(dict, word))) {
-      if (!opt.silentReject) {
-        audio.cancelSpecimenBonus();
-        rig.triggerRejection('not_in_dict', path, centersForPath(path));
-        renderer.requestRender();
-        ui.updateTracePreview({ phase: 'reject', reason: 'not_in_list', gridSize: R.gridSize, ruleset: R.ruleset });
-        audio.playCue('reject_not_in_dict', { word });
-        ariaGrid.getAnnouncer().announceRejection('not_in_list', { word });
-      }
+      if (!opt.silentReject) emitAttemptFeedback({ kind: 'reject', reason: 'not_in_list', path, word, expandedLength: expLen });
       return { accepted: false, reason: 'not_in_list', word };
     }
 
@@ -1848,37 +1927,7 @@ export function createGameController(opts = {}) {
       saveCurrentActiveRun(false);
     }
     if (!opt.skipVisuals) {
-      const spPaid = Boolean(sc.specimenBonusAwarded), runId = R.run?.id;
-      audio.cancelSpecimenBonus();
-      rig.triggerWordClaim({
-        path, wordLength: sc.letterLength, isVein: sc.veinHits === 1, isBridge: sc.isBridge,
-        isSpecimen: spPaid, cubes: centersForPath(path), nowMs: clk.now(),
-      });
-      renderer.setState({ tracePath: [] }); renderer.requestRender();
-      const claimCue = sc.isBridge ? 'claim_bridge_3x'
-        : sc.veinHits === 1 ? 'claim_vein_2x'
-        : sc.letterLength >= 7 ? 'claim_long_7_plus'
-        : sc.letterLength >= 5 ? 'claim_medium_5_6'
-        : 'claim_short_3_4';
-      audio.playCue(claimCue, { word: sc.word, points: sc.totalPoints, letterLength: sc.letterLength });
-      ui.updateTracePreview({
-        phase: 'claim', word: sc.word, points: sc.totalPoints, gridSize: R.gridSize,
-        ruleset: R.ruleset, veinHits: sc.veinHits, isSpecimen: spPaid, specimenBonusAwarded: spPaid,
-        onSpecimenFlash: spPaid ? () => {
-          if (!destroyed && R.active && R.run?.id === runId && ui.getScreen() === S.S07_ACTIVE_PLAY && !rig.isVeiled()) {
-            audio.playCue('claim_specimen_bonus', { cardId: sc.specimenCardId, word: sc.word, staggerSec: 0 });
-          }
-        } : undefined,
-      });
-      if (R.mode !== 'relaxed' && nextRankIdx > prevRankIdx && nextRankIdx >= 0) {
-        ui.pulseRankPromotion();
-        audio.playCue('assay_rank_up', {
-          tier: nextRankIdx, rank: R.rankInfo.currentRank.id,
-          staggerSec: KINEMATICS.MICRO_STAGGER_MS.rankPulse / 1000,
-        });
-        if (nextRankIdx >= 1 && !R.midwayFired) triggerMidway('quartz_seam');
-      }
-      ariaGrid.getAnnouncer().announceClaim(sc);
+      emitAttemptFeedback({ kind: 'claim', sc, path, prevRankIdx, nextRankIdx });
     }
     syncHud({ silent: isRes || Boolean(opt.skipVisuals) }); renderLedger(); syncAria();
     return { accepted: true, claim };
@@ -1932,6 +1981,7 @@ export function createGameController(opts = {}) {
     const run = { id: ++roundSeq, saved: opt.savedTray || null, settled: false, assayEntered: false, cancelled: false };
     storage.leaveDaily();
     cancelAll(); scheduler.stop();
+    ariaGrid.getAnnouncer().resetRivalThrottle();
     // Reset all transient input state and cursor before installing the new tray faces (W2-S4-01).
     gFoc = false; supFoc = false; pauseReturnFocus = null;
     input.resetForNewRound({ roundId: run.id, veiled: true });
@@ -2403,6 +2453,7 @@ export function createGameController(opts = {}) {
   function hideRelaxedConfirm() { $('confirm-relaxed')?.setAttribute('hidden', ''); $('workbench-rail')?.classList?.remove('has-confirm'); }
   function showRelaxedConfirm() {
     if (R.mode !== 'relaxed' || R.claims.length < RELAXED_CONFIG.minWordsToAssay) return false;
+    clearAnnouncements();
     $('confirm-relaxed')?.removeAttribute('hidden'); $('workbench-rail')?.classList?.add('has-confirm');
     ui.focus.openInlineConfirm({ id: 'relaxed-confirm', containerEl: $('confirm-relaxed'), initialFocusEl: $('btn-relaxed-confirm-yes'), onDismiss: hideRelaxedConfirm });
     return true;
@@ -2677,6 +2728,7 @@ export function createGameController(opts = {}) {
     R.assayWord = autoW?.word || null; R.assayPath = [...autoPath];
     if (autoW && initList.findIndex((e) => e.word === autoW.word) >= 120) R.assayShowAll = true;
 
+    clearAnnouncements();
     ui.cancelAllCeremonies();
     rig.cancelAllCeremonies();
     audio.resetBeat1BWave();
