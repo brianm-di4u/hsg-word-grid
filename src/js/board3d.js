@@ -5619,6 +5619,7 @@ export function createBoard3DRenderer(options = {}) {
     lastFrameGlyphDraws: 0,
     lastFrameOnQuartzColors: [],
     lastFrameVeiled: true,
+    lastFrameFocusRingVisualIndex: -1,
     ghostTraceVisible: false,
     lastFrameRouteOverlay: { ...resolveActiveRouteOverlay({ veiled: true }), conduitSegCount: 0 },
     lastFrameVeinGleamPeak: 0,
@@ -6597,6 +6598,7 @@ export function createBoard3DRenderer(options = {}) {
       brassMat.emissive.setHex(0x000000);
       brassMat.emissiveIntensity = 0;
       stats.lastFrameVeiled = true;
+      stats.lastFrameFocusRingVisualIndex = -1;
       stats.lastFrameCubeDraws = 0;
       stats.lastFrameGlyphDraws = 0;
       stats.lastFrameOnQuartzColors = [];
@@ -6715,6 +6717,8 @@ export function createBoard3DRenderer(options = {}) {
       syncFocusRing(state.focusedVisualIndex, acceptedRot);
       syncGlintBracket(state.glintCellIndex);
     }
+    stats.lastFrameFocusRingVisualIndex =
+      focusRingGroup.visible && focusOuterMesh.visible ? state.focusedVisualIndex : -1;
     stats.ghostTraceVisible = ghostVisible;
     stats.lastFrameRouteOverlay = {
       ...routeOverlay,
@@ -8285,6 +8289,8 @@ export function createBoard3DRenderer(options = {}) {
       lastFrameOnQuartzColors: [...stats.lastFrameOnQuartzColors],
       lastSubmitMs: stats.lastSubmitMs,
       lastFrameVeiled: stats.lastFrameVeiled,
+      focusedVisualIndex: state.focusedVisualIndex,
+      focusRingVisualIndex: stats.lastFrameFocusRingVisualIndex,
       ghostTraceVisible: stats.ghostTraceVisible,
       lastFrameRouteOverlay: stats.lastFrameRouteOverlay
         ? {

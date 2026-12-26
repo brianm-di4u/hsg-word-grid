@@ -529,6 +529,18 @@ export function createInputController(options = {}) {
   function emitChainChange(meta = {}) {
     const word = pathToWord(faces, chain);
     const expandedLen = expandedPathLength(faces, chain);
+    const blocked = typeof callbacks.isInputBlocked === 'function' && Boolean(callbacks.isInputBlocked());
+    const shouldTransferGridFocus = Boolean(
+      chain.length &&
+      !veiled &&
+      !isAssay &&
+      !blocked &&
+      fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE &&
+      (meta.action === 'type' || meta.action === 'path_cycle' || meta.action === 'peel'),
+    );
+    if (shouldTransferGridFocus) {
+      focusedVisualIndex = logicalToVisualIndex(chain[chain.length - 1], layout.gridSize, rotation);
+    }
     if (rig && typeof rig.setTraceChain === 'function') {
       rig.setTraceChain(chain);
     }
@@ -541,14 +553,14 @@ export function createInputController(options = {}) {
         roundId,
         pathIndex: fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE ? pathCycleIndex : 0,
         pathCount: fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE ? matchedPaths.length : (chain.length > 0 ? 1 : 0),
+        focusedVisualIndex,
+        focusTransferredToGrid: shouldTransferGridFocus,
         ...meta,
       });
     }
-    // Once a letter or alternate path is accepted, Enter belongs to the tray.
-    // Move after the labels update so focus announces the selected endpoint.
-    if (chain.length && fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE &&
-        ['type', 'path_cycle', 'peel'].includes(meta.action)) {
-      focusedVisualIndex = logicalToVisualIndex(chain[chain.length - 1], layout.gridSize, rotation);
+    // Once a letter, alternate path, or typed peel is accepted, Enter belongs to the tray.
+    // Move DOM focus after labels update so screen readers announce the selected endpoint.
+    if (shouldTransferGridFocus) {
       ariaGrid?.setFocusedVisualIndex?.(focusedVisualIndex, { focusDom: true });
     }
   }
@@ -1380,6 +1392,7 @@ export function createInputController(options = {}) {
   function handleTypeLetter(rawLetter) {
     if (checkDeadline()) return { action: 'expired' };
     if (veiled || isAssay) return { action: 'ignored' };
+    if (typeof callbacks.isInputBlocked === 'function' && callbacks.isInputBlocked()) return { action: 'ignored' };
     flushTurnTap();
     const letter = String(rawLetter || '').toUpperCase();
     if (!/^[A-Z]$/.test(letter)) return { action: 'ignored' };

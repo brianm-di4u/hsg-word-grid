@@ -1534,6 +1534,7 @@ export function createGameController(opts = {}) {
       layout: renderer.getLayout(), cellRects: renderer.projectCellRects(),
       faces: R.board.faces, veinIndices: R.board.veinIndices,
       ruleset: R.ruleset, rotation: R.rotation,
+      focusedVisualIndex: !assay && Number.isInteger(ins?.focusedVisualIndex) ? ins.focusedVisualIndex : undefined,
       tracePath: assay ? [] : (ins?.chain || []),
       traceWord: assay ? null : (ins?.word || null),
       traceFsmState: assay ? null : (ins?.fsmState || null),
@@ -1647,7 +1648,19 @@ export function createGameController(opts = {}) {
     if (ev.action === 'drag_start') clrFoc();
     const p = ev.path || [];
     if (p.length) { clearGhost(); hideBackNote(); audio.cancelSpecimenBonus(); }
-    renderer.setState({ tracePath: p });
+    const nextRenderState = { tracePath: p };
+    if (
+      ev.focusTransferredToGrid &&
+      !rig.isVeiled() &&
+      !isBoardInputBlocked() &&
+      Number.isInteger(ev.focusedVisualIndex) &&
+      ev.focusedVisualIndex >= 0
+    ) {
+      supFoc = false;
+      gFoc = true;
+      nextRenderState.focusedVisualIndex = ev.focusedVisualIndex;
+    }
+    renderer.setState(nextRenderState);
     syncAria();
     if (!p.length) {
       R.prevChainVeinHits = 0;
@@ -4005,6 +4018,8 @@ export function createGameController(opts = {}) {
       assayTab: R.assayTab, assaySelectedWord: R.assayWord, assaySelectedPath: Array.isArray(R.assayPath) ? [...R.assayPath] : [], assayFilterLetter: R.filterLetter, assayFilterCount: R.filterCount,
       activePointerId: ins.activePointerId, presentedRotation: rf.rotation, rotating: rf.rotating, thetaRad: rf.thetaRad,
       activeChain: [...ins.chain], activeWord: ins.word, inputState: ins.fsmState,
+      focusedVisualIndex: ins.focusedVisualIndex,
+      focusRingVisualIndex: Number.isInteger(rs.focusRingVisualIndex) ? rs.focusRingVisualIndex : -1,
       ceremony: { phase: ui.ceremony.getPhase(), pending: ui.ceremony.getPendingTimerCount(), idle: ui.ceremony.isIdle() },
       seed: R.board ? R.board.baseSeed : seedSeq, motionProfile: getMotion(),
       contrast: sv.settings.contrast, uiScale: sv.settings.uiScale, handedness: sv.settings.handedness,

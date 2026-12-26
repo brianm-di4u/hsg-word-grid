@@ -4090,6 +4090,7 @@ export function createTrayRenderer(options = {}) {
     lastFrameGlyphDraws: 0,
     lastFrameVeiled: false,
     lastFrameVeilRotation: 0,
+    lastFrameFocusRingVisualIndex: -1,
     ghostTraceVisible: false,
     lastFrameRouteOverlay: resolveActiveRouteOverlay({ veiled: false }),
     lastFrameMotePasses: 0,
@@ -4480,6 +4481,7 @@ export function createTrayRenderer(options = {}) {
     stats.lastFrameCubeDraws = 0;
     stats.lastFrameGlyphDraws = 0;
     stats.lastFrameVeiled = isVeiled;
+    stats.lastFrameFocusRingVisualIndex = -1;
     const onQuartzColorSet = new Set();
     const recordOnQuartzColor = (hex) => {
       if (hex) onQuartzColorSet.add(String(hex).toUpperCase());
@@ -5076,6 +5078,7 @@ export function createTrayRenderer(options = {}) {
     // Z-Layer 5: Stationary CellSocket Concentric Dual-Ring Keyboard Focus (RC-02)
     if (!tumble.active && viewState.focusedVisualIndex >= 0 && viewState.focusedVisualIndex < cellCount && Math.abs(thetaRad) < 1e-5) {
       drawStationaryFocusRing(ctx, projRects[viewState.focusedVisualIndex]);
+      stats.lastFrameFocusRingVisualIndex = viewState.focusedVisualIndex;
     }
 
     // Sliding Cedar Sluice Veil during 2.5D pre-round tumble opening OR rig VEIL_OPEN_AND_TUMBLE
@@ -5478,6 +5481,8 @@ export function createTrayRenderer(options = {}) {
       lastFrameGlyphDraws: stats.lastFrameGlyphDraws,
       lastFrameVeiled: stats.lastFrameVeiled,
       veilRotation: stats.lastFrameVeilRotation,
+      focusedVisualIndex: viewState.focusedVisualIndex,
+      focusRingVisualIndex: stats.lastFrameFocusRingVisualIndex,
       ghostTraceVisible: stats.ghostTraceVisible,
       lastFrameRouteOverlay: stats.lastFrameRouteOverlay
         ? {

@@ -1254,16 +1254,19 @@ export function createUiController(o = {}) {
     const prev = layoutHud.getScreen();
     const fromAssay = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS;
     const fromPause = prev === S.S08_PAUSED_VEILED;
+    const fromPlay = prev === S.S07_ACTIVE_PLAY;
     const ls = $('assay-word-list'), sm = $('assay-summary');
     const rot = Number.isInteger(p.rotation) ? p.rotation : snap.rotation;
     wcRet = fromAssay
       ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, assayShowAll: Boolean(snap.assayShowAll), scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, summaryScrollTop: sm ? sm.scrollTop || 0 : 0, rotation: rot }
       : fromPause
         ? { returnScreen: S.S08_PAUSED_VEILED }
-        : { returnScreen: S.S02_TITLE_BENCH };
+        : fromPlay
+          ? { returnScreen: S.S07_ACTIVE_PLAY }
+          : { returnScreen: S.S02_TITLE_BENCH };
     if (fromAssay) ceremony.finishPresentation();
     const activeId = doc?.activeElement?.id || null;
-    const retId = p.returnFocusId || (fromAssay ? (activeId || 'btn-assay-wordcheck') : fromPause ? 'btn-pause-wordcheck' : 'btn-nav-wordcheck');
+    const retId = p.returnFocusId || (fromAssay ? (activeId || 'btn-assay-wordcheck') : fromPause ? 'btn-pause-wordcheck' : fromPlay ? (activeId || 'btn-pause') : 'btn-nav-wordcheck');
     const fallbacks = fromAssay
       ? ['btn-assay-wordcheck', 'btn-assay-wordcheck-mini', snap.selectedWord ? `assay-row-${snap.selectedWord}` : null, `ftab-${snap.forensicsTab}`].filter(Boolean)
       : null;

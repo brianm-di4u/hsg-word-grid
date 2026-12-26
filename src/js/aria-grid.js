@@ -895,8 +895,15 @@ export function createAriaGridOverlay(options = {}) {
       if (!btn) continue;
       btn.setAttribute('tabindex', i === focusedVisualIndex ? '0' : '-1');
     }
-    if (opts.focusDom && cellButtons[focusedVisualIndex] && typeof cellButtons[focusedVisualIndex].focus === 'function') {
-      cellButtons[focusedVisualIndex].focus({ preventScroll: true });
+    const targetBtn = cellButtons[focusedVisualIndex];
+    if (
+      opts.focusDom &&
+      targetBtn &&
+      !targetBtn.disabled &&
+      targetBtn.getAttribute('aria-hidden') !== 'true' &&
+      typeof targetBtn.focus === 'function'
+    ) {
+      targetBtn.focus({ preventScroll: true });
     }
     return focusedVisualIndex;
   }
