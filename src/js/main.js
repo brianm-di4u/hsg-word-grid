@@ -368,7 +368,13 @@ export function createGameController(opts = {}) {
       onExternalCancel: () => { rig.cancelAllCeremonies(); particles.purgeAll(); },
       onBeat1Settled: (st) => {
         if (!doc.hidden && st.outcome !== 'tie') audio.playCue(st.outcome === 'loss' ? 'assay_outcome_loss' : 'assay_outcome_win', { outcome: st.outcome, margin: st.netMargin });
-        if (R.rivalSettlement === st) scores?.finish(R);
+        if (R.rivalSettlement === st) {
+          scores?.finish(R);
+          if (!doc.hidden) {
+            const lbl = st.outcomeLabel || 'Shared Claim — Tie';
+            ariaGrid.getAnnouncer().announcePolite(`${lbl}. Clear ${st.playerNetScore ?? 0} to ${st.rivalNetScore ?? 0}.`, { immediate: true });
+          }
+        }
       },
       onSpecimenFlip: (ev) => audio.playCue('specimen_card_flip', ev),
       onOpenSpecimenCard: ({ cardId, trayId, returnFocusId, returnFocusEl }) => {

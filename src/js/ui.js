@@ -630,15 +630,20 @@ export function createAssayCeremonyController(o = {}) {
     const ls = $('beat1b-list'); clrK(ls);
     for (const cw of s.contestedWords || []) addChip(ls, cw);
     rev = (s.contestedWords || []).length;
-    txt('tally-player-net', `Clear ${s.playerNetScore ?? 0}`); txt('tally-rival-net', `Clear ${s.rivalNetScore ?? 0}`);
+    const pNet = s.playerNetScore ?? 0, rNet = s.rivalNetScore ?? 0;
+    const label = s.outcomeLabel || SHARED_CLAIM_TIE_LABEL;
+    txt('tally-player-net', `Clear ${pNet}`); txt('tally-rival-net', `Clear ${rNet}`);
     txt('tally-contested-count', `✕ ${s.contestedCount ?? 0} (${s.playerContestedScore ?? 0} pts)`);
-    txt('rival-outcome-seal', s.outcomeLabel || SHARED_CLAIM_TIE_LABEL); atr('rival-outcome-seal', 'data-outcome', s.outcome || 'tie');
+    txt('rival-outcome-seal', label); atr('rival-outcome-seal', 'data-outcome', s.outcome || 'tie');
+    atr('rival-outcome-seal', 'aria-label', `${label}, Clear ${pNet} to ${rNet}`);
     if (doc?.activeElement === $('btn-beat1-skip')) safeFocus($('assay-heading'));
     hide('btn-beat1-skip', true);
     if (s.heartbreaker) {
       txt('heartbreaker-text', `Heartbreaker: ${s.heartbreaker.word} (${s.heartbreaker.playerPoints} pts contested · Tap to trace)`);
       atr('btn-heartbreaker', 'data-word', s.heartbreaker.word); hide('btn-heartbreaker', false);
-    } else hide('btn-heartbreaker', true);
+    } else {
+      atr('btn-heartbreaker', 'data-word', ''); txt('heartbreaker-text', ''); hide('btn-heartbreaker', true);
+    }
     ph = 'settled'; onSet?.(s);
   }
 
@@ -646,9 +651,15 @@ export function createAssayCeremonyController(o = {}) {
     cancelAllCeremonies({ silent: true });
     cur = s || null; expAt = Number.isFinite(p.expiryAtMs) ? p.expiryAtMs : clk.now();
     skipAt = -Infinity; lastAu = -Infinity; ticks = 0; rev = 0;
-    if (!s) { hide('assay-rival-box', true); return { strideMs: 0, totalBeat1BMs: 0, immediate: true }; }
-    txt('rival-outcome-seal', 'Counting…'); atr('rival-outcome-seal', 'data-outcome', 'pending');
+    txt('rival-outcome-seal', 'Counting…'); atr('rival-outcome-seal', 'data-outcome', 'pending'); atr('rival-outcome-seal', 'aria-label', 'Counting');
     hide('btn-heartbreaker', true); atr('btn-heartbreaker', 'data-word', ''); txt('heartbreaker-text', '');
+    clrK($('beat1b-list')); hide('btn-beat1-skip', true);
+    if (!s) {
+      hide('assay-rival-box', true);
+      const rImg = $('rival-showdown-img');
+      rImg?.setAttribute?.('hidden', ''); rImg?.removeAttribute?.('data-art-loaded');
+      return { strideMs: 0, totalBeat1BMs: 0, immediate: true };
+    }
     hide('assay-rival-box', false);
     txt('rival-showdown-name', s.rivalName || 'AI Rival');
     txt('rival-showdown-monogram', MONO[s.rivalId] || 'QS');
@@ -1074,8 +1085,7 @@ export function createUiController(o = {}) {
     }
 
     layoutHud.setScreen(res.initialScreen); syncS11(res.summaryExpanded);
-    if (p.rivalSettlement) ceremony.startShowdown(p.rivalSettlement, { expiryAtMs: p.expiryAtMs ?? clk.now() });
-    else { hide('assay-rival-box', true); ceremony.setExpiryTime(p.expiryAtMs ?? clk.now()); }
+    ceremony.startShowdown(p.rivalSettlement || null, { expiryAtMs: p.expiryAtMs ?? clk.now() });
     ceremony.startSpecimenReveal(p.unlockedSpecimens || [], p.buriedSpecimen || null);
     safeFocus(res.summaryExpanded ? $('assay-heading') : $('ftab-' + snap.forensicsTab));
     return res;

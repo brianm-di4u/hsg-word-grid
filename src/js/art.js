@@ -575,13 +575,14 @@ export function createArtLoader(opts = {}) {
       return Promise.resolve(true);
     }
 
-    if (imgEl.getAttribute?.('src') !== targetSrc) {
+    const srcChanged = imgEl.getAttribute?.('src') !== targetSrc;
+    if (srcChanged) {
       imgEl.setAttribute?.('src', targetSrc);
       try { if (imgEl.src !== targetSrc) imgEl.src = targetSrc; } catch {}
     }
 
     const reveal = () => {
-      if (destroyed || imgEl.isConnected === false) return false;
+      if (destroyed || imgEl.isConnected === false || imgEl.getAttribute?.('src') !== targetSrc) return false;
       imgEl.removeAttribute?.('hidden');
       imgEl.setAttribute?.('data-art-loaded', 'true');
       fallbackEl?.setAttribute?.('hidden', '');
@@ -589,6 +590,7 @@ export function createArtLoader(opts = {}) {
     };
 
     if (typeof imgEl.decode === 'function' && !(imgEl.complete && Number(imgEl.naturalWidth) > 0)) {
+      if (srcChanged) showFallback(imgEl, fallbackEl);
       return new Promise((resolve) => {
         let done = false;
         const tId = addTimer(() => {
