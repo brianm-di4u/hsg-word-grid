@@ -39,7 +39,7 @@ import {
 } from './board.js';
 import { createRng, deriveSeed, normalizeSeed } from './rng.js';
 import { gameClock } from './clock.js';
-import { EASING, RENDER_MODES, inverseGridPivotPoint, createTumblePhaseTracker } from './rig.js';
+import { EASING, RENDER_MODES, inverseGridPivotPoint, createTumblePhaseTracker, resolveActiveRouteOverlay } from './rig.js';
 import { PROP_SPRITES_25D } from './prop-sprites-data.js';
 
 export const GLYPH_FACES = Object.freeze([
@@ -4011,6 +4011,7 @@ export function createTrayRenderer(options = {}) {
     lastFrameVeiled: false,
     lastFrameVeilRotation: 0,
     ghostTraceVisible: false,
+    lastFrameRouteOverlay: resolveActiveRouteOverlay({ veiled: false }),
     lastFrameOnQuartzColors: [],
   };
 
@@ -4093,16 +4094,18 @@ export function createTrayRenderer(options = {}) {
     stats.atlasRebuilds++;
   }
 
-  function resolveCubeState(logicalIdx, frame, veinSet, traceSet, assaySet) {
+  function resolveCubeState(logicalIdx, frame, veinSet, traceSet, assaySet, activePathOverride = null, activeHeadOverride = -1) {
     if (frame.renderMode === RENDER_MODES.ASSAY_REVIEW || viewState.isAssay) {
       return assaySet.has(logicalIdx) ? 'assay_path_lit' : 'assay_dim';
     }
     if (traceSet.has(logicalIdx)) {
+      const livePath = Array.isArray(activePathOverride) ? activePathOverride : (frame.tracePath || []);
+      const liveHead = activePathOverride ? activeHeadOverride : frame.headIdx;
       const veinHitsInChain =
         board.ruleset === 'classic'
           ? 0
-          : frame.tracePath.reduce((acc, idx) => acc + (veinSet.has(idx) ? 1 : 0), 0);
-      if (logicalIdx === frame.headIdx) {
+          : livePath.reduce((acc, idx) => acc + (veinSet.has(idx) ? 1 : 0), 0);
+      if (logicalIdx === liveHead) {
         return veinHitsInChain >= 2 ? 'bridge_3x_head' : 'active_head';
       }
       if (veinHitsInChain >= 2) return 'bridge_3x';
@@ -4414,6 +4417,10 @@ export function createTrayRenderer(options = {}) {
       stats.lastFrameVeilRotation = veilRot;
       stats.lastFrameOnQuartzColors = [];
       stats.ghostTraceVisible = false;
+      stats.lastFrameRouteOverlay = resolveActiveRouteOverlay({
+        veiled: true,
+        traceGeneration: frame.traceGeneration || 0,
+      });
       ctx.restore();
       return;
     }
@@ -4442,7 +4449,16 @@ export function createTrayRenderer(options = {}) {
     const trayRot = normalizeRotation(frame.rotation ?? board.rotation);
     const n = layout.gridSize;
     const cellCount = n * n;
-    const activePath = frame.tracePath && frame.tracePath.length ? frame.tracePath : viewState.tracePath;
+    const isAssay = frame.renderMode === RENDER_MODES.ASSAY_REVIEW || viewState.isAssay;
+    const rigOwnsTrace = Boolean(
+      rig && ((frame.tracePath && frame.tracePath.length > 0) || frame.seamClaimFx || frame.seamRejectionFx),
+    );
+    const activePath = isAssay
+      ? []
+      : rigOwnsTrace
+        ? (frame.tracePath || [])
+        : (viewState.tracePath.length ? viewState.tracePath : (frame.tracePath || []));
+    const activeHeadIdx = activePath.length ? activePath[activePath.length - 1] : -1;
     const assayPath = frame.assayCascadePath && frame.assayCascadePath.length ? frame.assayCascadePath : viewState.assayPath;
     const assayIsSpecimen = Boolean(
       (frame.assayCascadePath && frame.assayCascadePath.length ? frame.assayCascadeIsSpecimen : viewState.assayPathIsSpecimen),
@@ -4452,7 +4468,6 @@ export function createTrayRenderer(options = {}) {
     const assaySet = new Set(assayPath);
     const assayStepMap = new Map();
     for (let k = 0; k < assayPath.length; k++) assayStepMap.set(assayPath[k], k + 1);
-    const isAssay = frame.renderMode === RENDER_MODES.ASSAY_REVIEW || viewState.isAssay;
 
     // Precompute or reuse cached static projected pocket floor centers (Z2) & cube top-face rects (Z3..Z5)
     const m = stageMetrics;
@@ -4515,7 +4530,22 @@ export function createTrayRenderer(options = {}) {
         ? 0
         : assayPath.reduce((acc, idx) => acc + (veinSet.has(idx) ? 1 : 0), 0);
 
-    // Z-Layer 2: Under-Face Conduits & Dark-Pocket Cues (strictly BELOW cube faces)
+    // Z-Layer 2: Single-owner Under-Face Conduits & Dark-Pocket Cues (strictly BELOW cube faces; W4-S3-03)
+    const routeOverlay = resolveActiveRouteOverlay({
+      veiled: false,
+      tumbleActive: tumble.active,
+      isAssay,
+      activePath,
+      activeVeinHits,
+      assayPath,
+      assayVeinHits,
+      assayIsSpecimen,
+      seamClaimFx: frame.seamClaimFx,
+      seamRejectionFx: frame.seamRejectionFx,
+      ghostTraceActive: Boolean(frame.ghostTraceActive),
+      ghostTracePath: frame.ghostTracePath || [],
+      traceGeneration: frame.traceGeneration || 0,
+    });
     const seamScale = gridScale * m.scaleSpan;
     let ghostVisible = false;
     if (!isAssay && !tumble.active) {
@@ -4525,8 +4555,8 @@ export function createTrayRenderer(options = {}) {
         drawRelaxedPocketGlintBracket(ctx, fc.x, fc.y, gp.width * 0.52, gp.height * 0.52, seamScale);
       }
 
-      if (!activePath.length && !frame.seamClaimFx && frame.ghostTraceActive && frame.ghostTracePath && frame.ghostTracePath.length >= 2) {
-        const gPts = frame.ghostTracePath.map((idx) => floorCenters[idx]).filter(Boolean);
+      if (routeOverlay.kind === 'ghost' && routeOverlay.path.length >= 2) {
+        const gPts = routeOverlay.path.map((idx) => floorCenters[idx]).filter(Boolean);
         ctx.save();
         ctx.strokeStyle = SEMANTIC_CHANNELS.thermalTeal.seam;
         ctx.globalAlpha = 0.55;
@@ -4535,50 +4565,42 @@ export function createTrayRenderer(options = {}) {
         strokePolyline(ctx, gPts, 1);
         ctx.restore();
         ghostVisible = true;
-      }
-
-      if (frame.seamClaimFx && frame.seamClaimFx.path.length >= 2) {
-        const cPts = frame.seamClaimFx.path.map((idx) => floorCenters[idx]).filter(Boolean);
-        const cfAlpha = Math.max(0, 1 - frame.seamClaimFx.elapsedMs / Math.max(1, frame.seamClaimFx.durationMs));
-        drawTwoPassTealSeam(ctx, cPts, { gridScale: seamScale, isBridge: frame.seamClaimFx.isBridge, alpha: cfAlpha });
-      }
-
-      if (frame.seamRejectionFx && frame.seamRejectionFx.path.length > 0) {
-        const rPath = frame.seamRejectionFx.path;
-        if (frame.seamRejectionFx.kind === 'not_in_dict' && rPath.length >= 2) {
-          const rPts = rPath.map((idx) => floorCenters[idx]).filter(Boolean);
-          ctx.save();
-          ctx.strokeStyle = SEMANTIC_CHANNELS.offDictShale.seamColor;
-          ctx.lineWidth = 4 * seamScale;
-          ctx.setLineDash([5 * seamScale, 4 * seamScale]);
-          strokePolyline(ctx, rPts, 1);
-          ctx.restore();
-        } else if (frame.seamRejectionFx.kind === 'already_claimed') {
-          ctx.save();
-          ctx.strokeStyle = ON_QUARTZ_SIGNALS.alreadyClaimedPocketEcho;
-          ctx.lineWidth = Math.max(1.5, 2 * seamScale);
-          for (let k = 0; k < rPath.length; k++) {
-            const cPt = floorCenters[rPath[k]];
-            const pr = byLogical[rPath[k]];
-            if (!cPt || !pr) continue;
-            if (isRotating && Array.isArray(pr.topPoly) && pr.topPoly.length === 8) {
-              const shifted = shiftScalePoly(pr.topPoly, pr.cx, pr.cy, cPt.x - pr.cx, cPt.y - pr.cy, 1.05, 1.05);
-              tracePolyScaled(ctx, shifted, cPt.x, cPt.y, 1);
-            } else {
-              traceScaledOctagon(ctx, cPt.x, cPt.y, pr.width + 3 * seamScale, pr.height + 3 * seamScale, thetaRad);
-            }
-            ctx.stroke();
+      } else if (routeOverlay.kind === 'claim' && routeOverlay.path.length >= 2) {
+        const cPts = routeOverlay.path.map((idx) => floorCenters[idx]).filter(Boolean);
+        drawTwoPassTealSeam(ctx, cPts, { gridScale: seamScale, isBridge: routeOverlay.isBridge, alpha: routeOverlay.alpha });
+      } else if (routeOverlay.kind === 'reject_not_in_dict' && routeOverlay.path.length >= 2) {
+        const rPts = routeOverlay.path.map((idx) => floorCenters[idx]).filter(Boolean);
+        ctx.save();
+        ctx.strokeStyle = SEMANTIC_CHANNELS.offDictShale.seamColor;
+        ctx.lineWidth = 4 * seamScale;
+        ctx.setLineDash([5 * seamScale, 4 * seamScale]);
+        strokePolyline(ctx, rPts, 1);
+        ctx.restore();
+      } else if (routeOverlay.kind === 'reject_already_claimed' && routeOverlay.echoIndices.length > 0) {
+        const rPath = routeOverlay.echoIndices;
+        ctx.save();
+        ctx.strokeStyle = ON_QUARTZ_SIGNALS.alreadyClaimedPocketEcho;
+        ctx.lineWidth = Math.max(1.5, 2 * seamScale);
+        for (let k = 0; k < rPath.length; k++) {
+          const cPt = floorCenters[rPath[k]];
+          const pr = byLogical[rPath[k]];
+          if (!cPt || !pr) continue;
+          if (isRotating && Array.isArray(pr.topPoly) && pr.topPoly.length === 8) {
+            const shifted = shiftScalePoly(pr.topPoly, pr.cx, pr.cy, cPt.x - pr.cx, cPt.y - pr.cy, 1.05, 1.05);
+            tracePolyScaled(ctx, shifted, cPt.x, cPt.y, 1);
+          } else {
+            traceScaledOctagon(ctx, cPt.x, cPt.y, pr.width + 3 * seamScale, pr.height + 3 * seamScale, thetaRad);
           }
-          ctx.restore();
+          ctx.stroke();
         }
+        ctx.restore();
+      } else if (routeOverlay.kind === 'active' && routeOverlay.path.length >= 2) {
+        const tPts = routeOverlay.path.map((idx) => floorCenters[idx]).filter(Boolean);
+        drawTwoPassTealSeam(ctx, tPts, { gridScale: seamScale, isBridge: routeOverlay.isBridge, alpha: 1 });
       }
 
-      if (activePath.length >= 2) {
-        const tPts = activePath.map((idx) => floorCenters[idx]).filter(Boolean);
-        drawTwoPassTealSeam(ctx, tPts, { gridScale: seamScale, isBridge: activeVeinHits >= 2, alpha: 1 });
-      }
-      if (frame.leadStub && activePath.length >= 1) {
-        const headPt = floorCenters[activePath[activePath.length - 1]];
+      if (frame.leadStub && (routeOverlay.kind === 'active' || routeOverlay.kind === 'active_head_only') && routeOverlay.headIdx >= 0) {
+        const headPt = floorCenters[routeOverlay.headIdx];
         if (headPt) {
           drawTwoPassTealSeam(
             ctx,
@@ -4587,13 +4609,13 @@ export function createTrayRenderer(options = {}) {
           );
         }
       }
-    } else if (isAssay && assayPath.length >= 2) {
-      const aPts = assayPath.map((idx) => floorCenters[idx]).filter(Boolean);
+    } else if (routeOverlay.kind === 'assay' && routeOverlay.path.length >= 2) {
+      const aPts = routeOverlay.path.map((idx) => floorCenters[idx]).filter(Boolean);
       const prog = frame.assayCascadePath && frame.assayCascadePath.length ? (frame.assayCascadeProgress || 1) : 1;
       drawAssayDirectionalPath(ctx, aPts, {
         gridScale: seamScale,
-        isSpecimen: assayIsSpecimen,
-        isBridge: assayVeinHits >= 2,
+        isSpecimen: routeOverlay.isSpecimen,
+        isBridge: routeOverlay.isBridge,
         progress: prog,
       });
     }
@@ -4623,7 +4645,7 @@ export function createTrayRenderer(options = {}) {
       const incItems = [];
       for (let k = 0; k < drawOrder.length; k++) {
         const i = drawOrder[k];
-        const st = resolveCubeState(i, frame, veinSet, traceSet, assaySet);
+        const st = resolveCubeState(i, frame, veinSet, traceSet, assaySet, activePath, activeHeadIdx);
         cubeStatesFrame[i] = st;
         if (st === 'vein_2x' || st === 'bridge_3x' || st === 'bridge_3x_head') {
           recordOnQuartzColor(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
@@ -4689,7 +4711,7 @@ export function createTrayRenderer(options = {}) {
 
       for (let k = 0; k < drawOrder.length; k++) {
         const i = drawOrder[k];
-        const st = resolveCubeState(i, frame, veinSet, traceSet, assaySet);
+        const st = resolveCubeState(i, frame, veinSet, traceSet, assaySet, activePath, activeHeadIdx);
         cubeStatesFrame[i] = st;
         if (st === 'vein_2x' || st === 'bridge_3x' || st === 'bridge_3x_head') {
           recordOnQuartzColor(ON_QUARTZ_SIGNALS.veinInnerPrismRing);
@@ -4875,10 +4897,10 @@ export function createTrayRenderer(options = {}) {
     }
 
     if (!tumble.active) {
-      if (!isAssay && activePath.length) {
-        drawPathJoinTicksAndHead(ctx, activePath, drawnPos, thetaRad, { isAssay: false, isBridge: activeVeinHits >= 2 }, recordOnQuartzColor);
-      } else if (isAssay && assayPath.length >= 2) {
-        drawPathJoinTicksAndHead(ctx, assayPath, drawnPos, thetaRad, { isAssay: true, isBridge: assayVeinHits >= 2, isSpecimen: assayIsSpecimen }, recordOnQuartzColor);
+      if (!isAssay && (routeOverlay.kind === 'active' || routeOverlay.kind === 'active_head_only')) {
+        drawPathJoinTicksAndHead(ctx, routeOverlay.path, drawnPos, thetaRad, { isAssay: false, isBridge: routeOverlay.isBridge }, recordOnQuartzColor);
+      } else if (routeOverlay.kind === 'assay' && routeOverlay.path.length >= 2) {
+        drawPathJoinTicksAndHead(ctx, routeOverlay.path, drawnPos, thetaRad, { isAssay: true, isBridge: routeOverlay.isBridge, isSpecimen: routeOverlay.isSpecimen }, recordOnQuartzColor);
       }
     }
 
@@ -4956,6 +4978,7 @@ export function createTrayRenderer(options = {}) {
 
     stats.lastFrameOnQuartzColors = Array.from(onQuartzColorSet);
     stats.ghostTraceVisible = ghostVisible;
+    stats.lastFrameRouteOverlay = routeOverlay;
     ctx.restore();
   }
 
@@ -5331,6 +5354,13 @@ export function createTrayRenderer(options = {}) {
       lastFrameVeiled: stats.lastFrameVeiled,
       veilRotation: stats.lastFrameVeilRotation,
       ghostTraceVisible: stats.ghostTraceVisible,
+      lastFrameRouteOverlay: stats.lastFrameRouteOverlay
+        ? {
+            ...stats.lastFrameRouteOverlay,
+            path: [...(stats.lastFrameRouteOverlay.path || [])],
+            echoIndices: [...(stats.lastFrameRouteOverlay.echoIndices || [])],
+          }
+        : null,
       veiled: forceVeiled || Boolean(rig && rig.isVeiled()),
       tumbleActive: tumble.active,
       tumbleElapsedMs: Math.round(tumble.elapsedMs),

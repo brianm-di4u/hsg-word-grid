@@ -34,7 +34,7 @@ import {
 import { createRng, deriveSeed, normalizeSeed } from './rng.js';
 import { gameClock } from './clock.js';
 import { MOTE_PALETTE } from './particles.js';
-import { EASING, RENDER_MODES, createTumblePhaseTracker } from './rig.js';
+import { EASING, RENDER_MODES, createTumblePhaseTracker, resolveActiveRouteOverlay } from './rig.js';
 
 export const TUMBLE_3D_DURATION_MS = 780;
 export const VEIL_LIFT_DURATION_MS = 190;
@@ -5503,6 +5503,7 @@ export function createBoard3DRenderer(options = {}) {
     lastFrameOnQuartzColors: [],
     lastFrameVeiled: true,
     ghostTraceVisible: false,
+    lastFrameRouteOverlay: { ...resolveActiveRouteOverlay({ veiled: true }), conduitSegCount: 0 },
     lastFrameVeinGleamPeak: 0,
     lastFrameBrassGleamPeak: 0,
     lastSubmitMs: 0,
@@ -6043,14 +6044,17 @@ export function createBoard3DRenderer(options = {}) {
     sheathBridge: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.76, depthWrite: false, toneMapped: false }),
     sheathRose: new THREE.MeshBasicMaterial({ color: 0xc99a92, transparent: true, opacity: 0.74, depthWrite: false, toneMapped: false }),
     sheathGhost: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.42, depthWrite: false, toneMapped: false }),
+    sheathShale: new THREE.MeshBasicMaterial({ color: 0x6e726b, transparent: true, opacity: 0.56, depthWrite: false, toneMapped: false }),
     coreTeal: new THREE.MeshStandardMaterial({ color: 0x3ad4c2, emissive: 0x4ce3d0, emissiveIntensity: 0.85, roughness: 0.22, metalness: 0.04, toneMapped: false }),
     coreBridge: new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xd8fff9, emissiveIntensity: 1.15, roughness: 0.20, metalness: 0.04, toneMapped: false }),
     coreRose: new THREE.MeshStandardMaterial({ color: 0xa05a52, emissive: 0xc99a92, emissiveIntensity: 0.76, roughness: 0.22, metalness: 0.04, toneMapped: false }),
     coreGhost: new THREE.MeshBasicMaterial({ color: 0xb8fff5, transparent: true, opacity: 0.72, depthWrite: false, toneMapped: false }),
+    coreShale: new THREE.MeshBasicMaterial({ color: 0x8a8e87, transparent: true, opacity: 0.78, depthWrite: false, toneMapped: false }),
     padTeal: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.72, depthWrite: false, toneMapped: false }),
     padBridge: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.84, depthWrite: false, toneMapped: false }),
     padRose: new THREE.MeshBasicMaterial({ color: 0xd0887e, transparent: true, opacity: 0.80, depthWrite: false, toneMapped: false }),
     padGhost: new THREE.MeshBasicMaterial({ color: 0x4ce3d0, transparent: true, opacity: 0.48, depthWrite: false, toneMapped: false }),
+    padShale: new THREE.MeshBasicMaterial({ color: 0x6e726b, transparent: true, opacity: 0.62, depthWrite: false, toneMapped: false }),
     chevronTeal: new THREE.MeshStandardMaterial({ color: 0x174a54, emissive: 0x3ad4c2, emissiveIntensity: 0.78, roughness: 0.24, metalness: 0.08, toneMapped: false }),
     chevronRose: new THREE.MeshStandardMaterial({ color: 0x7a3b34, emissive: 0xb8685e, emissiveIntensity: 0.72, roughness: 0.24, metalness: 0.08, toneMapped: false }),
   };
@@ -6124,6 +6128,7 @@ export function createBoard3DRenderer(options = {}) {
     const spec = state.spec;
     const isAssay = opts.kind === 'assay';
     const isGhost = opts.kind === 'ghost';
+    const isShale = opts.kind === 'reject_not_in_dict';
     const isBridge = Boolean(opts.isBridge);
     const isSpecimen = Boolean(opts.isSpecimen);
     const useRose = isAssay && isSpecimen;
@@ -6134,9 +6139,9 @@ export function createBoard3DRenderer(options = {}) {
     const coreY = spec.cubeTopY + CONDUIT_3D_METRICS.coreTopOffset;
     const chevronY = spec.cubeTopY + CONDUIT_3D_METRICS.chevronTopOffset;
 
-    conduitSheathInst.material = isGhost ? conduitMats.sheathGhost : useRose ? conduitMats.sheathRose : (isBridge ? conduitMats.sheathBridge : conduitMats.sheathTeal);
-    conduitCoreInst.material = isGhost ? conduitMats.coreGhost : useRose ? conduitMats.coreRose : (isBridge ? conduitMats.coreBridge : conduitMats.coreTeal);
-    conduitPadInst.material = isGhost ? conduitMats.padGhost : useRose ? conduitMats.padRose : (isBridge ? conduitMats.padBridge : conduitMats.padTeal);
+    conduitSheathInst.material = isGhost ? conduitMats.sheathGhost : isShale ? conduitMats.sheathShale : useRose ? conduitMats.sheathRose : (isBridge ? conduitMats.sheathBridge : conduitMats.sheathTeal);
+    conduitCoreInst.material = isGhost ? conduitMats.coreGhost : isShale ? conduitMats.coreShale : useRose ? conduitMats.coreRose : (isBridge ? conduitMats.coreBridge : conduitMats.coreTeal);
+    conduitPadInst.material = isGhost ? conduitMats.padGhost : isShale ? conduitMats.padShale : useRose ? conduitMats.padRose : (isBridge ? conduitMats.padBridge : conduitMats.padTeal);
     conduitChevronInst.material = useRose ? conduitMats.chevronRose : conduitMats.chevronTeal;
 
     const sheathR = isBridge ? CONDUIT_3D_METRICS.bridgeSheathRadius : CONDUIT_3D_METRICS.sheathRadius;
@@ -6402,9 +6407,15 @@ export function createBoard3DRenderer(options = {}) {
       focusRingGroup.visible = false;
       glintBracketGroup.visible = false;
       pocketEchoGroup.visible = false;
+      syncConduits([], { kind: 'none' });
+      syncPocketEcho([]);
       moteInst.visible = false;
       ghostBeadMesh.visible = false;
       stats.ghostTraceVisible = false;
+      stats.lastFrameRouteOverlay = {
+        ...resolveActiveRouteOverlay({ veiled: true, traceGeneration: frame?.traceGeneration || 0 }),
+        conduitSegCount: 0,
+      };
       stats.lastFrameVeinGleamPeak = 0;
       stats.lastFrameBrassGleamPeak = 0;
       veinPipMat.emissiveIntensity = 0.26;
@@ -6438,7 +6449,14 @@ export function createBoard3DRenderer(options = {}) {
 
     // 2. Resolve active paths, vein hits & cube visual states
     const veinSet = new Set(state.ruleset === 'classic' ? [] : state.veinIndices);
-    const activePath = isAssay ? [] : (state.tracePath.length ? state.tracePath : (frame?.tracePath || []));
+    const rigOwnsTrace = Boolean(
+      rig && frame && ((frame.tracePath && frame.tracePath.length > 0) || frame.seamClaimFx || frame.seamRejectionFx),
+    );
+    const activePath = isAssay
+      ? []
+      : rigOwnsTrace
+        ? (frame.tracePath || [])
+        : (state.tracePath.length ? state.tracePath : (frame?.tracePath || []));
     const traceSet = new Set(activePath);
     const headIdx = activePath.length ? activePath[activePath.length - 1] : -1;
     const assayPath = isAssay ? state.assayPath : [];
@@ -6453,7 +6471,22 @@ export function createBoard3DRenderer(options = {}) {
       ? 0
       : assayPath.reduce((acc, idx) => acc + (veinSet.has(idx) ? 1 : 0), 0);
 
-    // Conduits, ghost-trace demo, focus ring & glint bracket
+    // Conduits, ghost-trace demo, focus ring & glint bracket (single-owner routeOverlay; W4-S3-03)
+    const routeOverlay = resolveActiveRouteOverlay({
+      veiled: false,
+      tumbleActive: tumble.active,
+      isAssay,
+      activePath,
+      activeVeinHits,
+      assayPath,
+      assayVeinHits,
+      assayIsSpecimen: state.assayPathIsSpecimen,
+      seamClaimFx: frame?.seamClaimFx || null,
+      seamRejectionFx: frame?.seamRejectionFx || null,
+      ghostTraceActive: Boolean(frame?.ghostTraceActive),
+      ghostTracePath: frame?.ghostTracePath || [],
+      traceGeneration: frame?.traceGeneration || 0,
+    });
     const acceptedRot = frame && frame.acceptedRotation !== undefined ? frame.acceptedRotation : baseRot;
     let ghostVisible = false;
     if (tumble.active) {
@@ -6462,23 +6495,20 @@ export function createBoard3DRenderer(options = {}) {
       syncFocusRing(-1, acceptedRot);
       syncGlintBracket(-1);
     } else if (isAssay) {
-      syncConduits(assayPath, {
-        kind: 'assay',
-        isBridge: assayVeinHits >= 2,
-        isSpecimen: state.assayPathIsSpecimen,
+      syncConduits(routeOverlay.kind === 'assay' ? routeOverlay.path : [], {
+        kind: routeOverlay.kind === 'assay' ? 'assay' : 'none',
+        isBridge: routeOverlay.isBridge,
+        isSpecimen: routeOverlay.isSpecimen,
       });
       ghostBeadMesh.visible = false;
       syncFocusRing(state.focusedVisualIndex, acceptedRot);
       syncGlintBracket(-1);
     } else {
-      const claimPath = frame?.seamClaimFx?.path?.length >= 2 ? frame.seamClaimFx.path : null;
-      const ghostPath = (!activePath.length && !claimPath && frame?.ghostTraceActive && frame.ghostTracePath?.length >= 2)
-        ? frame.ghostTracePath
-        : null;
-      if (ghostPath) {
+      if (routeOverlay.kind === 'ghost' && routeOverlay.path.length >= 2) {
+        const ghostPath = routeOverlay.path;
         syncConduits(ghostPath, { kind: 'ghost' });
         const segCount = ghostPath.length - 1;
-        const gElapsed = Math.max(0, Number(frame.ghostTraceElapsedMs) || 0);
+        const gElapsed = Math.max(0, Number(frame?.ghostTraceElapsedMs) || 0);
         const u = state.motionProfile === 'reduced' ? 1 : clamp01(gElapsed / GHOST_GLIDE_MS);
         const segPos = u * segCount;
         const segIdx = Math.min(segCount - 1, Math.floor(segPos));
@@ -6497,18 +6527,25 @@ export function createBoard3DRenderer(options = {}) {
         } else {
           ghostBeadMesh.visible = false;
         }
-      } else {
-        const showPath = activePath.length >= 2 ? activePath : (claimPath || []);
-        syncConduits(showPath, {
-          kind: 'active',
-          isBridge: activePath.length >= 2 ? activeVeinHits >= 2 : Boolean(frame?.seamClaimFx?.isBridge),
+      } else if (routeOverlay.kind === 'active' || routeOverlay.kind === 'claim' || routeOverlay.kind === 'reject_not_in_dict') {
+        syncConduits(routeOverlay.path, {
+          kind: routeOverlay.kind,
+          isBridge: routeOverlay.isBridge,
         });
+        ghostBeadMesh.visible = false;
+      } else {
+        // active_head_only (1-letter live contact), reject_already_claimed, or none -> strictly 0 conduit segments!
+        syncConduits([], { kind: 'none' });
         ghostBeadMesh.visible = false;
       }
       syncFocusRing(state.focusedVisualIndex, acceptedRot);
       syncGlintBracket(state.glintCellIndex);
     }
     stats.ghostTraceVisible = ghostVisible;
+    stats.lastFrameRouteOverlay = {
+      ...routeOverlay,
+      conduitSegCount: conduitSheathInst.count,
+    };
 
     // 3. Update each 6-sided 3D Quartz Cube (rigid crown base + separated masked ink + upright badges; W3-S1-01)
     let crownAtlasDirty = false;
@@ -6550,7 +6587,7 @@ export function createBoard3DRenderer(options = {}) {
       const face = state.faces[i] || 'A';
       const hasVein = veinSet.has(i);
       const pose = rig ? rig.getCubePose(i) : null;
-      if (pose?.pocketEcho) echoIndices.push(i);
+      if (routeOverlay.kind === 'reject_already_claimed' && pose?.pocketEcho) echoIndices.push(i);
       if (hasVein && !isAssay && !tumble.active && pose && pose.veinGleamProgress >= 0 && pose.veinGleamProgress < 1) {
         const g = Math.sin(pose.veinGleamProgress * Math.PI);
         if (g > peakVeinGleam) peakVeinGleam = g;
@@ -6593,7 +6630,9 @@ export function createBoard3DRenderer(options = {}) {
       const crownScreenDeg = normalizeOrientationAngle(
         (state.orientationMode === 'random' ? (state.cubeOrientations[i] || 0) : 0) + baseRot * 90,
       );
-      const joinPath = isAssay ? assayPath : activePath;
+      const joinPath = isAssay
+        ? (routeOverlay.kind === 'assay' ? routeOverlay.path : [])
+        : (routeOverlay.kind === 'active' ? routeOverlay.path : []);
       const joinDirs = !tumble.active ? computePathJoinDirs(i, joinPath, state.gridSize, baseRot) : [];
       const joinIsBridge = isAssay ? (assayVeinHits >= 2 && !state.assayPathIsSpecimen) : activeVeinHits >= 2;
       const joinIsSpecimen = isAssay && Boolean(state.assayPathIsSpecimen);
@@ -8067,6 +8106,13 @@ export function createBoard3DRenderer(options = {}) {
       lastSubmitMs: stats.lastSubmitMs,
       lastFrameVeiled: stats.lastFrameVeiled,
       ghostTraceVisible: stats.ghostTraceVisible,
+      lastFrameRouteOverlay: stats.lastFrameRouteOverlay
+        ? {
+            ...stats.lastFrameRouteOverlay,
+            path: [...(stats.lastFrameRouteOverlay.path || [])],
+            echoIndices: [...(stats.lastFrameRouteOverlay.echoIndices || [])],
+          }
+        : null,
       lastFrameVeinGleamPeak: stats.lastFrameVeinGleamPeak,
       lastFrameBrassGleamPeak: stats.lastFrameBrassGleamPeak,
       alignedBodyRigid: true,

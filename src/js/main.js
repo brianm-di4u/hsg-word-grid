@@ -3365,11 +3365,12 @@ export function createGameController(opts = {}) {
     for (const b of $('assay-tabs')?.querySelectorAll?.('[data-tab]') || []) on(b, 'click', () => selectAssayTab(b.getAttribute('data-tab')));
     const ge = ariaGrid.getElement();
     if (ge) {
-      on(ge, 'pointerdown', () => { supFoc = true; clrFoc(); });
+      on(ge, 'pointerdown', () => { clearGhost(); supFoc = true; clrFoc(); });
       on(ge, 'focusin', (ev) => {
         if (supFoc) { supFoc = false; return; }
         const v = Number(ev.target?.getAttribute?.('data-vidx'));
         if (!rig.isVeiled() && Number.isInteger(v) && v >= 0) {
+          clearGhost();
           input.acceptGridFocus(v);
           gFoc = true;
           renderer.setState({ focusedVisualIndex: v });

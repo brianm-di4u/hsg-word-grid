@@ -317,6 +317,159 @@ export function enforceRc01Pose(pose, gridSize, cubeSize) {
   return pose;
 }
 
+// Shared single-owner route overlay selector consumed by both 2.5D Canvas and 3D WebGL (W4-S3-03 / W4-S2-10 / W6-S5-08).
+// Guarantees strictly one visible route owner per frame and 0 route edges on a 1-letter active head.
+export function resolveActiveRouteOverlay(params = {}) {
+  const {
+    veiled = false,
+    tumbleActive = false,
+    isAssay = false,
+    activePath = [],
+    activeVeinHits = 0,
+    assayPath = [],
+    assayVeinHits = 0,
+    assayIsSpecimen = false,
+    seamClaimFx = null,
+    seamRejectionFx = null,
+    ghostTraceActive = false,
+    ghostTracePath = [],
+    traceGeneration = 0,
+  } = params || {};
+
+  const gen = Number.isInteger(traceGeneration) ? traceGeneration : 0;
+  if (veiled || tumbleActive) {
+    return {
+      kind: 'none',
+      path: [],
+      segmentCount: 0,
+      headIdx: -1,
+      isBridge: false,
+      isSpecimen: false,
+      alpha: 0,
+      echoIndices: [],
+      generation: gen,
+    };
+  }
+
+  if (isAssay) {
+    const aPath = Array.isArray(assayPath) ? assayPath : [];
+    const segs = aPath.length >= 2 ? aPath.length - 1 : 0;
+    return {
+      kind: segs > 0 ? 'assay' : 'none',
+      path: segs > 0 ? [...aPath] : [],
+      segmentCount: segs,
+      headIdx: -1,
+      isBridge: segs > 0 && assayVeinHits >= 2,
+      isSpecimen: segs > 0 && Boolean(assayIsSpecimen),
+      alpha: segs > 0 ? 1 : 0,
+      echoIndices: [],
+      generation: gen,
+    };
+  }
+
+  const live = Array.isArray(activePath) ? activePath : [];
+  if (live.length >= 2) {
+    return {
+      kind: 'active',
+      path: [...live],
+      segmentCount: live.length - 1,
+      headIdx: live[live.length - 1],
+      isBridge: activeVeinHits >= 2,
+      isSpecimen: false,
+      alpha: 1,
+      echoIndices: [],
+      generation: gen,
+    };
+  }
+  if (live.length === 1) {
+    return {
+      kind: 'active_head_only',
+      path: [live[0]],
+      segmentCount: 0,
+      headIdx: live[0],
+      isBridge: false,
+      isSpecimen: false,
+      alpha: 1,
+      echoIndices: [],
+      generation: gen,
+    };
+  }
+
+  if (seamRejectionFx && Array.isArray(seamRejectionFx.path) && seamRejectionFx.path.length > 0) {
+    const rPath = seamRejectionFx.path;
+    const fxGen = Number.isInteger(seamRejectionFx.generation) ? seamRejectionFx.generation : gen;
+    const alpha = Math.max(0, 1 - (Number(seamRejectionFx.elapsedMs) || 0) / Math.max(1, Number(seamRejectionFx.durationMs) || 1));
+    if (seamRejectionFx.kind === 'not_in_dict' && rPath.length >= 2) {
+      return {
+        kind: 'reject_not_in_dict',
+        path: [...rPath],
+        segmentCount: rPath.length - 1,
+        headIdx: -1,
+        isBridge: false,
+        isSpecimen: false,
+        alpha,
+        echoIndices: [],
+        generation: fxGen,
+      };
+    }
+    if (seamRejectionFx.kind === 'already_claimed') {
+      return {
+        kind: 'reject_already_claimed',
+        path: [],
+        segmentCount: 0,
+        headIdx: -1,
+        isBridge: false,
+        isSpecimen: false,
+        alpha,
+        echoIndices: [...rPath],
+        generation: fxGen,
+      };
+    }
+  }
+
+  if (seamClaimFx && Array.isArray(seamClaimFx.path) && seamClaimFx.path.length >= 2) {
+    const fxGen = Number.isInteger(seamClaimFx.generation) ? seamClaimFx.generation : gen;
+    const alpha = Math.max(0, 1 - (Number(seamClaimFx.elapsedMs) || 0) / Math.max(1, Number(seamClaimFx.durationMs) || 1));
+    return {
+      kind: 'claim',
+      path: [...seamClaimFx.path],
+      segmentCount: seamClaimFx.path.length - 1,
+      headIdx: -1,
+      isBridge: Boolean(seamClaimFx.isBridge),
+      isSpecimen: Boolean(seamClaimFx.isSpecimen),
+      alpha,
+      echoIndices: [],
+      generation: fxGen,
+    };
+  }
+
+  if (ghostTraceActive && Array.isArray(ghostTracePath) && ghostTracePath.length >= 2) {
+    return {
+      kind: 'ghost',
+      path: [...ghostTracePath],
+      segmentCount: ghostTracePath.length - 1,
+      headIdx: -1,
+      isBridge: false,
+      isSpecimen: false,
+      alpha: 0.55,
+      echoIndices: [],
+      generation: gen,
+    };
+  }
+
+  return {
+    kind: 'none',
+    path: [],
+    segmentCount: 0,
+    headIdx: -1,
+    isBridge: false,
+    isSpecimen: false,
+    alpha: 0,
+    echoIndices: [],
+    generation: gen,
+  };
+}
+
 export function createTrayRig(options = {}) {
   const clock = options.clock || gameClock;
   let particles = options.particles || null;
@@ -402,8 +555,21 @@ export function createTrayRig(options = {}) {
   //               brillianceHoldMs, specimenPulseElapsedMs, specimenPulseActive,
   //               preemptFromX, preemptFromY, preemptElapsedMs }
   const cubeFx = new Map();
-  let seamRejectionFx = null; // { kind, path, elapsedMs, durationMs }
-  let seamClaimFx = null; // { path, isVein, isBridge, isSpecimen, elapsedMs, durationMs, holdMs }
+  let seamRejectionFx = null; // { kind, path, elapsedMs, durationMs, generation }
+  let seamClaimFx = null; // { path, isVein, isBridge, isSpecimen, elapsedMs, durationMs, holdMs, generation }
+  let traceGeneration = 0;
+
+  function retireAttemptMarks({ clearSettling = false } = {}) {
+    seamClaimFx = null;
+    seamRejectionFx = null;
+    cubeFx.clear();
+    ghostTrace.active = false;
+    ghostTrace.path = [];
+    ghostTrace.elapsedMs = 0;
+    if (clearSettling) {
+      trace.settling.clear();
+    }
+  }
 
   // Rival HUD Pip pulse state
   const rivalPip = {
@@ -474,7 +640,9 @@ export function createTrayRig(options = {}) {
   }
 
   function configure(cfg = {}) {
-    if (cfg.gridSize === 4 || cfg.gridSize === 5) gridSize = cfg.gridSize;
+    const nextGridSize = (cfg.gridSize === 4 || cfg.gridSize === 5) ? cfg.gridSize : gridSize;
+    const resetMarks = nextGridSize !== gridSize || cfg.reset === true;
+    gridSize = nextGridSize;
     if (Number(cfg.cubeSize) > 0) cubeSize = Number(cfg.cubeSize);
     if (cfg.ruleset === 'classic' || cfg.ruleset === 'quartz') {
       ruleset = cfg.ruleset;
@@ -489,6 +657,13 @@ export function createTrayRig(options = {}) {
       rotation = normalizeRotation(cfg.rotation);
       acceptedRotation = rotation;
       compassOrientation = rotation;
+    }
+    if (resetMarks) {
+      retireAttemptMarks({ clearSettling: true });
+      trace.path = [];
+      trace.headIdx = -1;
+      trace.leadStub = null;
+      traceGeneration++;
     }
   }
 
@@ -686,7 +861,11 @@ export function createTrayRig(options = {}) {
     veilAnim.inputBufferOpen = false;
     // Commit the accepted quarter silently under the lid (zero detent sound, zero pose drift on resume).
     settleRotation({ silent: true });
+    retireAttemptMarks({ clearSettling: true });
+    trace.path = [];
+    trace.headIdx = -1;
     trace.leadStub = null;
+    traceGeneration++;
     frame1VeinGleam.active = false;
     brassGleam.active = false;
     if (particles) {
@@ -790,6 +969,12 @@ export function createTrayRig(options = {}) {
     const prevHead = trace.headIdx;
     const clean = Array.isArray(nextPath) ? [...nextPath] : [];
     const nextHead = clean.length > 0 ? clean[clean.length - 1] : -1;
+    const changed = clean.length !== prevPath.length || clean.some((v, idx) => v !== prevPath[idx]);
+
+    // W4-S3-03 / W4-S2-10 / W6-S5-08: First new contact immediately retires spent claim/refusal marks & ghost trace
+    if (clean.length > 0) {
+      retireAttemptMarks({ clearSettling: prevPath.length === 0 });
+    }
 
     // Detect peeled or replaced head cube -> settle smoothly from -1.5px Y to 0px
     if (prevHead >= 0 && prevHead !== nextHead && motionProfile === 'full') {
@@ -801,21 +986,18 @@ export function createTrayRig(options = {}) {
       });
     }
 
-    // Preempt any in-flight L4 feedback on newly touched head cube with smooth 35ms blend
     if (nextHead >= 0 && nextHead !== prevHead) {
       trace.settling.delete(nextHead);
       trace.headElapsedMs = 0;
-      const existing = cubeFx.get(nextHead);
-      if (existing) {
-        existing.preemptElapsedMs = 0;
-        existing.preempting = true;
-      }
     }
 
     trace.path = clean;
     trace.headIdx = nextHead;
     if (clean.length === 0) {
       trace.leadStub = null;
+    }
+    if (changed) {
+      traceGeneration++;
     }
   }
 
@@ -826,6 +1008,9 @@ export function createTrayRig(options = {}) {
     const isBridge = Boolean(spec.isBridge);
     const isVein = Boolean(spec.isVein) && !isBridge;
     const isSpecimen = Boolean(spec.isSpecimen);
+
+    retireAttemptMarks({ clearSettling: true });
+    traceGeneration++;
 
     const tier = isBridge || wordLength >= 7 ? 3 : isVein || isSpecimen || wordLength >= 5 ? 2 : 1;
     const durationMs =
@@ -873,6 +1058,7 @@ export function createTrayRig(options = {}) {
       elapsedMs: 0,
       durationMs: motionProfile === 'reduced' ? (isBridge ? 200 : isSpecimen ? 180 : 160) : durationMs,
       holdMs,
+      generation: traceGeneration,
     };
 
     if (particles && Array.isArray(spec.cubes) && spec.cubes.length > 0) {
@@ -906,6 +1092,9 @@ export function createTrayRig(options = {}) {
     const normKind = durMap[kind] ? kind : 'not_in_dict';
     const durationMs = motionProfile === 'reduced' ? 120 : durMap[normKind];
 
+    retireAttemptMarks({ clearSettling: true });
+    traceGeneration++;
+
     for (let i = 0; i < cleanPath.length; i++) {
       trace.settling.delete(cleanPath[i]);
       cubeFx.set(cleanPath[i], {
@@ -924,6 +1113,7 @@ export function createTrayRig(options = {}) {
         path: cleanPath,
         elapsedMs: 0,
         durationMs,
+        generation: traceGeneration,
       };
     } else {
       seamRejectionFx = null;
@@ -990,9 +1180,11 @@ export function createTrayRig(options = {}) {
   function startAssayReview(opts = {}) {
     renderMode = RENDER_MODES.ASSAY_REVIEW;
     clearLastLight();
+    retireAttemptMarks({ clearSettling: true });
     trace.path = [];
     trace.headIdx = -1;
     trace.leadStub = null;
+    traceGeneration++;
 
     const contestedCount = Math.max(0, Math.floor(Number(opts.contestedCount) || 0));
     const strideMs = computeBeat1BStrideMs(contestedCount); // <= 45ms, total <= 800ms
@@ -1068,16 +1260,16 @@ export function createTrayRig(options = {}) {
     assay.cascadeProgress = 0;
     assay.dimActive = false;
     assay.dimProgress = 0;
-    cubeFx.clear();
-    seamClaimFx = null;
-    seamRejectionFx = null;
+    retireAttemptMarks({ clearSettling: true });
+    trace.path = [];
+    trace.headIdx = -1;
+    trace.leadStub = null;
+    traceGeneration++;
     frame1VeinGleam.active = false;
     brassGleam.active = false;
     rivalPip.active = false;
     emitRivalPipPose();
     clearLastLight();
-    ghostTrace.active = false;
-    ghostTrace.path = [];
     if (particles) particles.purgeAll();
   }
 
@@ -1610,6 +1802,28 @@ export function createTrayRig(options = {}) {
 
   function getFrameState() {
     const thetaRad = getRotationRad();
+    const isAssay = renderMode === RENDER_MODES.ASSAY_REVIEW;
+    const activeVeinHits = ruleset === 'classic'
+      ? 0
+      : trace.path.reduce((acc, idx) => acc + (veinIndices.includes(idx) ? 1 : 0), 0);
+    const assayVeinHits = ruleset === 'classic'
+      ? 0
+      : assay.cascadePath.reduce((acc, idx) => acc + (veinIndices.includes(idx) ? 1 : 0), 0);
+    const veiledNow = isVeiled();
+    const routeOverlay = resolveActiveRouteOverlay({
+      veiled: veiledNow,
+      isAssay,
+      activePath: trace.path,
+      activeVeinHits,
+      assayPath: assay.cascadePath,
+      assayVeinHits,
+      assayIsSpecimen: assay.cascadeIsSpecimen,
+      seamClaimFx,
+      seamRejectionFx,
+      ghostTraceActive: ghostTrace.active,
+      ghostTracePath: ghostTrace.path,
+      traceGeneration,
+    });
     return {
       l2State,
       renderMode,
@@ -1620,7 +1834,7 @@ export function createTrayRig(options = {}) {
       ruleset,
       gridSize,
       cubeSize,
-      veiled: isVeiled(),
+      veiled: veiledNow,
       veilOpenProgress: veilAnim.openProgress,
       latchOffsetY: veilAnim.latchOffsetY,
       inputBufferOpen: veilAnim.inputBufferOpen,
@@ -1639,6 +1853,8 @@ export function createTrayRig(options = {}) {
       tracePath: [...trace.path],
       headIdx: trace.headIdx,
       leadStub: trace.leadStub ? { ...trace.leadStub } : null,
+      traceGeneration,
+      routeOverlay,
       seamClaimFx: seamClaimFx ? { ...seamClaimFx } : null,
       seamRejectionFx: seamRejectionFx ? { ...seamRejectionFx } : null,
       rivalPip: rivalPip.active
@@ -1673,6 +1889,7 @@ export function createTrayRig(options = {}) {
     setTraceChain,
     setLeadStub,
     clearLeadStub,
+    retireAttemptMarks,
     triggerWordClaim,
     triggerRejection,
     triggerLastLightEntry,
