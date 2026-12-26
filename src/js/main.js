@@ -3839,7 +3839,7 @@ export function createGameController(opts = {}) {
     if ($('btn-trace-preview')) {
       unbinds.push(bindTouchDedupButton($('btn-trace-preview'), () => {
         if (ui.getScreen() === S.S07_ACTIVE_PLAY && !enforceDeadline()) input.claimFromTracePreview();
-      }, { clock: clk }));
+      }, { clock: clk, document: doc, window: win }));
     }
     click('btn-finish-assay', () => showRelaxedConfirm());
     click('btn-relaxed-confirm-yes', () => {

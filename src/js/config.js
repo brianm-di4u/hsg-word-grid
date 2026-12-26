@@ -262,7 +262,8 @@ export const INPUT_GUARDS = deepFreeze({
   expiryGuardMs: 300, // symmetrical pointer + keyboard post-0:00.0 guard
   directReplayMaxMs: 360, // <= 400ms cap
   skipReplayArmGuardMs: 220, // Replay arm-guard strictly after Beat 1 skip
-  touchClickDedupMs: 350, // suppresses synthesized follow-up click only
+  touchClickDedupMs: 350, // scopes only the related touch/pen compatibility click (never swallows independent clicks)
+  touchClickMatchSlopPx: 48, // proximity tolerance for matching a compatibility click to its originating release
   tapOnlyBounceDedupMs: 160, // ERR-04 (supersedes WF-5's 80ms)
   tapOnlyHeadClaimSettleMs: 220,
   dragPeelHysteresisMs: 45, // timed from PointerEvent.timeStamp

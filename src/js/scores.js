@@ -91,23 +91,24 @@ export function connectScores({ win, $, clock, onTitle, onModes, onSummary, owns
       else if (el === share && onSummary()) $('assay-heading')?.focus?.();
     }
   };
+  const pressOpts = { clock, window: win, document: win?.document || null };
   const unbindOpen = bindTouchDedupButton(open, () => {
     if (!ready || returnTo || !onTitle()) return;
     returnTo = open;
     send('open');
-  }, { clock });
+  }, pressOpts);
   const unbindDrawer = drawer ? bindTouchDedupButton(drawer, () => {
     if (!ready || !onModes() || returnTo) return;
     returnTo = drawer;
     send('open');
-  }, { clock }) : () => {};
+  }, pressOpts) : () => {};
   const unbindShare = bindTouchDedupButton(share, () => {
     if (!ready || returnTo || !result || !onSummary()) return;
     render();
     if (!result) return;
     returnTo = share;
     send('share', result);
-  }, { clock });
+  }, pressOpts);
   win.addEventListener('message', message);
   send('hello');
   return {

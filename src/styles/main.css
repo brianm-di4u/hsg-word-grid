@@ -30,7 +30,7 @@ html[data-contrast="high"] :is(button,a,input,[tabindex]):focus-visible{outline:
 .btn::before{content:"";position:absolute;inset:0;background:var(--b-d);clip-path:var(--c6);pointer-events:none}
 .btn__surface{position:relative;z-index:1;flex:1;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:6px 14px;background:var(--b-bg);color:var(--b-i);clip-path:var(--c5);transform:translate3d(0,0,0);transition:transform 90ms var(--e-det)}
 .btn:hover:not(:disabled) .btn__surface{background:var(--b-h)}
-.btn.is-pressed:not(:disabled) .btn__surface,.btn:active:not(:disabled) .btn__surface{background:var(--b-p);transform:translate3d(0,1px,0);transition-duration:35ms}
+.btn.is-pressed:not(:disabled) .btn__surface,.btn:not([data-press-owned="true"]):active:not(:disabled) .btn__surface{background:var(--b-p);transform:translate3d(0,1px,0);transition-duration:35ms}
 .btn:disabled{--b-bg:var(--dis);--b-h:var(--dis);--b-p:var(--dis);--b-i:var(--inkd);--b-d:var(--inkd);cursor:not-allowed;opacity:1}
 .btn--primary,.btn--daily.is-co-hero{--b-bg:var(--cta);--b-h:var(--cta-h);--b-p:var(--cta-p);--b-i:var(--ink0);--b-d:var(--bd1)}
 .btn--secondary{--b-bg:var(--ch);--b-h:var(--ch-h);--b-p:var(--ch-p);--b-i:var(--ink);--b-d:var(--bd)}
@@ -534,14 +534,14 @@ html.android #sheet-modes{padding-right:var(--edge-guard)}
 .pause-rail>.back-note{position:static;left:auto;top:auto;transform:none;max-width:none;width:100%;box-sizing:border-box;padding:5px 8px;font-size:12px;line-height:1.2;white-space:normal;box-shadow:none;flex-shrink:0}
 .back-note[hidden]{display:none}
 :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) *, :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) *::before, :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) *::after{transition-duration:0ms!important;animation-duration:0ms!important}
-:is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) :is(.btn.is-pressed .btn__surface,.btn:active .btn__surface,.hud-specimen-pip.is-flash,.rival-pip.is-pip-pulse,.rival-pip__avatar,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card,.specimen-unlock-card.is-flipping,.specimen-unlock-card.is-revealing){transform:none!important}
+:is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) :is(.btn.is-pressed .btn__surface,.btn:not([data-press-owned="true"]):active .btn__surface,.hud-specimen-pip.is-flash,.rival-pip.is-pip-pulse,.rival-pip__avatar,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card,.specimen-unlock-card.is-flipping,.specimen-unlock-card.is-revealing){transform:none!important}
 :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) .specimen-unlock-card.is-flipping{opacity:1!important}
-:is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) :is(.btn.is-pressed,.btn:active:not(:disabled))::before{background:var(--fo)}
+:is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) :is(.btn.is-pressed:not(:disabled),.btn:not([data-press-owned="true"]):active:not(:disabled))::before{background:var(--fo)}
 @media (prefers-reduced-motion: reduce){
 html[data-motion="auto"] *,html[data-motion="auto"] *::before,html[data-motion="auto"] *::after{transition-duration:0ms!important;animation-duration:0ms!important}
-html[data-motion="auto"] :is(.btn.is-pressed .btn__surface,.btn:active .btn__surface,.hud-specimen-pip.is-flash,.rival-pip.is-pip-pulse,.rival-pip__avatar,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card,.specimen-unlock-card.is-flipping,.specimen-unlock-card.is-revealing){transform:none!important}
+html[data-motion="auto"] :is(.btn.is-pressed .btn__surface,.btn:not([data-press-owned="true"]):active .btn__surface,.hud-specimen-pip.is-flash,.rival-pip.is-pip-pulse,.rival-pip__avatar,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card,.specimen-unlock-card.is-flipping,.specimen-unlock-card.is-revealing){transform:none!important}
 html[data-motion="auto"] .specimen-unlock-card.is-flipping{opacity:1!important}
-html[data-motion="auto"] :is(.btn.is-pressed,.btn:active:not(:disabled))::before{background:var(--fo)}
+html[data-motion="auto"] :is(.btn.is-pressed:not(:disabled),.btn:not([data-press-owned="true"]):active:not(:disabled))::before{background:var(--fo)}
 }
 @media (forced-colors: active){
 *{forced-color-adjust:auto}.btn::before{display:none}.btn{border:2px solid ButtonBorder;padding:0}.btn__surface{clip-path:none}

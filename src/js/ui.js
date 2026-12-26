@@ -1349,7 +1349,7 @@ export function createUiController(o = {}) {
       ['btn-s10-inspect', () => { cb.onUiClick?.('btn-s10-inspect'); if (cb.onInspectClick) cb.onInspectClick({ buriedWord: snap.buriedWord }); else { if (snap.buriedWord) { snap.forensicsTab = 'finds'; snap.selectedWord = snap.buriedWord; } toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); } }],
       ['btn-beat1-skip', () => { cb.onUiClick?.('btn-beat1-skip'); ceremony.skipBeat1(); }],
       ['btn-assay-replay', () => { if (ceremony.canTriggerReplay().allowed) { cancelAllCeremonies(); cb.onReplayClick?.(); } }],
-    ]) { const e = $(id); if (e) unbinds.push(bindTouchDedupButton(e, fn, { clock: clk })); }
+    ]) { const e = $(id); if (e) unbinds.push(bindTouchDedupButton(e, fn, { clock: clk, document: doc, window: win })); }
 
     onId('btn-od1-dismiss', () => { cb.onUiClick?.('btn-od1-dismiss'); od1Dis = true; hide('od1-title-banner', true); hide('btn-od1-chip', false); cls('screen-title', 'has-od1-banner', false); });
     onId('btn-od1-chip', () => { cb.onUiClick?.('btn-od1-chip'); od1Dis = false; hide('od1-title-banner', false); hide('btn-od1-chip', true); cls('screen-title', 'has-od1-banner', true); });

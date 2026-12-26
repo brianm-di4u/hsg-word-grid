@@ -248,9 +248,11 @@ export function evaluateSweptDragStep(params = {}) {
   };
 }
 
-// ── Event-Scoped 350ms Click-Only Touch Dedup for DOM Buttons (ERR-04, CD-WF3-12) ──
-// Suppresses ONLY synthesized follow-up 'click' within 350ms of touch 'pointerup'.
-// NEVER throttles genuine consecutive 'pointerup' taps (instant 180° double-tap Rotate).
+// ── Press-Owned Compatibility-Click Dedup for DOM Buttons (ERR-04, CD-WF3-12, W5-S4-04) ──
+// Tracks press identity and bounds; retires cleanly on leave, cancellation, lost capture,
+// blur, visibility hide, disable, removal, and off-target release. Suppresses ONLY the
+// related touch/pen compatibility click while preserving independent keyboard, mouse, and
+// assistive activations (including rapid 180° double-tap Rotate).
 export function bindTouchDedupButton(buttonEl, handler, options = {}) {
   if (!buttonEl || typeof handler !== 'function') {
     return () => {};
@@ -260,10 +262,26 @@ export function bindTouchDedupButton(buttonEl, handler, options = {}) {
     Number.isFinite(options.dedupMs) && options.dedupMs >= 0
       ? options.dedupMs
       : INPUT_GUARDS.touchClickDedupMs; // 350ms
+  const matchSlopPx =
+    Number.isFinite(options.matchSlopPx) && options.matchSlopPx >= 0
+      ? options.matchSlopPx
+      : (INPUT_GUARDS.touchClickMatchSlopPx ?? 48);
   const shouldBlock = typeof options.shouldBlock === 'function' ? options.shouldBlock : null;
   const pressClass = options.pressClass === false ? null : (options.pressClass || 'is-pressed');
+  const doc = options.document || buttonEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  const win = options.window || doc?.defaultView || (typeof window !== 'undefined' ? window : null);
 
-  let lastTouchUpMs = -Infinity;
+  let activePress = null;
+  const retiredPressIds = new Map();
+  const pendingCompatClicks = [];
+  let lastMouseGestureMs = -Infinity;
+  let lastKeyboardGestureMs = -Infinity;
+  let globalListenersAttached = false;
+  let pressObserver = null;
+
+  if (pressClass && typeof buttonEl.setAttribute === 'function') {
+    buttonEl.setAttribute('data-press-owned', 'true');
+  }
 
   function setPressed(active) {
     if (!pressClass || !buttonEl.classList) return;
@@ -271,51 +289,428 @@ export function bindTouchDedupButton(buttonEl, handler, options = {}) {
     else buttonEl.classList.remove(pressClass);
   }
 
+  function isButtonInactive() {
+    if (buttonEl.disabled || buttonEl.hidden) return true;
+    if (typeof buttonEl.getAttribute === 'function' && buttonEl.getAttribute('aria-disabled') === 'true') return true;
+    if (typeof buttonEl.hasAttribute === 'function' && (buttonEl.hasAttribute('disabled') || buttonEl.hasAttribute('hidden'))) return true;
+    return false;
+  }
+
+  function isButtonDetached(press) {
+    if (buttonEl.isConnected === false) return true;
+    if (press?.wasConnected && buttonEl.isConnected !== true) return true;
+    if (press?.hadParent && !buttonEl.parentNode) return true;
+    return false;
+  }
+
+  function getButtonRect() {
+    if (typeof buttonEl.getBoundingClientRect !== 'function') return null;
+    const r = buttonEl.getBoundingClientRect();
+    if (!r || !Number.isFinite(r.left) || !Number.isFinite(r.top)) return null;
+    const width = Number.isFinite(r.width) ? r.width : (Number.isFinite(r.right) ? r.right - r.left : 0);
+    const height = Number.isFinite(r.height) ? r.height : (Number.isFinite(r.bottom) ? r.bottom - r.top : 0);
+    if (width <= 0 || height <= 0) return null;
+    return { left: r.left, top: r.top, right: r.left + width, bottom: r.top + height, width, height };
+  }
+
+  function isPointInRect(x, y, rect) {
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+
+  function hasFiniteCoords(e) {
+    return Number.isFinite(e?.clientX) && Number.isFinite(e?.clientY);
+  }
+
+  function isEventOutsideBounds(e, boundsTracked) {
+    const rect = getButtonRect();
+    if (!rect || !hasFiniteCoords(e)) return false;
+    if (!boundsTracked && e.clientX === 0 && e.clientY === 0) return false;
+    return !isPointInRect(e.clientX, e.clientY, rect);
+  }
+
+  function matchesActivePointer(e) {
+    if (!activePress || activePress.kind !== 'pointer') return false;
+    const pid = Number.isFinite(e?.pointerId) ? e.pointerId : null;
+    if (activePress.pointerId !== null && pid !== null) {
+      return pid === activePress.pointerId;
+    }
+    return true;
+  }
+
+  function pruneRetiredIds(now) {
+    for (const [pid, exp] of retiredPressIds.entries()) {
+      if (exp <= now) retiredPressIds.delete(pid);
+    }
+  }
+
+  function pruneCompatClicks(now) {
+    for (let i = pendingCompatClicks.length - 1; i >= 0; i--) {
+      if (pendingCompatClicks[i].expiresAtMs <= now) {
+        pendingCompatClicks.splice(i, 1);
+      }
+    }
+  }
+
+  function pushCompatClick(entry) {
+    const now = entry.atMs;
+    pruneCompatClicks(now);
+    pendingCompatClicks.push(entry);
+    while (pendingCompatClicks.length > 4) pendingCompatClicks.shift();
+  }
+
+  function detachActiveMonitors() {
+    if (globalListenersAttached) {
+      globalListenersAttached = false;
+      win?.removeEventListener?.('pointermove', onGlobalPointerMove);
+      win?.removeEventListener?.('pointerup', onGlobalPointerUp);
+      win?.removeEventListener?.('pointercancel', onGlobalPointerCancel);
+      win?.removeEventListener?.('blur', onWindowBlur);
+      doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
+    }
+    if (pressObserver) {
+      try { pressObserver.disconnect(); } catch {}
+      pressObserver = null;
+    }
+  }
+
+  function attachActiveMonitors() {
+    if (!globalListenersAttached) {
+      globalListenersAttached = true;
+      win?.addEventListener?.('pointermove', onGlobalPointerMove);
+      win?.addEventListener?.('pointerup', onGlobalPointerUp);
+      win?.addEventListener?.('pointercancel', onGlobalPointerCancel);
+      win?.addEventListener?.('blur', onWindowBlur);
+      doc?.addEventListener?.('visibilitychange', onVisibilityChange);
+    }
+    if (!pressObserver && typeof win?.MutationObserver === 'function' && buttonEl.isConnected === true) {
+      try {
+        pressObserver = new win.MutationObserver(() => {
+          if (activePress && (isButtonDetached(activePress) || isButtonInactive())) {
+            retirePress('removed_or_inactive', { recordRetired: true });
+          }
+        });
+        pressObserver.observe(buttonEl, { attributes: true, attributeFilter: ['disabled', 'hidden', 'aria-disabled'] });
+        const root = doc?.body || buttonEl.parentNode;
+        if (root) pressObserver.observe(root, { childList: true, subtree: true });
+      } catch {
+        pressObserver = null;
+      }
+    }
+  }
+
+  function retirePress(reason, opts = {}) {
+    if (activePress?.kind === 'pointer' && opts.recordRetired && activePress.pointerId !== null) {
+      const now = clock.now();
+      pruneRetiredIds(now);
+      retiredPressIds.set(activePress.pointerId, now + 2000);
+    }
+    activePress = null;
+    setPressed(false);
+    detachActiveMonitors();
+  }
+
+  function onGlobalPointerMove(e) {
+    if (!activePress || activePress.kind !== 'pointer' || !matchesActivePointer(e)) return;
+    if (isButtonDetached(activePress) || isButtonInactive() || isEventOutsideBounds(e, activePress.boundsTracked)) {
+      retirePress('move_outside', { recordRetired: true });
+    }
+  }
+
+  function onGlobalPointerUp(e) {
+    if (!activePress || activePress.kind !== 'pointer' || !matchesActivePointer(e)) return;
+    retirePress('outside_release', { recordRetired: true });
+  }
+
+  function onGlobalPointerCancel(e) {
+    if (!activePress || activePress.kind !== 'pointer' || !matchesActivePointer(e)) return;
+    retirePress('pointercancel', { recordRetired: true });
+  }
+
+  function onWindowBlur() {
+    if (activePress) retirePress('window_blur', { recordRetired: true });
+  }
+
+  function onVisibilityChange() {
+    if (doc?.hidden && activePress) retirePress('hidden', { recordRetired: true });
+  }
+
   function onPointerDown(e) {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!e) return;
+    if (isButtonInactive() || buttonEl.isConnected === false) return;
+    const pt = typeof e.pointerType === 'string' ? e.pointerType : '';
+    if (pt === 'mouse' && e.button !== 0) return;
+    if (e.isPrimary === false) return;
+    if (e.target && !isInsideElement(e.target, buttonEl)) return;
+
+    const rect = getButtonRect();
+    let boundsTracked = false;
+    if (rect && hasFiniteCoords(e)) {
+      if (isPointInRect(e.clientX, e.clientY, rect)) {
+        boundsTracked = true;
+      } else if (!(e.clientX === 0 && e.clientY === 0 && e.isTrusted !== true)) {
+        return;
+      }
+    }
+
+    const pid = Number.isFinite(e.pointerId) ? e.pointerId : null;
+    if (pid !== null) retiredPressIds.delete(pid);
+    if (activePress) retirePress('replaced', { recordRetired: true });
+
+    activePress = {
+      kind: 'pointer',
+      pointerId: pid,
+      pointerType: pt,
+      clientX: hasFiniteCoords(e) ? e.clientX : NaN,
+      clientY: hasFiniteCoords(e) ? e.clientY : NaN,
+      boundsTracked,
+      wasConnected: buttonEl.isConnected === true,
+      hadParent: Boolean(buttonEl.parentNode),
+      downAtMs: clock.now(),
+    };
     setPressed(true);
+    attachActiveMonitors();
+  }
+
+  function onPointerMove(e) {
+    if (!activePress || activePress.kind !== 'pointer' || !matchesActivePointer(e)) return;
+    if (isButtonDetached(activePress) || isButtonInactive() || isEventOutsideBounds(e, activePress.boundsTracked)) {
+      retirePress('move_outside', { recordRetired: true });
+    }
+  }
+
+  function onPointerLeave(e) {
+    if (!activePress || activePress.kind !== 'pointer' || !matchesActivePointer(e)) return;
+    retirePress('pointerleave', { recordRetired: true });
+  }
+
+  function onPointerCancel(e) {
+    if (!activePress || activePress.kind !== 'pointer') {
+      setPressed(false);
+      return;
+    }
+    if (!matchesActivePointer(e)) return;
+    retirePress('pointercancel', { recordRetired: true });
+  }
+
+  function onLostPointerCapture(e) {
+    if (!activePress || activePress.kind !== 'pointer' || !matchesActivePointer(e)) return;
+    retirePress('lostpointercapture', { recordRetired: true });
+  }
+
+  function onBlur() {
+    if (activePress) retirePress('blur', { recordRetired: true });
+  }
+
+  function onKeyDown(e) {
+    if (!e || isButtonInactive() || buttonEl.isConnected === false) return;
+    const key = e.key || '';
+    if (key === 'Enter') {
+      lastKeyboardGestureMs = clock.now();
+      return;
+    }
+    if (key === ' ' || key === 'Spacebar') {
+      lastKeyboardGestureMs = clock.now();
+      if (e.repeat) return;
+      if (activePress) retirePress('replaced', { recordRetired: true });
+      activePress = {
+        kind: 'keyboard',
+        key,
+        wasConnected: buttonEl.isConnected === true,
+        hadParent: Boolean(buttonEl.parentNode),
+        downAtMs: clock.now(),
+      };
+      setPressed(true);
+      attachActiveMonitors();
+    }
+  }
+
+  function onKeyUp(e) {
+    const key = e?.key || '';
+    if (key === ' ' || key === 'Spacebar' || key === 'Enter') {
+      lastKeyboardGestureMs = clock.now();
+      if (activePress?.kind === 'keyboard') retirePress('keyup');
+    }
   }
 
   function onPointerUp(e) {
-    setPressed(false);
-    const pt = e.pointerType || '';
+    if (!e) return;
+    const pt = typeof e.pointerType === 'string' ? e.pointerType : '';
+    const pid = Number.isFinite(e.pointerId) ? e.pointerId : null;
+    const now = clock.now();
+
+    if (activePress?.kind === 'pointer') {
+      if (!matchesActivePointer(e)) return;
+      const press = activePress;
+      const detached = isButtonDetached(press);
+      const inactive = isButtonInactive();
+      const targetOutside = Boolean(e.target && !isInsideElement(e.target, buttonEl));
+      const offTarget = targetOutside || isEventOutsideBounds(e, press.boundsTracked);
+      retirePress(offTarget ? 'off_target_release' : 'pointerup', { recordRetired: offTarget || detached || inactive });
+      if (detached || inactive || offTarget) return;
+
+      if (pt === 'mouse') {
+        lastMouseGestureMs = now;
+        return;
+      }
+      if (pt !== 'touch' && pt !== 'pen') return;
+      if (press.pointerType && press.pointerType !== pt) return;
+
+      if (shouldBlock && shouldBlock(e)) {
+        pushCompatClick({
+          pointerId: press.pointerId,
+          pointerType: pt,
+          clientX: hasFiniteCoords(e) ? e.clientX : press.clientX,
+          clientY: hasFiniteCoords(e) ? e.clientY : press.clientY,
+          boundsTracked: press.boundsTracked,
+          syntheticUnpaired: false,
+          atMs: now,
+          expiresAtMs: now + dedupMs,
+        });
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        return;
+      }
+
+      pushCompatClick({
+        pointerId: press.pointerId,
+        pointerType: pt,
+        clientX: hasFiniteCoords(e) ? e.clientX : press.clientX,
+        clientY: hasFiniteCoords(e) ? e.clientY : press.clientY,
+        boundsTracked: press.boundsTracked,
+        syntheticUnpaired: false,
+        atMs: now,
+        expiresAtMs: now + dedupMs,
+      });
+      handler(e);
+      return;
+    }
+
+    // No owned activePress (retired earlier by leave/cancel/blur/lostcapture, or unpaired event)
+    if (!activePress) setPressed(false);
     if (pt !== 'touch' && pt !== 'pen') return;
+    pruneRetiredIds(now);
+    if (pid !== null && retiredPressIds.has(pid)) {
+      retiredPressIds.delete(pid);
+      return;
+    }
+    if (e.isTrusted === true) return;
+    if (isButtonInactive() || buttonEl.isConnected === false) return;
+    if (e.target && !isInsideElement(e.target, buttonEl)) return;
+    if (isEventOutsideBounds(e, false)) return;
+
     if (shouldBlock && shouldBlock(e)) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
     }
-    lastTouchUpMs = clock.now();
+    pushCompatClick({
+      pointerId: pid,
+      pointerType: pt,
+      clientX: hasFiniteCoords(e) ? e.clientX : NaN,
+      clientY: hasFiniteCoords(e) ? e.clientY : NaN,
+      boundsTracked: false,
+      syntheticUnpaired: true,
+      atMs: now,
+      expiresAtMs: now + dedupMs,
+    });
     handler(e);
   }
 
-  function onPointerCancel() {
-    setPressed(false);
+  function isRelatedCompatibilityClick(e, now) {
+    pruneCompatClicks(now);
+    if (pendingCompatClicks.length === 0) return false;
+    const pt = typeof e?.pointerType === 'string' ? e.pointerType : '';
+    const pid = Number.isFinite(e?.pointerId) ? e.pointerId : null;
+    const detail = Number.isFinite(e?.detail) ? e.detail : null;
+    const hasCoords = hasFiniteCoords(e);
+    const rect = getButtonRect();
+    const slop = rect ? Math.max(matchSlopPx, rect.width, rect.height) : matchSlopPx;
+
+    // Non-pointer clicks (Chromium keyboard, assistive, programmatic el.click() set pointerId = -1)
+    if (pid !== null && pid < 0) return false;
+
+    if (pt.length > 0) {
+      if (pt !== 'touch' && pt !== 'pen') return false;
+      if (detail === 0) return false;
+      for (let i = 0; i < pendingCompatClicks.length; i++) {
+        const entry = pendingCompatClicks[i];
+        if (entry.pointerType !== pt) continue;
+        if (entry.pointerId !== null && pid !== null && entry.pointerId !== pid) continue;
+        if (entry.boundsTracked && hasCoords && Number.isFinite(entry.clientX) && Number.isFinite(entry.clientY)) {
+          if (Math.hypot(e.clientX - entry.clientX, e.clientY - entry.clientY) > slop) continue;
+        }
+        pendingCompatClicks.splice(i, 1);
+        return true;
+      }
+      return false;
+    }
+
+    for (let i = 0; i < pendingCompatClicks.length; i++) {
+      const entry = pendingCompatClicks[i];
+      if (lastKeyboardGestureMs >= entry.atMs || lastMouseGestureMs > entry.atMs) continue;
+      if (detail === 0) {
+        // Keyboard, assistive, and programmatic clicks carry detail === 0; only suppress an
+        // immediate synchronous legacy MouseEvent following an unpaired synthetic touch pointerup.
+        const isImmediateUnpairedLegacy =
+          e?.isTrusted === false &&
+          entry.syntheticUnpaired === true &&
+          !('pointerId' in e) &&
+          now - entry.atMs < 16;
+        if (!isImmediateUnpairedLegacy) continue;
+      }
+      if (entry.boundsTracked && hasCoords && Number.isFinite(entry.clientX) && Number.isFinite(entry.clientY)) {
+        if (e.clientX === 0 && e.clientY === 0 && (entry.clientX !== 0 || entry.clientY !== 0)) continue;
+        if (Math.hypot(e.clientX - entry.clientX, e.clientY - entry.clientY) > slop) continue;
+      }
+      pendingCompatClicks.splice(i, 1);
+      return true;
+    }
+    return false;
   }
 
   function onClick(e) {
+    if (!e || isButtonInactive() || buttonEl.isConnected === false) return;
     if (shouldBlock && shouldBlock(e)) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
     }
-    if (clock.now() - lastTouchUpMs < dedupMs) {
+    if (isRelatedCompatibilityClick(e, clock.now())) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
     }
+    if (activePress?.kind === 'keyboard') retirePress('click');
     handler(e);
   }
 
   buttonEl.addEventListener('pointerdown', onPointerDown);
+  buttonEl.addEventListener('pointermove', onPointerMove);
   buttonEl.addEventListener('pointerup', onPointerUp);
+  buttonEl.addEventListener('pointerleave', onPointerLeave);
   buttonEl.addEventListener('pointercancel', onPointerCancel);
+  buttonEl.addEventListener('lostpointercapture', onLostPointerCapture);
+  buttonEl.addEventListener('blur', onBlur);
+  buttonEl.addEventListener('keydown', onKeyDown);
+  buttonEl.addEventListener('keyup', onKeyUp);
   buttonEl.addEventListener('click', onClick);
 
-  return function unbind() {
-    setPressed(false);
+  function unbind() {
+    retirePress('unbind');
+    retiredPressIds.clear();
+    pendingCompatClicks.length = 0;
+    if (pressClass && typeof buttonEl.removeAttribute === 'function') {
+      buttonEl.removeAttribute('data-press-owned');
+    }
     buttonEl.removeEventListener('pointerdown', onPointerDown);
+    buttonEl.removeEventListener('pointermove', onPointerMove);
     buttonEl.removeEventListener('pointerup', onPointerUp);
+    buttonEl.removeEventListener('pointerleave', onPointerLeave);
     buttonEl.removeEventListener('pointercancel', onPointerCancel);
+    buttonEl.removeEventListener('lostpointercapture', onLostPointerCapture);
+    buttonEl.removeEventListener('blur', onBlur);
+    buttonEl.removeEventListener('keydown', onKeyDown);
+    buttonEl.removeEventListener('keyup', onKeyUp);
     buttonEl.removeEventListener('click', onClick);
-  };
+  }
+  unbind.retire = () => retirePress('manual');
+  return unbind;
 }
 
 // ── Conflict-Free Non-Alpha Control Validator (CD-WF1-12) ────────────────────
