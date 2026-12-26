@@ -249,6 +249,15 @@
 <button id="btn-copy-daily" type="button" class="btn btn--secondary btn--compact" hidden><span class="btn__surface"><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-copy"/></svg><span id="btn-copy-daily-label">Copy Daily Result</span></span></button>
 <button id="btn-assay-open-case" type="button" class="btn btn--secondary btn--compact" hidden><span class="btn__surface">View in Specimen Case</span></button>
 </div>
+<div id="daily-copy-fallback" class="daily-copy-fallback" role="region" aria-label="Manual Daily Dig summary copy" hidden>
+<p id="daily-copy-fallback-msg" class="daily-copy-fallback__msg">Clipboard unavailable — select and copy your private summary below, or retry Copy Daily Result.</p>
+<label for="daily-copy-fallback-text" class="sr-only">Daily Dig summary text</label>
+<textarea id="daily-copy-fallback-text" class="daily-copy-fallback__text" readonly rows="4" spellcheck="false"></textarea>
+<div class="daily-copy-fallback__actions">
+<button id="btn-copy-daily-select" type="button" class="btn btn--secondary btn--mini"><span class="btn__surface">Select Text</span></button>
+<button id="btn-copy-daily-close" type="button" class="btn btn--ghost btn--mini"><span class="btn__surface">Close</span></button>
+</div>
+</div>
 <div id="assay-od1-footer" class="od1-footer-note" hidden><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-warn"/></svg><span>Read-only session — newer save left untouched.</span></div>
 </div>
 <div id="assay-forensics" class="assay-forensics" data-view="S11_ASSAY_BEAT3_FORENSICS" hidden>

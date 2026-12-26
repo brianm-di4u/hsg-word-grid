@@ -266,6 +266,11 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .specimen-unlock-card.is-flipping{transform:scaleX(.06);opacity:0}.specimen-unlock-card.is-settled{transition:none;transform:none}.specimen-unlock-card--buried{border-style:dashed}
 .specimen-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:4px;background:var(--spec);color:var(--ink0);font-size:12px;font-weight:700}
 .specimen-unlock-card__btn{margin-top:6px;width:100%}
+.daily-copy-fallback{padding:8px 10px;border-radius:6px;background:var(--folio);border:1.5px solid var(--bd);display:flex;flex-direction:column;gap:6px}
+.daily-copy-fallback__msg{margin:0;font-size:calc(12.5px * var(--ui-scale));color:var(--ink);line-height:1.3}
+.daily-copy-fallback__text{width:100%;min-height:84px;padding:6px 8px;border-radius:4px;border:1.5px solid var(--bd);background:var(--scrim);color:var(--ink0);font-family:var(--f-mono,ui-monospace,monospace);font-size:12px;line-height:1.35;resize:none}
+.daily-copy-fallback__actions{display:flex;gap:8px;flex-wrap:wrap}
+.daily-copy-fallback__actions .btn--mini{min-height:44px}
 .assay-forensics{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:4px}
 .assay-hint-line{margin:0;font-size:12px;color:var(--ink2);text-align:center}
 @media (max-height: 600px){.assay-hint-line{display:none}.bench-root[data-screen^="S11"] .view--workbench{padding-top:max(2px,var(--st));padding-bottom:max(2px,var(--sb));gap:2px}.assay-forensics{gap:2px}.assay-word-list{padding:2px 4px;gap:2px}.assay-empty-state{padding:2px 4px;gap:3px}.next-dig-card{padding:1px 6px}.next-dig-card__text{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.assay-replay-bar{height:44px}}

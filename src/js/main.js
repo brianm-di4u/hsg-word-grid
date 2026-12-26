@@ -249,6 +249,7 @@ export function createGameController(opts = {}) {
   let supFoc = false;
   let destroyed = false;
   let ariaGrid = null;
+  let specimenUi = null;
   let pauseReturnFocus = null;
   const unbinds = [];
   const settledRivalOutcomes = new WeakSet();
@@ -335,7 +336,7 @@ export function createGameController(opts = {}) {
   const openSet = (p = {}) => { ensureRendererReady({ renderInitial: true }); syncSettingsUi(); const st = storage.getStatus(); ui.openSettings({ ...p, newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable }); };
   const setRotateNudge = (on) => { $('btn-rotate-cw')?.classList?.toggle('is-rotate-nudge', Boolean(on)); };
   const clearAnnouncements = () => { ariaGrid?.getAnnouncer?.().clearAll(); };
-  const cancelAll = () => { cancelExpTimer(); stopHourglassTicker(); clearGhost(); setRotateNudge(false); clearAnnouncements(); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
+  const cancelAll = () => { cancelExpTimer(); stopHourglassTicker(); clearGhost(); setRotateNudge(false); clearAnnouncements(); specimenUi?.resetDailyCopyUi?.(); ui.cancelAllCeremonies(); rig.cancelAllCeremonies(); particles.purgeAll(); audio.cancelAllCeremonies(); hooks?.logAudio('cancel_all_ceremonies', {}); };
 
   const scheduler = new RoundClockScheduler(clk);
   const enforceDeadline = () => {
@@ -378,7 +379,7 @@ export function createGameController(opts = {}) {
       isHostDialogOpen: () => Boolean(scores?.isOpen?.()),
       onEscapeAction: (a) => (a === 'clear_chain' ? input.clearChain('escape') : a === 'pause' ? pauseRound('escape') : a === 'resume' && resumeRound('escape')),
       onOpenSettingsFromDrawer: (p) => openSet(p),
-      onAssayViewToggle: (nxt) => { input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll({ immediate: true }); },
+      onAssayViewToggle: (nxt) => { if (nxt !== S.S10_ASSAY_BEAT1_2_SUMMARY) specimenUi?.resetDailyCopyUi?.(); input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll({ immediate: true }); },
       onInspectClick: () => { if (R.buriedSpec?.word) openAssayTarget({ word: R.buriedSpec.word, tab: 'finds', focusRow: true }); else ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); },
       onRestoreAssaySnapshot: (snap) => restoreAfterCase(snap),
       onBeat1BAudioTick: (ev) => audio.playCue('beat1b_strike_tick', ev),
@@ -410,7 +411,7 @@ export function createGameController(opts = {}) {
       onModeDrawerRivalsReady: (listEl) => art.mountRivalDrawerPortraits(listEl),
       onRivalShowdownMounted: (rid, imgEl) => art.mountRivalImg(imgEl, rid),
       onCubeOrientationChange: (val) => applySettings({ cubeOrientation: val }),
-      onOverlayOpen: () => { hideBackNote(); clearAnnouncements(); },
+      onOverlayOpen: () => { hideBackNote(); clearAnnouncements(); specimenUi?.resetDailyCopyUi?.(); },
       onUiClick: (id) => {
         if (id === 'btn-beat1-skip') clearAnnouncements();
         audio.playCue('ui_click', { id });
@@ -1293,7 +1294,7 @@ export function createGameController(opts = {}) {
   let turnSettledInStep = false;
 
   const unsavedSpecs = new Set();
-  const specimenUi = createSpecimenCaseController({
+  specimenUi = createSpecimenCaseController({
     document: doc, clock: clk, specimensData: specData, getSaveState: () => storage.getState(),
     getSessionOnlyCards: () => unsavedSpecs,
     onVignetteSlot: (imgEl, trayId, file) => art.mountVignetteImg(imgEl, trayId || file),
@@ -2624,6 +2625,22 @@ export function createGameController(opts = {}) {
     return s;
   }
 
+  async function handleCopyDailySummary(env = {}) {
+    const sm = verifiedSummary();
+    if (!sm) return { ok: false, reason: 'no_daily_summary' };
+    const run = R.run;
+    const isActive = () => !destroyed && R.run === run && ui.getScreen() === S.S10_ASSAY_BEAT1_2_SUMMARY && R.lastDailySummary === sm;
+    const nav = env.navigator !== undefined ? env.navigator : (win?.navigator !== undefined ? win.navigator : undefined);
+    const res = await specimenUi.copyDailySummary(sm, { ...env, ...(nav !== undefined ? { navigator: nav } : {}), isActive });
+    if (res.stale || !isActive()) return { ...res, stale: true };
+    if (res.ok) {
+      ariaGrid.getAnnouncer().announcePolite('Daily Dig summary copied.', { immediate: true });
+    } else {
+      ariaGrid.getAnnouncer().announcePolite('Clipboard unavailable. Select the summary below to copy manually, or retry.', { immediate: true });
+    }
+    return res;
+  }
+
   function finalizeStaleDaily(cp, reserved = false) {
     if (!cp || !dict) return;
     const localToday = getLocalDateString(clk.epochNow());
@@ -2663,6 +2680,7 @@ export function createGameController(opts = {}) {
     }
     run.assayEntered = true;
     hideBackNote();
+    specimenUi?.resetDailyCopyUi?.();
     let retired;
     if (R.mode !== 'daily') {
       const run = R.run;
@@ -3545,7 +3563,7 @@ export function createGameController(opts = {}) {
     click('btn-pause-restart', () => ui.requestPauseAction('restart', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), dailyDate: R.dailyDate, claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
     click('btn-pause-quit', () => ui.requestPauseAction('quit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs() }));
     click('btn-assay-title', () => returnToTitle());
-    click('btn-copy-daily', () => { if (verifiedSummary()) { specimenUi.copyDailySummary(R.lastDailySummary); ariaGrid.getAnnouncer().announcePolite('Daily Dig summary copied.'); } });
+    click('btn-copy-daily', () => { handleCopyDailySummary(); });
     click('btn-heartbreaker', () => { const w = $('btn-heartbreaker')?.getAttribute('data-word'); if (w) openAssayTarget({ word: w, tab: 'finds', focusRow: true }); });
     click('btn-assay-nearmiss', () => {
       const w = R.nearMiss?.word || $('btn-assay-nearmiss')?.getAttribute('data-word');
@@ -3966,7 +3984,7 @@ export function createGameController(opts = {}) {
       case 'returnToTitle': return returnToTitle();
       case 'replay': return replayCurrent();
       case 'triggerGlint': return triggerGlint();
-      case 'copyDailyResult': return verifiedSummary() ? specimenUi.copyDailySummary(R.lastDailySummary) : { ok: false, reason: 'no_daily_summary' };
+      case 'copyDailyResult': return handleCopyDailySummary(p);
       case 'ringCrystalSeal': ui.triggerNk07SealGleam(); return true;
       default: throw new Error(`Unknown window.__game.act verb: ${verb}`);
     }

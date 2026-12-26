@@ -179,14 +179,27 @@ export async function copyTextOffline(text, env = {}) {
     try { await nav.clipboard.writeText(s); return { ok: true, method: 'clipboard', text: s }; } catch {}
   }
   if (doc?.createElement && doc.body?.appendChild) {
+    const prevFocus = doc.activeElement || null;
+    let ta = null;
     try {
-      const ta = doc.createElement('textarea');
-      ta.value = s; ta.setAttribute('readonly', ''); ta.setAttribute('style', 'position:fixed;left:-9999px;top:0;opacity:0');
-      doc.body.appendChild(ta); ta.select?.();
+      ta = doc.createElement('textarea');
+      ta.value = s;
+      ta.setAttribute('readonly', '');
+      ta.setAttribute('aria-hidden', 'true');
+      ta.setAttribute('tabindex', '-1');
+      ta.setAttribute('style', 'position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none');
+      doc.body.appendChild(ta);
+      ta.select?.();
       const ok = typeof doc.execCommand === 'function' ? Boolean(doc.execCommand('copy')) : false;
-      ta.parentNode?.removeChild(ta);
       return { ok, method: 'execCommand', text: s };
-    } catch {}
+    } catch {
+      return { ok: false, method: 'execCommand', text: s };
+    } finally {
+      try { ta?.parentNode?.removeChild(ta); } catch {}
+      if (prevFocus && prevFocus !== doc.activeElement && prevFocus.isConnected !== false) {
+        try { prevFocus.focus?.({ preventScroll: true }); } catch { try { prevFocus.focus?.(); } catch {} }
+      }
+    }
   }
   return { ok: false, method: 'unavailable', text: s };
 }
@@ -203,7 +216,7 @@ export function createSpecimenCaseController(o = {}) {
   const byTray = new Map(trays.map((t) => [t.id, []]));
   for (const c of cards) { const k = c.trayId || 'geology'; if (!byTray.has(k)) byTray.set(k, []); byTray.get(k).push(c); }
 
-  let activeTray = trays[0]?.id || 'geology', recOpen = false, expCard = null, cpTimer = null;
+  let activeTray = trays[0]?.id || 'geology', recOpen = false, expCard = null, cpTimer = null, cpGen = 0;
   const unbinds = [];
   const $ = (id) => (doc?.getElementById ? doc.getElementById(id) : null);
   const mk = (t, c, tx) => { const e = doc.createElement(t); if (c) e.className = c; if (tx != null) e.textContent = tx; return e; };
@@ -328,14 +341,52 @@ export function createSpecimenCaseController(o = {}) {
   function selectTray(id) { if (!byTray.has(id)) return activeTray; activeTray = id; expCard = null; render(); onTray?.(id); return id; }
   function toggleFieldRecord(f) { recOpen = typeof f === 'boolean' ? f : !recOpen; renderRecord(getSave() || {}); return recOpen; }
 
-  async function copyDailySummary(sm, env = {}) {
-    const text = formatDailyShareText(sm), res = await copyTextOffline(text, { document: doc, ...env }), lbl = $('btn-copy-daily-label');
-    if (lbl) {
-      lbl.textContent = res.ok ? 'Copied Result!' : 'Result Ready';
-      if (cpTimer !== null) clk.clearTimeout(cpTimer);
-      cpTimer = clk.setTimeout(() => { cpTimer = null; if (lbl) lbl.textContent = 'Copy Daily Result'; }, 1800);
+  function resetDailyCopyUi({ restoreFocus = false } = {}) {
+    cpGen++;
+    if (cpTimer !== null) { clk.clearTimeout(cpTimer); cpTimer = null; }
+    const lbl = $('btn-copy-daily-label');
+    if (lbl) lbl.textContent = 'Copy Daily Result';
+    const fb = $('daily-copy-fallback');
+    if (fb) fb.setAttribute('hidden', '');
+    const ta = $('daily-copy-fallback-text');
+    if (ta) ta.value = '';
+    if (restoreFocus) {
+      const btn = $('btn-copy-daily');
+      if (btn && !btn.disabled && !btn.hasAttribute?.('hidden')) btn.focus?.({ preventScroll: true });
     }
-    return { ...res, text };
+  }
+
+  async function copyDailySummary(sm, env = {}) {
+    const gen = ++cpGen;
+    const isActive = typeof env.isActive === 'function' ? env.isActive : () => true;
+    const text = formatDailyShareText(sm);
+    const res = await copyTextOffline(text, { document: doc, ...env });
+    if (gen !== cpGen || !isActive()) {
+      return { ...res, text, stale: true };
+    }
+    const lbl = $('btn-copy-daily-label');
+    const fb = $('daily-copy-fallback');
+    const ta = $('daily-copy-fallback-text');
+    if (cpTimer !== null) { clk.clearTimeout(cpTimer); cpTimer = null; }
+    if (res.ok) {
+      if (fb) fb.setAttribute('hidden', '');
+      if (ta) ta.value = '';
+      if (lbl) {
+        lbl.textContent = 'Copied Result!';
+        cpTimer = clk.setTimeout(() => {
+          cpTimer = null;
+          if (gen === cpGen && isActive() && lbl) lbl.textContent = 'Copy Daily Result';
+        }, 1800);
+      }
+    } else {
+      if (lbl) lbl.textContent = 'Copy Failed · Retry';
+      if (ta) ta.value = text;
+      if (fb) {
+        fb.removeAttribute('hidden');
+        fb.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      }
+    }
+    return { ...res, text, stale: false };
   }
 
   function bindDom() {
@@ -343,9 +394,17 @@ export function createSpecimenCaseController(o = {}) {
     const on = (e, t, fn) => { if (!e?.addEventListener) return; e.addEventListener(t, fn); unbinds.push(() => e.removeEventListener(t, fn)); };
     on($('btn-field-record-toggle'), 'click', () => toggleFieldRecord());
     for (const b of $('s04-tray-tabs')?.querySelectorAll?.('[data-tray]') || []) on(b, 'click', () => selectTray(b.getAttribute('data-tray')));
+    on($('btn-copy-daily-select'), 'click', () => {
+      const ta = $('daily-copy-fallback-text');
+      if (!ta) return;
+      ta.focus?.({ preventScroll: true });
+      if (typeof ta.select === 'function') ta.select();
+      else ta.setSelectionRange?.(0, String(ta.value || '').length);
+    });
+    on($('btn-copy-daily-close'), 'click', () => resetDailyCopyUi({ restoreFocus: true }));
   }
 
-  function destroy() { if (cpTimer !== null) { clk.clearTimeout(cpTimer); cpTimer = null; } while (unbinds.length) { try { unbinds.pop()(); } catch {} } }
+  function destroy() { resetDailyCopyUi(); while (unbinds.length) { try { unbinds.pop()(); } catch {} } }
 
-  return { render, selectTray, toggleFieldRecord, copyDailySummary, getActiveTrayId: () => activeTray, isFieldRecordExpanded: () => recOpen, getExpandedCardId: () => expCard, bindDom, destroy };
+  return { render, selectTray, toggleFieldRecord, copyDailySummary, resetDailyCopyUi, getActiveTrayId: () => activeTray, isFieldRecordExpanded: () => recOpen, getExpandedCardId: () => expCard, bindDom, destroy };
 }
