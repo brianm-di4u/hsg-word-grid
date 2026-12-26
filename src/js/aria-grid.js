@@ -4,7 +4,7 @@
 
 import { INPUT_GUARDS, LAYOUT } from './config.js';
 import { gameClock } from './clock.js';
-import { normalizeFace, normalizeRotation, visualToLogicalIndex } from './board.js';
+import { logicalToVisualIndex, normalizeFace, normalizeRotation, visualToLogicalIndex } from './board.js';
 import { resolveVeinBridgeMarker } from './materials.js';
 import { getCellRects } from './render.js';
 
@@ -18,6 +18,24 @@ const SR_ONLY_STYLE =
   'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;pointer-events:none;';
 
 // ── Label Builders (Zero Pipeline Jargon — CD-WF5-02) ────────────────────────
+export function formatRouteStepsSummary({ path = [], faces = [], gridSize = 4, rotation = 0 } = {}) {
+  if (!Array.isArray(path) || !path.length || !Array.isArray(faces) || !faces.length) return '';
+  const n = gridSize === 5 ? 5 : 4;
+  const rot = normalizeRotation(rotation);
+  const steps = [];
+  for (let i = 0; i < path.length; i++) {
+    const lIdx = path[i];
+    if (!Number.isInteger(lIdx) || lIdx < 0 || lIdx >= faces.length) continue;
+    const vIdx = logicalToVisualIndex(lIdx, n, rot);
+    const vr = Math.floor(vIdx / n) + 1;
+    const vc = (vIdx % n) + 1;
+    const face = normalizeFace(faces[lIdx] || 'A');
+    steps.push(`${face} row ${vr} col ${vc}`);
+  }
+  if (!steps.length) return '';
+  return `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}: ${steps.join(', ')}`;
+}
+
 export function formatCellAriaLabel(opts = {}) {
   const face = normalizeFace(opts.face || 'A');
   const vr = Math.max(0, Math.trunc(Number(opts.vr) || 0));
@@ -49,7 +67,10 @@ export function formatCellAriaLabel(opts = {}) {
   } else {
     if (veinMarker.ariaLabel) parts.push(veinMarker.ariaLabel);
     const selectedStep = Number.isInteger(opts.selectedStep) && opts.selectedStep > 0 ? opts.selectedStep : 0;
-    if (selectedStep > 0) parts.push(`selected step ${selectedStep}`);
+    const selectedTotal = Number.isInteger(opts.selectedTotal) && opts.selectedTotal > 0 ? opts.selectedTotal : 0;
+    if (selectedStep > 0) {
+      parts.push(selectedTotal > 0 ? `selected step ${selectedStep} of ${selectedTotal}` : `selected step ${selectedStep}`);
+    }
     if (Boolean(opts.isGlint)) parts.push('Glint starting letter');
   }
 
@@ -69,12 +90,29 @@ export function formatTracePreviewAriaLabel(model = {}) {
     const parts = [model.showClaimChip ? `Submit ${text}` : `Current word trace: ${text}`];
     if (mm) parts.push(`no adjacent ${mm}`);
     if (veinPart) parts.push(veinPart);
+    const routeSteps = typeof model.routeSteps === 'string' && model.routeSteps
+      ? model.routeSteps
+      : formatRouteStepsSummary({
+          path: model.path,
+          faces: model.faces,
+          gridSize: model.gridSize,
+          rotation: model.rotation,
+        });
+    if (routeSteps) parts.push(routeSteps);
     if (model.showTabChip) {
       const pc = Math.max(2, Math.floor(Number(model.pathCount ?? model.matchedPathCount) || 2));
       const pi = Math.max(0, Math.min(pc - 1, Math.floor(Number(model.pathIndex ?? model.matchedPathIndex) || 0)));
       parts.push(`path ${pi + 1} of ${pc}, Tab for alternate path, Escape to clear`);
     }
-    if (model.isKeyboardTyping) parts.push('Enter to submit');
+    const minLen = model.gridSize === 5 ? 4 : 3;
+    const expLen = Math.max(0, Math.floor(Number(model.expandedLength) || text.length));
+    if (model.isKeyboardTyping) {
+      parts.push('Enter to submit');
+    } else if (model.isDragChain) {
+      parts.push(expLen >= minLen ? 'lift to submit' : `need ${minLen}+ letters`);
+    } else if (model.isTapChain && !model.showClaimChip && expLen < minLen) {
+      parts.push(`need ${minLen}+ letters`);
+    }
     return parts.join(', ');
   }
   if ((ph === 'claim' || ph === 'specimen') && (model.word || text)) {
@@ -88,6 +126,48 @@ export function formatTracePreviewAriaLabel(model = {}) {
   }
   if (ph === 'reject' && text) return `Trace rejected: ${text}`;
   return text ? `Current word trace: ${text}` : 'Current word trace';
+}
+
+export function formatTrayRouteDescription(opts = {}) {
+  if (opts.veiled) return '';
+  const path = Array.isArray(opts.path) ? opts.path : [];
+  const faces = Array.isArray(opts.faces) ? opts.faces : [];
+  if (!path.length || !faces.length) return '';
+  const n = opts.gridSize === 5 ? 5 : 4;
+  const rot = normalizeRotation(opts.rotation || 0);
+  const rs = opts.ruleset === 'classic' ? 'classic' : 'quartz';
+  const vh = rs === 'classic' ? 0 : Math.max(0, Math.floor(Number(opts.veinHits) || 0));
+  const veinPart = vh >= 2 ? '3x Vein Bridge' : vh === 1 ? '2x Quartz Vein' : '';
+  const word = String(opts.word || path.map((i) => normalizeFace(faces[i] || '')).join('')).trim().toUpperCase();
+  const routeSteps = formatRouteStepsSummary({ path, faces, gridSize: n, rotation: rot });
+  const parts = [];
+  if (opts.isAssay) {
+    parts.push(`Assay route ${word}`);
+    if (opts.assayStatus) {
+      const st = String(opts.assayStatus).toLowerCase();
+      parts.push(st === 'claimed' ? 'Claimed' : st === 'contested' ? 'Contested' : st === 'rival' ? 'Rival' : 'Missed');
+    }
+    if (veinPart) parts.push(veinPart);
+    if (routeSteps) parts.push(routeSteps);
+    return parts.join(', ');
+  }
+  const minLen = n === 5 ? 4 : 3;
+  const expLen = Math.max(0, Math.floor(Number(opts.expandedLength) || word.length));
+  const fsm = String(opts.traceFsmState || '');
+  const isKb = fsm === 'KEYBOARD_TYPE_ACTIVE';
+  const isTap = fsm === 'TAP_CHAIN_ACTIVE' || fsm === 'KEYBOARD_CURSOR_ACTIVE';
+  const isDrag = fsm === 'POINTER_DRAG_ACTIVE';
+  const showClaim = isTap && expLen >= minLen;
+  parts.push(showClaim ? `Submit ${word}` : `Active route ${word}`);
+  if (veinPart) parts.push(veinPart);
+  if (routeSteps) parts.push(routeSteps);
+  const pc = Math.max(1, Math.floor(Number(opts.matchedPathCount) || 1));
+  const pi = Math.max(0, Math.min(pc - 1, Math.floor(Number(opts.matchedPathIndex) || 0)));
+  if (pc > 1) parts.push(`path ${pi + 1} of ${pc}, Tab for alternate path, Escape to clear`);
+  if (isKb) parts.push('Enter to submit');
+  else if (isDrag) parts.push(expLen >= minLen ? 'lift to submit' : `need ${minLen}+ letters`);
+  else if (isTap && !showClaim && expLen < minLen) parts.push(`need ${minLen}+ letters`);
+  return parts.join(', ');
 }
 
 // ── 3-Tier Debounced aria-live Announcer (WF-5 §5B, CD-WF5-12, CD-WF6-22) ───
@@ -462,6 +542,33 @@ export function createAriaGridOverlay(options = {}) {
     ownsGridEl = true;
   }
 
+  let routeDescEl = options.routeDescEl || (doc && doc.getElementById ? doc.getElementById('sr-tray-route') : null);
+  let ownsRouteDescEl = false;
+  if (!routeDescEl && doc && doc.createElement) {
+    routeDescEl = doc.createElement('div');
+    routeDescEl.id = 'sr-tray-route';
+    routeDescEl.setAttribute('style', SR_ONLY_STYLE);
+    if (options.liveRegionContainer && options.liveRegionContainer.appendChild) {
+      options.liveRegionContainer.appendChild(routeDescEl);
+    } else if (doc.body && doc.body.appendChild) {
+      doc.body.appendChild(routeDescEl);
+    }
+    ownsRouteDescEl = true;
+  }
+
+  function syncRouteDescription(text) {
+    const clean = String(text || '').trim();
+    if (routeDescEl) routeDescEl.textContent = clean;
+    if (!gridEl) return;
+    if (clean) {
+      gridEl.setAttribute('aria-description', clean);
+      if (routeDescEl && routeDescEl.id) gridEl.setAttribute('aria-describedby', routeDescEl.id);
+    } else {
+      gridEl.removeAttribute?.('aria-description');
+      gridEl.removeAttribute?.('aria-describedby');
+    }
+  }
+
   let layout = options.layout || {
     gridSize: 4,
     outerPx: 336,
@@ -528,6 +635,7 @@ export function createAriaGridOverlay(options = {}) {
     if (previewEl) {
       previewEl.setAttribute('aria-label', 'Sluice tray covered');
     }
+    syncRouteDescription('');
     for (let i = 0; i < cellButtons.length; i++) {
       const btn = cellButtons[i];
       if (!btn) continue;
@@ -746,6 +854,7 @@ export function createAriaGridOverlay(options = {}) {
             isBridge,
             ruleset,
             selectedStep,
+            selectedTotal: tracePath.length,
             assayStep,
             assayStepTotal: assayPath.length,
             isGlint: !isAssayMode && glintCellIndex === logicalIdx,
@@ -754,6 +863,25 @@ export function createAriaGridOverlay(options = {}) {
         );
       }
     }
+
+    syncRouteDescription(
+      formatTrayRouteDescription({
+        veiled: false,
+        isAssay: isAssayMode,
+        path: isAssayMode ? assayPath : tracePath,
+        faces,
+        gridSize: n,
+        rotation,
+        ruleset,
+        veinHits: isAssayMode ? assayVeinHits : activeVeinHits,
+        word: isAssayMode ? state.assayWord : state.traceWord,
+        assayStatus: isAssayMode ? state.assayStatus : null,
+        traceFsmState: isAssayMode ? null : state.traceFsmState,
+        matchedPathCount: isAssayMode ? 1 : state.matchedPathCount,
+        matchedPathIndex: isAssayMode ? 0 : state.matchedPathIndex,
+        expandedLength: isAssayMode ? 0 : state.expandedLength,
+      }),
+    );
   }
 
   function setFocusedVisualIndex(nextVIdx, opts = {}) {
@@ -792,10 +920,14 @@ export function createAriaGridOverlay(options = {}) {
     if (ownsGridEl && gridEl && gridEl.parentNode) {
       gridEl.parentNode.removeChild(gridEl);
     }
+    if (ownsRouteDescEl && routeDescEl && routeDescEl.parentNode) {
+      routeDescEl.parentNode.removeChild(routeDescEl);
+    }
     if (ownsAnnouncer) {
       announcer.destroy();
     }
     gridEl = null;
+    routeDescEl = null;
   }
 
   // Initialize synchronously

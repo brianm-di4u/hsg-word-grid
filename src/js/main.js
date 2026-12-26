@@ -1273,6 +1273,7 @@ export function createGameController(opts = {}) {
         else renderer.requestRender();
         if (inAssayScreen()) { syncSelectedAssayPath(); ui.setAssayForensicsMeta({ rotation: R.rotation }); }
         syncAria();
+        if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && input.getState().chain?.length) syncActiveTracePreview();
         // Relabel first. A turn made with a separate button keeps its own focus.
         if (gridOwnsFocus && !rig.isVeiled()) {
           ariaGrid.setFocusedVisualIndex(res.focusedVisualIndex, { focusDom: true });
@@ -1526,11 +1527,23 @@ export function createGameController(opts = {}) {
     if (rig.isVeiled()) { ariaGrid.stripForVeil(); return; }
     const assay = inAssayScreen();
     const sel = assay && R.assayWord ? R.assayEntries.find((e) => e.word === R.assayWord) : null;
+    const selPath = sel ? (R.assayPath.length ? R.assayPath : resolveAssayRoute(sel, { forSelection: true }).path) : [];
+    const ins = assay ? null : input.getState();
     ariaGrid.syncState({
       layout: renderer.getLayout(), cellRects: renderer.projectCellRects(),
       faces: R.board.faces, veinIndices: R.board.veinIndices,
-      ruleset: R.ruleset, rotation: R.rotation, tracePath: assay ? [] : input.getState().chain,
-      assayPath: sel ? (R.assayPath.length ? R.assayPath : sel.path) : [], glintCellIndex: R.mode === 'relaxed' ? R.glintCube : -1, isAssay: assay,
+      ruleset: R.ruleset, rotation: R.rotation,
+      tracePath: assay ? [] : (ins?.chain || []),
+      traceWord: assay ? null : (ins?.word || null),
+      traceFsmState: assay ? null : (ins?.fsmState || null),
+      matchedPathCount: assay ? 1 : (ins?.pathCount || 1),
+      matchedPathIndex: assay ? 0 : (ins?.pathIndex || 0),
+      expandedLength: assay ? 0 : (ins?.expandedLength || 0),
+      assayPath: selPath,
+      assayWord: sel?.word || null,
+      assayStatus: sel?.status || null,
+      glintCellIndex: R.mode === 'relaxed' ? R.glintCube : -1,
+      isAssay: assay,
     });
   }
 
@@ -1616,8 +1629,12 @@ export function createGameController(opts = {}) {
       gridSize: R.gridSize,
       ruleset: R.ruleset,
       veinHits: vh,
+      path: p,
+      faces: R.board.faces,
+      rotation: R.rotation,
       isKeyboardTyping: ins.fsmState === 'KEYBOARD_TYPE_ACTIVE',
       isTapChain: ins.fsmState === 'TAP_CHAIN_ACTIVE' || ins.fsmState === 'KEYBOARD_CURSOR_ACTIVE',
+      isDragChain: ins.fsmState === 'POINTER_DRAG_ACTIVE',
       matchedPathCount: ins.pathCount || 1,
       matchedPathIndex: ins.pathIndex || 0,
       mismatchLetter: opt.mismatchLetter || null,
@@ -1639,8 +1656,10 @@ export function createGameController(opts = {}) {
     const vh = R.ruleset === 'classic' ? 0 : countVeinHits(p, R.board.veinIndices);
     ui.updateTracePreview({
       phase: 'tracing', word: ev.word, expandedLength: ev.expandedLength, gridSize: R.gridSize, ruleset: R.ruleset,
-      veinHits: vh, isKeyboardTyping: ev.fsmState === 'KEYBOARD_TYPE_ACTIVE',
+      veinHits: vh, path: p, faces: R.board.faces, rotation: R.rotation,
+      isKeyboardTyping: ev.fsmState === 'KEYBOARD_TYPE_ACTIVE',
       isTapChain: ev.fsmState === 'TAP_CHAIN_ACTIVE' || ev.fsmState === 'KEYBOARD_CURSOR_ACTIVE',
+      isDragChain: ev.fsmState === 'POINTER_DRAG_ACTIVE',
       matchedPathCount: ev.pathCount || 1,
       matchedPathIndex: ev.pathIndex || 0,
     });

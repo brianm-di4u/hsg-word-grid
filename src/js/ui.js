@@ -511,7 +511,21 @@ export function createLayoutHudController(o = {}) {
     cls('trace-result-badge', 'micro-badge--mismatch', isMm && m.phase === 'tracing');
     hide('trace-result-badge', !m.resultBadge);
     atr('btn-trace-preview', 'aria-label', formatTracePreviewAriaLabel({
-      ...m, word: i.word, ruleset: i.ruleset, veinHits: i.veinHits, points: i.points, isSpecimen: sp, specimenBonusAwarded: sp, mismatchLetter: m.mismatchLetter,
+      ...m,
+      word: i.word,
+      ruleset: i.ruleset,
+      gridSize: i.gridSize,
+      veinHits: i.veinHits,
+      points: i.points,
+      isSpecimen: sp,
+      specimenBonusAwarded: sp,
+      mismatchLetter: m.mismatchLetter,
+      path: i.path,
+      faces: i.faces,
+      rotation: i.rotation,
+      expandedLength: i.expandedLength,
+      isDragChain: Boolean(i.isDragChain),
+      isTapChain: Boolean(i.isTapChain),
     }));
     if (m.phase === 'tracing' && isMm) {
       const g = pGen;
