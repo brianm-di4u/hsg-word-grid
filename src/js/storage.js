@@ -4,7 +4,7 @@
 
 import {
   AUDIO, ASSAY_RANKS, CUBE_ORIENTATION, DAILY_DIG_CONFIG, GRAPHICS_QUALITY, INPUT_GUARDS,
-  LAYOUT, RELAXED_CONFIG, RIVAL_IDS, SPECIMEN_CONFIG, STORAGE_CONFIG,
+  LAYOUT, RELAXED_CONFIG, RIVAL_IDS, SPECIMEN_CONFIG, STORAGE_CONFIG, getLastLightSec,
 } from './config.js';
 
 export const SAVE_STORAGE_KEY = STORAGE_CONFIG.key; // 'hsg_word_grid_save_v1'
@@ -295,6 +295,66 @@ export function reconcileDailyStreak(dailyOfficial, dailyClassic, priorStreaks =
   const current = tailStart === earliestDate ? tailRun + legacyPrefix : tailRun;
   const best = Math.max(historicalBest, maxRun, firstRunRecordedLen + legacyPrefix, current);
   return { current, best, lastOfficialDate: latestDate };
+}
+
+// W6-S3-06 / W6-S6-03: Single shared running-clock settlement calculation used across
+// storage.js checkpoint reads (Daily + activeRun) and main.js resume/expiry paths.
+export function resolveCheckpointClock(checkpoint, { durationSec, untimed = false, nowEpochMs = Date.now() } = {}) {
+  if (!isObj(checkpoint)) {
+    return {
+      untimed: Boolean(untimed),
+      paused: false,
+      fullMs: untimed ? Infinity : 0,
+      savedRemainingMs: untimed ? null : 0,
+      remainingMs: untimed ? null : 0,
+      elapsedMs: 0,
+      deductedMs: 0,
+      expired: !untimed,
+      action: 'none',
+    };
+  }
+  const paused = Boolean(checkpoint.paused);
+  if (untimed || checkpoint.mode === 'relaxed') {
+    return {
+      untimed: true,
+      paused,
+      fullMs: Infinity,
+      savedRemainingMs: null,
+      remainingMs: null,
+      elapsedMs: Math.max(0, finiteNum(checkpoint.elapsedMs, 0)),
+      deductedMs: 0,
+      expired: false,
+      action: 'resume',
+    };
+  }
+  const durSec = Number.isFinite(Number(durationSec)) && Number(durationSec) > 0
+    ? Number(durationSec)
+    : Number.isFinite(Number(checkpoint.durationSec)) && Number(checkpoint.durationSec) > 0
+      ? Number(checkpoint.durationSec)
+      : DAILY_DIG_CONFIG.durationSec;
+  const fullMs = durSec * 1000;
+  const savedRem = Math.max(0, Math.min(fullMs, finiteNum(checkpoint.remainingMs, 0)));
+  const savedStamp = nonNegInt(checkpoint.lastSavedEpochMs);
+  const nowMs = nonNegInt(nowEpochMs, savedStamp);
+  let deductedMs = 0;
+  let remainingMs = savedRem;
+  if (!paused && savedStamp > 0) {
+    deductedMs = Math.max(0, nowMs - savedStamp);
+    remainingMs = Math.max(0, savedRem - deductedMs);
+  }
+  const elapsedMs = Math.max(0, Math.min(fullMs, fullMs - remainingMs));
+  const expired = remainingMs <= 0;
+  return {
+    untimed: false,
+    paused,
+    fullMs,
+    savedRemainingMs: savedRem,
+    remainingMs,
+    elapsedMs,
+    deductedMs,
+    expired,
+    action: expired ? 'expired_to_assay' : 'resume',
+  };
 }
 
 function sanitizeDailyCp(raw) {
@@ -1171,7 +1231,7 @@ export function createStorageManager(options = {}) {
       return { ok: false, persisted: false, reason: newerVersionBlocked ? 'newer_version_blocked' : 'not_owner', checkpoint: cloneJson(cp) };
     }
     const previous = cloneJson(cp);
-    if (rotation !== undefined) cp.rotation = rotation;
+    if (rotation !== undefined) cp.rotation = ((Math.floor(Number(rotation) || 0) % 4) + 4) % 4;
     if (!Array.isArray(cp.claimedPaths)) cp.claimedPaths = [];
     if (Array.isArray(claimedPaths)) {
       cp.claimedPaths = mergeClaimedPaths(cp.claimedPaths, claimedPaths);
@@ -1200,18 +1260,18 @@ export function createStorageManager(options = {}) {
     if (cp.startDate > today) {
       return { action: 'none', checkpoint: null };
     }
-    let deductedMs = 0;
-    let remainingMs = cp.remainingMs;
-    if (!cp.paused) {
-      deductedMs = Math.max(0, nonNegInt(nowEpochMs, cp.lastSavedEpochMs) - cp.lastSavedEpochMs);
-      remainingMs = Math.max(0, cp.remainingMs - deductedMs);
-    }
-    const resolved = { ...cloneJson(cp), remainingMs };
+    const clock = resolveCheckpointClock(cp, {
+      durationSec: DAILY_DIG_CONFIG.durationSec,
+      untimed: false,
+      nowEpochMs,
+    });
+    const resolved = { ...cloneJson(cp), remainingMs: clock.remainingMs };
     return {
-      action: remainingMs <= 0 ? 'expired_to_assay' : 'resume',
+      action: clock.action,
       checkpoint: resolved,
       lockedRuleset: cp.ruleset,
-      deductedMs,
+      deductedMs: clock.deductedMs,
+      expired: clock.expired,
     };
   }
 
@@ -1316,9 +1376,12 @@ export function createStorageManager(options = {}) {
 
   function saveActiveRun(runSnapshot, { nowEpochMs = nowEpoch(), expected = null } = {}) {
     if (!runSnapshot) return clearActiveRun(expected);
+    const stamp = runSnapshot.lastSavedEpochMs != null
+      ? nonNegInt(runSnapshot.lastSavedEpochMs, nowEpochMs)
+      : nonNegInt(nowEpochMs);
     const clean = sanitizeActiveRun({
       ...runSnapshot, attemptId: runSnapshot.attemptId || attemptToken(),
-      lastSavedEpochMs: nonNegInt(runSnapshot.lastSavedEpochMs, nowEpochMs),
+      lastSavedEpochMs: stamp,
     });
     if (!clean) return { ok: false, persisted: false, reason: 'invalid_run' };
     const res = persist({ expected, next: clean });
@@ -1365,28 +1428,58 @@ export function createStorageManager(options = {}) {
     return refresh();
   }
 
-  function getResumableActiveRun(today = getLocalDateString(nowEpoch())) {
-    if (newerVersionBlocked) return null;
-    const ar = state.activeRun ? sanitizeActiveRun(state.activeRun) : null;
-    if (!ar || (ar.mode === 'daily' && ar.dailyDate !== today)) return null;
+  function resolveActiveRunOnLoad(today = getLocalDateString(nowEpoch()), nowEpochMs = nowEpoch()) {
+    if (newerVersionBlocked) return { action: 'none', activeRun: null, rawActiveRun: null, deductedMs: 0, expired: false };
+    const rawAr = state.activeRun ? sanitizeActiveRun(state.activeRun) : null;
+    if (!rawAr || (rawAr.mode === 'daily' && rawAr.dailyDate !== today)) {
+      return { action: 'none', activeRun: null, rawActiveRun: null, deductedMs: 0, expired: false };
+    }
+    const untimed = rawAr.mode === 'relaxed';
+    const clock = resolveCheckpointClock(rawAr, {
+      durationSec: rawAr.durationSec,
+      untimed,
+      nowEpochMs,
+    });
+    const resolved = {
+      ...cloneJson(rawAr),
+      remainingMs: clock.remainingMs,
+      elapsedMs: clock.elapsedMs,
+      midwayFired: untimed ? false : (Boolean(rawAr.midwayFired) || clock.remainingMs <= clock.fullMs / 2),
+      isLastLight: untimed ? false : (Boolean(rawAr.isLastLight) || clock.remainingMs <= getLastLightSec(rawAr.durationSec) * 1000),
+    };
     return {
-      kind: 'active_run', mode: ar.mode, ruleset: ar.ruleset, gridSize: ar.gridSize,
+      action: clock.action,
+      activeRun: resolved,
+      rawActiveRun: cloneJson(rawAr),
+      deductedMs: clock.deductedMs,
+      expired: clock.expired,
+    };
+  }
+
+  function getResumableActiveRun(today = getLocalDateString(nowEpoch()), nowEpochMs = nowEpoch()) {
+    const res = resolveActiveRunOnLoad(today, nowEpochMs);
+    if (res.action === 'none' || !res.activeRun) return null;
+    const ar = res.activeRun;
+    return {
+      kind: 'active_run', action: res.action, expired: res.expired, deductedMs: res.deductedMs,
+      mode: ar.mode, ruleset: ar.ruleset, gridSize: ar.gridSize,
       durationSec: ar.durationSec, rivalId: ar.rivalId, dailyDate: ar.dailyDate,
-      isPracticeDaily: ar.isPracticeDaily, remainingMs: ar.remainingMs,
+      isPracticeDaily: ar.isPracticeDaily, remainingMs: ar.remainingMs, elapsedMs: ar.elapsedMs,
       wordCount: ar.foundWords.length, lastSavedEpochMs: ar.lastSavedEpochMs,
-      attemptId: ar.attemptId, activeRun: cloneJson(ar),
+      attemptId: ar.attemptId, activeRun: cloneJson(ar), rawActiveRun: cloneJson(res.rawActiveRun),
     };
   }
 
   function getResumableRun(today = getLocalDateString(nowEpoch()), nowEpochMs = nowEpoch()) {
     if (newerVersionBlocked) return null;
-    const ar = getResumableActiveRun(today);
+    const ar = getResumableActiveRun(today, nowEpochMs);
     if (ar) return ar;
     const d = resolveDailyCheckpointOnLoad(today, nowEpochMs);
-    if (d.action === 'resume' && d.checkpoint && d.checkpoint.startDate === today) {
+    if ((d.action === 'resume' || d.action === 'expired_to_assay') && d.checkpoint && d.checkpoint.startDate === today) {
       const cp = d.checkpoint;
       return {
-        kind: 'daily_official', mode: 'daily', ruleset: cp.ruleset,
+        kind: 'daily_official', action: d.action, expired: d.action === 'expired_to_assay',
+        deductedMs: d.deductedMs || 0, mode: 'daily', ruleset: cp.ruleset,
         gridSize: DAILY_DIG_CONFIG.gridSize, durationSec: DAILY_DIG_CONFIG.durationSec,
         rivalId: null, dailyDate: cp.startDate, isPracticeDaily: false,
         remainingMs: cp.remainingMs, wordCount: cp.foundWords.length,
@@ -1563,6 +1656,7 @@ export function createStorageManager(options = {}) {
       });
     },
     resolveDailyCheckpointOnLoad,
+    resolveActiveRunOnLoad,
     completeDailyRun: args => hasBackend && concurrentDailyPractice && activeDailyRun
       ? completeDailyRun(args) : transaction(() => completeDailyRun(args)),
     clearDailyCheckpoint: () => transaction(clearDailyCheckpoint),

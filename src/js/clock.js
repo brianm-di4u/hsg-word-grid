@@ -422,8 +422,9 @@ export class RoundClockScheduler {
       .sort((a, b) => a - b);
     this._nextRivalIndex = 0;
     while (
+      this._initialElapsedOffsetMs > 0 &&
       this._nextRivalIndex < this._rivalTimestampsMs.length &&
-      this._rivalTimestampsMs[this._nextRivalIndex] < this._initialElapsedOffsetMs
+      this._rivalTimestampsMs[this._nextRivalIndex] <= this._initialElapsedOffsetMs
     ) {
       this._nextRivalIndex++;
     }

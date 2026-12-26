@@ -1448,7 +1448,7 @@ export function createGameController(opts = {}) {
   let titleContId = null, titleDailyId = null;
   function titleResumeIds(today, nowMs) {
     const st = storage.getStatus(), d = storage.getDailyStatus(today);
-    const res = storage.getResumableActiveRun(today) || storage.getResumableRun(today, nowMs);
+    const res = storage.getResumableActiveRun(today, nowMs) || storage.getResumableRun(today, nowMs);
     const contId = !res ? 'none'
       : res.kind === 'active_run'
         ? `a:${res.attemptId}:${res.mode}:${res.ruleset}:${res.gridSize}:${res.activeRun?.boardSeed}:${res.lastSavedEpochMs}:${res.wordCount}`
@@ -2146,9 +2146,11 @@ export function createGameController(opts = {}) {
           input.setBoardState({ faces:R.board.faces, veinIndices:R.board.veinIndices, gridSize:R.gridSize, ruleset:R.ruleset, rotation:R.rotation, roundId: run.id });
         }
         if (opt.remainingMs === 0) {
-          R.active=true;
-          expireRound({ skipAutoCommit:true, immediateAssay:true, roundId: R.run.id });
-        } else beginActivePlay({ ...opt, admitted:true });
+          R.active = true;
+          R.midwayFired = true;
+          R.isLastLight = true;
+          expireRound({ skipAutoCommit: true, immediateAssay: true, roundId: R.run.id });
+        } else beginActivePlay({ ...opt, admitted: true });
         return getState();
       });
       return run.opening;
@@ -2287,16 +2289,18 @@ export function createGameController(opts = {}) {
     }
     showEmptyPreview();
     if (R.isPracticeDaily) showBackNote('Practice (Unranked) · No official score');
+    let persisted = null;
     if (R.mode === 'daily' && !R.isPracticeDaily && Number.isFinite(opt.remainingMs)) {
-      storage.flushDailyCheckpoint({ rotation:R.rotation, remainingMs: scheduler.getRemainingMs(), paused: false });
+      persisted = storage.flushDailyCheckpoint({ rotation: R.rotation, remainingMs: scheduler.getRemainingMs(), paused: false });
     } else if (!(R.mode === 'daily' && !R.isPracticeDaily)) {
-      saveCurrentActiveRun(false);
+      persisted = saveCurrentActiveRun(false);
     }
     if (!rel && (R.isLastLight || scheduler.getRemainingMs() <= getLastLightSec(R.durationSec) * 1000)) {
       R.isLastLight = true; rig.triggerLastLightEntry(untVeins());
     }
     syncHud(); syncAria(); renderer.requestRender();
     startHourglassTicker();
+    if (opt.awaitPersist && persisted?.then) return persisted.then(() => getState());
   }
 
   function continueSavedRun() {
@@ -2310,7 +2314,12 @@ export function createGameController(opts = {}) {
     }
     if (res.kind === 'daily_official') return openDailyFlow({});
     const ar = res.activeRun;
+    const rawAr = res.rawActiveRun || ar;
     if (!ar) return getState();
+    const rel = ar.mode === 'relaxed';
+    const fullMs = rel ? Infinity : ar.durationSec * 1000;
+    const resolvedRemMs = rel ? Infinity : Math.max(0, Number(ar.remainingMs) || 0);
+    const resolvedElapsedMs = rel ? (ar.elapsedMs || 0) : Math.max(0, fullMs - resolvedRemMs);
     const board = createBoardFromFaces(ar.faces, dict, {
       gridSize: ar.gridSize, ruleset: ar.ruleset, veinIndices: ar.veinIndices, allowAdjacentVeins: true,
       seed: ar.boardSeed, specimens: specData,
@@ -2318,29 +2327,47 @@ export function createGameController(opts = {}) {
     });
     rememberBoard(board, { persist: false });
     mountRound(
-      { mode: ar.mode, gridSize: ar.gridSize, ruleset: ar.ruleset, durationSec: ar.mode === 'relaxed' ? 0 : ar.durationSec, board, dailyDate: ar.dailyDate || null },
-      { savedTray: ar, rivalId: ar.rivalId || 'boone', isPracticeDaily: ar.mode === 'daily', resumeClaims: ar.claimedPaths, resumeWords: ar.foundWords },
+      { mode: ar.mode, gridSize: ar.gridSize, ruleset: ar.ruleset, durationSec: rel ? 0 : ar.durationSec, board, dailyDate: ar.dailyDate || null },
+      { savedTray: rawAr, rivalId: ar.rivalId || 'boone', isPracticeDaily: ar.mode === 'daily', resumeClaims: ar.claimedPaths, resumeWords: ar.foundWords },
     );
     R.rotation = ar.rotation || 0;
     R.orientationMode = ar.orientationMode || R.orientationMode;
     R.glintsLeft = ar.glintsLeft;
     R.glintCube = ar.glintCube;
     R.glintLen = ar.glintLen;
-    R.midwayFired = Boolean(ar.midwayFired);
-    R.isLastLight = Boolean(ar.isLastLight);
+    R.midwayFired = !rel && (Boolean(ar.midwayFired) || resolvedRemMs <= fullMs / 2 || (Number.isInteger(R.rankInfo?.rankIndex) && R.rankInfo.rankIndex >= 1));
+    R.isLastLight = !rel && (Boolean(ar.isLastLight) || resolvedRemMs <= getLastLightSec(R.durationSec) * 1000);
     if (R.mode === 'rival' && R.rivalPlan) {
-      R.rivalClaims = getRivalClaimsUpTo(R.rivalPlan, ar.elapsedMs || 0).claimsFiled;
+      R.rivalClaims = getRivalClaimsUpTo(R.rivalPlan, resolvedElapsedMs).claimsFiled;
     }
     renderer.setBoard({
       faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset,
       dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed, rotation: R.rotation,
       cubeOrientations: R.board.cubeOrientations, cubeFaces: R.board.cubeFaces, orientationMode: R.orientationMode,
     });
-    renderer.setState({ glintCellIndex: R.mode === 'relaxed' ? R.glintCube : -1, orientationMode: R.orientationMode });
+    renderer.setState({ glintCellIndex: rel ? R.glintCube : -1, orientationMode: R.orientationMode });
     rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: R.rotation });
     input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: R.rotation, roundId: R.run.id });
-    beginActivePlay({ skipVeil: true, remainingMs: ar.mode === 'relaxed' ? undefined : ar.remainingMs });
-    return getState();
+    if (!rel && (res.expired || resolvedRemMs <= 0)) {
+      R.active = true;
+      R.manualPaused = false;
+      R.midwayFired = true;
+      R.isLastLight = true;
+      if (R.mode === 'rival' && R.rivalPlan) {
+        R.rivalClaims = getRivalClaimsUpTo(R.rivalPlan, fullMs).claimsFiled;
+      }
+      scheduler.start({
+        untimed: false,
+        durationMs: fullMs,
+        initialElapsedMs: fullMs,
+        rivalTimestampsMs: R.rivalPlan ? R.rivalPlan.claims.map((c) => c.foundAtMs) : [],
+        onExpire: () => {},
+      });
+      const settled = expireRound({ skipAutoCommit: true, immediateAssay: true, roundId: R.run.id });
+      return settled?.then ? settled : getState();
+    }
+    const resPlay = beginActivePlay({ skipVeil: true, remainingMs: rel ? undefined : resolvedRemMs, awaitPersist: true });
+    return resPlay?.then ? resPlay : getState();
   }
 
   function startMode(cfg = {}) {

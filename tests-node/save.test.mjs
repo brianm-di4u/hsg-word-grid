@@ -640,8 +640,15 @@ test('W6-S6-01: canonical schema uses hsg_word_grid_save_v1, all Section 3B fiel
   const resRun = runMgr.getResumableRun('2026-12-04', 1764700050000);
   assert.equal(resRun.kind, 'active_run');
   assert.equal(resRun.mode, 'solo');
-  assert.equal(resRun.remainingMs, 95000, 'Solo refresh preserves remaining clock');
+  assert.equal(resRun.remainingMs, 45000, 'W6-S3-06: unpaused Solo debits 50s elapsed absence (95000 -> 45000)');
   assert.equal(resRun.wordCount, 1);
+  // Paused Solo retains exact remaining clock across the same 50s interval
+  const savedPaused = runMgr.saveActiveRun(
+    { ...saved.activeRun, paused: true, lastSavedEpochMs: 1764700000000 },
+    { nowEpochMs: 1764700000000, expected: saved.activeRun },
+  );
+  assert.equal(savedPaused.persisted, true);
+  assert.equal(runMgr.getResumableRun('2026-12-04', 1764700050000).remainingMs, 95000, 'Paused Solo retains exact 95000ms');
   runMgr.clearActiveRun();
   assert.equal(runMgr.getResumableRun('2026-12-04', 1764700050000), null);
 });
