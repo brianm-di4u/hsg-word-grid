@@ -2286,14 +2286,19 @@ export function createGameController(opts = {}) {
       };
       const tRes = renderer.startTumble({
         seed: R.board.baseSeed,
+        rotation: R.rotation,
         motionProfile: getMotion(),
         onComplete: onSettled,
       });
       if (tRes.durationMs > 0) {
         scheduler.pause();
         audio.playCue('tray_tumble', {
+          primaryContacts: tRes.primaryContacts,
+          reboundContacts: tRes.reboundContacts,
           landingTimestampsMs: tRes.landingTimestampsMs,
           bounce2TimestampsMs: tRes.bounce2TimestampsMs,
+          rotation: R.rotation,
+          gridSize: R.gridSize,
           ruleset: R.ruleset,
           durationMs: tRes.durationMs,
           seed: R.board.baseSeed,

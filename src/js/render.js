@@ -9,6 +9,7 @@ import {
   KINEMATICS,
   MICRO_ANATOMY,
   RENDER_BUDGETS,
+  buildTumbleContactPlan,
   getEffectiveDpr,
 } from './config.js';
 import {
@@ -583,22 +584,28 @@ export function create25DTumblePlan(opts = {}) {
     });
   }
 
-  rawLandings.sort((a, b) => a - b);
-  rawBounce2.sort((a, b) => a - b);
-  const pickSpan = (arr, cap) => {
-    const out = [];
-    if (arr.length <= cap) {
-      for (let k = 0; k < arr.length; k++) out.push(arr[k]);
-    } else {
-      for (let j = 0; j < cap; j++) {
-        const idx = Math.round((j * (arr.length - 1)) / (cap - 1));
-        out.push(arr[idx]);
-      }
-    }
-    return out;
-  };
-  const landingTimestampsMs = pickSpan(rawLandings, 8);
-  const bounce2TimestampsMs = pickSpan(rawBounce2, 6);
+  const contactInputs = cubes.map((c, idx) => {
+    const row = Math.floor(idx / gridSize);
+    const col = idx % gridSize;
+    const energy = clamp(0.56 + ((c.peakLiftRatio - 0.45) / 0.30) * 0.38, 0.52, 0.96);
+    const reboundEnergy = clamp(energy * 0.48, 0.24, 0.48);
+    return {
+      cellIndex: idx,
+      row,
+      col,
+      primaryMs: c.landMs,
+      reboundMs: c.bounce2AtMs,
+      settleMs: c.settleMs,
+      energy,
+      reboundEnergy,
+    };
+  });
+  const contacts = buildTumbleContactPlan(contactInputs, {
+    gridSize,
+    rotation: opts.rotation ?? 0,
+    maxPrimary: 8,
+    maxRebound: 6,
+  });
 
   return Object.freeze({
     gridSize,
@@ -606,8 +613,14 @@ export function create25DTumblePlan(opts = {}) {
     durationMs,
     lidOpenEndMs,
     cubes,
-    landingTimestampsMs,
-    bounce2TimestampsMs,
+    primaryContacts: contacts.primaryContacts,
+    reboundContacts: contacts.reboundContacts,
+    firstContactMs: contacts.firstContactMs,
+    lastFirstContactMs: contacts.lastFirstContactMs,
+    earliestReboundMs: contacts.earliestReboundMs,
+    latestReboundMs: contacts.latestReboundMs,
+    landingTimestampsMs: contacts.landingTimestampsMs,
+    bounce2TimestampsMs: contacts.bounce2TimestampsMs,
   });
 }
 
@@ -5236,12 +5249,23 @@ export function createTrayRenderer(options = {}) {
       seed: opts.seed !== undefined ? opts.seed : board.seed,
       veinIndices: board.veinIndices,
       ruleset: board.ruleset,
+      rotation: opts.rotation !== undefined ? opts.rotation : getCurrentRotation(),
       durationMs: opts.durationMs || TUMBLE_25D_DURATION_MS,
     });
     tumble.plan = tumblePlan;
     tumble.durationMs = tumblePlan.durationMs;
     tumble.completeFired = false;
     tumblePhaseTracker.begin(tumblePlan, clock.now());
+
+    const contactPayload = {
+      primaryContacts: [...(tumblePlan.primaryContacts || [])],
+      reboundContacts: [...(tumblePlan.reboundContacts || [])],
+      firstContactMs: tumblePlan.firstContactMs,
+      lastFirstContactMs: tumblePlan.lastFirstContactMs,
+      earliestReboundMs: tumblePlan.earliestReboundMs,
+      landingTimestampsMs: [...tumblePlan.landingTimestampsMs],
+      bounce2TimestampsMs: [...(tumblePlan.bounce2TimestampsMs || [])],
+    };
 
     const reduced = (opts.motionProfile || viewState.motionProfile) === 'reduced' || Boolean(opts.instant);
     if (reduced) {
@@ -5256,14 +5280,12 @@ export function createTrayRenderer(options = {}) {
         opts.onComplete({
           skipped: false,
           instant: true,
-          landingTimestampsMs: [...tumblePlan.landingTimestampsMs],
-          bounce2TimestampsMs: [...(tumblePlan.bounce2TimestampsMs || [])],
+          ...contactPayload,
         });
       }
       return {
         durationMs: 0,
-        landingTimestampsMs: [...tumblePlan.landingTimestampsMs],
-        bounce2TimestampsMs: [...(tumblePlan.bounce2TimestampsMs || [])],
+        ...contactPayload,
       };
     }
 
@@ -5273,8 +5295,7 @@ export function createTrayRenderer(options = {}) {
     requestRender();
     return {
       durationMs: tumblePlan.durationMs,
-      landingTimestampsMs: [...tumblePlan.landingTimestampsMs],
-      bounce2TimestampsMs: [...(tumblePlan.bounce2TimestampsMs || [])],
+      ...contactPayload,
     };
   }
 

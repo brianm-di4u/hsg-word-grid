@@ -2,7 +2,7 @@
 // Authoritative spec: WF-4 §4, WF-6 ERR-01/ERR-07/§3C, CD-WF4-08..12, CD-WF6-06, OQ-WF6-07.
 // Pure ESM compatible with shared/tools/inline.mjs (no export *, no export let, zero Math.random).
 
-import { AUDIO, KINEMATICS, RIVALS } from './config.js';
+import { AUDIO, KINEMATICS, RIVALS, computeTumbleContactPan, selectEndpointPreservingSpan } from './config.js';
 import { createRng, deriveSeed } from './rng.js';
 import { gameClock } from './clock.js';
 
@@ -1378,8 +1378,8 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     return { bus: 'sfxUiBus', pitchRatio: j.f, gain: 0.16, pan: 0 };
   }
 
-  // 17. tray_tumble (3-phase physical wooden-tray letter-cube shaker rattle, cascade touchdowns,
-  //     secondary pocket bounces & optional Quartz Vein shimmer; 0 B samples, deterministic, cancelTumble-safe)
+  // 17. tray_tumble (3-phase physical wooden-tray letter-cube shaker rattle, contact-locked cascade touchdowns,
+  //     real diminishing pocket rebounds & optional Quartz Vein shimmer; 0 B samples, deterministic, cancelTumble-safe)
   if (id === 'tray_tumble') {
     const j = jitter(rng, 12);
     if (reduced) {
@@ -1387,17 +1387,61 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
       tone(235 * j.f, t, 1.5, 22, 16, 0.14 * j.g, 'triangle', { bus: 'gameplay', pan: -0.1, wetSend: 0.08 }, 155, 850);
       noiseHit(t + 0.012, 1, 16, 12, 0.14 * j.g, 'bandpass', 1850 * j.flt, 2.8, { bus: 'gameplay', pan: 0.08, wetSend: 0.08 }, null, j.off);
       noiseHit(t + 0.042, 1, 14, 10, 0.10 * j.g, 'bandpass', 2600 * j.flt, 3.4, { bus: 'gameplay', pan: -0.05, wetSend: 0.06 }, null, j.off + 0.2);
-      return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.16, pan: 0, maxLandingMs: 50, veinChimeDelayMs: 0 };
+      return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.16, pan: 0, firstLandingMs: 0, maxLandingMs: 50, veinChimeDelayMs: 0, primaryContacts: [], reboundContacts: [] };
     }
 
-    const rawTs = (Array.isArray(opts.landingTimestampsMs) && opts.landingTimestampsMs.length
-      ? opts.landingTimestampsMs.slice(0, AUDIO.maxTumbleClatterVoices)
-      : [332, 358, 384, 410, 436, 462, 488, 512]
-    ).map((v) => Math.max(0, Number(v) || 0)).sort((a, b) => a - b);
+    const rot = ((Math.floor(Number(opts.rotation) || 0) % 4) + 4) % 4;
+    const gridSize = opts.gridSize === 5 ? 5 : 4;
+    const denom = Math.max(1, gridSize - 1);
+    const resolveContactPan = (entry, fallbackIdx, fallbackLen, maxPan) => {
+      if (entry && Number.isFinite(entry.normX) && Number.isFinite(entry.normY)) {
+        return computeTumbleContactPan(entry.normX, entry.normY, rot, maxPan);
+      }
+      if (entry && Number.isInteger(entry.row) && Number.isInteger(entry.col)) {
+        const nx = (entry.col / denom) * 2 - 1;
+        const ny = (entry.row / denom) * 2 - 1;
+        return computeTumbleContactPan(nx, ny, rot, maxPan);
+      }
+      if (entry && Number.isInteger(entry.cellIndex) && entry.cellIndex >= 0) {
+        const r = Math.floor(entry.cellIndex / gridSize);
+        const c = entry.cellIndex % gridSize;
+        return computeTumbleContactPan((c / denom) * 2 - 1, (r / denom) * 2 - 1, rot, maxPan);
+      }
+      if (entry && Number.isFinite(entry.pan)) {
+        return Math.max(-maxPan, Math.min(maxPan, entry.pan));
+      }
+      return ((fallbackIdx / Math.max(1, fallbackLen - 1)) * 2 - 1) * maxPan;
+    };
 
-    const firstLandingMs = rawTs[0] || 0;
-    const maxLandingMs = rawTs[rawTs.length - 1] || 0;
-    const tumbleRng = createRng(deriveSeed(opts.seed ?? 20261204, 'tray_shaker', rawTs.length, Math.round(maxLandingMs)));
+    let primaryList;
+    if (Array.isArray(opts.primaryContacts) && opts.primaryContacts.length) {
+      const sorted = opts.primaryContacts
+        .filter((c) => c && Number.isFinite(c.timeMs) && c.timeMs >= 0)
+        .sort((a, b) => a.timeMs - b.timeMs);
+      const capped = selectEndpointPreservingSpan(sorted, AUDIO.maxTumbleClatterVoices);
+      primaryList = capped.map((c, idx) => ({
+        timeMs: Math.max(0, Number(c.timeMs) || 0),
+        cellIndex: Number.isInteger(c.cellIndex) ? c.cellIndex : idx,
+        energy: Math.max(0.48, Math.min(1.0, Number(c.energy) || 0.85)),
+        pan: resolveContactPan(c, idx, capped.length, 0.44),
+      }));
+    } else {
+      const rawSorted = (Array.isArray(opts.landingTimestampsMs) && opts.landingTimestampsMs.length
+        ? opts.landingTimestampsMs
+        : [332, 358, 384, 410, 436, 462, 488, 512]
+      ).map((v) => Math.max(0, Number(v) || 0)).sort((a, b) => a - b);
+      const cappedTs = selectEndpointPreservingSpan(rawSorted, AUDIO.maxTumbleClatterVoices);
+      primaryList = cappedTs.map((ms, idx) => ({
+        timeMs: ms,
+        cellIndex: idx,
+        energy: Math.max(0.55, Math.min(1.0, 0.82 + 0.18 * (1 - idx / Math.max(1, cappedTs.length)))),
+        pan: resolveContactPan(null, idx, cappedTs.length, 0.38),
+      }));
+    }
+
+    const firstLandingMs = primaryList[0]?.timeMs || 0;
+    const maxLandingMs = primaryList[primaryList.length - 1]?.timeMs || 0;
+    const tumbleRng = createRng(deriveSeed(opts.seed ?? 20261204, 'tray_shaker', primaryList.length, Math.round(maxLandingMs)));
 
     const cubeClack = (atSec, energy, panVal) => {
       const cj = jitter(tumbleRng, 22, 0.12, 0.16, 0.14);
@@ -1415,10 +1459,9 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
       noiseHit(atSec, 1.0, (16 + tumbleRng.next() * 12) * wj.dec, 16, 0.52 * energy * wj.g, 'bandpass', slapHz, 2.8 + tumbleRng.next() * 1.1, { bus: 'gameplay', pan: panVal, wetSend: 0.11 }, null, wj.off);
     };
 
-    // Phase 1: Covered wooden tray double-shake rattle (0 .. firstLandingMs - 30 ms)
-    const shakeSpanMs = Math.max(0, firstLandingMs - 28);
+    // Phase 1: Covered wooden tray double-shake rattle strictly before first touchdown (0 .. firstLandingMs - 30 ms)
+    const shakeSpanMs = Math.max(0, firstLandingMs - 30);
     if (shakeSpanMs >= 90) {
-      // Two rhythmic back-and-forth shake surges (left wall -> right wall)
       const stroke1End = shakeSpanMs * 0.46;
       const stroke2Start = shakeSpanMs * 0.52;
       const stroke2End = shakeSpanMs * 0.94;
@@ -1428,13 +1471,11 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
       ];
       for (let sIdx = 0; sIdx < strokeDefs.length; sIdx++) {
         const st = strokeDefs[sIdx];
-        // Mitered cedar tray wall knock near each reversal peak
         const knockMs = st.startMs + (st.endMs - st.startMs) * 0.34;
         cedarKnock(t + knockMs / 1000, st.energy * 0.92, st.panStart * 0.85);
         if (st.endMs - st.startMs > 85) {
           cedarKnock(t + (st.endMs - 14) / 1000, st.energy * 0.72, st.panEnd * 0.8);
         }
-        // Clustered hard cube-on-cube collisions across the shake sweep
         for (let k = 0; k < st.count; k++) {
           const frac = k / Math.max(1, st.count - 1);
           const jitterMs = (tumbleRng.next() - 0.5) * 14;
@@ -1448,44 +1489,79 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
       noiseHit(t + (shakeSpanMs * 0.82) / 1000, 10, 48, 28, 0.08, 'bandpass', 620, 1.8, { bus: 'gameplay', pan: 0, wetSend: 0.08 }, 980, tumbleRng.next());
     }
 
-    // Phase 2: Primary cascade touchdowns locked to visual cube landingTimestampsMs
-    for (let i = 0; i < rawTs.length; i++) {
-      const at = t + rawTs[i] / 1000;
-      const cp = ((i / Math.max(1, rawTs.length - 1)) * 2 - 1) * 0.38;
-      const landEnergy = 0.82 + 0.18 * (1 - i / Math.max(1, rawTs.length));
-      cedarKnock(at, landEnergy * 0.86, cp);
-      cubeClack(at + 0.002, landEnergy * 0.95, cp);
-      // Staggered neighbor-cube jostle clack
-      if (i % 2 === 0) {
-        cubeClack(at + (0.011 + tumbleRng.next() * 0.012), landEnergy * 0.52, cp * 0.75);
+    // Phase 2: Primary cascade touchdowns bound directly to supported contact groups (<=8 incl. first & last, position-panned)
+    for (let i = 0; i < primaryList.length; i++) {
+      const c = primaryList[i];
+      const at = t + c.timeMs / 1000;
+      cedarKnock(at, c.energy * 0.86, c.pan);
+      cubeClack(at + 0.002, c.energy * 0.95, c.pan);
+    }
+
+    // Phase 3: Secondary diminishing pocket rebounds strictly at real return timestamps (W4-S5-07 / W6-S5-04)
+    let reboundList = [];
+    if (Array.isArray(opts.reboundContacts) && opts.reboundContacts.length) {
+      const sortedR = opts.reboundContacts
+        .filter((r) => r && Number.isFinite(r.timeMs) && r.timeMs >= firstLandingMs)
+        .sort((a, b) => a.timeMs - b.timeMs);
+      const cappedR = selectEndpointPreservingSpan(sortedR, 6);
+      reboundList = cappedR.map((r, idx) => ({
+        timeMs: Math.max(firstLandingMs, Number(r.timeMs) || firstLandingMs),
+        cellIndex: Number.isInteger(r.cellIndex) ? r.cellIndex : idx,
+        energy: Math.max(0.20, Math.min(0.52, Number(r.energy) || Math.max(0.20, 0.48 - idx * 0.055))),
+        pan: resolveContactPan(r, idx, cappedR.length, 0.36),
+      }));
+    } else if (Array.isArray(opts.bounce2TimestampsMs) && opts.bounce2TimestampsMs.length) {
+      const sortedB2 = opts.bounce2TimestampsMs
+        .filter((v) => Number.isFinite(v) && v >= firstLandingMs)
+        .sort((a, b) => a - b);
+      const cappedB2 = selectEndpointPreservingSpan(sortedB2, 6);
+      reboundList = cappedB2.map((ms, idx) => ({
+        timeMs: ms,
+        cellIndex: idx,
+        energy: Math.max(0.20, 0.48 - idx * 0.055),
+        pan: resolveContactPan(null, idx, cappedB2.length, 0.30),
+      }));
+    } else {
+      // Legacy fallback when caller supplies only bare landingTimestampsMs: anchor strictly AFTER maxLandingMs
+      const fallbackSteps = Math.min(4, primaryList.length);
+      for (let i = 0; i < fallbackSteps; i++) {
+        const src = primaryList[Math.min(primaryList.length - 1, Math.round((i * (primaryList.length - 1)) / Math.max(1, fallbackSteps - 1)))];
+        reboundList.push({
+          timeMs: maxLandingMs + 56 + i * 22,
+          cellIndex: src.cellIndex,
+          energy: Math.max(0.20, 0.44 - i * 0.065),
+          pan: src.pan * 0.85,
+        });
       }
     }
 
-    // Phase 3: Secondary micro-bounces & wooden pocket settle taps anchored on actual bounce2TimestampsMs (W3-S5-03)
-    const rawBounce2 = Array.isArray(opts.bounce2TimestampsMs) && opts.bounce2TimestampsMs.length
-      ? opts.bounce2TimestampsMs.filter((v) => Number.isFinite(v) && v >= 0).sort((a, b) => a - b)
-      : null;
-    const settleSteps = rawBounce2 ? Math.min(6, rawBounce2.length) : Math.min(6, rawTs.length);
-    for (let i = 0; i < settleSteps; i++) {
-      const baseIdx = Math.min(rawTs.length - 1, Math.round((i * (rawTs.length - 1)) / Math.max(1, settleSteps - 1)));
-      const hitMs = rawBounce2
-        ? rawBounce2[Math.min(rawBounce2.length - 1, i)]
-        : rawTs[baseIdx] + 56 + i * 13 + tumbleRng.next() * 14;
-      const at = t + hitMs / 1000;
-      const fade = Math.max(0.20, 0.52 - i * 0.065);
-      const cp = ((baseIdx / Math.max(1, rawTs.length - 1)) * 2 - 1) * 0.30;
-      cubeClack(at, fade, cp);
-      if (i >= settleSteps - 2) {
-        // Final wooden pocket seating tap
-        noiseHit(at + 0.004, 1, 11, 9, 0.09 * fade, 'bandpass', 680 + i * 45, 3.4, { bus: 'gameplay', pan: cp, wetSend: 0.06 }, null, tumbleRng.next());
+    for (let i = 0; i < reboundList.length; i++) {
+      const r = reboundList[i];
+      const at = t + r.timeMs / 1000;
+      cubeClack(at, r.energy, r.pan);
+      if (i >= reboundList.length - 2) {
+        noiseHit(at + 0.004, 1, 11, 9, 0.09 * r.energy, 'bandpass', 680 + i * 45, 3.4, { bus: 'gameplay', pan: r.pan, wetSend: 0.06 }, null, tumbleRng.next());
       }
     }
 
-    const veinChimeDelayMs = maxLandingMs + 60;
-    if (opts.ruleset !== 'classic') {
+    const earliestReboundMs = reboundList.length ? reboundList[0].timeMs : maxLandingMs;
+    const isClassic = opts.ruleset === 'classic';
+    const veinChimeDelayMs = isClassic ? 0 : maxLandingMs + 60;
+    if (!isClassic) {
       quartzPing(98, t + veinChimeDelayMs / 1000, 4, 95, 90, 0.09, { bus: 'gameplay', wetSend: 0.20 });
     }
-    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.24, pan: 0, maxLandingMs, veinChimeDelayMs };
+    return {
+      bus: 'sfxGameplayBus',
+      pitchRatio: j.f,
+      gain: 0.24,
+      pan: 0,
+      firstLandingMs,
+      maxLandingMs,
+      earliestReboundMs,
+      veinChimeDelayMs,
+      primaryContacts: primaryList,
+      reboundContacts: reboundList,
+    };
   }
 
   // W6-S5-04: Crisp 30ms cedar-settle click played when skipping an active tumble

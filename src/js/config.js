@@ -754,6 +754,164 @@ export function resolveGraphicsQualityPlan(opts = {}) {
   });
 }
 
+export function computeTumbleContactPan(normX = 0, normY = 0, rotation = 0, maxPan = 0.44) {
+  const rot = ((Math.floor(Number(rotation) || 0) % 4) + 4) % 4;
+  const nx = Math.max(-1, Math.min(1, Number(normX) || 0));
+  const ny = Math.max(-1, Math.min(1, Number(normY) || 0));
+  const viewX = rot === 1 ? -ny : rot === 2 ? -nx : rot === 3 ? ny : nx;
+  const lim = Math.max(0, Math.min(0.85, Number(maxPan) || 0.44));
+  return Math.max(-lim, Math.min(lim, viewX * lim));
+}
+
+export function selectEndpointPreservingSpan(sortedValues, cap = 8) {
+  const arr = Array.isArray(sortedValues) ? sortedValues : [];
+  const limit = Math.max(1, Math.floor(Number(cap) || 8));
+  if (arr.length <= limit) return [...arr];
+  if (limit === 1) return [arr[0]];
+  const out = [];
+  for (let j = 0; j < limit; j++) {
+    const idx = Math.round((j * (arr.length - 1)) / (limit - 1));
+    out.push(arr[idx]);
+  }
+  out[0] = arr[0];
+  out[out.length - 1] = arr[arr.length - 1];
+  return out;
+}
+
+function clusterContactEvents(sortedEvents, cap, { gridSize, rotation, lockEndpoints = true, minEnergy = 0.48, maxEnergy = 1.0 } = {}) {
+  const n = sortedEvents.length;
+  if (n === 0) return [];
+  const clusters = sortedEvents.map((ev) => ({
+    items: [ev],
+    minT: ev.timeMs,
+    maxT: ev.timeMs,
+  }));
+  const limit = Math.max(1, Math.floor(Number(cap) || 8));
+  while (clusters.length > limit) {
+    let bestIdx = 0;
+    let bestSpan = Infinity;
+    for (let k = 0; k < clusters.length - 1; k++) {
+      // Keep earliest & latest endpoints isolated when possible so endpoint cells/times stay exact
+      if (lockEndpoints && clusters.length > limit + 1 && (k === 0 || k === clusters.length - 2)) continue;
+      const span = clusters[k + 1].maxT - clusters[k].minT;
+      if (span < bestSpan) {
+        bestSpan = span;
+        bestIdx = k;
+      }
+    }
+    const left = clusters[bestIdx];
+    const right = clusters[bestIdx + 1];
+    left.items = left.items.concat(right.items);
+    left.maxT = right.maxT;
+    clusters.splice(bestIdx + 1, 1);
+  }
+  const denom = Math.max(1, gridSize - 1);
+  return clusters.map((cl, idx) => {
+    let wSum = 0;
+    let tSum = 0;
+    let xSum = 0;
+    let ySum = 0;
+    let rebMin = Infinity;
+    let best = cl.items[0];
+    const cells = [];
+    for (let j = 0; j < cl.items.length; j++) {
+      const it = cl.items[j];
+      const w = Math.max(0.1, Number(it.energy) || 0.5);
+      wSum += w;
+      tSum += it.timeMs * w;
+      xSum += it.normX * w;
+      ySum += it.normY * w;
+      if (Number.isFinite(it.reboundMs) && it.reboundMs < rebMin) rebMin = it.reboundMs;
+      if (w > (Number(best.energy) || 0)) best = it;
+      cells.push(it.cellIndex);
+    }
+    const isFirst = lockEndpoints && idx === 0;
+    const isLast = lockEndpoints && idx === clusters.length - 1;
+    const anchor = isFirst ? cl.items[0] : isLast ? cl.items[cl.items.length - 1] : best;
+    const timeMs = isFirst
+      ? cl.items[0].timeMs
+      : isLast
+        ? cl.items[cl.items.length - 1].timeMs
+        : Math.round(tSum / wSum);
+    const normX = (isFirst || isLast) && cl.items.length === 1
+      ? anchor.normX
+      : Math.max(-1, Math.min(1, xSum / wSum));
+    const normY = (isFirst || isLast) && cl.items.length === 1
+      ? anchor.normY
+      : Math.max(-1, Math.min(1, ySum / wSum));
+    const baseE = Math.max(...cl.items.map((it) => Number(it.energy) || minEnergy));
+    const boost = cl.items.length > 1 ? Math.min(0.10, (cl.items.length - 1) * 0.03) : 0;
+    const energy = Math.max(minEnergy, Math.min(maxEnergy, baseE + boost));
+    const row = Math.floor(anchor.cellIndex / gridSize);
+    const col = anchor.cellIndex % gridSize;
+    const exactNormX = cl.items.length === 1 ? ((col / denom) * 2 - 1) : normX;
+    const exactNormY = cl.items.length === 1 ? ((row / denom) * 2 - 1) : normY;
+    return Object.freeze({
+      cellIndex: anchor.cellIndex,
+      cells: Object.freeze(cells),
+      row,
+      col,
+      normX: exactNormX,
+      normY: exactNormY,
+      pan: computeTumbleContactPan(exactNormX, exactNormY, rotation),
+      timeMs,
+      reboundMs: Number.isFinite(rebMin) ? rebMin : undefined,
+      energy: +energy.toFixed(4),
+    });
+  });
+}
+
+export function buildTumbleContactPlan(rawItems, opts = {}) {
+  const gridSize = opts.gridSize === 5 ? 5 : 4;
+  const rotation = ((Math.floor(Number(opts.rotation) || 0) % 4) + 4) % 4;
+  const maxPrimary = Math.max(1, Math.min(AUDIO.maxTumbleClatterVoices, Math.floor(Number(opts.maxPrimary) || AUDIO.maxTumbleClatterVoices)));
+  const maxRebound = Math.max(1, Math.min(6, Math.floor(Number(opts.maxRebound) || 6)));
+  const denom = Math.max(1, gridSize - 1);
+
+  const primaryInputs = [];
+  const reboundInputs = [];
+  for (let i = 0; i < rawItems.length; i++) {
+    const it = rawItems[i];
+    const cellIndex = Number.isInteger(it.cellIndex) ? it.cellIndex : i;
+    const row = Number.isInteger(it.row) ? it.row : Math.floor(cellIndex / gridSize);
+    const col = Number.isInteger(it.col) ? it.col : (cellIndex % gridSize);
+    const normX = (col / denom) * 2 - 1;
+    const normY = (row / denom) * 2 - 1;
+    const primaryMs = Math.max(0, Math.round(Number(it.primaryMs) || 0));
+    const reboundMs = Math.max(primaryMs + 1, Math.round(Number(it.reboundMs) || (primaryMs + 90)));
+    const energy = Math.max(0.48, Math.min(1.0, Number(it.energy) || 0.78));
+    const reboundEnergy = Math.max(0.22, Math.min(0.52, Number(it.reboundEnergy) || (energy * 0.48)));
+    primaryInputs.push({ cellIndex, row, col, normX, normY, timeMs: primaryMs, reboundMs, energy });
+    reboundInputs.push({ cellIndex, row, col, normX, normY, timeMs: reboundMs, energy: reboundEnergy });
+  }
+  primaryInputs.sort((a, b) => (a.timeMs - b.timeMs) || (a.cellIndex - b.cellIndex));
+  reboundInputs.sort((a, b) => (a.timeMs - b.timeMs) || (a.cellIndex - b.cellIndex));
+
+  const primaryContacts = Object.freeze(clusterContactEvents(primaryInputs, maxPrimary, {
+    gridSize, rotation, lockEndpoints: true, minEnergy: 0.48, maxEnergy: 1.0,
+  }));
+  const reboundContacts = Object.freeze(clusterContactEvents(reboundInputs, maxRebound, {
+    gridSize, rotation, lockEndpoints: true, minEnergy: 0.22, maxEnergy: 0.52,
+  }));
+  const landingTimestampsMs = primaryContacts.map((c) => c.timeMs);
+  const bounce2TimestampsMs = reboundContacts.map((c) => c.timeMs);
+  const firstContactMs = primaryInputs.length ? primaryInputs[0].timeMs : 0;
+  const lastFirstContactMs = primaryInputs.length ? primaryInputs[primaryInputs.length - 1].timeMs : 0;
+  const earliestReboundMs = reboundInputs.length ? reboundInputs[0].timeMs : lastFirstContactMs;
+  const latestReboundMs = reboundInputs.length ? reboundInputs[reboundInputs.length - 1].timeMs : earliestReboundMs;
+
+  return {
+    primaryContacts,
+    reboundContacts,
+    landingTimestampsMs,
+    bounce2TimestampsMs,
+    firstContactMs,
+    lastFirstContactMs,
+    earliestReboundMs,
+    latestReboundMs,
+  };
+}
+
 export const CONFIG = deepFreeze({
   GAME_META,
   RENDER_BUDGETS,

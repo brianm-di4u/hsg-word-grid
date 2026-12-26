@@ -10,6 +10,7 @@ import {
   MICRO_ANATOMY,
   PARTICLES,
   RENDER_BUDGETS,
+  buildTumbleContactPlan,
   getEffectiveDpr,
 } from './config.js';
 import { computeTrayLayout } from './render.js';
@@ -2339,27 +2340,29 @@ export function createTumblePlan(opts = {}) {
     if (!anyAdjusted) break;
   }
 
-  for (let i = 0; i < count; i++) {
-    rawLandings.push(cubes[i].bounce1AtMs);
-    rawBounce2.push(cubes[i].bounce2AtMs);
-  }
-  rawLandings.sort((a, b) => a - b);
-  rawBounce2.sort((a, b) => a - b);
-  const maxClatters = 8;
-  const pickSpan = (arr, cap) => {
-    const out = [];
-    if (arr.length <= cap) {
-      for (let k = 0; k < arr.length; k++) out.push(arr[k]);
-    } else {
-      for (let j = 0; j < cap; j++) {
-        const idx = Math.round((j * (arr.length - 1)) / (cap - 1));
-        out.push(arr[idx]);
-      }
-    }
-    return out;
-  };
-  const landingTimestampsMs = pickSpan(rawLandings, maxClatters);
-  const bounce2TimestampsMs = pickSpan(rawBounce2, 6);
+  const maxApex = Math.max(0.5, ...cubes.map((c) => c.flightApexClear || 0.5));
+  const contactInputs = cubes.map((c, idx) => {
+    const row = Math.floor(idx / gridSize);
+    const col = idx % gridSize;
+    const energy = clamp(0.56 + (c.flightApexClear / maxApex) * 0.40, 0.52, 0.98);
+    const reboundEnergy = clamp(0.24 + (c.bounce1Clear / 0.25) * 0.24, 0.22, 0.50);
+    return {
+      cellIndex: idx,
+      row,
+      col,
+      primaryMs: c.bounce1AtMs,
+      reboundMs: c.bounce2AtMs,
+      settleMs: c.settleAtMs,
+      energy,
+      reboundEnergy,
+    };
+  });
+  const contacts = buildTumbleContactPlan(contactInputs, {
+    gridSize,
+    rotation: opts.rotation ?? 0,
+    maxPrimary: 8,
+    maxRebound: 6,
+  });
 
   return {
     gridSize,
@@ -2369,8 +2372,14 @@ export function createTumblePlan(opts = {}) {
     maxScatter,
     minClearance: minSep,
     cubes,
-    landingTimestampsMs,
-    bounce2TimestampsMs,
+    primaryContacts: contacts.primaryContacts,
+    reboundContacts: contacts.reboundContacts,
+    firstContactMs: contacts.firstContactMs,
+    lastFirstContactMs: contacts.lastFirstContactMs,
+    earliestReboundMs: contacts.earliestReboundMs,
+    latestReboundMs: contacts.latestReboundMs,
+    landingTimestampsMs: contacts.landingTimestampsMs,
+    bounce2TimestampsMs: contacts.bounce2TimestampsMs,
   };
 }
 
@@ -7531,6 +7540,7 @@ export function createBoard3DRenderer(options = {}) {
       seed: opts.seed !== undefined ? opts.seed : state.seed,
       veinIndices: state.veinIndices,
       ruleset: state.ruleset,
+      rotation: opts.rotation !== undefined ? opts.rotation : state.rotation,
       durationMs: opts.durationMs || TUMBLE_3D_DURATION_MS,
       camera,
       topFrustumMargin: TUMBLE_CONSTRAINTS.topFrustumMargin,
@@ -7539,6 +7549,16 @@ export function createBoard3DRenderer(options = {}) {
     tumble.durationMs = plan.durationMs;
     tumble.completeFired = false;
     tumblePhaseTracker.begin(plan, clock.now());
+
+    const contactPayload = {
+      primaryContacts: [...(plan.primaryContacts || [])],
+      reboundContacts: [...(plan.reboundContacts || [])],
+      firstContactMs: plan.firstContactMs,
+      lastFirstContactMs: plan.lastFirstContactMs,
+      earliestReboundMs: plan.earliestReboundMs,
+      landingTimestampsMs: [...plan.landingTimestampsMs],
+      bounce2TimestampsMs: [...(plan.bounce2TimestampsMs || [])],
+    };
 
     const reduced = (opts.motionProfile || state.motionProfile) === 'reduced' || Boolean(opts.instant);
     if (reduced) {
@@ -7553,14 +7573,12 @@ export function createBoard3DRenderer(options = {}) {
         opts.onComplete({
           skipped: false,
           instant: true,
-          landingTimestampsMs: [...plan.landingTimestampsMs],
-          bounce2TimestampsMs: [...(plan.bounce2TimestampsMs || [])],
+          ...contactPayload,
         });
       }
       return {
         durationMs: 0,
-        landingTimestampsMs: [...plan.landingTimestampsMs],
-        bounce2TimestampsMs: [...(plan.bounce2TimestampsMs || [])],
+        ...contactPayload,
       };
     }
 
@@ -7570,8 +7588,7 @@ export function createBoard3DRenderer(options = {}) {
     requestRender();
     return {
       durationMs: plan.durationMs,
-      landingTimestampsMs: [...plan.landingTimestampsMs],
-      bounce2TimestampsMs: [...(plan.bounce2TimestampsMs || [])],
+      ...contactPayload,
     };
   }
 
