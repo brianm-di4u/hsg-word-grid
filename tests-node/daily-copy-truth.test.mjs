@@ -255,7 +255,7 @@ function makeFakeDom({ clipboardImpl = null, execCommandImpl = () => false, pare
   ];
   for (const id of ids) {
     const tag = id.startsWith('btn-') || id.startsWith('ftab-') ? 'button'
-      : id === 'daily-copy-fallback-text' ? 'textarea'
+      : id === 'daily-copy-fallback-text' ? 'pre'
       : 'div';
     const el = makeEl(tag, id);
     if (id === 'btn-copy-daily-label') el.textContent = 'Copy Daily Result';

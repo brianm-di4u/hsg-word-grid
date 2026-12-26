@@ -370,7 +370,7 @@ export function createSpecimenCaseController(o = {}) {
     const fb = $('daily-copy-fallback');
     if (fb) fb.setAttribute('hidden', '');
     const ta = $('daily-copy-fallback-text');
-    if (ta) ta.value = '';
+    if (ta) { ta.textContent = ''; if ('value' in ta) ta.value = ''; }
     if (restoreFocus) {
       const btn = $('btn-copy-daily');
       if (btn && !btn.disabled && !btn.hasAttribute?.('hidden')) btn.focus?.({ preventScroll: true });
@@ -391,7 +391,7 @@ export function createSpecimenCaseController(o = {}) {
     if (cpTimer !== null) { clk.clearTimeout(cpTimer); cpTimer = null; }
     if (res.ok) {
       if (fb) fb.setAttribute('hidden', '');
-      if (ta) ta.value = '';
+      if (ta) { ta.textContent = ''; if ('value' in ta) ta.value = ''; }
       if (lbl) {
         lbl.textContent = 'Copied Result!';
         cpTimer = clk.setTimeout(() => {
@@ -401,7 +401,7 @@ export function createSpecimenCaseController(o = {}) {
       }
     } else {
       if (lbl) lbl.textContent = 'Copy Failed · Retry';
-      if (ta) ta.value = text;
+      if (ta) { ta.textContent = text; if ('value' in ta) ta.value = text; }
       if (fb) {
         fb.removeAttribute('hidden');
         fb.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
@@ -419,8 +419,20 @@ export function createSpecimenCaseController(o = {}) {
       const ta = $('daily-copy-fallback-text');
       if (!ta) return;
       ta.focus?.({ preventScroll: true });
-      if (typeof ta.select === 'function') ta.select();
-      else ta.setSelectionRange?.(0, String(ta.value || '').length);
+      if (typeof ta.select === 'function') {
+        ta.select();
+      } else {
+        const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+        const sel = win?.getSelection?.();
+        if (sel && typeof doc.createRange === 'function') {
+          const range = doc.createRange();
+          range.selectNodeContents(ta);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        } else {
+          ta.setSelectionRange?.(0, String(ta.textContent || ta.value || '').length);
+        }
+      }
     });
     on($('btn-copy-daily-close'), 'click', () => resetDailyCopyUi({ restoreFocus: true }));
   }

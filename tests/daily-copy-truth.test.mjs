@@ -83,9 +83,9 @@ export const tests = [
         lbl: document.getElementById('btn-copy-daily-label').textContent.trim(),
         polite: document.getElementById('sr-live-polite').textContent.trim(),
         fallbackHidden: document.getElementById('daily-copy-fallback').hidden,
-        fallbackText: document.getElementById('daily-copy-fallback-text').value,
+        fallbackText: document.getElementById('daily-copy-fallback-text').textContent,
         activeId: document.activeElement?.id || '',
-        strayTextareas: Array.from(document.querySelectorAll('textarea')).filter((el) => el.id !== 'daily-copy-fallback-text').length,
+        strayTextareas: document.querySelectorAll('textarea').length,
         score: window.__game.getState().score,
       }));
       t.expect(!/copied/i.test(failState.lbl), `${t.viewport}: failed copy label must not say copied ("${failState.lbl}")`);
@@ -94,14 +94,19 @@ export const tests = [
       t.expect(/Practice \(Unranked\)/.test(failState.fallbackText), `${t.viewport}: fallback preserves Practice (Unranked) label`);
       t.expect(!/\bPINE\b|https?:\/\//i.test(failState.fallbackText) && !/\bQUARTZ\b/.test(failState.fallbackText), `${t.viewport}: fallback contains zero spoilers or URLs`);
       t.equal(failState.activeId, 'btn-copy-daily', `${t.viewport}: failed copy preserves focus on #btn-copy-daily`);
-      t.equal(failState.strayTextareas, 0, `${t.viewport}: zero abandoned temporary textareas after execCommand throw`);
+      t.equal(failState.strayTextareas, 0, `${t.viewport}: zero <textarea> elements remain in DOM (CD-WF5-12)`);
       t.equal(failState.score, 28, `${t.viewport}: score unchanged`);
 
       await t.shot(`w3-b05-daily-copy-fallback-${t.viewport}`, { wait: false });
 
       // 3. Select Text & Close restore focus to #btn-copy-daily
       await t.page.click('#btn-copy-daily-select');
-      t.equal(await t.page.evaluate(() => document.activeElement?.id || ''), 'daily-copy-fallback-text', `${t.viewport}: Select Text focuses fallback textarea`);
+      const selInfo = await t.page.evaluate(() => ({
+        activeId: document.activeElement?.id || '',
+        selectedText: String(window.getSelection?.() || ''),
+      }));
+      t.equal(selInfo.activeId, 'daily-copy-fallback-text', `${t.viewport}: Select Text focuses fallback text block`);
+      t.expect(/Practice \(Unranked\)/.test(selInfo.selectedText), `${t.viewport}: Select Text selects the full summary text`);
       await t.page.click('#btn-copy-daily-close');
       const afterClose = await t.page.evaluate(() => ({
         fallbackHidden: document.getElementById('daily-copy-fallback').hidden,
