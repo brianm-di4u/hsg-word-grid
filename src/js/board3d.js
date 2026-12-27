@@ -677,7 +677,7 @@ export function computeTargetCubeQuaternion(targetAngleDeg = 0) {
 }
 
 // ── 2B. Blender 5.2 Quantized Mesh Decoder (Z-up -> Three.js Y-up, Cached) ──
-const _decodedPieceCache = new Map();
+const _decodedPieceCache = new WeakMap();
 const BLENDER_CUBE_CANON_H = 0.62;
 const BLENDER_VEIN_COLLAR_SEAT_Z = 0.585; // seats collar skirt flush on upper bevel slope (0.542..0.620)
 const BLENDER_RIFFLE_CANON_W = 0.076;
@@ -714,15 +714,28 @@ function getMeshPieceNames() {
 // Decodes MESHES[name] from Blender Z-up (bx, by, bz) to Three.js Y-up (bx, bz, -by) [det=+1],
 // preserving split normals, mitred/planar UVs, and baked Uint8 RGB vertex-color crevice AO.
 export function decodePiece(name) {
-  if (_decodedPieceCache.has(name)) {
-    return _decodedPieceCache.get(name);
-  }
   const catalog = getMeshCatalog();
   const piece = catalog && catalog[name];
   if (!piece || !Array.isArray(piece.g)) {
     throw new Error(`Unknown Blender mesh piece: ${name}`);
   }
   const { lo, hi, g } = piece;
+  let byName = _decodedPieceCache.get(catalog);
+  if (byName) {
+    const hit = byName.get(name);
+    if (
+      hit
+      && hit.piece === piece
+      && hit.decoded.tris === piece.tris
+      && hit.decoded.lo[0] === lo[0] && hit.decoded.lo[1] === lo[1] && hit.decoded.lo[2] === lo[2]
+      && hit.decoded.hi[0] === hi[0] && hit.decoded.hi[1] === hi[1] && hit.decoded.hi[2] === hi[2]
+    ) {
+      return hit.decoded;
+    }
+  } else {
+    byName = new Map();
+    _decodedPieceCache.set(catalog, byName);
+  }
   const spanX = hi[0] - lo[0] || 1;
   const spanY = hi[1] - lo[1] || 1;
   const spanZ = hi[2] - lo[2] || 1;
@@ -795,7 +808,7 @@ export function decodePiece(name) {
     boundsMax: Object.freeze([hi[0], hi[2], -lo[1]]),
     groups: Object.freeze(groups),
   });
-  _decodedPieceCache.set(name, decoded);
+  byName.set(name, { piece, decoded });
   return decoded;
 }
 

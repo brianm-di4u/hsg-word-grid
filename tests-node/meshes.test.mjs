@@ -16,7 +16,14 @@ import { fileURLToPath } from 'node:url';
 import { MESHES, MESH_PIECE_NAMES } from '../src/js/pieces-mesh.js';
 import { ASSET_BUDGETS } from '../src/js/config.js';
 import { TRAY_3D_METRICS, decodePiece } from '../src/js/board3d.js';
-import { MESHES_DATA_REL, resolveBlenderBin, buildBlenderEnv } from '../tools/build-meshes.mjs';
+import {
+  MESHES_DATA_REL,
+  PIECES_MESH_REL,
+  buildMeshesDataSource,
+  compareMeshesMirror,
+  resolveBlenderBin,
+  buildBlenderEnv,
+} from '../tools/build-meshes.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -306,14 +313,23 @@ test('W6-BL-01: pieces-mesh.js ESM hygiene, byte budgets, OD-W6-01 limits & buil
   assert.ok(env.BLENDER_USER_RESOURCES && !path.resolve(env.BLENDER_USER_RESOURCES).startsWith(ROOT), 'BLENDER_USER_RESOURCES outside repo');
 });
 
-test('W6-S6-04: classic-script assets/meshes-data.js parity, LF hygiene, zero fetch/URLs, and decodePiece fallback', () => {
+test('W6-S6-04 / W3-S5-10: classic-script assets/meshes-data.js full deterministic emission parity, LF hygiene, zero fetch/URLs, and decodePiece catalog scoping', () => {
+  const piecesPath = path.join(ROOT, PIECES_MESH_REL);
   const dataPath = path.join(ROOT, MESHES_DATA_REL);
+  assert.equal(fs.existsSync(piecesPath), true, 'src/js/pieces-mesh.js exists');
   assert.equal(fs.existsSync(dataPath), true, 'assets/meshes-data.js exists');
+  const piecesSrc = fs.readFileSync(piecesPath, 'utf8');
   const raw = fs.readFileSync(dataPath, 'utf8');
   const code = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
   assert.equal(raw.includes('\r'), false, 'assets/meshes-data.js uses strict LF line endings');
   assert.equal(/https?:\/\//i.test(code), false, 'assets/meshes-data.js has zero http(s) URLs');
   assert.equal(/\bfetch\s*\(/.test(code), false, 'assets/meshes-data.js has zero fetch() calls');
+
+  // Exact byte-for-byte deterministic classic emission parity with src/js/pieces-mesh.js
+  const expectedClassic = buildMeshesDataSource(piecesSrc);
+  assert.equal(raw, expectedClassic, 'assets/meshes-data.js matches deterministic classic emission byte-for-byte');
+  const mirrorRes = compareMeshesMirror(piecesSrc, raw);
+  assert.equal(mirrorRes.ok, true, `compareMeshesMirror ok (${mirrorRes.errors.join('; ')})`);
 
   const sandbox = { window: {} };
   vm.runInNewContext(raw, sandbox, { filename: MESHES_DATA_REL });
@@ -324,16 +340,28 @@ test('W6-S6-04: classic-script assets/meshes-data.js parity, LF hygiene, zero fe
     '__HSG_MESHES_DATA covers all 10 pieces',
   );
   for (const name of MESH_PIECE_NAMES) {
-    assert.equal(sandbox.window.__HSG_MESHES_DATA[name].tris, MESHES[name].tris, `${name} tri count matches`);
-    assert.equal(sandbox.window.__HSG_MESHES_DATA[name].g.length, MESHES[name].g.length, `${name} group count matches`);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(sandbox.window.__HSG_MESHES_DATA[name])),
+      MESHES[name],
+      `${name} full payload (bounds/tris/materials/attributes/indices) matches pieces-mesh.js`,
+    );
   }
 
-  // Verify decodePiece reads cleanly with classic window.__HSG_MESHES_DATA present
+  // Verify decodePiece reads cleanly with classic window.__HSG_MESHES_DATA present and tracks catalog updates
   const prevWin = globalThis.window;
   try {
     globalThis.window = sandbox.window;
     const dec = decodePiece('quartz_cube');
     assert.equal(dec.tris, MESHES.quartz_cube.tris);
+    assert.deepEqual([...dec.hi], MESHES.quartz_cube.hi);
+
+    // Swapping classic catalog with a mutated bound must not return stale cached geometry
+    const mutSandbox = { window: {} };
+    vm.runInNewContext(raw.replace('"hi":[0.5,0.5,0.6275]', '"hi":[0.5,0.5,0.625]'), mutSandbox, { filename: MESHES_DATA_REL });
+    globalThis.window = mutSandbox.window;
+    const decMut = decodePiece('quartz_cube');
+    assert.equal(decMut.hi[2], 0.625, 'decodePiece reflects swapped classic catalog hi[2]=0.625 instead of stale cache');
+    assert.equal(decMut.boundsMax[1], 0.625, 'decodePiece Y-up boundsMax[1] reflects swapped classic catalog');
   } finally {
     if (prevWin === undefined) delete globalThis.window;
     else globalThis.window = prevWin;

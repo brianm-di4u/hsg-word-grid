@@ -42,6 +42,8 @@ import {
   SEMANTIC_CHANNELS,
   contrastRatio,
 } from '../src/js/materials.js';
+import { compareArtMirror } from './build-art.mjs';
+import { compareMeshesMirror } from './build-meshes.mjs';
 
 const DETERMINISTIC_MODULES = new Set([
   'rng.js',
@@ -536,12 +538,16 @@ export function checkPipeline(opts = {}) {
 
   // 6d. Blender 5.2 LTS quantized mesh bundle hygiene (OD-W5-01, OD-W5-03, W6-BL-01)
   const piecesMeshPath = path.join(rootDir, 'src', 'js', 'pieces-mesh.js');
+  let piecesMeshSrc = null;
   if (!fs.existsSync(piecesMeshPath)) {
     errors.push('src/js/pieces-mesh.js missing — run npm run build:meshes');
   } else {
-    const meshSrc = fs.readFileSync(piecesMeshPath, 'utf8');
-    const meshCode = stripCommentsForScan(meshSrc);
-    metrics.piecesMeshBytes = Buffer.byteLength(meshSrc, 'utf8');
+    piecesMeshSrc = fs.readFileSync(piecesMeshPath, 'utf8');
+    const meshCode = stripCommentsForScan(piecesMeshSrc);
+    metrics.piecesMeshBytes = Buffer.byteLength(piecesMeshSrc, 'utf8');
+    if (piecesMeshSrc.includes('\r')) {
+      errors.push('src/js/pieces-mesh.js must use LF line endings');
+    }
     if (!meshCode.includes('export const MESHES = ')) {
       errors.push('src/js/pieces-mesh.js must export `export const MESHES = ...`');
     }
@@ -550,36 +556,24 @@ export function checkPipeline(opts = {}) {
     }
   }
 
-  // 6e. Classic-script file:// parity bundles (OD-W6-01 / W6-S6-04)
+  // 6e. Classic-script file:// parity bundles (OD-W6-01 / W6-S6-04 / W3-S5-10 / W6-S6-12)
   const artDataPath = path.join(assetsDir, 'art-data.js');
   if (!fs.existsSync(artDataPath)) {
     errors.push('assets/art-data.js missing — run node tools/build-art.mjs');
   } else {
     const artDataSrc = fs.readFileSync(artDataPath, 'utf8');
     metrics.artDataBytes = Buffer.byteLength(artDataSrc, 'utf8');
-    if (artDataSrc.includes('\r')) {
-      errors.push('assets/art-data.js must use LF line endings');
-    }
-    const artDataCode = stripCommentsForScan(artDataSrc);
-    if (/https?:\/\//i.test(artDataCode) || /\bfetch\s*\(/.test(artDataCode)) {
-      errors.push('assets/art-data.js must be 100% offline/file://-safe (zero URLs or fetch)');
-    }
-    try {
-      const sandbox = { window: {} };
-      vm.runInNewContext(artDataSrc, sandbox, { filename: 'assets/art-data.js' });
-      const dataMap = sandbox.window.__HSG_ART_DATA;
-      if (!dataMap || typeof dataMap !== 'object') {
-        errors.push('assets/art-data.js must populate window.__HSG_ART_DATA');
-      } else if (manifestData) {
-        for (const entry of [...(manifestData.files || []), ...(manifestData.pbrFiles || [])]) {
-          const uri = dataMap[entry.id];
-          if (typeof uri !== 'string' || !uri.startsWith('data:image/webp;base64,')) {
-            errors.push(`assets/art-data.js missing valid WebP data URI for "${entry.id}"`);
-          }
-        }
+    if (manifestData && Array.isArray(manifestData.files)) {
+      const artParity = compareArtMirror(assetsDir, manifestData, artDataSrc, { dataLabel: 'assets/art-data.js' });
+      if (!artParity.ok) errors.push(...artParity.errors);
+    } else {
+      if (artDataSrc.includes('\r')) {
+        errors.push('assets/art-data.js must use LF line endings');
       }
-    } catch (e) {
-      errors.push(`assets/art-data.js failed to evaluate: ${e.message}`);
+      const artDataCode = stripCommentsForScan(artDataSrc);
+      if (/https?:\/\//i.test(artDataCode) || /\bfetch\s*\(/.test(artDataCode)) {
+        errors.push('assets/art-data.js must be 100% offline/file://-safe (zero URLs or fetch)');
+      }
     }
   }
 
@@ -589,29 +583,20 @@ export function checkPipeline(opts = {}) {
   } else {
     const meshesDataSrc = fs.readFileSync(meshesDataPath, 'utf8');
     metrics.meshesDataBytes = Buffer.byteLength(meshesDataSrc, 'utf8');
-    if (meshesDataSrc.includes('\r')) {
-      errors.push('assets/meshes-data.js must use LF line endings');
-    }
-    const meshesDataCode = stripCommentsForScan(meshesDataSrc);
-    if (/https?:\/\//i.test(meshesDataCode) || /\bfetch\s*\(/.test(meshesDataCode)) {
-      errors.push('assets/meshes-data.js must be 100% offline/file://-safe (zero URLs or fetch)');
-    }
-    try {
-      const sandbox = { window: {} };
-      vm.runInNewContext(meshesDataSrc, sandbox, { filename: 'assets/meshes-data.js' });
-      const names = sandbox.window.__HSG_MESH_PIECE_NAMES;
-      const data = sandbox.window.__HSG_MESHES_DATA;
-      if (!Array.isArray(names) || names.length !== 10 || !data || typeof data !== 'object') {
-        errors.push('assets/meshes-data.js must populate window.__HSG_MESH_PIECE_NAMES (10) & window.__HSG_MESHES_DATA');
-      } else {
-        for (const n of names) {
-          if (!data[n] || !Array.isArray(data[n].g)) {
-            errors.push(`assets/meshes-data.js missing piece "${n}"`);
-          }
-        }
+    if (piecesMeshSrc !== null) {
+      const meshParity = compareMeshesMirror(piecesMeshSrc, meshesDataSrc, {
+        piecesLabel: 'src/js/pieces-mesh.js',
+        dataLabel: 'assets/meshes-data.js',
+      });
+      if (!meshParity.ok) errors.push(...meshParity.errors);
+    } else {
+      if (meshesDataSrc.includes('\r')) {
+        errors.push('assets/meshes-data.js must use LF line endings');
       }
-    } catch (e) {
-      errors.push(`assets/meshes-data.js failed to evaluate: ${e.message}`);
+      const meshesDataCode = stripCommentsForScan(meshesDataSrc);
+      if (/https?:\/\//i.test(meshesDataCode) || /\bfetch\s*\(/.test(meshesDataCode)) {
+        errors.push('assets/meshes-data.js must be 100% offline/file://-safe (zero URLs or fetch)');
+      }
     }
   }
 

@@ -34,6 +34,8 @@ import {
   EXPECTED_PBR_SPECS,
   MANIFEST_REL,
   analyzePixelStats,
+  buildArtDataSource,
+  compareArtMirror,
   evaluateAuditErrors,
   relativeLuminanceRgb,
   rgbToHsl,
@@ -524,8 +526,9 @@ test('W6-S6-03: specimen-ui connects tray banner to DOM before invoking onVignet
   specimenUi.destroy();
 });
 
-test('W6-S6-04: classic-script assets/art-data.js parity & file:// untainted data-URI hydration with zero fetch()', async () => {
+test('W6-S6-04 / W6-S6-12: classic-script assets/art-data.js parity & file:// untainted data-URI hydration with zero fetch()', async () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, MANIFEST_REL), 'utf8'));
+  const assetsDir = path.join(ROOT, 'assets');
   const artDataPath = path.join(ROOT, ART_DATA_REL);
   assert.equal(fs.existsSync(artDataPath), true, 'assets/art-data.js exists');
   const raw = fs.readFileSync(artDataPath, 'utf8');
@@ -533,6 +536,10 @@ test('W6-S6-04: classic-script assets/art-data.js parity & file:// untainted dat
   assert.equal(raw.includes('\r'), false, 'assets/art-data.js uses strict LF line endings');
   assert.equal(/https?:\/\//i.test(code), false, 'assets/art-data.js has zero http(s) URLs');
   assert.equal(/\bfetch\s*\(/.test(code), false, 'assets/art-data.js has zero fetch() calls');
+
+  assert.equal(raw, buildArtDataSource(assetsDir, manifest), 'assets/art-data.js matches deterministic buildArtDataSource emission byte-for-byte');
+  const artParity = compareArtMirror(assetsDir, manifest, raw);
+  assert.equal(artParity.ok, true, `compareArtMirror ok (${artParity.errors.join('; ')})`);
 
   const sandbox = { window: {} };
   vm.runInNewContext(raw, sandbox, { filename: ART_DATA_REL });
@@ -545,7 +552,7 @@ test('W6-S6-04: classic-script assets/art-data.js parity & file:// untainted dat
     const uri = dataMap[entry.id];
     assert.ok(typeof uri === 'string' && uri.startsWith('data:image/webp;base64,'), `${entry.id} has valid WebP data URI`);
     const decoded = Buffer.from(uri.slice('data:image/webp;base64,'.length), 'base64');
-    const disk = fs.readFileSync(path.join(ROOT, 'assets', entry.file));
+    const disk = fs.readFileSync(path.join(assetsDir, entry.file));
     assert.equal(decoded.equals(disk), true, `${entry.id} data URI matches disk WebP byte-for-byte`);
   }
 
