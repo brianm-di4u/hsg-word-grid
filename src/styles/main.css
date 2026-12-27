@@ -181,6 +181,9 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .hud-deck__center{flex:1 1 auto;min-width:0;display:flex;align-items:center;justify-content:center}
 .rival-pip{display:inline-flex;align-items:center;gap:5px;min-height:44px;min-width:44px;max-width:68px;padding:2px 6px 2px 2px;background:var(--folio);color:var(--ink);border:1.5px solid var(--bd);border-radius:6px;user-select:none}
 .rival-pip.is-pip-pulse{border-color:var(--bd1);box-shadow:inset 0 0 0 1.5px var(--bd1)}
+.rival-pip.is-pip-pulse[data-rival="vance"]{border-color:var(--fo);box-shadow:inset 0 0 0 1.5px var(--fo)}
+.rival-pip.is-pip-pulse[data-rival="mercer"]{border-color:var(--bd);box-shadow:inset 0 0 0 1.5px var(--bd)}
+.rival-pip.is-pip-pulse .rival-pip__text{color:var(--ink0)}
 .rival-pip__avatar{width:36px;height:36px;border-radius:4px;background:var(--scrim);border:1px solid var(--br2);display:inline-flex;align-items:center;justify-content:center;overflow:hidden;flex:none;transform:translate3d(0,var(--pip-y,0px),0) scale(var(--pip-s,1))}
 .rival-pip.is-pip-pulse .rival-pip__avatar{border-color:var(--fo);box-shadow:0 0 0 1px var(--fo)}
 .rival-pip__img{width:100%;height:100%;object-fit:cover;display:block}.rival-pip__img:not([hidden])+.rival-pip__mono{display:none}.rival-pip__mono{font-size:12px;font-weight:700;color:var(--ink0)}
@@ -534,11 +537,13 @@ html.android #sheet-modes{padding-right:var(--edge-guard)}
 .back-note[hidden]{display:none}
 :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) *, :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) *::before, :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) *::after{transition-duration:0ms!important;animation-duration:0ms!important}
 :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) :is(.btn.is-pressed .btn__surface,.btn:not([data-press-owned="true"]):active .btn__surface,.hud-specimen-pip.is-flash,.rival-pip.is-pip-pulse,.rival-pip__avatar,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card,.specimen-unlock-card.is-flipping,.specimen-unlock-card.is-revealing){transform:none!important}
+:is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) .rival-pip.is-pip-pulse .rival-pip__text{color:var(--bd1);text-decoration:underline;text-underline-offset:2px}
 :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) .specimen-unlock-card.is-flipping{opacity:1!important}
 :is(html[data-motion="reduced"],html[data-motion-effective="reduced"]) :is(.btn.is-pressed:not(:disabled),.btn:not([data-press-owned="true"]):active:not(:disabled))::before{background:var(--fo)}
 @media (prefers-reduced-motion: reduce){
 html[data-motion="auto"] *,html[data-motion="auto"] *::before,html[data-motion="auto"] *::after{transition-duration:0ms!important;animation-duration:0ms!important}
 html[data-motion="auto"] :is(.btn.is-pressed .btn__surface,.btn:not([data-press-owned="true"]):active .btn__surface,.hud-specimen-pip.is-flash,.rival-pip.is-pip-pulse,.rival-pip__avatar,.rank-meter__label.is-promoted,.crystal-seal-btn.is-gleam,.specimen-unlock-card,.specimen-unlock-card.is-flipping,.specimen-unlock-card.is-revealing){transform:none!important}
+html[data-motion="auto"] .rival-pip.is-pip-pulse .rival-pip__text{color:var(--bd1);text-decoration:underline;text-underline-offset:2px}
 html[data-motion="auto"] .specimen-unlock-card.is-flipping{opacity:1!important}
 html[data-motion="auto"] :is(.btn.is-pressed:not(:disabled),.btn:not([data-press-owned="true"]):active:not(:disabled))::before{background:var(--fo)}
 }
@@ -562,6 +567,7 @@ html[data-motion="auto"] :is(.btn.is-pressed:not(:disabled),.btn:not([data-press
 .switch-row[aria-checked="true"],.switch-row[aria-checked="true"] .switch-track{border-color:Highlight}
 .switch-row[aria-checked="true"] .switch-thumb{background-color:Highlight}
 .rival-pip.is-pip-pulse{border-color:Highlight;box-shadow:inset 0 0 0 2px Highlight}
+.rival-pip.is-pip-pulse .rival-pip__text{text-decoration:underline;text-underline-offset:2px}
 .hud-specimen-pip.is-flash{outline:2px solid Highlight}
 .rank-meter__label.is-promoted{text-decoration:underline;text-underline-offset:2px}
 :is(button,a,input,[tabindex]):focus-visible{outline:3px solid Highlight;outline-offset:2px}

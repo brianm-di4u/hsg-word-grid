@@ -337,13 +337,24 @@ export function createLayoutHudController(o = {}) {
 
   function applyRivalPipPose(pose = null) {
     const av = $('btn-rival-pip')?.querySelector?.('.rival-pip__avatar');
-    if (!av?.style?.setProperty) return;
-    if (pose && pose.active && !isRed()) {
-      const y = Number(pose.offsetY) || 0;
-      const s = Number(pose.scale) || 1;
-      av.style.setProperty('--pip-y', Math.abs(y) < 1e-4 ? '0px' : `${y.toFixed(3)}px`);
-      av.style.setProperty('--pip-s', Math.abs(s - 1) < 1e-4 ? '1' : s.toFixed(4));
-    } else {
+    if (pose && typeof pose === 'object') {
+      if (pose.active && rpId !== null) { clk.clearTimeout(rpId); rpId = null; }
+      if (pose.rivalId) atr('btn-rival-pip', 'data-rival', pose.rivalId);
+      if (pose.active && !isRed()) {
+        cls('btn-rival-pip', 'is-pip-pulse', true);
+        if (av?.style?.setProperty) {
+          const y = Number(pose.offsetY) || 0;
+          const s = Number(pose.scale) || 1;
+          av.style.setProperty('--pip-y', Math.abs(y) < 1e-4 ? '0px' : `${y.toFixed(3)}px`);
+          av.style.setProperty('--pip-s', Math.abs(s - 1) < 1e-4 ? '1' : s.toFixed(4));
+        }
+        return;
+      }
+      if (!pose.active && rpId === null) {
+        cls('btn-rival-pip', 'is-pip-pulse', false);
+      }
+    }
+    if (av?.style?.setProperty) {
       av.style.setProperty('--pip-y', '0px');
       av.style.setProperty('--pip-s', '1');
     }
@@ -614,12 +625,13 @@ export function createLayoutHudController(o = {}) {
     rId = clk.setTimeout(() => { rId = null; cls('hud-rank-delta', 'is-promoted', false); }, ms);
   }
 
-  // W6-S2-08 / W5-S4-05: Transient DOM outline on #btn-rival-pip synchronized with rig.triggerRivalPip.
+  // W6-S2-08 / W5-S4-05 / W4-S3-10: Static border+text pulse for Reduced mode (Full mode is driven directly by rig.triggerRivalPip).
   function pulseRivalPip(rivalId = 'boone') {
-    const dur = Math.max(100, Math.round(Number(RIVALS[rivalId]?.pipPulseMs) || 180));
-    atr('btn-rival-pip', 'data-rival', rivalId);
+    const id = RIVALS[rivalId] ? rivalId : 'boone';
+    const dur = Math.max(100, Math.round(Number(RIVALS[id]?.pipPulseMs) || 180));
+    atr('btn-rival-pip', 'data-rival', id);
     cls('btn-rival-pip', 'is-pip-pulse', true);
-    if (isRed()) applyRivalPipPose(null);
+    applyRivalPipPose(null);
     if (rpId !== null) clk.clearTimeout(rpId);
     rpId = clk.setTimeout(() => { rpId = null; cls('btn-rival-pip', 'is-pip-pulse', false); applyRivalPipPose(null); }, dur);
   }

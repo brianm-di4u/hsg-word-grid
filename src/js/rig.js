@@ -594,19 +594,31 @@ export function createTrayRig(options = {}) {
     }
   }
 
-  // Rival HUD Pip pulse state
+  // Rival HUD Pip pulse state (single-owner envelope + clock-backed expiry guard)
   const rivalPip = {
     active: false,
     rivalId: 'boone',
     elapsedMs: 0,
     durationMs: 180,
     lastClockNow: 0,
+    endTimerId: null,
+    gen: 0,
   };
   function emitRivalPipPose() {
     if (!onRivalPipPose) return;
     onRivalPipPose(rivalPip.active
       ? computeRivalPipPose(rivalPip.rivalId, rivalPip.elapsedMs, motionProfile)
       : computeRivalPipPose(rivalPip.rivalId, -1, motionProfile));
+  }
+  function stopRivalPip({ emit = true, elapsedMs = 0 } = {}) {
+    if (rivalPip.endTimerId !== null) {
+      clock.clearTimeout(rivalPip.endTimerId);
+      rivalPip.endTimerId = null;
+    }
+    rivalPip.gen++;
+    rivalPip.active = false;
+    rivalPip.elapsedMs = elapsedMs;
+    if (emit) emitRivalPipPose();
   }
 
   // Post-round Assay state (ERR-01, ERR-06, CD-WF5-10)
@@ -793,11 +805,7 @@ export function createTrayRig(options = {}) {
         assay.cascadeActive = false;
         assay.cascadeProgress = 1;
       }
-      if (rivalPip.active) {
-        rivalPip.active = false;
-        rivalPip.elapsedMs = rivalPip.durationMs;
-      }
-      emitRivalPipPose();
+      stopRivalPip({ emit: true, elapsedMs: rivalPip.durationMs });
     }
   }
 
@@ -912,6 +920,7 @@ export function createTrayRig(options = {}) {
     traceGeneration++;
     frame1VeinGleam.active = false;
     brassGleam.active = false;
+    if (rivalPip.active) stopRivalPip({ emit: true, elapsedMs: 0 });
     if (particles) {
       particles.setVeiled(true);
       particles.purgeAll();
@@ -1224,20 +1233,28 @@ export function createTrayRig(options = {}) {
     lastLight.untouchedVeins.clear();
   }
 
-  // Sequence 9: RIVAL_PIP_CLAIM_PULSE
+  // Sequence 9: RIVAL_PIP_CLAIM_PULSE (single-owner envelope + clock-backed expiry guard)
   function triggerRivalPip(rivalId) {
     const profile = RIVALS[rivalId] || RIVALS.boone;
     rivalPip.rivalId = profile.id;
-    rivalPip.elapsedMs = 0;
     rivalPip.lastClockNow = clock.now();
-    if (motionProfile === 'reduced') {
+    if (isVeiled() || motionProfile === 'reduced') {
       rivalPip.durationMs = 0;
-      rivalPip.active = false;
-      emitRivalPipPose();
+      stopRivalPip({ emit: true, elapsedMs: 0 });
       return { rivalId: profile.id, durationMs: 0 };
     }
+    stopRivalPip({ emit: false, elapsedMs: 0 });
     rivalPip.durationMs = profile.pipPulseMs;
     rivalPip.active = true;
+    const gen = rivalPip.gen;
+    rivalPip.endTimerId = clock.setTimeout(() => {
+      if (rivalPip.gen !== gen) return;
+      rivalPip.endTimerId = null;
+      if (!rivalPip.active) return;
+      rivalPip.active = false;
+      rivalPip.elapsedMs = rivalPip.durationMs;
+      emitRivalPipPose();
+    }, rivalPip.durationMs);
     emitRivalPipPose();
     return { rivalId: profile.id, durationMs: rivalPip.durationMs };
   }
@@ -1333,8 +1350,7 @@ export function createTrayRig(options = {}) {
     traceGeneration++;
     frame1VeinGleam.active = false;
     brassGleam.active = false;
-    rivalPip.active = false;
-    emitRivalPipPose();
+    stopRivalPip({ emit: true, elapsedMs: 0 });
     clearLastLight();
     if (particles) particles.purgeAll();
   }
@@ -1569,9 +1585,10 @@ export function createTrayRig(options = {}) {
       rivalPip.lastClockNow = nowMs;
       rivalPip.elapsedMs += pipDt;
       if (rivalPip.elapsedMs >= rivalPip.durationMs) {
-        rivalPip.active = false;
+        stopRivalPip({ emit: true, elapsedMs: rivalPip.durationMs });
+      } else {
+        emitRivalPipPose();
       }
-      emitRivalPipPose();
     }
 
     // 8. Assay Dim, Showdown & Path Cascade

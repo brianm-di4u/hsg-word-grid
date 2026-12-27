@@ -2347,7 +2347,9 @@ export function createGameController(opts = {}) {
         R.rivalClaims = Math.max(R.rivalClaims, index + 1);
         syncHud({ remainingMs });
         if (stale) return;
-        rig.triggerRivalPip(R.rivalId); ui.pulseRivalPip(R.rivalId); renderer.requestRender();
+        if (getMotion() === 'reduced') ui.pulseRivalPip(R.rivalId);
+        else rig.triggerRivalPip(R.rivalId);
+        renderer.requestRender();
         audio.playCue('rival_claim_pip', { rivalId: R.rivalId, claims: R.rivalClaims, pan: ui.getLayout().rivalPanValue });
         ariaGrid.getAnnouncer().announceRivalClaims(R.rivalPlan.rivalName, R.rivalClaims);
       },
@@ -4435,6 +4437,7 @@ export function createGameController(opts = {}) {
   // edge insets) on or off for tests; {arm:true} arms it now if a round is live.
   hooks.pickCell = (x,y) => renderer.hitTestCell(x,y)?.logicalIdx ?? null;
   hooks.getCubePose = (idx) => rig.getCubePose(idx);
+  hooks.getRivalPipTimes = () => (R.rivalPlan ? R.rivalPlan.claims.map((c) => c.foundAtMs) : []);
   hooks.getAudioBudget = () => audio.getVoiceBudgetState();
   hooks.playAudioCue = (cue, o) => audio.playCue(cue, o);
   hooks.backGuard = (o) => {
