@@ -40,7 +40,13 @@ import {
   evalRockInLakeInto,
   computePocketClampedLocalPos,
 } from './particles.js';
-import { EASING, RENDER_MODES, createTumblePhaseTracker, resolveActiveRouteOverlay } from './rig.js';
+import {
+  EASING,
+  RENDER_MODES,
+  createTumblePhaseTracker,
+  resolveActiveRouteOverlay,
+  resolveCellVeinGleamIntensity,
+} from './rig.js';
 
 export const TUMBLE_3D_DURATION_MS = 780;
 export const VEIL_LIFT_DURATION_MS = 190;
@@ -1620,6 +1626,28 @@ function applyInstancedSideUvShader(mat, cacheKey) {
             );
           }
         #endif`,
+      );
+  };
+  return mat;
+}
+
+// W4-P-N05: Per-instance vein collar/pip gleam shader preserving shared common materials
+// (0 extra materials, 0 extra draw calls). When aVeinGleam == 0, resting radiance is unchanged.
+function applyInstancedVeinGleamShader(mat, cacheKey, boostScale, accentRgb) {
+  const [ar, ag, ab] = accentRgb;
+  mat.customProgramCacheKey = () => cacheKey;
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aVeinGleam;\nvarying float vVeinGleam;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvVeinGleam = aVeinGleam;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vVeinGleam;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        if (vVeinGleam > 0.0001) {
+          totalEmissiveRadiance = totalEmissiveRadiance * (1.0 + vVeinGleam * ${boostScale.toFixed(4)}) + vec3(${ar.toFixed(4)}, ${ag.toFixed(4)}, ${ab.toFixed(4)}) * vVeinGleam;
+        }`,
       );
   };
   return mat;
@@ -5564,19 +5592,24 @@ export function createBoard3DRenderer(options = {}) {
   );
 
   // Piece 2 (`vein_collar`) PBR Materials: faceted translucent-sheen mineral-jade bezel (#174A54 warm-light compensated, IOR 1.544, >= 4.5:1) + brilliant corner pips
-  const veinMineralMat = registerEnvMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x044454,
-      emissive: 0x022c38,
-      emissiveIntensity: 0.36,
-      roughness: 0.36,
-      metalness: 0.0,
-      ior: 1.544,
-      clearcoat: 0.35,
-      clearcoatRoughness: 0.24,
-      vertexColors: true,
-    }),
-    ENV_INTENSITIES.veinMineral,
+  const veinMineralMat = applyInstancedVeinGleamShader(
+    registerEnvMat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x044454,
+        emissive: 0x022c38,
+        emissiveIntensity: 0.36,
+        roughness: 0.36,
+        metalness: 0.0,
+        ior: 1.544,
+        clearcoat: 0.35,
+        clearcoatRoughness: 0.24,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.veinMineral,
+    ),
+    'hsg-inst-vein-mineral-gleam-v1',
+    1.7222,
+    [0.032, 0.21, 0.24],
   );
   const veinMineralDimMat = new THREE.MeshStandardMaterial({
     color: 0x5d6766,
@@ -5585,19 +5618,24 @@ export function createBoard3DRenderer(options = {}) {
     envMap: studioEnvTex,
     envMapIntensity: ENV_INTENSITIES.matteDim,
   });
-  const veinPipMat = registerEnvMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0xf4f8f7,
-      emissive: 0x183c40,
-      emissiveIntensity: 0.26,
-      roughness: 0.09,
-      metalness: 0.04,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
-      reflectivity: 0.96,
-      vertexColors: true,
-    }),
-    ENV_INTENSITIES.veinPip,
+  const veinPipMat = applyInstancedVeinGleamShader(
+    registerEnvMat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xf4f8f7,
+        emissive: 0x183c40,
+        emissiveIntensity: 0.26,
+        roughness: 0.09,
+        metalness: 0.04,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.05,
+        reflectivity: 0.96,
+        vertexColors: true,
+      }),
+      ENV_INTENSITIES.veinPip,
+    ),
+    'hsg-inst-vein-pip-gleam-v1',
+    4.4231,
+    [0.12, 0.48, 0.52],
   );
 
   // ── Internal State ─────────────────────────────────────────────────────────
@@ -5671,6 +5709,8 @@ export function createBoard3DRenderer(options = {}) {
   let veinRingActiveInst = null;
   let veinRingDimInst = null;
   let veinPipInst = null;
+  let veinRingActiveGleamAttr = null;
+  let veinPipGleamAttr = null;
   let veinCollarGeos = null;
   let riffleFrameInst = null;
   let riffleLipInst = null;
@@ -5757,6 +5797,7 @@ export function createBoard3DRenderer(options = {}) {
     ghostTraceVisible: false,
     lastFrameRouteOverlay: { ...resolveActiveRouteOverlay({ veiled: true }), conduitSegCount: 0 },
     lastFrameVeinGleamPeak: 0,
+    lastFrameVeinGleamCells: {},
     lastFrameBrassGleamPeak: 0,
     lastSubmitMs: 0,
   };
@@ -5976,6 +6017,8 @@ export function createBoard3DRenderer(options = {}) {
     cubeBadgeRotAttr = null;
     cubeSidesTumbleSlotsA = null;
     cubeSidesTumbleSlotB = null;
+    veinRingActiveGleamAttr = null;
+    veinPipGleamAttr = null;
 
     if (cubeSubGeos) {
       cubeSubGeos.sidesGeo?.dispose();
@@ -6110,6 +6153,11 @@ export function createBoard3DRenderer(options = {}) {
     cubeSidesTumbleSlotB = makeInstancedAttr(new Float32Array(MAX_CUBES), 1);
     cubeSidesTumbleGeo.setAttribute('aSideSlotsA', cubeSidesTumbleSlotsA);
     cubeSidesTumbleGeo.setAttribute('aSideSlotB', cubeSidesTumbleSlotB);
+
+    veinRingActiveGleamAttr = makeInstancedAttr(new Float32Array(MAX_VEINS), 1);
+    veinPipGleamAttr = makeInstancedAttr(new Float32Array(MAX_VEINS), 1);
+    if (veinCollarGeos.vein_mineral) veinCollarGeos.vein_mineral.setAttribute('aVeinGleam', veinRingActiveGleamAttr);
+    if (veinCollarGeos.vein_pip) veinCollarGeos.vein_pip.setAttribute('aVeinGleam', veinPipGleamAttr);
 
     const makeCubeInst = (geo, mat, cap, castShadow, receiveShadow, renderOrder = 0) => {
       const im = new THREE.InstancedMesh(geo, mat, cap);
@@ -6726,9 +6774,8 @@ export function createBoard3DRenderer(options = {}) {
         conduitSegCount: 0,
       };
       stats.lastFrameVeinGleamPeak = 0;
+      stats.lastFrameVeinGleamCells = {};
       stats.lastFrameBrassGleamPeak = 0;
-      veinPipMat.emissiveIntensity = 0.26;
-      veinMineralMat.emissiveIntensity = 0.36;
       brassMat.emissive.setHex(0x000000);
       brassMat.emissiveIntensity = 0;
       stats.lastFrameVeiled = true;
@@ -6881,6 +6928,7 @@ export function createBoard3DRenderer(options = {}) {
     let veinRingDimN = 0;
     let veinPipN = 0;
     let peakVeinGleam = 0;
+    const veinGleamByCell = {};
     let maxBodyYawErr = 0;
     const showFullPips = getQualityConfig().veinCollarDetail === 'full';
     const topActUvArr = cubeTopActiveUvAttr ? cubeTopActiveUvAttr.array : null;
@@ -6893,6 +6941,8 @@ export function createBoard3DRenderer(options = {}) {
     const badgeRotArr = cubeBadgeRotAttr ? cubeBadgeRotAttr.array : null;
     const sideSlotsAArr = cubeSidesTumbleSlotsA ? cubeSidesTumbleSlotsA.array : null;
     const sideSlotBArr = cubeSidesTumbleSlotB ? cubeSidesTumbleSlotB.array : null;
+    const veinRingGleamArr = veinRingActiveGleamAttr ? veinRingActiveGleamAttr.array : null;
+    const veinPipGleamArr = veinPipGleamAttr ? veinPipGleamAttr.array : null;
 
     for (let i = 0; i < count && i < MAX_CUBES; i++) {
       const cell = spec.cells[i];
@@ -6900,9 +6950,16 @@ export function createBoard3DRenderer(options = {}) {
       const hasVein = veinSet.has(i);
       const pose = rig ? rig.getCubePose(i) : null;
       if (routeOverlay.kind === 'reject_already_claimed' && pose?.pocketEcho) echoIndices.push(i);
-      if (hasVein && !isAssay && !tumble.active && pose && pose.veinGleamProgress >= 0 && pose.veinGleamProgress < 1) {
-        const g = Math.sin(pose.veinGleamProgress * Math.PI);
-        if (g > peakVeinGleam) peakVeinGleam = g;
+      const cellVeinGleam = resolveCellVeinGleamIntensity({
+        ruleset: state.ruleset,
+        hasVein,
+        isAssay,
+        tumbleActive: tumble.active,
+        veinGleamProgress: pose ? pose.veinGleamProgress : -1,
+      });
+      if (cellVeinGleam > 0) {
+        veinGleamByCell[i] = +cellVeinGleam.toFixed(3);
+        if (cellVeinGleam > peakVeinGleam) peakVeinGleam = cellVeinGleam;
       }
 
       const cubeState = resolve3DCubeState({
@@ -7205,8 +7262,16 @@ export function createBoard3DRenderer(options = {}) {
         if (isDimCube) {
           if (veinRingDimInst && veinRingDimN < MAX_VEINS) veinRingDimInst.setMatrixAt(veinRingDimN++, _instMat4);
         } else {
-          if (veinRingActiveInst && veinRingActN < MAX_VEINS) veinRingActiveInst.setMatrixAt(veinRingActN++, _instMat4);
-          if (showFullPips && veinPipInst && veinPipN < MAX_VEINS) veinPipInst.setMatrixAt(veinPipN++, _instMat4);
+          if (veinRingActiveInst && veinRingActN < MAX_VEINS) {
+            veinRingActiveInst.setMatrixAt(veinRingActN, _instMat4);
+            if (veinRingGleamArr) veinRingGleamArr[veinRingActN] = cellVeinGleam;
+            veinRingActN++;
+          }
+          if (showFullPips && veinPipInst && veinPipN < MAX_VEINS) {
+            veinPipInst.setMatrixAt(veinPipN, _instMat4);
+            if (veinPipGleamArr) veinPipGleamArr[veinPipN] = cellVeinGleam;
+            veinPipN++;
+          }
         }
       }
     }
@@ -7248,6 +7313,8 @@ export function createBoard3DRenderer(options = {}) {
       cubeSidesTumbleSlotsA.needsUpdate = true;
       cubeSidesTumbleSlotB.needsUpdate = true;
     }
+    if (veinRingActN > 0 && veinRingActiveGleamAttr) veinRingActiveGleamAttr.needsUpdate = true;
+    if (veinPipN > 0 && veinPipGleamAttr) veinPipGleamAttr.needsUpdate = true;
 
     if (crownAtlasDirty) crownBaseTex.needsUpdate = true;
     if (topAtlasDirty) topAtlasTex.needsUpdate = true;
@@ -7258,8 +7325,7 @@ export function createBoard3DRenderer(options = {}) {
     stats.lastFrameGlyphDraws = count;
     stats.lastFrameOnQuartzColors = [...onQuartzSet];
     stats.lastFrameVeinGleamPeak = +peakVeinGleam.toFixed(3);
-    veinPipMat.emissiveIntensity = 0.26 + peakVeinGleam * 1.15;
-    veinMineralMat.emissiveIntensity = 0.36 + peakVeinGleam * 0.62;
+    stats.lastFrameVeinGleamCells = veinGleamByCell;
     const brassGleamVal = (frame && frame.brassGleamProgress >= 0 && frame.brassGleamProgress < 1)
       ? Math.sin(frame.brassGleamProgress * Math.PI)
       : 0;
@@ -8451,6 +8517,13 @@ export function createBoard3DRenderer(options = {}) {
           }
         : null,
       lastFrameVeinGleamPeak: stats.lastFrameVeinGleamPeak,
+      lastFrameVeinGleamCells: { ...stats.lastFrameVeinGleamCells },
+      veinCollarSharedMaterial: Boolean(
+        (!veinRingActiveInst || veinRingActiveInst.material === veinMineralMat) &&
+        (!veinPipInst || veinPipInst.material === veinPipMat),
+      ),
+      veinMineralEmissiveIntensity: +veinMineralMat.emissiveIntensity.toFixed(3),
+      veinPipEmissiveIntensity: +veinPipMat.emissiveIntensity.toFixed(3),
       lastFrameBrassGleamPeak: stats.lastFrameBrassGleamPeak,
       alignedBodyRigid: true,
       lastTurnBodyMaxYawErrorRad: stats.lastTurnBodyMaxYawErrorRad || 0,

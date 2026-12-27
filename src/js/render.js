@@ -40,7 +40,14 @@ import {
 } from './board.js';
 import { createRng, deriveSeed, normalizeSeed } from './rng.js';
 import { gameClock } from './clock.js';
-import { EASING, RENDER_MODES, inverseGridPivotPoint, createTumblePhaseTracker, resolveActiveRouteOverlay } from './rig.js';
+import {
+  EASING,
+  RENDER_MODES,
+  inverseGridPivotPoint,
+  createTumblePhaseTracker,
+  resolveActiveRouteOverlay,
+  resolveCellVeinGleamIntensity,
+} from './rig.js';
 import { PROP_SPRITES_25D } from './prop-sprites-data.js';
 
 export const GLYPH_FACES = Object.freeze([
@@ -1927,9 +1934,12 @@ function traceScaledOctagon(ctx, cx, cy, w, h, thetaRad) {
 }
 
 function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordColor) {
-  const { pose, isPairedVeinFocus, isGlintCell, isHovered, topPoly } = opts;
+  const { pose, isPairedVeinFocus, isGlintCell, isHovered, topPoly, veinGleamIntensity } = opts;
   const hasRim = Boolean(pose && pose.rimSignal);
-  const hasGleam = Boolean(pose && pose.veinGleamProgress >= 0 && pose.veinGleamProgress < 1);
+  const gleamVal = veinGleamIntensity != null
+    ? veinGleamIntensity
+    : resolveCellVeinGleamIntensity({ hasVein: true, veinGleamProgress: pose ? pose.veinGleamProgress : -1 });
+  const hasGleam = gleamVal > 0;
   if (!isHovered && !isPairedVeinFocus && !isGlintCell && !hasRim && !hasGleam) return;
   const minS = Math.min(drawW, drawH);
   const usePoly = Array.isArray(topPoly) && topPoly.length === 8 && Math.abs(thetaRad) >= 1e-5;
@@ -2013,9 +2023,8 @@ function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordCo
     }
   }
 
-  if (pose && pose.veinGleamProgress >= 0 && pose.veinGleamProgress < 1) {
-    const u = pose.veinGleamProgress;
-    const gleamAlpha = Math.sin(Math.PI * u) * 0.85;
+  if (hasGleam) {
+    const gleamAlpha = gleamVal * 0.85;
     const verts = traceRim(0.96);
     ctx.globalAlpha = gleamAlpha;
     ctx.strokeStyle = ON_QUARTZ_SIGNALS.veinInnerPrismRing;
@@ -4116,6 +4125,8 @@ export function createTrayRenderer(options = {}) {
     lastFrameRouteOverlay: resolveActiveRouteOverlay({ veiled: false }),
     lastFrameMotePasses: 0,
     lastFrameOnQuartzColors: [],
+    lastFrameVeinGleamPeak: 0,
+    lastFrameVeinGleamCells: {},
   };
 
   // Pre-allocated zero-GC per-mote projection state for Z-Layer 2.5 (W4-S3-05)
@@ -4569,6 +4580,8 @@ export function createTrayRenderer(options = {}) {
       });
       stats.lastFrameVeilRotation = veilRot;
       stats.lastFrameOnQuartzColors = [];
+      stats.lastFrameVeinGleamPeak = 0;
+      stats.lastFrameVeinGleamCells = {};
       stats.ghostTraceVisible = false;
       stats.lastFrameMotePasses = 0;
       stats.lastFrameRouteOverlay = resolveActiveRouteOverlay({
@@ -4802,6 +4815,8 @@ export function createTrayRenderer(options = {}) {
     // Z-Layer 3, 3.5 & 4: Painter-ordered back-to-front 3D Beveled Quartz Cubes + Dark Signals + Oriented Glyphs
     const cubeStatesFrame = new Array(cellCount);
     const drawnPos = new Array(cellCount);
+    let peakVeinGleam = 0;
+    const veinGleamByCell = {};
 
     if (tumble.active && tumble.plan) {
       // Pre-round tumble path: batch ALL pocket-floor shadows first, then draw airborne/bouncing stones back-to-front
@@ -4975,9 +4990,9 @@ export function createTrayRenderer(options = {}) {
 
       // Layer 3C: All 25 frosted octagonal top crowns
       // Mid-turn: batched projected analytic bevels; Settled: pre-baked cubeAtlasCanvas (0 per-frame bevel fills/strokes!)
-      // During transient 60fps animations (rotation/claim burst/tumble), nearest-neighbor sprite blits eliminate
-      // Skia CPU bilinear resampling overhead; final settled rest frames automatically render with full bilinear smoothing!
-      const isAnimating = isRotating || tumble.active || needsAnimation();
+      // During transient 60fps animations (rotation/claim burst/tumble), nearest-neighbor sprite blits
+      // eliminate Skia CPU bilinear resampling overhead; pure Last-Light glint frames keep smooth settled crowns so non-gleaming stones have 0 pixel drift!
+      const isAnimating = isRotating || tumble.active || (needsAnimation() && !frame.lastLightGlintOnly);
       if (isRotating) {
         if (bevelItems.length) {
           drawBatchedProjectedOctagonBevels(ctx, bevelItems, thetaRad, MATERIAL_PARAMS);
@@ -5045,6 +5060,17 @@ export function createTrayRenderer(options = {}) {
         const isPairedVeinFocus =
           !isAssay && board.ruleset !== 'classic' && activeVeinHits === 1 && veinSet.has(it.i) && !traceSet.has(it.i);
         const isGlintCell = !isAssay && viewState.glintCellIndex === it.i;
+        const cellVeinGleam = resolveCellVeinGleamIntensity({
+          ruleset: board.ruleset,
+          hasVein: it.veinCtx.hasVein,
+          isAssay,
+          tumbleActive: tumble.active,
+          veinGleamProgress: it.pose ? it.pose.veinGleamProgress : -1,
+        });
+        if (cellVeinGleam > 0) {
+          veinGleamByCell[it.i] = +cellVeinGleam.toFixed(3);
+          if (cellVeinGleam > peakVeinGleam) peakVeinGleam = cellVeinGleam;
+        }
         drawOnQuartzSignals(
           ctx,
           it.cx,
@@ -5052,7 +5078,14 @@ export function createTrayRenderer(options = {}) {
           it.drawW,
           it.drawH,
           thetaRad,
-          { pose: it.pose, isPairedVeinFocus, isGlintCell, isHovered: it.isHovered, topPoly: it.topPoly },
+          {
+            pose: it.pose,
+            isPairedVeinFocus,
+            isGlintCell,
+            isHovered: it.isHovered,
+            topPoly: it.topPoly,
+            veinGleamIntensity: cellVeinGleam,
+          },
           recordOnQuartzColor,
         );
       }
@@ -5143,6 +5176,8 @@ export function createTrayRenderer(options = {}) {
     }
 
     stats.lastFrameOnQuartzColors = Array.from(onQuartzColorSet);
+    stats.lastFrameVeinGleamPeak = +peakVeinGleam.toFixed(3);
+    stats.lastFrameVeinGleamCells = veinGleamByCell;
     stats.ghostTraceVisible = ghostVisible;
     stats.lastFrameRouteOverlay = routeOverlay;
     ctx.restore();
@@ -5550,6 +5585,8 @@ export function createTrayRenderer(options = {}) {
       tableArtLoaded: Boolean(tableArtImage),
       propSpritesLoaded,
       lastFrameOnQuartzColors: [...stats.lastFrameOnQuartzColors],
+      lastFrameVeinGleamPeak: stats.lastFrameVeinGleamPeak,
+      lastFrameVeinGleamCells: { ...stats.lastFrameVeinGleamCells },
       microDebossEnabled: layout.microDebossEnabled,
     };
   }

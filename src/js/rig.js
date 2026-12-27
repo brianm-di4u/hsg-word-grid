@@ -470,6 +470,25 @@ export function resolveActiveRouteOverlay(params = {}) {
   };
 }
 
+/**
+ * Single-source vein-gleam intensity for one physical cell (W4-P-N05).
+ * Shared identically by WebGL (board3d.js) and Canvas 2.5D (render.js).
+ * Returns 0 when ineligible (Classic, Assay, tumbling, non-vein, reduced, used vein, or finished),
+ * and sin(pi * u) in (0, 1] during the active one-shot gleam (Frame-1 240ms or Last-Light 450ms).
+ */
+export function resolveCellVeinGleamIntensity({
+  ruleset = 'quartz',
+  hasVein = false,
+  isAssay = false,
+  tumbleActive = false,
+  veinGleamProgress = -1,
+} = {}) {
+  if (ruleset === 'classic' || !hasVein || isAssay || tumbleActive) return 0;
+  if (!Number.isFinite(veinGleamProgress) || veinGleamProgress < 0 || veinGleamProgress >= 1) return 0;
+  const g = Math.sin(veinGleamProgress * Math.PI);
+  return g > 1e-4 ? g : 0;
+}
+
 export function createTrayRig(options = {}) {
   const clock = options.clock || gameClock;
   let particles = options.particles || null;
@@ -534,12 +553,13 @@ export function createTrayRig(options = {}) {
 
   // One-shot Last-Light Entry Glint (zero 1.0 Hz canvas strobe — CD-WF4-07)
   const lastLight = {
-    active: false, // true only during the 450ms one-shot transition
+    active: false, // true only during the one-shot transition
     enabled: false, // true while in Last-Light phase (static outer rim)
     rimAlpha: 0,
     elapsedMs: 0,
     rimFadeMs: KINEMATICS.LAST_LIGHT_RIM_FADE_MS, // 220ms
     glintDurationMs: KINEMATICS.LAST_LIGHT_ENTRY_GLINT_MS, // 450ms
+    activeDurationMs: KINEMATICS.LAST_LIGHT_ENTRY_GLINT_MS,
     untouchedVeins: new Set(),
   };
 
@@ -1160,20 +1180,27 @@ export function createTrayRig(options = {}) {
     return { kind: normKind, durationMs, lockoutMs: KINEMATICS.postRejectionLockoutMs };
   }
 
-  // Sequence 8: One-Shot LAST_LIGHT_ENTRY_GLINT (450ms -> 0 Hz sleep, ZERO 1.0 Hz canvas strobe)
+  // Sequence 8: One-Shot LAST_LIGHT_ENTRY_GLINT (450ms with untouched veins / 220ms rim-only -> 0 Hz sleep)
   function triggerLastLightEntry(untouchedVeinIndices = []) {
     lastLight.enabled = true;
-    lastLight.untouchedVeins = new Set(Array.isArray(untouchedVeinIndices) ? untouchedVeinIndices : []);
+    lastLight.untouchedVeins = new Set(
+      ruleset === 'classic' || !Array.isArray(untouchedVeinIndices)
+        ? []
+        : untouchedVeinIndices.filter((idx) => veinIndices.includes(idx)),
+    );
     if (motionProfile === 'reduced') {
       lastLight.active = false;
       lastLight.rimAlpha = 1.0;
       lastLight.elapsedMs = lastLight.glintDurationMs;
+      lastLight.activeDurationMs = 0;
       return { durationMs: 0 };
     }
+    const activeDurationMs = lastLight.untouchedVeins.size > 0 ? lastLight.glintDurationMs : lastLight.rimFadeMs;
     lastLight.active = true;
     lastLight.elapsedMs = 0;
     lastLight.rimAlpha = 0;
-    return { durationMs: lastLight.glintDurationMs }; // 450ms one-shot
+    lastLight.activeDurationMs = activeDurationMs;
+    return { durationMs: activeDurationMs };
   }
 
   function clearLastLight() {
@@ -1181,6 +1208,7 @@ export function createTrayRig(options = {}) {
     lastLight.enabled = false;
     lastLight.rimAlpha = 0;
     lastLight.elapsedMs = 0;
+    lastLight.activeDurationMs = lastLight.glintDurationMs;
     lastLight.untouchedVeins.clear();
   }
 
@@ -1466,11 +1494,12 @@ export function createTrayRig(options = {}) {
       }
     }
 
-    // 4. One-shot Last-Light Entry Glint (450ms -> 0 Hz sleep)
+    // 4. One-shot Last-Light Entry Glint (450ms with untouched veins / 220ms rim-only -> 0 Hz sleep)
     if (lastLight.active) {
       lastLight.elapsedMs += dt;
       lastLight.rimAlpha = easeOutQuad(lastLight.elapsedMs / lastLight.rimFadeMs);
-      if (lastLight.elapsedMs >= lastLight.glintDurationMs) {
+      const endMs = lastLight.activeDurationMs || lastLight.glintDurationMs;
+      if (lastLight.elapsedMs >= endMs) {
         lastLight.active = false;
         lastLight.rimAlpha = 1.0;
       }
@@ -1897,6 +1926,23 @@ export function createTrayRig(options = {}) {
       lastLightEnabled: lastLight.enabled,
       lastLightRimAlpha: lastLight.enabled ? lastLight.rimAlpha : 0,
       lastLightCubeTint: LIGHTING.lastLightCubeTint, // strictly 0.0 (CD-WF3-06)
+      lastLightUntouchedVeins: lastLight.enabled ? [...lastLight.untouchedVeins] : [],
+      lastLightGlintOnly: Boolean(
+        lastLight.active &&
+        !veilAnim.active &&
+        !rotAnim.active &&
+        !frame1VeinGleam.active &&
+        !brassGleam.active &&
+        trace.settling.size === 0 &&
+        cubeFx.size === 0 &&
+        seamClaimFx === null &&
+        seamRejectionFx === null &&
+        !rivalPip.active &&
+        !assay.dimActive &&
+        !assay.showdownActive &&
+        !assay.cascadeActive &&
+        (!particles || particles.getActiveCount() === 0),
+      ),
       tracePath: [...trace.path],
       headIdx: trace.headIdx,
       leadStub: trace.leadStub ? { ...trace.leadStub } : null,
