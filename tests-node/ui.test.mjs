@@ -853,8 +853,9 @@ test('W5-OD-01D: desktop full-bleed cedar workbench split-pane CSS & brass-trimm
   assert.match(deskBlock, /border-left:2px solid var\(--br2\)/);
   assert.match(deskBlock, /clamp\(344px,27\.5vw,404px\)/);
 
-  // Pre-start & Pause veil panels sit as crisp centered brass-trimmed cards over full-bleed veiled tabletop
-  assert.match(deskBlock, /\.veil-panel\{inset:auto;left:50%;top:50%;transform:translate3d\(-50%,-50%,0\)/);
+  // W5-S2-06: Pre-start (S06) and Pause (S08) share the same full-bleed covered cedar lid + side rail layout
+  assert.match(deskBlock, /\.bench-root:is\(\[data-screen\^="S06"\],\[data-screen\^="S08"\]\) \.view--workbench\{grid-template-columns:minmax\(0,1fr\) clamp\(316px,25vw,368px\);grid-template-rows:minmax\(0,1fr\);grid-template-areas:"tray rail"/);
+  assert.match(deskBlock, /\.veil-panel--paused\{bottom:18px/);
 });
 
 test('W6-BL-03: S05 Settings & S08 Pause Options mount 4-way Visual Quality controls, >=44px CSS & status readout', () => {

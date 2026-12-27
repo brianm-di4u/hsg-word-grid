@@ -454,15 +454,12 @@ export function createGameController(opts = {}) {
     // or specimen sheet must retain its pause or review geometry.
     if (SHEET_SCREENS.includes(screen)) screen = $('app')?.getAttribute?.('data-screen') || screen;
     const assay = inAssayScreen(screen);
-    const pausedPortrait = screen === S.S08_PAUSED_VEILED && (lay.vpClass === 'A' || lay.vpClass === 'C');
-    const outerPx = assay ? lay.assayTrayPx : pausedPortrait ? (lay.pauseTrayPx || lay.activeTrayPx) : lay.activeTrayPx;
+    const coveredPortrait = (screen === S.S06_PRE_START_VEILED || screen === S.S08_PAUSED_VEILED) && (lay.vpClass === 'A' || lay.vpClass === 'C');
+    const outerPx = assay ? lay.assayTrayPx : coveredPortrait ? (lay.pauseTrayPx || lay.activeTrayPx) : lay.activeTrayPx;
     if (lay.vpClass !== 'D') {
       const playTray = screen === S.S07_ACTIVE_PLAY || screen === S.S09_EXPIRY_AUTO_COMMIT ||
         (assay && outerPx >= 256 && (screen === S.S11_ASSAY_BEAT3_FORENSICS || lay.vpClass !== 'A'));
       return { width: outerPx, height: outerPx, outerPx, playTray };
-    }
-    if (screen === S.S06_PRE_START_VEILED) {
-      return { width: Math.max(outerPx, lay.vw), height: Math.max(outerPx, lay.dvh), outerPx };
     }
     const wrap = $('tray-wrap');
     const measuredW = wrap && Number(wrap.clientWidth) > 120 ? Math.round(wrap.clientWidth) : 0;
@@ -547,6 +544,56 @@ export function createGameController(opts = {}) {
     $('tray-wrap')?.setAttribute?.('data-renderer', type);
     $('app')?.setAttribute?.('data-quality', tier);
     $('tray-wrap')?.setAttribute?.('data-quality', tier);
+  }
+
+  let coverMaskState = 'open';
+  let coverMaskTransitions = 0;
+  let webglContextLost = false;
+
+  function isBoardCovered() {
+    const scr = ui.getScreen();
+    return Boolean(
+      rig.isVeiled()
+      || scr === S.S06_PRE_START_VEILED
+      || scr === S.S08_PAUSED_VEILED
+      || doc?.hidden,
+    );
+  }
+
+  function hasVerifiedRenderedCover() {
+    if (!rendererInitialized || !activeRenderer || webglContextLost || doc?.hidden) return false;
+    const rs = activeRenderer.getRenderStats?.();
+    if (!rs) return false;
+    return Boolean(
+      rs.renderFrames > 0
+      && rs.lastFrameVeiled === true
+      && (rs.lastFrameCubeDraws ?? 0) === 0
+      && rs.cubesVisible !== true,
+    );
+  }
+
+  function syncCoverSafetyMask({ forceOpaque = false } = {}) {
+    const covered = isBoardCovered();
+    let nextState;
+    if (!covered) {
+      nextState = 'open';
+    } else if (forceOpaque || !hasVerifiedRenderedCover()) {
+      nextState = 'opaque';
+    } else {
+      nextState = 'rendered';
+    }
+    if (nextState !== coverMaskState) {
+      coverMaskState = nextState;
+      coverMaskTransitions++;
+    }
+    const maskEl = $('tray-cover-mask');
+    if (maskEl) {
+      if (nextState === 'opaque') maskEl.removeAttribute('hidden');
+      else maskEl.setAttribute('hidden', '');
+    }
+    $('tray-wrap')?.setAttribute?.('data-cover-mask', nextState);
+    $('app')?.setAttribute?.('data-cover-mask', nextState);
+    return nextState;
   }
 
   function ensureHardwareProbe() {
@@ -657,15 +704,21 @@ export function createGameController(opts = {}) {
       motionProfile: getMotion(),
       onSlowFrames: () => {
         watchdogDowngraded = true;
+        if (isBoardCovered()) syncCoverSafetyMask({ forceOpaque: true });
         downgradeTo25D('slow_frames');
         syncQualityStatusUi();
       },
       onContextLost: () => {
+        webglContextLost = true;
+        if (isBoardCovered()) syncCoverSafetyMask({ forceOpaque: true });
         downgradeTo25D('context_lost');
         syncQualityStatusUi();
       },
       onContextRestored: () => {
+        webglContextLost = false;
         syncVisiblePbrConsumers();
+        if (isBoardCovered()) activeRenderer?.renderFrame?.();
+        syncCoverSafetyMask();
       },
     });
   }
@@ -719,6 +772,7 @@ export function createGameController(opts = {}) {
 
   function rehydrateSwappedRenderer(wasVeiled) {
     rendererPbrOwnerToken++;
+    webglContextLost = false;
     activeRenderer.setBoard({ ...lastBoardSpec, rotation: R.rotation, orientationMode: R.orientationMode });
     activeRenderer.setState({ ...lastViewState, veiled: wasVeiled, orientationMode: R.orientationMode, motionProfile: getMotion() });
     if (wasVeiled) activeRenderer.snapVeilClosed();
@@ -737,6 +791,7 @@ export function createGameController(opts = {}) {
       else if (R.board) syncAria();
       else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
     }
+    syncCoverSafetyMask();
     syncVisiblePbrConsumers();
   }
 
@@ -796,8 +851,10 @@ export function createGameController(opts = {}) {
   function ensureRendererReady({ renderInitial = true } = {}) {
     if (destroyed) return activeRendererType;
     if (rendererInitialized && activeRenderer) return activeRendererType;
+    if (isBoardCovered()) syncCoverSafetyMask({ forceOpaque: true });
     clearDeferredWarmup();
     rendererPbrOwnerToken++;
+    webglContextLost = false;
     initActiveRenderer();
     rendererInitialized = true;
     if (activeRenderer) {
@@ -822,6 +879,7 @@ export function createGameController(opts = {}) {
       }
       if (typeof syncQualityStatusUi === 'function') syncQualityStatusUi();
     }
+    syncCoverSafetyMask();
     syncVisiblePbrConsumers();
     return activeRendererType;
   }
@@ -941,6 +999,7 @@ export function createGameController(opts = {}) {
 
   function downgradeTo25D(reason = 'fallback') {
     if (destroyed) return false;
+    if (isBoardCovered()) syncCoverSafetyMask({ forceOpaque: true });
     clearDeferredWarmup();
     reconcileTurnForRendererChange();
     if (rendererInitialized && activeRendererType === 'canvas25d') {
@@ -949,6 +1008,7 @@ export function createGameController(opts = {}) {
       stampRendererAttr('canvas25d', '25d');
       activeRenderer?.renderFrame?.();
       if (ariaGrid && !rig.isVeiled() && R.board) syncAria();
+      syncCoverSafetyMask();
       return false;
     }
     if (activeRenderer?.isTumbling?.()) skipActiveTumble({ silent: true });
@@ -969,6 +1029,7 @@ export function createGameController(opts = {}) {
 
   function switchRenderer(target = 'canvas25d', swOpts = {}) {
     if (destroyed) return activeRendererType;
+    if (isBoardCovered()) syncCoverSafetyMask({ forceOpaque: true });
     clearDeferredWarmup();
     reconcileTurnForRendererChange();
     const want = target === 'webgl3d' ? 'webgl3d' : 'canvas25d';
@@ -992,6 +1053,7 @@ export function createGameController(opts = {}) {
         activeRenderer?.renderFrame?.();
         if (ariaGrid && !rig.isVeiled() && R.board) syncAria();
       }
+      syncCoverSafetyMask();
       return activeRendererType;
     }
     if (want === 'canvas25d') {
@@ -1029,6 +1091,7 @@ export function createGameController(opts = {}) {
 
   function applyGraphicsQualityLive({ fromUser = false } = {}) {
     if (destroyed) return getResolvedQualityTier();
+    if (isBoardCovered()) syncCoverSafetyMask({ forceOpaque: true });
     clearDeferredWarmup();
     reconcileTurnForRendererChange();
     const setting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
@@ -1050,6 +1113,7 @@ export function createGameController(opts = {}) {
         stampRendererAttr('canvas25d', '25d');
         activeRenderer?.renderFrame?.();
         if (ariaGrid && !rig.isVeiled() && R.board) syncAria();
+        syncCoverSafetyMask();
       }
     } else if (rendererInitialized && activeRendererType === 'webgl3d') {
       if (activeRenderer?.setQuality) {
@@ -1067,6 +1131,7 @@ export function createGameController(opts = {}) {
         else if (R.board) syncAria();
         else ariaGrid.syncLayout(activeRenderer.getLayout(), activeRenderer.projectCellRects());
       }
+      syncCoverSafetyMask();
     } else {
       switchRenderer('webgl3d', { qualityTier: plan.qualityTier, forceWebGL: plan.forceWebGL });
     }
@@ -1077,6 +1142,7 @@ export function createGameController(opts = {}) {
     initActiveRenderer();
     rendererInitialized = true;
   }
+  syncCoverSafetyMask({ forceOpaque: !rendererInitialized });
 
   function buildRenderStatsSnapshot() {
     const base = activeRenderer?.getRenderStats?.() || {};
@@ -1088,6 +1154,9 @@ export function createGameController(opts = {}) {
       renderer: activeRendererType,
       rendererInitialized,
       rendererDeferredAtBoot: deferRendererInit,
+      coverMaskState,
+      coverMaskActive: coverMaskState === 'opaque',
+      coverMaskTransitions,
       fallbackReason,
       probeResult: { ...webglProbeResult },
       blenderMeshesLoaded: is3d ? Boolean(base.blenderMeshesLoaded) : false,
@@ -1117,6 +1186,7 @@ export function createGameController(opts = {}) {
     fallbackTo25D: downgradeTo25D,
     switchRenderer,
     setQuality: (tier) => {
+      if (isBoardCovered()) syncCoverSafetyMask({ forceOpaque: true });
       if (rendererInitialized && activeRendererType === 'webgl3d' && activeRenderer?.setQuality) {
         const applied = activeRenderer.setQuality(tier);
         activeQualityTier = applied || activeQualityTier;
@@ -1125,10 +1195,18 @@ export function createGameController(opts = {}) {
       return getResolvedQualityTier();
     },
     getQuality: () => getResolvedQualityTier(),
-    renderFrame: () => activeRenderer?.renderFrame?.(),
+    renderFrame: () => {
+      const r = activeRenderer?.renderFrame?.();
+      syncCoverSafetyMask();
+      return r;
+    },
     requestRender: () => activeRenderer?.requestRender?.(),
     step: (dtMs) => activeRenderer?.step?.(dtMs),
-    resize: (next = {}) => activeRenderer?.resize?.(next) || initLay.activeTrayLayout,
+    resize: (next = {}) => {
+      const tl = activeRenderer?.resize?.(next) || initLay.activeTrayLayout;
+      syncCoverSafetyMask();
+      return tl;
+    },
     setBoard: (next = {}) => {
       lastBoardSpec = { ...lastBoardSpec, ...next };
       return activeRenderer?.setBoard?.(next);
@@ -1142,11 +1220,24 @@ export function createGameController(opts = {}) {
     },
     setTableArtImage: (img) => activeRenderer?.setTableArtImage?.(img),
     setPbrImages: (imgs) => activeRenderer?.setPbrImages?.(imgs),
-    startTumble: (tOpts = {}) => activeRenderer?.startTumble?.(tOpts) || { durationMs: 0, landingTimestampsMs: [] },
+    startTumble: (tOpts = {}) => {
+      const res = activeRenderer?.startTumble?.(tOpts) || { durationMs: 0, landingTimestampsMs: [] };
+      syncCoverSafetyMask();
+      return res;
+    },
     skipTumble: () => Boolean(activeRenderer?.skipTumble?.()),
     isTumbling: () => Boolean(activeRenderer?.isTumbling?.()),
-    snapVeilClosed: (sOpts = undefined) => activeRenderer?.snapVeilClosed?.(sOpts),
-    openFromPause: (sOpts = undefined) => activeRenderer?.openFromPause?.(sOpts),
+    snapVeilClosed: (sOpts = undefined) => {
+      syncCoverSafetyMask({ forceOpaque: true });
+      const res = activeRenderer?.snapVeilClosed?.(sOpts);
+      if (!sOpts?.deferRender) syncCoverSafetyMask();
+      return res;
+    },
+    openFromPause: (sOpts = undefined) => {
+      const res = activeRenderer?.openFromPause?.(sOpts);
+      if (!sOpts?.deferRender) syncCoverSafetyMask();
+      return res;
+    },
     rotate: (dir, rOpts) => activeRenderer?.rotate?.(dir, rOpts),
     projectCellRects: () => (activeRenderer?.projectCellRects ? activeRenderer.projectCellRects() : getCellRects(initLay.activeTrayLayout)),
     getCellRects: () => (activeRenderer?.projectCellRects ? activeRenderer.projectCellRects() : getCellRects(initLay.activeTrayLayout)),
@@ -1496,12 +1587,14 @@ export function createGameController(opts = {}) {
       input.setLayout(lay.activeTrayLayout);
       if (rig.isVeiled()) ariaGrid.stripForVeil();
       else ariaGrid.syncLayout(lay.activeTrayLayout, getCellRects(lay.activeTrayLayout));
+      syncCoverSafetyMask();
       if (inAssayScreen()) syncAssayBar();
       return lay;
     }
     if (activeRendererType === 'webgl3d') {
       const plan = computeQualityPlan(st.graphicsQuality);
       if (plan.effectiveMode === 'auto' && plan.rendererType === 'webgl3d' && plan.qualityTier !== activeQualityTier) {
+        if (isBoardCovered()) syncCoverSafetyMask({ forceOpaque: true });
         renderer.setQuality(plan.qualityTier);
         syncQualityStatusUi();
       }
@@ -1522,6 +1615,7 @@ export function createGameController(opts = {}) {
     if (rig.isVeiled()) ariaGrid.stripForVeil();
     else if (R.board) syncAria();
     else ariaGrid.syncLayout(tl, renderer.projectCellRects());
+    syncCoverSafetyMask();
     if (assay) syncAssayBar();
     return lay;
   }
@@ -2057,6 +2151,8 @@ export function createGameController(opts = {}) {
     ariaGrid.getAnnouncer().resetRivalThrottle();
     // Reset all transient input state and cursor before installing the new tray faces (W2-S4-01).
     gFoc = false; supFoc = false; pauseReturnFocus = null;
+    rig.setRenderMode(RENDER_MODES.VEILED); rig.snapVeilClosed();
+    syncCoverSafetyMask({ forceOpaque: true });
     input.resetForNewRound({ roundId: run.id, veiled: true });
     Object.assign(R, {
       run, replacement: null, synthetic: !!(prep.synthetic || opt.savedTray?.synthetic),
@@ -2566,6 +2662,7 @@ export function createGameController(opts = {}) {
     audio.cancelTrayRotate();
     // Finish the accepted turn silently under the lid before rendering the veiled frame.
     rig.snapVeilClosed();
+    syncCoverSafetyMask({ forceOpaque: true });
     if (rig.getRotation() !== R.rotation) rig.configure({ rotation: R.rotation });
     invalidateTurnDetents();
     scheduler.pause();
@@ -3993,8 +4090,13 @@ export function createGameController(opts = {}) {
           ui.clearHudTimers();
           input.abortActiveDrag('visibilitychange');
         }
+        if (isBoardCovered()) syncCoverSafetyMask({ forceOpaque: true });
       } else {
         audio.resumeFromVisible('visible');
+        if (isBoardCovered()) {
+          if (rendererInitialized) renderer.renderFrame();
+          else syncCoverSafetyMask();
+        }
       }
     });
     if (win) {
@@ -4082,6 +4184,7 @@ export function createGameController(opts = {}) {
       headingFontLoaded: art.isHeadingFontLoaded(), headingFontSettled: art.isFontSettled(),
       screen: ui.getScreen(), mode: R.mode, ruleset: R.ruleset, gridSize: R.gridSize, durationSec: R.durationSec,
       renderer: activeRendererType, rendererInitialized, rendererDeferredAtBoot: deferRendererInit, tumbleActive: renderer.isTumbling(),
+      coverMaskState, coverMaskActive: coverMaskState === 'opaque',
       graphicsQualitySetting: rs.graphicsQualitySetting,
       resolvedQualityTier: rs.resolvedQualityTier,
       qualityQueryOverride: rs.qualityQueryOverride,

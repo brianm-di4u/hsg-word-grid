@@ -132,15 +132,8 @@
 <div id="tray-wrap" class="tray-wrap">
 <canvas id="sluice-canvas" class="sluice-canvas" aria-hidden="true"></canvas>
 <div id="aria-grid-mount" class="aria-grid-mount"></div>
-<div id="veil-prestart" class="veil-panel veil-panel--prestart" data-view="S06_PRE_START_VEILED" hidden>
-<div class="veil-panel__head"><span id="s06-mode-tag" class="field-tag">Daily Dig</span><span id="s06-date-stamp" class="mono-stamp"></span></div>
-<p id="s06-resume-info" class="veil-panel__resume" hidden></p>
-<p id="s06-icon-strip" class="veil-icon-strip">[Trace 3+ letters] · [◇ 2x Vein] · [◇—◇ 3x Bridge]</p>
-<button id="btn-s06-latch" type="button" class="btn btn--primary btn--hero veil-panel__latch"><span class="btn__surface"><span id="btn-s06-latch-label">Shake &amp; Open Sluice</span></span></button>
-<div id="s06-classic-row" class="veil-classic-row"><button id="btn-s06-classic" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">Clear Quartz Only (Pure Classic)</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button></div>
-<button id="btn-s06-back" type="button" class="btn btn--ghost btn--compact veil-panel__back"><span class="btn__surface">Back to Title</span></button>
-</div>
-<div id="veil-paused" class="veil-panel veil-panel--paused" data-view="S08_PAUSED_VEILED" hidden>
+<div id="tray-cover-mask" class="tray-cover-mask" aria-hidden="true" hidden></div>
+<div id="veil-paused" class="veil-panel--paused" data-view="S08_PAUSED_VEILED" hidden>
 <span class="veil-paused__tag">PAUSED · TRAY VEILED</span>
 </div>
 <div id="expiry-banner" class="expiry-banner" data-view="S09_EXPIRY_AUTO_COMMIT" role="status" hidden>
@@ -184,6 +177,14 @@
 <button id="btn-relaxed-confirm-yes" type="button" class="btn btn--primary btn--compact"><span class="btn__surface">Finish &amp; Assay</span></button>
 <button id="btn-relaxed-confirm-no" type="button" class="btn btn--secondary btn--compact"><span class="btn__surface">Keep Panning</span></button>
 </div>
+</div>
+<div id="veil-prestart" class="veil-rail veil-panel--prestart" data-view="S06_PRE_START_VEILED" hidden>
+<div class="veil-panel__head"><span id="s06-mode-tag" class="field-tag">Daily Dig</span><span id="s06-date-stamp" class="mono-stamp"></span></div>
+<p id="s06-resume-info" class="veil-panel__resume" hidden></p>
+<p id="s06-icon-strip" class="veil-icon-strip">[Trace 3+ letters] · [◇ 2x Vein] · [◇—◇ 3x Bridge]</p>
+<button id="btn-s06-latch" type="button" class="btn btn--primary btn--hero veil-panel__latch"><span class="btn__surface"><span id="btn-s06-latch-label">Shake &amp; Open Sluice</span></span></button>
+<div id="s06-classic-row" class="veil-classic-row"><button id="btn-s06-classic" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">Clear Quartz Only (Pure Classic)</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button></div>
+<button id="btn-s06-back" type="button" class="btn btn--ghost btn--compact veil-panel__back"><span class="btn__surface">Back to Title</span></button>
 </div>
 <div id="pause-rail" class="pause-rail" hidden>
 <button id="btn-pause-resume-rail" type="button" class="btn btn--primary btn--daily"><span class="btn__surface">Resume Dig</span></button>
