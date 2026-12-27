@@ -761,15 +761,22 @@ export function createTrayRig(options = {}) {
       frame1VeinGleam.active = false;
       brassGleam.active = false;
       trace.settling.clear();
-      for (const fx of cubeFx.values()) {
+      for (const [idx, fx] of cubeFx.entries()) {
+        fx.initialDelayMs = 0;
         fx.delayMs = 0;
+        fx.elapsedMs = Math.max(fx.elapsedMs, fx.eventAgeMs || 0);
         if (fx.kind === 'claim_confirm') {
           fx.durationMs = Math.min(fx.durationMs, fx.isBridge ? 200 : fx.isSpecimen ? 180 : 160);
           fx.holdMs = 0;
         }
+        const totalSpan = fx.specimenPulseDurationMs
+          ? Math.max(fx.durationMs, (fx.specimenPulseDelayMs || 0) + fx.specimenPulseDurationMs)
+          : fx.durationMs;
+        if (fx.elapsedMs >= totalSpan) cubeFx.delete(idx);
       }
       if (seamClaimFx) {
         seamClaimFx.durationMs = Math.min(seamClaimFx.durationMs, seamClaimFx.isBridge ? 200 : seamClaimFx.isSpecimen ? 180 : 160);
+        if (seamClaimFx.elapsedMs >= seamClaimFx.durationMs) seamClaimFx = null;
       }
       if (lastLight.active) {
         lastLight.active = false;
@@ -1077,13 +1084,16 @@ export function createTrayRig(options = {}) {
     for (let i = 0; i < path.length; i++) {
       const idx = path[i];
       trace.settling.delete(idx);
+      const initialDelayMs = motionProfile === 'reduced' ? 0 : i * staggerStep;
       cubeFx.set(idx, {
         kind: 'claim_confirm',
         tier,
         isVein,
         isBridge,
         isSpecimen,
-        delayMs: motionProfile === 'reduced' ? 0 : i * staggerStep,
+        initialDelayMs,
+        delayMs: initialDelayMs,
+        eventAgeMs: 0,
         elapsedMs: 0,
         durationMs: motionProfile === 'reduced' ? (isBridge ? 200 : isSpecimen ? 180 : 160) : durationMs,
         holdMs: motionProfile === 'reduced' ? 0 : holdMs,
@@ -1145,7 +1155,9 @@ export function createTrayRig(options = {}) {
       trace.settling.delete(cleanPath[i]);
       cubeFx.set(cleanPath[i], {
         kind: `reject_${normKind}`,
+        initialDelayMs: 0,
         delayMs: 0,
+        eventAgeMs: 0,
         elapsedMs: 0,
         durationMs,
         preempting: false,
@@ -1516,7 +1528,7 @@ export function createTrayRig(options = {}) {
       }
     }
 
-    // 6. Per-cube L4 additive feedback FX
+    // 6. Per-cube L4 additive feedback FX (common event age minus per-stone delay; step-partition invariant)
     for (const [idx, fx] of cubeFx.entries()) {
       if (fx.preempting) {
         fx.preemptElapsedMs += dt;
@@ -1525,11 +1537,10 @@ export function createTrayRig(options = {}) {
           continue;
         }
       }
-      if (fx.delayMs > 0) {
-        fx.delayMs = Math.max(0, fx.delayMs - dt);
-      } else {
-        fx.elapsedMs += dt;
-      }
+      fx.eventAgeMs = (fx.eventAgeMs || 0) + dt;
+      const initDelay = fx.initialDelayMs || 0;
+      fx.delayMs = Math.max(0, initDelay - fx.eventAgeMs);
+      fx.elapsedMs = Math.max(0, fx.eventAgeMs - initDelay);
       const totalSpan = fx.specimenPulseDurationMs
         ? Math.max(fx.durationMs, (fx.specimenPulseDelayMs || 0) + fx.specimenPulseDurationMs)
         : fx.durationMs;

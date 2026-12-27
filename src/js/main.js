@@ -4434,6 +4434,7 @@ export function createGameController(opts = {}) {
   // Android Back guard (see armBackGuard). {android:true|false} turns the Android behaviour (the guard and the html.android
   // edge insets) on or off for tests; {arm:true} arms it now if a round is live.
   hooks.pickCell = (x,y) => renderer.hitTestCell(x,y)?.logicalIdx ?? null;
+  hooks.getCubePose = (idx) => rig.getCubePose(idx);
   hooks.getAudioBudget = () => audio.getVoiceBudgetState();
   hooks.playAudioCue = (cue, o) => audio.playCue(cue, o);
   hooks.backGuard = (o) => {
