@@ -609,3 +609,67 @@ test('W4-S2-09 (rig + render): direct setState(reduced) and rig.setMotionProfile
   assert.equal(completed, 1, 'no second onComplete');
   renderer.destroy();
 });
+
+test('W4-S2-09 regression: cancelTrayRotate() must not prune an active tray_tumble group before cancelTumble() runs', async () => {
+  const { createAudioEngine } = await import('../src/js/audio.js');
+  let nowSec = 0.5;
+  const makeParam = () => ({
+    value: 0,
+    setValueAtTime() {},
+    linearRampToValueAtTime() {},
+    exponentialRampToValueAtTime() {},
+    cancelScheduledValues() {},
+    cancelAndHoldAtTime() {},
+  });
+  const makeNode = () => ({
+    gain: makeParam(),
+    frequency: makeParam(),
+    Q: makeParam(),
+    pan: makeParam(),
+    connect() { return this; },
+    disconnect() {},
+    start() {},
+    stop() {},
+  });
+  const mockCtx = {
+    get currentTime() { return nowSec; },
+    state: 'running',
+    sampleRate: 44100,
+    destination: {},
+    resume: () => Promise.resolve(),
+    createGain: () => makeNode(),
+    createOscillator: () => ({ ...makeNode(), type: 'sine' }),
+    createBiquadFilter: () => ({ ...makeNode(), type: 'bandpass' }),
+    createStereoPanner: () => makeNode(),
+    createDynamicsCompressor: () => ({ ...makeNode(), threshold: makeParam(), knee: makeParam(), ratio: makeParam(), attack: makeParam(), release: makeParam() }),
+    createWaveShaper: () => ({ ...makeNode(), curve: null, oversample: '2x' }),
+    createConvolver: () => ({ ...makeNode(), buffer: null }),
+    createBuffer: (ch, len, sr) => ({ numberOfChannels: ch, length: len, sampleRate: sr, getChannelData: () => new Float32Array(len) }),
+    createBufferSource: () => ({ ...makeNode(), buffer: null, loop: false }),
+  };
+
+  const audio = createAudioEngine({
+    createAudioContext: () => mockCtx,
+    clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, startMs: 1000 }),
+  });
+  audio.unlock();
+  audio.playCue('tray_tumble', {
+    gridSize: 4,
+    ruleset: 'quartz',
+    seed: 404,
+    landingTimestampsMs: [355, 366, 371, 374, 379, 387, 390, 394],
+    bounce2TimestampsMs: [457, 463, 469, 477, 481, 487],
+  });
+  assert.ok(audio.getDebugState().activeTumbleVoiceCount > 0, 'tray_tumble voices booked at t=0.5s');
+
+  // Simulate wall-clock audio advancing past group.endSec (~1.14s) while visual flight is frozen mid-frame
+  nowSec = 1.45;
+  // applyMotionProfile('reduced') calls cancelTrayRotate() before skipActiveTumble() -> cancelTumble()
+  const rotCancel = audio.cancelTrayRotate(12);
+  assert.equal(rotCancel.cancelledEnvs, 0, 'no tray_rotate voices to cancel');
+  const tumbleCancel = audio.cancelTumble(25, { silent: true });
+  assert.ok(tumbleCancel.cancelledEnvs > 0, `cancelTumble must still silence the tray_tumble group (got ${tumbleCancel.cancelledEnvs})`);
+  assert.equal(audio.getDebugState().activeTumbleVoiceCount, 0, 'activeTumbleVoiceCount is 0 after cancelTumble');
+  audio.destroy();
+});
+

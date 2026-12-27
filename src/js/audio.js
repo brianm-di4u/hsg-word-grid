@@ -2367,7 +2367,12 @@ export function createAudioEngine(options = {}) {
       if (group.retiring && !includeRetiring) continue;
       totalEnvs += retireGroup(group, nowSec, fadeSec, action, reason).cancelledEnvs;
     }
-    pruneSfxGroups(nowSec);
+    let write = 0;
+    for (let i = 0; i < activeSfxGroups.length; i++) {
+      const g = activeSfxGroups[i];
+      if (!predicate(g) || g.endSec > nowSec + 1e-6) activeSfxGroups[write++] = g;
+    }
+    activeSfxGroups.length = write;
     return totalEnvs;
   }
 
