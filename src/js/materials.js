@@ -174,9 +174,17 @@ export const CEDAR = deepFreeze({
 // NEVER use matte brass as interactive DOM button/tab/track borders.
 export const BRASS_DECORATIVE = deepFreeze({
   base: '#7A6646', // 2.44:1 vs #3A2C21
-  highlight: '#8C7652', // 3.09:1 <= 3.5:1 vs #3A2C21
+  highlight: '#8C7652', // 3.09:1 <= 3.5:1 vs #3A2C21 (thin chamfer edge catch only)
   crevice: '#3D3120',
+  plateBase: '#6C593D', // 2.06:1 vs #3A2C21 — broad weathered fitted plate interior (W2-S1-05 / W3-S2-03)
+  plateLit: '#756142', // 2.31:1 vs #3A2C21 — NW-angled fitted plate interior
+  plateShaded: '#584830', // 1.61:1 vs #3A2C21 — shaded SE front/side bracket face
+  plateEdgeCatch: '#8C7652', // thin 1px NW chamfer rim catch only (never a broad block)
+  screwRecess: '#231A11', // deepened countersunk contact darkening around slotted fastener
+  screwSlot: '#18110B', // crisp dark milled screw slot
   maxContrastOnCedar: 3.5,
+  maxLocalWearRatio: 1.35,
+  maxWorktopContrastRatio: 1.4,
 });
 
 export const CHROME = deepFreeze({

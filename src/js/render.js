@@ -2260,7 +2260,7 @@ function drawWorkbenchBackdrop25D(ctx, layout, m, opts = {}) {
       }
     }
 
-    // Warm NW desk-lamp radial light pool + Ouachita pine-shadow vignette framing edges
+    // Warm NW desk-lamp radial light pool + cool SE Ouachita sky fill + pine-shadow vignette framing edges
     ctx.fillStyle = makeRadialGrad(
       ctx,
       m.centerX - m.bottomW * 0.12,
@@ -2270,12 +2270,27 @@ function drawWorkbenchBackdrop25D(ctx, layout, m, opts = {}) {
       stageH * 0.5,
       Math.max(stageW, stageH) * 0.68,
       [
-        [0.0, 'rgba(255, 224, 172, 0.14)'],
-        [0.45, 'rgba(255, 206, 148, 0.04)'],
+        [0.0, 'rgba(255, 224, 172, 0.13)'],
+        [0.45, 'rgba(255, 206, 148, 0.035)'],
         [0.78, 'rgba(18, 28, 20, 0.30)'],
         [1.0, 'rgba(13, 22, 16, 0.62)'],
       ],
       'rgba(18, 28, 20, 0.18)',
+    );
+    ctx.fillRect(0, 0, stageW, stageH);
+    ctx.fillStyle = makeRadialGrad(
+      ctx,
+      m.centerX + m.bottomW * 0.34,
+      m.topY + m.planeH * 0.72,
+      m.bottomW * 0.05,
+      m.centerX + m.bottomW * 0.28,
+      m.topY + m.planeH * 0.68,
+      Math.max(stageW, stageH) * 0.42,
+      [
+        [0.0, 'rgba(176, 214, 226, 0.036)'],
+        [1.0, 'rgba(176, 214, 226, 0.0)'],
+      ],
+      'rgba(176, 214, 226, 0.0)',
     );
     ctx.fillRect(0, 0, stageW, stageH);
 
@@ -2309,7 +2324,7 @@ function drawWorkbenchBackdrop25D(ctx, layout, m, opts = {}) {
       );
     }
   } else {
-    // Square fallback stage: warm deep cedar shadow backdrop behind angled trapezoid
+    // Square fallback stage: warm deep cedar shadow backdrop + restrained SE cool sky fill matching wide bench
     ctx.fillStyle = '#221913';
     ctx.fillRect(0, 0, stageW, stageH);
     ctx.fillStyle = makeRadialGrad(
@@ -2317,10 +2332,21 @@ function drawWorkbenchBackdrop25D(ctx, layout, m, opts = {}) {
       m.centerX, m.topY + m.planeH * 0.4, stageW * 0.08,
       m.centerX, stageH * 0.5, stageW * 0.75,
       [
-        [0, 'rgba(92, 70, 50, 0.26)'],
+        [0, 'rgba(92, 70, 50, 0.24)'],
         [1, 'rgba(20, 14, 10, 0.72)'],
       ],
       'rgba(20, 14, 10, 0.2)',
+    );
+    ctx.fillRect(0, 0, stageW, stageH);
+    ctx.fillStyle = makeRadialGrad(
+      ctx,
+      m.centerX + m.bottomW * 0.32, m.topY + m.planeH * 0.72, stageW * 0.04,
+      m.centerX + m.bottomW * 0.28, m.topY + m.planeH * 0.68, stageW * 0.52,
+      [
+        [0, 'rgba(176, 214, 226, 0.036)'],
+        [1, 'rgba(176, 214, 226, 0.0)'],
+      ],
+      'rgba(176, 214, 226, 0.0)',
     );
     ctx.fillRect(0, 0, stageW, stageH);
   }
@@ -2578,62 +2604,132 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
     blitGrainQuad(ctx, wallStripCanvas, cgX + 10, egY, Math.max(16, cgW - 16), egH, pNE, pSE, bSE, bNE, 0.36);
   }
 
-  // Thick extruded front outer cedar wall (longitudinal horizontal timber grain)
+  // Thick extruded front outer cedar wall (longitudinal horizontal timber grain + cut stile end-grain tenons)
   const frontGrad = makeLinearGrad(
     ctx, 0, pSW.y, 0, bSW.y,
     [[0, '#4F3C2C'], [0.18, '#413124'], [0.75, '#33251B'], [1, '#221811']],
     '#382A1F',
   );
   fillQuad(ctx, pSW, pSE, bSE, bSW, frontGrad);
+  const brW = Math.max(10, m.bottomW * 0.065);
+  const frontSpanX = Math.max(1, pSE.x - pSW.x);
+  const tenonW = Math.max(6, Math.min(frontSpanX * 0.075, bezelPx * 0.95));
   if (canBlitGrain) {
-    blitGrainQuad(ctx, wallStripCanvas, cgX + 2, 2 * cpH, Math.max(24, cgW - 8), cpH, pSW, pSE, bSE, bSW, 0.44);
+    const midLTop = { x: pSW.x + brW + tenonW, y: pSW.y };
+    const midRTop = { x: pSE.x - brW - tenonW, y: pSE.y };
+    const midLBot = { x: bSW.x + brW + tenonW, y: bSW.y };
+    const midRBot = { x: bSE.x - brW - tenonW, y: bSE.y };
+    // Continuous longitudinal cedar grain along center front rail
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 2, 2 * cpH, Math.max(24, cgW - 8), cpH, pSW, pSE, bSE, bSW, 0.56);
+    // Restrained cut cedar end-grain crossing the exposed SW & SE stile tenon ends beside the fitted brackets
+    if (midRTop.x > midLTop.x + 8) {
+      blitGrainQuad(ctx, wallStripCanvas, cgX + 4, egY, Math.max(16, Math.floor(cgW * 0.46)), egH, { x: pSW.x + brW, y: pSW.y }, midLTop, midLBot, { x: bSW.x + brW, y: bSW.y }, 0.60);
+      blitGrainQuad(ctx, wallStripCanvas, cgX + 24, egY, Math.max(16, Math.floor(cgW * 0.46)), egH, midRTop, { x: pSE.x - brW, y: pSE.y }, { x: bSE.x - brW, y: bSE.y }, midRBot, 0.58);
+    }
   }
 
-  // Horizontal cedar grain lines along front extruded wall
+  // Organic varied-length front cedar fibers (replaces 3 rigid ruled stripes), eased upper lip, local grip wear & compressed contact seam
   ctx.save();
-  ctx.strokeStyle = 'rgba(20, 14, 9, 0.30)';
+  // Subtle eased upper shoulder catch & compressed dark lower tabletop contact seam
+  ctx.strokeStyle = 'rgba(138, 110, 82, 0.24)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  for (let g = 1; g <= 3; g++) {
-    const gy = pSW.y + (wf * g) / 4;
-    ctx.moveTo(pSW.x + 2, gy);
-    ctx.lineTo(pSE.x - 2, gy);
-  }
+  ctx.moveTo(pSW.x + brW, pSW.y + 0.8);
+  ctx.lineTo(pSE.x - brW, pSE.y + 0.8);
   ctx.stroke();
-  // Crisp lower miter catch-edge
-  ctx.strokeStyle = '#1B130D';
+  // Varied organic grain streaks strictly <= 1.35:1 local contrast
+  const frontInnerX0 = pSW.x + brW + 2;
+  const frontInnerW = Math.max(12, (pSE.x - brW - 2) - frontInnerX0);
+  ctx.lineWidth = 0.9;
+  for (let k = 0; k < 7; k++) {
+    const fx0 = frontInnerX0 + rng.float(0, frontInnerW * 0.65);
+    const fx1 = Math.min(pSE.x - brW - 2, fx0 + rng.float(frontInnerW * 0.16, frontInnerW * 0.42));
+    const fy = pSW.y + wf * rng.float(0.18, 0.82);
+    ctx.strokeStyle = k % 3 === 0 ? 'rgba(132, 106, 78, 0.14)' : 'rgba(20, 14, 9, 0.26)';
+    ctx.beginPath();
+    ctx.moveTo(fx0, fy);
+    ctx.lineTo((fx0 + fx1) * 0.5, fy + rng.float(-0.45, 0.45));
+    ctx.lineTo(fx1, fy + rng.float(-0.35, 0.35));
+    ctx.stroke();
+  }
+  // Restrained dull thumb-rub wear near front latch/grip center (<= 1.35:1)
+  ctx.fillStyle = 'rgba(104, 82, 58, 0.12)';
   ctx.beginPath();
-  ctx.moveTo(bSW.x, bSW.y - 0.5);
-  ctx.lineTo(bSE.x, bSE.y - 0.5);
+  traceEllipseSafe(ctx, m.centerX, pSW.y + wf * 0.38, Math.min(34, frontInnerW * 0.16), Math.max(2, wf * 0.28), 0);
+  ctx.fill();
+  // Compressed dark cedar contact fibers along miter tenon joints & bottom bench seam
+  ctx.strokeStyle = 'rgba(16, 11, 7, 0.44)';
+  ctx.lineWidth = 1.05;
+  ctx.beginPath();
+  ctx.moveTo(pSW.x + brW + tenonW, pSW.y + 1);
+  ctx.lineTo(bSW.x + brW + tenonW, bSW.y - 1);
+  ctx.moveTo(pSE.x - brW - tenonW, pSE.y + 1);
+  ctx.lineTo(bSE.x - brW - tenonW, bSE.y - 1);
+  ctx.moveTo(bSW.x, bSW.y - 0.8);
+  ctx.lineTo(bSE.x, bSE.y - 0.8);
   ctx.stroke();
   ctx.restore();
 
-  // Matte aged-brass wraparound front L-corner brackets on SW & SE outer walls with directional brushing & recessed screws
-  const brW = Math.max(10, m.bottomW * 0.065);
-  fillQuad(ctx, pSW, { x: pSW.x + brW, y: pSW.y }, { x: bSW.x + brW, y: bSW.y }, bSW, BRASS_DECORATIVE.base);
-  fillQuad(ctx, { x: pSW.x + 1, y: pSW.y + 1 }, { x: pSW.x + brW - 1, y: pSW.y + 1 }, { x: bSW.x + brW - 1, y: pSW.y + wf * 0.34 }, { x: bSW.x + 1, y: pSW.y + wf * 0.34 }, BRASS_DECORATIVE.highlight);
-  fillQuad(ctx, { x: pSE.x - brW, y: pSE.y }, pSE, bSE, { x: bSE.x - brW, y: bSE.y }, '#5C4C33');
-  // Subtle directional brushing + recessed slotted screws on front brass brackets
+  // Weathered brushed-brass wraparound front L-corner brackets on SW & SE outer walls (<= 3.5:1 vs cedar; thin NW catch, no broad highlight block)
+  // Compressed cedar contact seams tucked tightly beside each fitted corner plate
+  fillQuad(ctx, { x: pSW.x + brW, y: pSW.y }, { x: pSW.x + brW + 1.5, y: pSW.y }, { x: bSW.x + brW + 1.5, y: bSW.y }, { x: bSW.x + brW, y: bSW.y }, 'rgba(16, 11, 7, 0.46)');
+  fillQuad(ctx, { x: pSE.x - brW - 1.5, y: pSE.y }, { x: pSE.x - brW, y: pSE.y }, { x: bSE.x - brW, y: bSE.y }, { x: bSE.x - brW - 1.5, y: bSE.y }, 'rgba(16, 11, 7, 0.46)');
+  // Broad matte fitted bracket interiors (SW lit matte plateBase, SE shaded plateShaded)
+  fillQuad(ctx, pSW, { x: pSW.x + brW, y: pSW.y }, { x: bSW.x + brW, y: bSW.y }, bSW, BRASS_DECORATIVE.plateBase);
+  fillQuad(ctx, { x: pSE.x - brW, y: pSE.y }, pSE, bSE, { x: bSE.x - brW, y: bSE.y }, BRASS_DECORATIVE.plateShaded);
+  // Subtle directional brushing, thin NW chamfer edge catch & countersunk individually angled slotted fasteners
   ctx.save();
-  ctx.strokeStyle = 'rgba(34, 24, 14, 0.35)';
-  ctx.lineWidth = 0.85;
+  // Thin 1.1px NW chamfer rim catch along upper & outer corner edges only
+  ctx.strokeStyle = BRASS_DECORATIVE.plateEdgeCatch;
+  ctx.lineWidth = 1.05;
   ctx.beginPath();
-  ctx.moveTo(pSW.x + 1, pSW.y + wf * 0.56);
-  ctx.lineTo(pSW.x + brW - 1, pSW.y + wf * 0.56);
-  ctx.moveTo(pSE.x - brW + 1, pSE.y + wf * 0.56);
-  ctx.lineTo(pSE.x - 1, pSE.y + wf * 0.56);
+  ctx.moveTo(pSW.x + 0.6, bSW.y - 1);
+  ctx.lineTo(pSW.x + 0.6, pSW.y + 0.7);
+  ctx.lineTo(pSW.x + brW - 0.8, pSW.y + 0.7);
+  ctx.moveTo(pSE.x - brW + 0.8, pSE.y + 0.7);
+  ctx.lineTo(pSE.x - 0.6, pSE.y + 0.7);
+  ctx.stroke();
+  // Fine horizontal directional brushed hairlines across broad plates (<= 1.35:1)
+  ctx.strokeStyle = 'rgba(26, 19, 11, 0.28)';
+  ctx.lineWidth = 0.75;
+  ctx.beginPath();
+  for (const frac of [0.28, 0.56, 0.78]) {
+    const by = pSW.y + wf * frac;
+    ctx.moveTo(pSW.x + 1.2, by);
+    ctx.lineTo(pSW.x + brW - 1.2, by);
+    ctx.moveTo(pSE.x - brW + 1.2, by);
+    ctx.lineTo(pSE.x - 1.2, by);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(166, 142, 102, 0.18)';
+  ctx.beginPath();
+  ctx.moveTo(pSW.x + 1.5, pSW.y + wf * 0.42);
+  ctx.lineTo(pSW.x + brW - 1.5, pSW.y + wf * 0.42);
   ctx.stroke();
   const frontScrR = Math.max(1.5, Math.min(2.6, wf * 0.16));
-  for (const [sx, sy] of [[pSW.x + brW * 0.5, pSW.y + wf * 0.52], [pSE.x - brW * 0.5, pSE.y + wf * 0.52]]) {
-    ctx.fillStyle = BRASS_DECORATIVE.crevice;
+  const frontScrews = [
+    [pSW.x + brW * 0.5, pSW.y + wf * 0.52, 0.22, BRASS_DECORATIVE.plateLit],
+    [pSE.x - brW * 0.5, pSE.y + wf * 0.52, 0.87, BRASS_DECORATIVE.plateBase],
+  ];
+  for (const [sx, sy, slotAng, headCol] of frontScrews) {
+    // Countersunk recessed contact ring darkening
+    ctx.fillStyle = BRASS_DECORATIVE.screwRecess;
     ctx.beginPath();
-    ctx.arc(sx, sy, frontScrR, 0, Math.PI * 2);
+    ctx.arc(sx, sy, frontScrR * 1.22, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = BRASS_DECORATIVE.highlight;
-    ctx.lineWidth = 0.8;
+    // Recessed brass screw head
+    ctx.fillStyle = headCol;
     ctx.beginPath();
-    ctx.moveTo(sx - frontScrR * 0.65, sy - frontScrR * 0.35);
-    ctx.lineTo(sx + frontScrR * 0.65, sy + frontScrR * 0.35);
+    ctx.arc(sx, sy, frontScrR * 0.88, 0, Math.PI * 2);
+    ctx.fill();
+    // Individually angled dark milled screw slot (matching Blender pieces.py)
+    const ca = Math.cos(slotAng) * frontScrR * 0.76;
+    const sa = Math.sin(slotAng) * frontScrR * 0.76;
+    ctx.strokeStyle = BRASS_DECORATIVE.screwSlot;
+    ctx.lineWidth = Math.max(0.8, frontScrR * 0.36);
+    ctx.beginPath();
+    ctx.moveTo(sx - ca, sy - sa);
+    ctx.lineTo(sx + ca, sy + sa);
     ctx.stroke();
   }
   ctx.restore();
@@ -2673,23 +2769,23 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
     const iSE = project25DPoint(outerPx - bezelPx, outerPx - bezelPx, layout, 0, m);
     const iSW = project25DPoint(bezelPx, outerPx - bezelPx, layout, 0, m);
     const railSw = Math.max(24, cgW - 16);
-    blitGrainQuad(ctx, wallStripCanvas, cgX + 0, 0 * cpH, railSw, cpH, pNW, pNE, iNE, iNW, 0.54);
-    blitGrainQuad(ctx, wallStripCanvas, cgX + 12, 1 * cpH, railSw, cpH, iSW, iSE, pSE, pSW, 0.54);
-    blitGrainQuad(ctx, wallStripCanvas, cgX + 6, 2 * cpH, railSw, cpH, pNW, pSW, iSW, iNW, 0.52);
-    blitGrainQuad(ctx, wallStripCanvas, cgX + 14, 3 * cpH, railSw, cpH, pNE, pSE, iSE, iNE, 0.52);
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 0, 0 * cpH, railSw, cpH, pNW, pNE, iNE, iNW, 0.56);
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 12, 1 * cpH, railSw, cpH, iSW, iSE, pSE, pSW, 0.56);
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 6, 2 * cpH, railSw, cpH, pNW, pSW, iSW, iNW, 0.54);
+    blitGrainQuad(ctx, wallStripCanvas, cgX + 14, 3 * cpH, railSw, cpH, pNE, pSE, iSE, iNE, 0.54);
   }
 
   // Subtle NW bevel catch-light & SE shadow lip along top rim perimeter
   ctx.save();
   ctx.strokeStyle = CEDAR.bevelLip;
-  ctx.lineWidth = 1.8;
+  ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.moveTo(pSW.x, pSW.y);
   ctx.lineTo(pNW.x, pNW.y);
   ctx.lineTo(pNE.x, pNE.y);
   ctx.stroke();
   ctx.strokeStyle = '#241A13';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.4;
   ctx.beginPath();
   ctx.moveTo(pNE.x, pNE.y);
   ctx.lineTo(pSE.x, pSE.y);
@@ -2697,7 +2793,7 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
   ctx.stroke();
   ctx.restore();
 
-  // W1-S5-07: Directional low-contrast cedar grain along rails (horizontal N/S, vertical E/W) + 45° miter seams
+  // W1-S5-07 / W3-S3-05: Directional low-contrast cedar grain along rails + compressed miter seams + South latch rub wear (<= 1.35:1)
   ctx.save();
   ctx.strokeStyle = CEDAR.grain;
   ctx.lineWidth = 1;
@@ -2719,8 +2815,14 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
     ctx.moveTo(eA.x, eA.y); ctx.lineTo(eB.x, eB.y);
   }
   ctx.stroke();
+  // Dull localized thumb-rub patina near South rail latch grip (strictly <= 1.35:1)
+  const sRub = project25DPoint(outerPx * 0.5, outerPx - bezelPx * 0.52, layout, 0, m);
+  ctx.fillStyle = 'rgba(104, 82, 58, 0.12)';
+  ctx.beginPath();
+  traceEllipseSafe(ctx, sRub.x, sRub.y, Math.max(10, m.bottomW * 0.08), Math.max(1.5, bezelPx * 0.34), 0);
+  ctx.fill();
   // Subtle compressed miter corner joints
-  ctx.strokeStyle = 'rgba(20, 14, 9, 0.48)';
+  ctx.strokeStyle = 'rgba(18, 12, 7, 0.54)';
   ctx.lineWidth = 1.15;
   ctx.beginPath();
   for (const [ox, oy, ix, iy] of [
@@ -2736,55 +2838,83 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
   ctx.stroke();
   ctx.restore();
 
-  // Brushed matte-brass top corner L-plates with recessed slotted dark-iron screws (<= 3.5:1 vs cedar)
+  // Weathered brushed-brass top corner L-plates with compressed cedar seat, thin NW rim catch & individually angled recessed slotted screws (<= 3.5:1)
   const capSpan = Math.max(8, Math.min(18, bezelPx * 1.15));
   const pinOff = Math.max(3.5, Math.min(7, bezelPx * 0.48));
   const pinR = Math.min(2.3, Math.max(1.4, bezelPx * 0.17));
-  for (const [cx0, cy0, sx, sy] of [
-    [0, 0, 1, 1],
-    [outerPx, 0, -1, 1],
-    [0, outerPx, 1, -1],
-    [outerPx, outerPx, -1, -1],
-  ]) {
+  const topCornerSpecs = [
+    [0, 0, 1, 1, 0.35, BRASS_DECORATIVE.plateLit],
+    [outerPx, 0, -1, 1, 0.87, BRASS_DECORATIVE.plateBase],
+    [0, outerPx, 1, -1, 1.39, BRASS_DECORATIVE.plateBase],
+    [outerPx, outerPx, -1, -1, 1.91, BRASS_DECORATIVE.plateShaded],
+  ];
+  for (const [cx0, cy0, sx, sy, slotAng, plateFill] of topCornerSpecs) {
     const xA = sx > 0 ? cx0 : cx0 - capSpan;
     const xB = sx > 0 ? cx0 + capSpan : cx0;
     const yA = sy > 0 ? cy0 : cy0 - capSpan * 0.58;
     const yB = sy > 0 ? cy0 + capSpan * 0.58 : cy0;
     const cq = projectRectQuad(xA, yA, xB, yB, layout, 0, m);
-    fillQuad(ctx, cq[0], cq[1], cq[2], cq[3], sx > 0 && sy > 0 ? BRASS_DECORATIVE.highlight : BRASS_DECORATIVE.base);
+    // Compressed dark contact outline where fitted brass meets cedar rail
+    strokeQuad(ctx, cq[0], cq[1], cq[2], cq[3], 'rgba(16, 11, 7, 0.52)', 1.2);
+    fillQuad(ctx, cq[0], cq[1], cq[2], cq[3], plateFill);
+    // Thin 1px NW chamfer edge catch + faint brush line
+    ctx.strokeStyle = BRASS_DECORATIVE.plateEdgeCatch;
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(cq[3].x, cq[3].y);
+    ctx.lineTo(cq[0].x, cq[0].y);
+    ctx.lineTo(cq[1].x, cq[1].y);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(26, 19, 11, 0.24)';
+    ctx.lineWidth = 0.65;
+    ctx.beginPath();
+    ctx.moveTo((cq[0].x + cq[3].x) * 0.5, (cq[0].y + cq[3].y) * 0.5);
+    ctx.lineTo((cq[1].x + cq[2].x) * 0.5, (cq[1].y + cq[2].y) * 0.5);
+    ctx.stroke();
+    // Recessed countersunk slotted screw with individual slot orientation (matching pieces.py:1035)
     const pt = project25DPoint(cx0 + sx * pinOff, cy0 + sy * pinOff, layout, 0, m);
     const sr = pinR * pt.rowScale;
-    ctx.fillStyle = BRASS_DECORATIVE.crevice;
+    ctx.fillStyle = BRASS_DECORATIVE.screwRecess;
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, sr, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, sr * 1.18, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = BRASS_DECORATIVE.highlight;
-    ctx.lineWidth = 0.75;
+    ctx.fillStyle = plateFill;
     ctx.beginPath();
-    ctx.moveTo(pt.x - sr * 0.65, pt.y - sr * 0.35);
-    ctx.lineTo(pt.x + sr * 0.65, pt.y + sr * 0.35);
+    ctx.arc(pt.x, pt.y, sr * 0.82, 0, Math.PI * 2);
+    ctx.fill();
+    const ca = Math.cos(slotAng) * sr * 0.72;
+    const sa = Math.sin(slotAng) * sr * 0.72;
+    ctx.strokeStyle = BRASS_DECORATIVE.screwSlot;
+    ctx.lineWidth = Math.max(0.75, sr * 0.34);
+    ctx.beginPath();
+    ctx.moveTo(pt.x - ca, pt.y - sa);
+    ctx.lineTo(pt.x + ca, pt.y + sa);
     ctx.stroke();
   }
 
-  // Quiet top-north brushed brass surveyor's compass ring centered on the north bezel rail
+  // Quiet top-north brushed brass surveyor's compass ring centered in recessed cedar mortise seat on north bezel rail
   const nc = project25DPoint(outerPx * 0.5, bezelPx * 0.46, layout, 0, m);
   const nR = Math.max(2.6, Math.min(5.2, bezelPx * 0.36)) * nc.rowScale;
-  ctx.fillStyle = BRASS_DECORATIVE.base;
+  ctx.fillStyle = 'rgba(16, 11, 7, 0.52)';
+  ctx.beginPath();
+  ctx.arc(nc.x + 0.4, nc.y + 0.5, nR * 1.14, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = BRASS_DECORATIVE.plateBase;
   ctx.beginPath();
   ctx.arc(nc.x, nc.y, nR, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#362A20';
+  ctx.fillStyle = '#2B221A';
   ctx.beginPath();
   ctx.arc(nc.x, nc.y, nR * 0.66, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = BRASS_DECORATIVE.highlight;
+  ctx.strokeStyle = BRASS_DECORATIVE.plateEdgeCatch;
   ctx.lineWidth = 0.75;
   ctx.beginPath();
   ctx.moveTo(nc.x, nc.y - nR * 0.55); ctx.lineTo(nc.x, nc.y + nR * 0.55);
   ctx.moveTo(nc.x - nR * 0.55, nc.y); ctx.lineTo(nc.x + nR * 0.55, nc.y);
   ctx.stroke();
 
-  // Elongated low-glare matte aged-brass side-rail lid tracks along left & right bezels
+  // Elongated low-glare matte aged-brass fluted side-rail lid tracks along left & right bezels
   const trackW = Math.max(2, Math.min(3.5, bezelPx * 0.28));
   const trackTop = bezelPx + 4;
   const trackBot = outerPx - bezelPx - 4;
@@ -2792,9 +2922,11 @@ export function drawCedarTrayBase(ctx, layout, opts = {}) {
   const rightTrackX = outerPx - leftTrackX - trackW;
   for (const tx of [leftTrackX, rightTrackX]) {
     const q = projectRectQuad(tx, trackTop, tx + trackW, trackBot, layout, 0, m);
-    fillQuad(ctx, q[0], q[1], q[2], q[3], BRASS_DECORATIVE.base);
-    const qHi = projectRectQuad(tx, trackTop, tx + trackW * 0.4, trackBot, layout, 0, m);
-    fillQuad(ctx, qHi[0], qHi[1], qHi[2], qHi[3], BRASS_DECORATIVE.highlight);
+    fillQuad(ctx, q[0], q[1], q[2], q[3], BRASS_DECORATIVE.plateBase);
+    const qFlute = projectRectQuad(tx + trackW * 0.34, trackTop, tx + trackW * 0.66, trackBot, layout, 0, m);
+    fillQuad(ctx, qFlute[0], qFlute[1], qFlute[2], qFlute[3], BRASS_DECORATIVE.screwRecess);
+    const qHi = projectRectQuad(tx, trackTop, tx + trackW * 0.24, trackBot, layout, 0, m);
+    fillQuad(ctx, qHi[0], qHi[1], qHi[2], qHi[3], BRASS_DECORATIVE.plateEdgeCatch);
   }
 
   // Strictly METRIC engraved top-rail scale ticks (10mm minor / cube-center major — CD-WF3-07)
@@ -3344,10 +3476,18 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
   ctx.arc(cx, cy, Math.max(1.1, compassR * 0.065), 0, Math.PI * 2);
   ctx.fill();
 
-  // 4. Matte-Brass Pull Latch with Compressed Contact Shade Below Pull (W3-S2-05, W3-S3-07)
+  // 4. Matte-Brass Pull Latch with Dull Thumb-Rub Patina & Compressed Contact Shade (W3-S2-05, W3-S3-05, W3-S4-06)
   const pullLocalW = Math.max(40, outerPx * 0.24);
   const pullLocalH = Math.max(11, outerPx * 0.056);
   const pullLocalY = outerPx - bezelPx - 14 + latchOffsetY;
+  // Subtle dull thumb-rub patina on cedar slat immediately above/around latch (<= 1.35:1, zero gradients)
+  const rubQ = projectLidQuad(
+    half - pullLocalW * 0.62,
+    pullLocalY - pullLocalH * 1.15,
+    half + pullLocalW * 0.62,
+    pullLocalY + pullLocalH * 0.75,
+  );
+  fillQuad(ctx, rubQ[0], rubQ[1], rubQ[2], rubQ[3], 'rgba(92, 72, 52, 0.11)');
   // Tight compressed contact shadow grounded on the cedar slat directly under/SE of the pull escutcheon
   const pullShadowQ = projectLidQuad(
     half - pullLocalW * 0.5 - 3,
@@ -3382,25 +3522,37 @@ export function drawVeilShutter(ctx, layout, opts = {}) {
     half + pullLocalW * 0.34,
     pullLocalY + pullLocalH * 0.38,
   );
+  // Narrowed upper pull bevel ridge catch (18% height instead of 40% broad bar)
   const pullHiQ = projectLidQuad(
     half - pullLocalW * 0.36,
-    pullLocalY - pullLocalH * 0.38,
+    pullLocalY - pullLocalH * 0.40,
     half + pullLocalW * 0.36,
-    pullLocalY + pullLocalH * 0.02,
+    pullLocalY - pullLocalH * 0.22,
   );
-  fillQuad(ctx, pullOuterQ[0], pullOuterQ[1], pullOuterQ[2], pullOuterQ[3], BRASS_DECORATIVE.crevice);
-  fillQuad(ctx, pullBodyQ[0], pullBodyQ[1], pullBodyQ[2], pullBodyQ[3], BRASS_DECORATIVE.base);
-  fillQuad(ctx, pullArchUnderQ[0], pullArchUnderQ[1], pullArchUnderQ[2], pullArchUnderQ[3], '#33281B');
+  fillQuad(ctx, pullOuterQ[0], pullOuterQ[1], pullOuterQ[2], pullOuterQ[3], BRASS_DECORATIVE.screwRecess);
+  fillQuad(ctx, pullBodyQ[0], pullBodyQ[1], pullBodyQ[2], pullBodyQ[3], BRASS_DECORATIVE.plateBase);
+  fillQuad(ctx, pullArchUnderQ[0], pullArchUnderQ[1], pullArchUnderQ[2], pullArchUnderQ[3], '#2B2116');
   fillQuad(ctx, pullHiQ[0], pullHiQ[1], pullHiQ[2], pullHiQ[3], compassNeedleHex);
-  // Two recessed escutcheon rivets flanking the pull arch
+  // Two recessed countersunk slotted escutcheon fasteners flanking the pull arch
   const rivetOff = pullLocalW * 0.42;
-  const rivetR = Math.max(1.1, Math.min(2.0, pullLocalH * 0.14));
-  for (const rx of [half - rivetOff, half + rivetOff]) {
+  const rivetR = Math.max(1.2, Math.min(2.1, pullLocalH * 0.15));
+  for (const [rx, rAng] of [[half - rivetOff, 0.42], [half + rivetOff, 1.26]]) {
     const rp = projectLidPt(rx, pullLocalY);
-    ctx.fillStyle = '#201710';
+    const rr = rivetR * rp.rowScale;
+    ctx.fillStyle = BRASS_DECORATIVE.screwRecess;
     ctx.beginPath();
-    ctx.arc(rp.x, rp.y, rivetR * rp.rowScale, 0, Math.PI * 2);
+    ctx.arc(rp.x, rp.y, rr * 1.18, 0, Math.PI * 2);
     ctx.fill();
+    ctx.fillStyle = BRASS_DECORATIVE.plateShaded;
+    ctx.beginPath();
+    ctx.arc(rp.x, rp.y, rr * 0.78, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = BRASS_DECORATIVE.screwSlot;
+    ctx.lineWidth = Math.max(0.7, rr * 0.35);
+    ctx.beginPath();
+    ctx.moveTo(rp.x - Math.cos(rAng) * rr * 0.68, rp.y - Math.sin(rAng) * rr * 0.68);
+    ctx.lineTo(rp.x + Math.cos(rAng) * rr * 0.68, rp.y + Math.sin(rAng) * rr * 0.68);
+    ctx.stroke();
   }
   const pullCenter = projectLidPt(half, pullLocalY);
 

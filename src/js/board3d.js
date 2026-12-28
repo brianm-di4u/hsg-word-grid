@@ -85,9 +85,10 @@ export const ENV_INTENSITIES = Object.freeze({
   veinPip: 1.15,
   veinMineral: 0.04,
   brassAntique: 0.95,
-  loupeBrass: 0.95,
+  brassPlate: 0.42,
+  loupeBrass: 0.64,
   loupeGlass: 1.25,
-  brassDark: 0.35,
+  brassDark: 0.24,
   cedarFrame: 0.20,
   cedarFloor: 0.14,
   tableCedar: 0.18,
@@ -96,6 +97,36 @@ export const ENV_INTENSITIES = Object.freeze({
   veilBrass: 0.22,
   matteDim: 0.0,
   moteQuartz: 1.05,
+});
+
+// W2-S1-05 / W3-S2-03 / W3-S3-05 / W3-S4-06 / W3-S5-07: Plate-specific weathered brushed brass
+// response separating broad fitted tray brackets/escutcheon (<= 3.5:1 vs adjacent cedar across
+// all 4 corners, Ultra/High, loaded PBR & procedural) from the handheld loupe casing and Last Light.
+export const BRASS_PLATE_SURFACE = Object.freeze({
+  procPlateColor: 0x9b8258,
+  procEscutcheonColor: 0x947c54,
+  procPlateRoughness: 0.56,
+  procPlateMetalness: 0.52,
+  procLoupeColor: 0xb49c6f,
+  procLoupeRoughness: 0.32,
+  procLoupeMetalness: 0.78,
+  pbrPlateColor: 0x988054,
+  pbrEscutcheonColor: 0x917a50,
+  pbrPlateRoughness: 1.72,
+  pbrPlateMetalness: 0.62,
+  pbrPlateAoIntensity: 0.72,
+  pbrPlateNormalScale: 0.80,
+  pbrLoupeColor: 0xa48c60,
+  pbrLoupeRoughness: 1.30,
+  pbrLoupeMetalness: 0.82,
+  pbrLoupeAoIntensity: 0.58,
+  pbrLoupeNormalScale: 0.72,
+  darkSlotColor: 0x20170e,
+  darkSlotRoughness: 0.68,
+  darkSlotMetalness: 0.30,
+  gleamEmissiveHex: 0x866c3e,
+  gleamMaxIntensity: 0.14,
+  maxPlateCedarContrast: BRASS_DECORATIVE.maxContrastOnCedar,
 });
 
 // W3-S2-05: Low-key Pause Veil / Daily cover surface calibration (keeps maxGray < 120 & broad brass <= 3.5:1
@@ -3149,6 +3180,14 @@ function buildCedarWallDiffuse(doc, renderer, anisoCap = 16) {
     g.fillRect(x, y, w, 1.4);
     if (x + w > 512) g.fillRect(x - 512, y, w, 1.4);
   }
+  // Compressed darker cedar fibers along inner/outer miter seams + dull local thumb-rub wear (<= 1.35:1)
+  g.fillStyle = 'rgba(18, 12, 7, 0.24)';
+  g.fillRect(0, 0, 512, 6);
+  g.fillRect(0, 122, 512, 6);
+  g.fillStyle = 'rgba(104, 82, 58, 0.08)';
+  g.beginPath();
+  g.ellipse(256, 64, 58, 18, 0, 0, Math.PI * 2);
+  g.fill();
   const tex = makeTexture(c, renderer, true, anisoCap);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -3157,17 +3196,17 @@ function buildCedarWallDiffuse(doc, renderer, anisoCap = 16) {
 }
 
 // Brushed-brass directional hairline + antique seam patina adapted from hsg-word-tiles W3-S3-02,
-// tuned strictly to low-glare Ouachita matte aged brass (CD-WF3-06 <= 3.5:1 on cedar).
+// tuned strictly to low-glare Ouachita matte aged brass (CD-WF3-06 / W2-S1-05 <= 3.5:1 on cedar).
 function buildMatteBrassTex(doc, renderer, anisoCap = 16) {
   const c = makeCanvas(doc, 256, 128);
   const g = c.getContext('2d');
-  const rng = createRng('hsg-word-grid:brushed-brass-patina:v2');
+  const rng = createRng('hsg-word-grid:brushed-brass-patina:v3');
   const gr = g.createLinearGradient(0, 0, 0, 128);
-  gr.addColorStop(0.0, '#4E3D23');
-  gr.addColorStop(0.18, BRASS_DECORATIVE.base); // #7A6646
-  gr.addColorStop(0.5, '#9A835C'); // warm burnished satin crown muted by vertex crevice AO
-  gr.addColorStop(0.82, BRASS_DECORATIVE.base);
-  gr.addColorStop(1.0, '#48371E');
+  gr.addColorStop(0.0, '#44351E');
+  gr.addColorStop(0.18, BRASS_DECORATIVE.plateBase); // #6C593D
+  gr.addColorStop(0.5, '#826E4D'); // restrained brushed satin crown muted by vertex crevice AO
+  gr.addColorStop(0.82, BRASS_DECORATIVE.plateBase);
+  gr.addColorStop(1.0, '#3F301B');
   g.fillStyle = gr;
   g.fillRect(0, 0, 256, 128);
 
@@ -3176,9 +3215,9 @@ function buildMatteBrassTex(doc, renderer, anisoCap = 16) {
     const wave = Math.sin(y * 0.43) * 0.5 + Math.sin(y * 1.13 + 0.7) * 0.5;
     const crown = 1 - Math.abs(y / 127 - 0.5) * 2;
     if (wave > 0) {
-      g.fillStyle = `rgba(245, 230, 192, ${(0.02 + wave * 0.04 * (0.5 + 0.5 * crown)).toFixed(3)})`;
+      g.fillStyle = `rgba(222, 204, 166, ${(0.018 + wave * 0.032 * (0.5 + 0.5 * crown)).toFixed(3)})`;
     } else {
-      g.fillStyle = `rgba(54, 38, 16, ${(0.03 - wave * 0.05 * (1 - 0.4 * crown)).toFixed(3)})`;
+      g.fillStyle = `rgba(42, 30, 13, ${(0.035 - wave * 0.055 * (1 - 0.35 * crown)).toFixed(3)})`;
     }
     g.fillRect(0, y, 256, 1);
   }
@@ -3188,20 +3227,20 @@ function buildMatteBrassTex(doc, renderer, anisoCap = 16) {
     const y = Math.floor(rng.float(0, 128));
     const w = rng.float(18, 72);
     const crown = 1 - Math.abs(y / 127 - 0.5) * 2;
-    const bright = rng.next() < (0.35 + 0.35 * crown);
+    const bright = rng.next() < (0.32 + 0.30 * crown);
     g.fillStyle = bright
-      ? `rgba(248, 234, 198, ${(0.055 + rng.float(0, 0.065) * crown).toFixed(3)})`
-      : `rgba(56, 40, 16, ${(0.065 + rng.float(0, 0.095) * (1 - 0.35 * crown)).toFixed(3)})`;
+      ? `rgba(228, 210, 172, ${(0.042 + rng.float(0, 0.052) * crown).toFixed(3)})`
+      : `rgba(44, 31, 13, ${(0.072 + rng.float(0, 0.095) * (1 - 0.30 * crown)).toFixed(3)})`;
     g.fillRect(x, y, w, 1);
     if (x + w > 256) g.fillRect(x - 256, y, w, 1);
   }
-  // Restrained antique bronze-umber patina mottling tucked along upper/lower crevice seams
+  // Restrained antique bronze-umber patina mottling tucked along upper/lower crevice seams (<= 1.35:1)
   for (let k = 0; k < 140; k++) {
     const x = rng.float(0, 256);
     const topEdge = rng.next() < 0.5;
     const y = topEdge ? rng.float(0, 24) : 104 + rng.float(0, 24);
     const r = rng.float(1.5, 4.5);
-    g.fillStyle = `rgba(48, 34, 14, ${(0.07 + rng.float(0, 0.09)).toFixed(3)})`;
+    g.fillStyle = `rgba(40, 28, 12, ${(0.08 + rng.float(0, 0.09)).toFixed(3)})`;
     g.beginPath();
     g.ellipse(x, y, r * 2.2, r * 0.7, 0, 0, Math.PI * 2);
     g.fill();
@@ -3216,21 +3255,21 @@ function buildMatteBrassTex(doc, renderer, anisoCap = 16) {
 function buildBrassRoughnessTex(doc, renderer, anisoCap = 16) {
   const c = makeCanvas(doc, 128, 64);
   const g = c.getContext('2d');
-  const rng = createRng('hsg-word-grid:brass-rough:v1');
+  const rng = createRng('hsg-word-grid:brass-rough:v2');
   const gr = g.createLinearGradient(0, 0, 0, 64);
-  gr.addColorStop(0.0, 'rgb(148,148,148)');
-  gr.addColorStop(0.22, 'rgb(96,96,96)');
-  gr.addColorStop(0.5, 'rgb(74,74,74)');
-  gr.addColorStop(0.78, 'rgb(96,96,96)');
-  gr.addColorStop(1.0, 'rgb(148,148,148)');
+  gr.addColorStop(0.0, 'rgb(198,198,198)');
+  gr.addColorStop(0.22, 'rgb(158,158,158)');
+  gr.addColorStop(0.5, 'rgb(138,138,138)');
+  gr.addColorStop(0.78, 'rgb(158,158,158)');
+  gr.addColorStop(1.0, 'rgb(198,198,198)');
   g.fillStyle = gr;
   g.fillRect(0, 0, 128, 64);
   for (let k = 0; k < 180; k++) {
     const x = rng.float(0, 128);
     const y = rng.float(0, 64);
     const w = rng.float(12, 42);
-    const v = Math.round(78 + rng.float(0, 44));
-    g.fillStyle = `rgba(${v},${v},${v},0.35)`;
+    const v = Math.round(134 + rng.float(0, 52));
+    g.fillStyle = `rgba(${v},${v},${v},0.36)`;
     g.fillRect(x, y, w, 1);
     if (x + w > 128) g.fillRect(x - 128, y, w, 1);
   }
@@ -4894,29 +4933,29 @@ export function createBoard3DRenderer(options = {}) {
     new THREE.MeshStandardMaterial({
       map: brassTex,
       roughnessMap: brassRoughTex,
-      color: 0xc2aa7d,
-      roughness: 0.34,
-      metalness: 0.76,
+      color: BRASS_PLATE_SURFACE.procPlateColor,
+      roughness: BRASS_PLATE_SURFACE.procPlateRoughness,
+      metalness: BRASS_PLATE_SURFACE.procPlateMetalness,
       vertexColors: true,
     }),
-    ENV_INTENSITIES.brassAntique,
+    ENV_INTENSITIES.brassPlate,
   );
   const brassEscutcheonMat = registerEnvMat(
     new THREE.MeshStandardMaterial({
       map: brassTex,
       roughnessMap: brassRoughTex,
-      color: 0xbea679,
-      roughness: 0.34,
-      metalness: 0.76,
+      color: BRASS_PLATE_SURFACE.procEscutcheonColor,
+      roughness: BRASS_PLATE_SURFACE.procPlateRoughness,
+      metalness: BRASS_PLATE_SURFACE.procPlateMetalness,
       vertexColors: true,
     }),
-    ENV_INTENSITIES.brassAntique,
+    ENV_INTENSITIES.brassPlate,
   );
   const brassDarkMat = registerEnvMat(
     new THREE.MeshStandardMaterial({
-      color: 0x3d3120,
-      roughness: 0.50,
-      metalness: 0.56,
+      color: BRASS_PLATE_SURFACE.darkSlotColor,
+      roughness: BRASS_PLATE_SURFACE.darkSlotRoughness,
+      metalness: BRASS_PLATE_SURFACE.darkSlotMetalness,
       vertexColors: true,
     }),
     ENV_INTENSITIES.brassDark,
@@ -5005,9 +5044,9 @@ export function createBoard3DRenderer(options = {}) {
     new THREE.MeshStandardMaterial({
       map: brassTex,
       roughnessMap: brassRoughTex,
-      color: 0xc9b183,
-      roughness: 0.24,
-      metalness: 0.86,
+      color: BRASS_PLATE_SURFACE.procLoupeColor,
+      roughness: BRASS_PLATE_SURFACE.procLoupeRoughness,
+      metalness: BRASS_PLATE_SURFACE.procLoupeMetalness,
       vertexColors: true,
     }),
     ENV_INTENSITIES.loupeBrass,
@@ -7330,8 +7369,8 @@ export function createBoard3DRenderer(options = {}) {
       ? Math.sin(frame.brassGleamProgress * Math.PI)
       : 0;
     stats.lastFrameBrassGleamPeak = +brassGleamVal.toFixed(3);
-    brassMat.emissive.setHex(brassGleamVal > 0.001 ? 0xd8a648 : 0x000000);
-    brassMat.emissiveIntensity = brassGleamVal * 0.45;
+    brassMat.emissive.setHex(brassGleamVal > 0.001 ? BRASS_PLATE_SURFACE.gleamEmissiveHex : 0x000000);
+    brassMat.emissiveIntensity = brassGleamVal * BRASS_PLATE_SURFACE.gleamMaxIntensity;
 
     syncPocketEcho(echoIndices);
     syncParticles3D();
@@ -8113,7 +8152,7 @@ export function createBoard3DRenderer(options = {}) {
       for (const m of cedarMats) m.needsUpdate = true;
     }
 
-    // 3. Directional lathe-brushed antique brass (tray hardware, loupe barrel/casing & low-key Veil brass)
+    // 3. Directional lathe-brushed antique brass (separate broad tray plates vs handheld loupe vs low-key Veil brass)
     const brassAlb = bindOrReusePbr('brass-albedo', cachedPbrMap['brass-albedo'], { srgb: true, repeatX: 2, repeatY: 1 }, aniso, retire, 'core');
     const brassNrm = bindOrReusePbr('brass-normal', cachedPbrMap['brass-normal'], { srgb: false, repeatX: 2, repeatY: 1 }, aniso, retire, 'core');
     const brassOrm = bindOrReusePbr('brass-orm', cachedPbrMap['brass-orm'], { srgb: false, repeatX: 2, repeatY: 1 }, aniso, retire, 'core');
@@ -8123,6 +8162,9 @@ export function createBoard3DRenderer(options = {}) {
       if (brassTex && brassTex !== brassAlb.tex) retire(brassTex);
       brassTex = brassAlb.tex;
       for (const m of brassMats) m.map = brassAlb.tex;
+      brassMat.color.setHex(BRASS_PLATE_SURFACE.pbrPlateColor);
+      brassEscutcheonMat.color.setHex(BRASS_PLATE_SURFACE.pbrEscutcheonColor);
+      loupeBrassMat.color.setHex(BRASS_PLATE_SURFACE.pbrLoupeColor);
       brassDirty = true;
       changed = true;
     }
@@ -8130,7 +8172,13 @@ export function createBoard3DRenderer(options = {}) {
       for (const m of brassMats) {
         if (m.normalMap && m.normalMap !== brassNrm.tex) retire(m.normalMap);
         m.normalMap = brassNrm.tex;
-        m.normalScale.set(0.68, 0.68);
+        if (m === brassMat || m === brassEscutcheonMat) {
+          m.normalScale.set(BRASS_PLATE_SURFACE.pbrPlateNormalScale, BRASS_PLATE_SURFACE.pbrPlateNormalScale);
+        } else if (m === loupeBrassMat) {
+          m.normalScale.set(BRASS_PLATE_SURFACE.pbrLoupeNormalScale, BRASS_PLATE_SURFACE.pbrLoupeNormalScale);
+        } else {
+          m.normalScale.set(0.68, 0.68);
+        }
       }
       brassDirty = true;
       changed = true;
@@ -8138,14 +8186,20 @@ export function createBoard3DRenderer(options = {}) {
     if (brassOrm && (!brassOrm.reused || brassMat.roughnessMap !== brassOrm.tex)) {
       if (brassRoughTex && brassRoughTex !== brassOrm.tex) retire(brassRoughTex);
       brassRoughTex = brassOrm.tex;
-      for (const m of [brassMat, brassEscutcheonMat, loupeBrassMat]) {
+      for (const m of [brassMat, brassEscutcheonMat]) {
         m.roughnessMap = brassOrm.tex;
         m.metalnessMap = brassOrm.tex;
         m.aoMap = brassOrm.tex;
-        m.aoMapIntensity = 0.50;
-        m.roughness = 1.0;
-        m.metalness = 1.0;
+        m.aoMapIntensity = BRASS_PLATE_SURFACE.pbrPlateAoIntensity;
+        m.roughness = BRASS_PLATE_SURFACE.pbrPlateRoughness;
+        m.metalness = BRASS_PLATE_SURFACE.pbrPlateMetalness;
       }
+      loupeBrassMat.roughnessMap = brassOrm.tex;
+      loupeBrassMat.metalnessMap = brassOrm.tex;
+      loupeBrassMat.aoMap = brassOrm.tex;
+      loupeBrassMat.aoMapIntensity = BRASS_PLATE_SURFACE.pbrLoupeAoIntensity;
+      loupeBrassMat.roughness = BRASS_PLATE_SURFACE.pbrLoupeRoughness;
+      loupeBrassMat.metalness = BRASS_PLATE_SURFACE.pbrLoupeMetalness;
       brassDirty = true;
       changed = true;
     }
@@ -8525,6 +8579,13 @@ export function createBoard3DRenderer(options = {}) {
       veinMineralEmissiveIntensity: +veinMineralMat.emissiveIntensity.toFixed(3),
       veinPipEmissiveIntensity: +veinPipMat.emissiveIntensity.toFixed(3),
       lastFrameBrassGleamPeak: stats.lastFrameBrassGleamPeak,
+      brassPlateRoughness: +brassMat.roughness.toFixed(3),
+      brassPlateMetalness: +brassMat.metalness.toFixed(3),
+      brassPlateEnvMapIntensity: +brassMat.envMapIntensity.toFixed(3),
+      brassPlateEmissiveIntensity: +brassMat.emissiveIntensity.toFixed(3),
+      loupeBrassRoughness: +loupeBrassMat.roughness.toFixed(3),
+      loupeBrassMetalness: +loupeBrassMat.metalness.toFixed(3),
+      loupeBrassEnvMapIntensity: +loupeBrassMat.envMapIntensity.toFixed(3),
       alignedBodyRigid: true,
       lastTurnBodyMaxYawErrorRad: stats.lastTurnBodyMaxYawErrorRad || 0,
       veiled: isCurrentlyVeiled(),
