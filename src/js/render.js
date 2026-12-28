@@ -2092,9 +2092,18 @@ function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale
       ctx.strokeRect(px + 0.5, py + 0.5, Math.max(1, pw - 1), Math.max(1, ph - 1));
     }
     ctx.fillStyle = pillInk;
-    const fontPx = vp.label.length > 3 ? Math.max(7, Math.min(10, ph * 0.62)) : Math.max(7.5, Math.min(11, ph * 0.74));
-    ctx.font = `800 ${fontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
-    ctx.fillText(vp.label, px + pw * 0.5, py + ph * 0.5 + 0.5, pw * 0.92);
+    const basePh = Math.max(11, vp.height);
+    const baseFontPx = vp.label.length > 3 ? Math.max(7, Math.min(10, basePh * 0.62)) : Math.max(7.5, Math.min(11, basePh * 0.74));
+    ctx.font = `800 ${baseFontPx.toFixed(1)}px ${GLYPH_FONT_STACK}`;
+    if (Math.abs(s - 1) > 1e-3) {
+      ctx.save();
+      ctx.translate(px + pw * 0.5, py + ph * 0.5 + 0.5);
+      ctx.scale(s, s);
+      ctx.fillText(vp.label, 0, 0, (pw / s) * 0.92);
+      ctx.restore();
+    } else {
+      ctx.fillText(vp.label, px + pw * 0.5, py + ph * 0.5 + 0.5, pw * 0.92);
+    }
   }
 
   if (micro.stepPill) {
@@ -4098,6 +4107,23 @@ export function createTrayRenderer(options = {}) {
     floorCenters: null,
     drawOrder: null,
   };
+  const frameCache = {
+    valid: false,
+    layout: null,
+    trayRot: -1,
+    ruleset: null,
+    seed: null,
+    facesRef: null,
+    orientationMode: null,
+    glintCellIndex: -1,
+    focusedVisualIndex: -1,
+    hoverLogicalIndex: -1,
+    highContrast: false,
+    lastLightEnabled: false,
+    lastLightRimAlpha: 0,
+    compassOrientation: -1,
+    prevDirty: null,
+  };
 
   let resizeTimerId = null;
   let rafId = null;
@@ -4132,6 +4158,11 @@ export function createTrayRenderer(options = {}) {
   // Pre-allocated zero-GC per-mote projection state for Z-Layer 2.5 (W4-S3-05)
   const _moteProjPt = { x: 0, y: 0, rowScale: 1, scaleX: 1, scaleY: 1 };
   const _moteRenderOpts = { strideRatio: 1.12 };
+  const _frameVeinSet = new Set();
+  const _frameTraceSet = new Set();
+  const _frameAssaySet = new Set();
+  const _frameAssayStepMap = new Map();
+  const _frameOnQuartzColors = new Set();
   let _moteFrameRot = 0;
   let _moteFrameTheta = 0;
   let _moteFrameGridScale = 1;
@@ -4193,6 +4224,8 @@ export function createTrayRenderer(options = {}) {
     disposeCanvas(assayGlyphCanvas);
 
     restProjCache.layout = null;
+    frameCache.valid = false;
+    frameCache.prevDirty = null;
     stageMetrics = compute25DStageMetrics(layout);
     plan = computeAtlasPlan(layout);
     bakedPlan = plan;
@@ -4205,10 +4238,10 @@ export function createTrayRenderer(options = {}) {
     cubeAtlasCanvas = createCanvas(plan.cubeAtlasW, plan.cubeAtlasH);
     wallStripCanvas = createCanvas(plan.wallStripW, plan.wallStripH);
 
-    bakeWallStripAtlas(wallStripCanvas.getContext('2d'), plan);
+    bakeWallStripAtlas(wallStripCanvas.getContext('2d', { alpha: false }), plan);
     bakeCubeAtlas(cubeAtlasCanvas.getContext('2d'), plan, layout);
 
-    const tbCtx = trayBaseCanvas.getContext('2d');
+    const tbCtx = trayBaseCanvas.getContext('2d', { alpha: false });
     tbCtx.save();
     tbCtx.scale(plan.trayBaseDpr, plan.trayBaseDprY);
     drawCedarTrayBase(tbCtx, layout, {
@@ -4261,7 +4294,7 @@ export function createTrayRenderer(options = {}) {
     return 'idle';
   }
 
-  function drawCubeGlyph25D(ctx, logicalIdx, cellProj, cubeDrawX, cubeDrawY, baseSideH, thetaRad, isRotating, tumblePose, isAssay, trayRot, veinCtx) {
+  function drawCubeGlyph25D(ctx, logicalIdx, cellProj, cubeDrawX, cubeDrawY, baseSideH, thetaRad, isRotating, tumblePose, isAssay, trayRot, veinCtx, fastScaleX = 0, fastScaleY = 0) {
     const face = tumblePose ? tumblePose.face : normalizeFace(board.faces[logicalIdx] || 'A');
     const glyphIdx = GLYPH_INDEX[face] ?? 0;
     const faceVisible = !tumblePose || Math.min(tumblePose.scaleX, tumblePose.scaleY) > 0.08;
@@ -4279,7 +4312,73 @@ export function createTrayRenderer(options = {}) {
     const showUnderline = needsOrientationUnderline(face, board.orientationMode);
 
     if (gCanvas && faceVisible) {
-      if (!isRotating && Math.abs(glyphRad) < 1e-5 && !showUnderline && (!tumblePose || (tumblePose.scaleX === 1 && tumblePose.scaleY === 1))) {
+      if (fastScaleX > 0 && !tumblePose && typeof ctx.setTransform === 'function') {
+        const halfG = gSize * 0.5;
+        const absRad = Math.abs(glyphRad);
+        const ul = showUnderline
+          ? compute25DUnderlineLayout(baseDim, {
+              isAssay,
+              dpr: layout.dpr,
+              drawH: baseSideH,
+              hasVein: Boolean(veinCtx && veinCtx.hasVein),
+              isBridge: Boolean(veinCtx && veinCtx.isBridge),
+              ruleset: board.ruleset,
+              microDeboss: layout.microDebossEnabled,
+            })
+          : null;
+        if (!isRotating && absRad < 1e-5 && !ul) {
+          ctx.setTransform(fastScaleX, 0, 0, fastScaleY, 0, 0);
+          ctx.drawImage(
+            gCanvas,
+            col * gCellPx,
+            row * gCellPx,
+            gCellPx,
+            gCellPx,
+            snapPx(cubeDrawX - halfG, layout.dpr),
+            snapPx(cubeDrawY - halfG, layout.dpr),
+            gSize,
+            gSize,
+          );
+        } else {
+          let cos = 1;
+          let sin = 0;
+          if (absRad >= 1e-5) {
+            const qSteps = Math.round(glyphRad / (Math.PI * 0.5));
+            if (Math.abs(glyphRad - qSteps * (Math.PI * 0.5)) < 1e-4) {
+              const q = ((qSteps % 4) + 4) % 4;
+              if (q === 1) { cos = 0; sin = 1; }
+              else if (q === 2) { cos = -1; sin = 0; }
+              else if (q === 3) { cos = 0; sin = -1; }
+            } else {
+              cos = Math.cos(glyphRad);
+              sin = Math.sin(glyphRad);
+            }
+          }
+          ctx.setTransform(
+            cos * fastScaleX,
+            sin * fastScaleY,
+            -sin * fastScaleX,
+            cos * fastScaleY,
+            cubeDrawX * fastScaleX,
+            cubeDrawY * fastScaleY,
+          );
+          const gLift = ul ? ul.glyphLift : 0;
+          ctx.drawImage(
+            gCanvas,
+            col * gCellPx,
+            row * gCellPx,
+            gCellPx,
+            gCellPx,
+            -halfG,
+            -halfG + gLift,
+            gSize,
+            gSize,
+          );
+          if (ul) {
+            ctx.fillRect(ul.x, ul.y, ul.w, ul.h);
+          }
+        }
+      } else if (!isRotating && Math.abs(glyphRad) < 1e-5 && !showUnderline && (!tumblePose || (tumblePose.scaleX === 1 && tumblePose.scaleY === 1))) {
         ctx.drawImage(
           gCanvas,
           col * gCellPx,
@@ -4533,7 +4632,8 @@ export function createTrayRenderer(options = {}) {
     stats.lastFrameGlyphDraws = 0;
     stats.lastFrameVeiled = isVeiled;
     stats.lastFrameFocusRingVisualIndex = -1;
-    const onQuartzColorSet = new Set();
+    _frameOnQuartzColors.clear();
+    const onQuartzColorSet = _frameOnQuartzColors;
     const recordOnQuartzColor = (hex) => {
       if (hex) onQuartzColorSet.add(String(hex).toUpperCase());
     };
@@ -4545,25 +4645,27 @@ export function createTrayRenderer(options = {}) {
       bakedPlan.trayBaseW === plan.mainW &&
       bakedPlan.trayBaseH === plan.mainH,
     );
-    if (canFastCopyTrayBase) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.drawImage(trayBaseCanvas, 0, 0);
-      ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
-    } else {
-      ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
-      ctx.clearRect(0, 0, layout.width, layout.height);
-      if (trayBaseCanvas) {
-        ctx.drawImage(
-          trayBaseCanvas,
-          0, 0, bakedPlan.trayBaseW, bakedPlan.trayBaseH,
-          0, 0, layout.width, layout.height,
-        );
-      }
-    }
 
     // Hard Zero-Leak Veil Render Gate (CD-WF1-13, T5, W3-S3-07): 0 cube pixels painted!
     // Reuses ONLY the clean cube-free trayBaseCanvas (desk + props + cedar frame, never a prior board frame!)
     if (isVeiled) {
+      frameCache.valid = false;
+      frameCache.prevDirty = null;
+      if (canFastCopyTrayBase) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(trayBaseCanvas, 0, 0);
+        ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
+      } else {
+        ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
+        ctx.clearRect(0, 0, layout.width, layout.height);
+        if (trayBaseCanvas) {
+          ctx.drawImage(
+            trayBaseCanvas,
+            0, 0, bakedPlan.trayBaseW, bakedPlan.trayBaseH,
+            0, 0, layout.width, layout.height,
+          );
+        }
+      }
       const veilRot = normalizeRotation(frame.rotation ?? board.rotation);
       drawVeilShutter(ctx, layout, {
         openProgress: 0,
@@ -4592,23 +4694,6 @@ export function createTrayRenderer(options = {}) {
       return;
     }
 
-    // Z-Layer 1: Pre-baked angled 2.5D cedar workbench & extruded cedar sluice tray base (already blitted above)
-    drawBrassCompassPip(ctx, layout, frame.compassOrientation);
-
-    // Off-cube Last-Light ochre rim around outer angled cedar top frame (0% quartz tint)
-    if (frame.lastLightEnabled && frame.lastLightRimAlpha > 0) {
-      const m = stageMetrics;
-      const q = projectRectQuad(1.5, 1.5, layout.outerPx - 1.5, layout.outerPx - 1.5, layout, 0.5, m);
-      ctx.save();
-      ctx.globalAlpha = frame.lastLightRimAlpha;
-      strokeQuad(ctx, q[0], q[1], q[2], q[3], SEMANTIC_CHANNELS.duskOchre.accent, 2.5);
-      if (frame.motionProfile === 'reduced') {
-        const q2 = projectRectQuad(5.5, 5.5, layout.outerPx - 5.5, layout.outerPx - 5.5, layout, 0.5, m);
-        strokeQuad(ctx, q2[0], q2[1], q2[2], q2[3], SEMANTIC_CHANNELS.duskOchre.accent, 1.5);
-      }
-      ctx.restore();
-    }
-
     const thetaRad = frame.thetaRad || 0;
     const gridScale = frame.gridScale || 1;
     const isRotating = Math.abs(thetaRad) > 1e-5;
@@ -4630,11 +4715,22 @@ export function createTrayRenderer(options = {}) {
     const assayIsSpecimen = Boolean(
       (frame.assayCascadePath && frame.assayCascadePath.length ? frame.assayCascadeIsSpecimen : viewState.assayPathIsSpecimen),
     );
-    const veinSet = new Set(board.ruleset === 'classic' ? [] : board.veinIndices);
-    const traceSet = new Set(activePath);
-    const assaySet = new Set(assayPath);
-    const assayStepMap = new Map();
-    for (let k = 0; k < assayPath.length; k++) assayStepMap.set(assayPath[k], k + 1);
+    _frameVeinSet.clear();
+    if (board.ruleset !== 'classic') {
+      for (let k = 0; k < board.veinIndices.length; k++) _frameVeinSet.add(board.veinIndices[k]);
+    }
+    _frameTraceSet.clear();
+    for (let k = 0; k < activePath.length; k++) _frameTraceSet.add(activePath[k]);
+    _frameAssaySet.clear();
+    _frameAssayStepMap.clear();
+    for (let k = 0; k < assayPath.length; k++) {
+      _frameAssaySet.add(assayPath[k]);
+      _frameAssayStepMap.set(assayPath[k], k + 1);
+    }
+    const veinSet = _frameVeinSet;
+    const traceSet = _frameTraceSet;
+    const assaySet = _frameAssaySet;
+    const assayStepMap = _frameAssayStepMap;
 
     // Precompute or reuse cached static projected pocket floor centers (Z2) & cube top-face rects (Z3..Z5)
     const m = stageMetrics;
@@ -4713,6 +4809,165 @@ export function createTrayRenderer(options = {}) {
       ghostTracePath: frame.ghostTracePath || [],
       traceGeneration: frame.traceGeneration || 0,
     });
+
+    const isAnimating = isRotating || tumble.active || (needsAnimation() && !frame.lastLightGlintOnly);
+    const frameLastLightRim = frame.lastLightEnabled ? (frame.lastLightRimAlpha || 0) : 0;
+    const frameCompass = frame.compassOrientation ?? board.rotation;
+    const canTryDirtyClip = Boolean(
+      frameCache.valid &&
+      isAnimating &&
+      !isRotating &&
+      !tumble.active &&
+      !isAssay &&
+      canFastCopyTrayBase &&
+      typeof ctx.transform === 'function' &&
+      (frame.veilOpenProgress == null || frame.veilOpenProgress >= 0.999) &&
+      routeOverlay.kind !== 'ghost' &&
+      !frame.leadStub &&
+      frameCache.layout === layout &&
+      frameCache.trayRot === trayRot &&
+      frameCache.ruleset === board.ruleset &&
+      frameCache.seed === board.seed &&
+      frameCache.facesRef === board.faces &&
+      frameCache.orientationMode === board.orientationMode &&
+      frameCache.glintCellIndex === viewState.glintCellIndex &&
+      frameCache.focusedVisualIndex === viewState.focusedVisualIndex &&
+      frameCache.hoverLogicalIndex === viewState.hoverLogicalIndex &&
+      frameCache.highContrast === viewState.highContrast &&
+      frameCache.lastLightEnabled === Boolean(frame.lastLightEnabled) &&
+      frameCache.lastLightRimAlpha === frameLastLightRim &&
+      frameCache.compassOrientation === frameCompass,
+    );
+
+    let dirtyClip = null;
+    if (canTryDirtyClip) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      const pad = Math.ceil(layout.cellStride * 0.30 + 6);
+      const markCellDirty = (idx) => {
+        const pr = byLogical[idx];
+        if (!pr) return;
+        const x0 = pr.cx - pr.width * 0.5 - pad;
+        const y0 = pr.cy - pr.height * 0.5 - pad;
+        const x1 = pr.cx + pr.width * 0.5 + pad;
+        const y1 = pr.cy + pr.height * 0.5 + pad + stageMetrics.cubeExtrudeBasePx + 10;
+        if (x0 < minX) minX = x0;
+        if (y0 < minY) minY = y0;
+        if (x1 > maxX) maxX = x1;
+        if (y1 > maxY) maxY = y1;
+      };
+      for (let i = 0; i < cellCount; i++) {
+        const p = poses[i];
+        if (
+          traceSet.has(i) ||
+          (p && (
+            p.offsetX || p.offsetY || p.zLift ||
+            (p.bevelScaleX != null && Math.abs(p.bevelScaleX - 1) > 1e-4) ||
+            (p.bevelScaleY != null && Math.abs(p.bevelScaleY - 1) > 1e-4) ||
+            p.shadowOffsetX ||
+            (p.shadowAlpha != null && p.shadowAlpha !== 1) ||
+            p.rimSignal ||
+            (p.veinGleamProgress != null && p.veinGleamProgress >= 0 && p.veinGleamProgress < 1)
+          ))
+        ) {
+          markCellDirty(i);
+        }
+      }
+      if (routeOverlay.path && routeOverlay.path.length) {
+        for (let k = 0; k < routeOverlay.path.length; k++) markCellDirty(routeOverlay.path[k]);
+      }
+      if (routeOverlay.echoIndices && routeOverlay.echoIndices.length) {
+        for (let k = 0; k < routeOverlay.echoIndices.length; k++) markCellDirty(routeOverlay.echoIndices[k]);
+      }
+      if (particles && particles.getActiveCount() > 0 && particles._buffers) {
+        const act = particles._buffers.active;
+        const cIdx = particles._buffers.cellIndex;
+        for (let j = 0; j < act.length; j++) {
+          if (act[j]) markCellDirty(cIdx[j]);
+        }
+      }
+
+      const curBox = minX < maxX
+        ? {
+            x0: Math.max(0, minX),
+            y0: Math.max(0, minY),
+            x1: Math.min(layout.width, maxX),
+            y1: Math.min(layout.height, maxY),
+          }
+        : null;
+      const prev = frameCache.prevDirty;
+      let ux0 = curBox ? curBox.x0 : Infinity;
+      let uy0 = curBox ? curBox.y0 : Infinity;
+      let ux1 = curBox ? curBox.x1 : -Infinity;
+      let uy1 = curBox ? curBox.y1 : -Infinity;
+      if (prev) {
+        if (prev.x0 < ux0) ux0 = prev.x0;
+        if (prev.y0 < uy0) uy0 = prev.y0;
+        if (prev.x1 > ux1) ux1 = prev.x1;
+        if (prev.y1 > uy1) uy1 = prev.y1;
+      }
+      if (ux0 < ux1 && uy0 < uy1) {
+        const dx0 = Math.max(0, Math.floor(ux0 * plan.mainScaleX));
+        const dy0 = Math.max(0, Math.floor(uy0 * plan.mainScaleY));
+        const dx1 = Math.min(plan.mainW, Math.ceil(ux1 * plan.mainScaleX));
+        const dy1 = Math.min(plan.mainH, Math.ceil(uy1 * plan.mainScaleY));
+        const dw = dx1 - dx0;
+        const dh = dy1 - dy0;
+        if (dw > 0 && dh > 0 && dw * dh < plan.mainW * plan.mainH * 0.78) {
+          dirtyClip = {
+            dx0, dy0, dw, dh,
+            x0: dx0 / plan.mainScaleX,
+            y0: dy0 / plan.mainScaleY,
+            x1: dx1 / plan.mainScaleX,
+            y1: dy1 / plan.mainScaleY,
+          };
+          frameCache.prevDirty = curBox;
+        }
+      }
+    }
+
+    if (dirtyClip) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.beginPath();
+      ctx.rect(dirtyClip.dx0, dirtyClip.dy0, dirtyClip.dw, dirtyClip.dh);
+      ctx.clip();
+      ctx.drawImage(
+        trayBaseCanvas,
+        dirtyClip.dx0, dirtyClip.dy0, dirtyClip.dw, dirtyClip.dh,
+        dirtyClip.dx0, dirtyClip.dy0, dirtyClip.dw, dirtyClip.dh,
+      );
+      ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
+    } else if (canFastCopyTrayBase) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(trayBaseCanvas, 0, 0);
+      ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
+    } else {
+      ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
+      ctx.clearRect(0, 0, layout.width, layout.height);
+      if (trayBaseCanvas) {
+        ctx.drawImage(
+          trayBaseCanvas,
+          0, 0, bakedPlan.trayBaseW, bakedPlan.trayBaseH,
+          0, 0, layout.width, layout.height,
+        );
+      }
+    }
+
+    // Z-Layer 1: Pre-baked angled 2.5D cedar workbench & extruded cedar sluice tray base (already blitted above)
+    drawBrassCompassPip(ctx, layout, frame.compassOrientation);
+
+    // Off-cube Last-Light ochre rim around outer angled cedar top frame (0% quartz tint)
+    if (frame.lastLightEnabled && frame.lastLightRimAlpha > 0) {
+      const q = projectRectQuad(1.5, 1.5, layout.outerPx - 1.5, layout.outerPx - 1.5, layout, 0.5, m);
+      ctx.save();
+      ctx.globalAlpha = frame.lastLightRimAlpha;
+      strokeQuad(ctx, q[0], q[1], q[2], q[3], SEMANTIC_CHANNELS.duskOchre.accent, 2.5);
+      if (frame.motionProfile === 'reduced') {
+        const q2 = projectRectQuad(5.5, 5.5, layout.outerPx - 5.5, layout.outerPx - 5.5, layout, 0.5, m);
+        strokeQuad(ctx, q2[0], q2[1], q2[2], q2[3], SEMANTIC_CHANNELS.duskOchre.accent, 1.5);
+      }
+      ctx.restore();
+    }
+
     const seamScale = gridScale * m.scaleSpan;
     let ghostVisible = false;
     if (!isAssay && !tumble.active) {
@@ -4885,9 +5140,11 @@ export function createTrayRenderer(options = {}) {
       drawBatchedInclusions(ctx, incItems, thetaRad);
     } else {
       // Layer-batched settled & mid-turn path (0 top-face overlap -> mathematically exact painter's order, ~24x fewer Skia calls!)
-      const cubeItems = new Array(cellCount);
-      const bevelItems = [];
-      const incItems = new Array(cellCount);
+      // During transient 60fps animations (rotation/claim burst/tumble), nearest-neighbor sprite blits
+      // eliminate Skia CPU bilinear resampling overhead; pure Last-Light glint frames keep smooth settled crowns so non-gleaming stones have 0 pixel drift!
+      const cubeItems = [];
+      const bevelItems = isRotating ? [] : null;
+      const incItems = isAnimating ? null : [];
 
       for (let k = 0; k < drawOrder.length; k++) {
         const i = drawOrder[k];
@@ -4913,6 +5170,18 @@ export function createTrayRenderer(options = {}) {
         const cx = snapPx(cellProj.cx + (pose.offsetX || 0) * rowScale, layout.dpr);
         const cy = snapPx(cellProj.cy + (pose.offsetY || 0) * rowScale - extraLift * rowScale, layout.dpr);
         const extrudeH = stageMetrics.cubeExtrudeBasePx * rowScale * (isDimmed ? 0.65 : 1.0);
+        if (dirtyClip) {
+          const halfW = baseSideW * 0.65;
+          const halfH = baseSideH * 0.65;
+          if (
+            cx + halfW < dirtyClip.x0 ||
+            cx - halfW > dirtyClip.x1 ||
+            cy + halfH + extrudeH + 14 < dirtyClip.y0 ||
+            cy - halfH - 8 > dirtyClip.y1
+          ) {
+            continue;
+          }
+        }
         const shadowShift = (pose.shadowOffsetX || 0) + extraLift * 0.25;
         const shadowAlpha = pose.shadowAlpha ?? 1;
         const bevelSx = pose.bevelScaleX || 1;
@@ -4958,8 +5227,8 @@ export function createTrayRenderer(options = {}) {
           innerPoly: drawInnerPoly,
           veinCtx: { hasVein: hasVeinCube, isBridge: isBridgeDraw },
         };
-        cubeItems[k] = item;
-        if (isRotating && drawTopPoly && drawInnerPoly && drawW > 1.5 && drawH > 1.5) {
+        cubeItems.push(item);
+        if (bevelItems && drawTopPoly && drawInnerPoly && drawW > 1.5 && drawH > 1.5) {
           bevelItems.push({
             outer: drawTopPoly,
             inner: drawInnerPoly,
@@ -4969,32 +5238,38 @@ export function createTrayRenderer(options = {}) {
             refSize: Math.min(drawW, drawH),
           });
         }
-        incItems[k] = {
-          cx,
-          cy,
-          size: Math.min(drawW, drawH),
-          variantId: inclusions[i] || 0,
-          isDimmed,
-        };
+        if (incItems) {
+          incItems.push({
+            cx,
+            cy,
+            size: Math.min(drawW, drawH),
+            variantId: inclusions[i] || 0,
+            isDimmed,
+          });
+        }
       }
 
-      // Layer 3A: All 25 floor shadows in 1 batched fill
+      // Layer 3A: All visible floor shadows in 1 batched fill
       drawBatchedCubeShadows(ctx, cubeItems, outerCut);
 
-      // Layer 3B: All 25 extruded quartz walls (batched flat NW bands mid-turn; baked wallStripCanvas blits at rest)
+      // Layer 3B: All visible extruded quartz walls (batched flat NW bands mid-turn/burst; baked wallStripCanvas blits at rest)
       if (isRotating) {
         drawBatchedRotatedWalls(ctx, cubeItems);
       } else {
-        drawBatchedSettledWalls(ctx, cubeItems, outerCut, wallStripCanvas, bakedPlan.wallStripColW, bakedPlan.wallStripH);
+        drawBatchedSettledWalls(
+          ctx,
+          cubeItems,
+          outerCut,
+          isAnimating ? null : wallStripCanvas,
+          bakedPlan.wallStripColW,
+          bakedPlan.wallStripH,
+        );
       }
 
-      // Layer 3C: All 25 frosted octagonal top crowns
+      // Layer 3C: All visible frosted octagonal top crowns
       // Mid-turn: batched projected analytic bevels; Settled: pre-baked cubeAtlasCanvas (0 per-frame bevel fills/strokes!)
-      // During transient 60fps animations (rotation/claim burst/tumble), nearest-neighbor sprite blits
-      // eliminate Skia CPU bilinear resampling overhead; pure Last-Light glint frames keep smooth settled crowns so non-gleaming stones have 0 pixel drift!
-      const isAnimating = isRotating || tumble.active || (needsAnimation() && !frame.lastLightGlintOnly);
       if (isRotating) {
-        if (bevelItems.length) {
+        if (bevelItems && bevelItems.length) {
           drawBatchedProjectedOctagonBevels(ctx, bevelItems, thetaRad, MATERIAL_PARAMS);
         }
       } else {
@@ -5031,22 +5306,29 @@ export function createTrayRenderer(options = {}) {
           ctx.restore();
         }
       }
-      stats.lastFrameCubeDraws += cellCount;
+      stats.lastFrameCubeDraws += cubeItems.length;
 
       // Layer 3D: All 25 outer-rim crystal inclusion hairlines in 1 batched stroke on settled frames
-      if (!isAnimating) {
+      if (incItems && incItems.length) {
         drawBatchedInclusions(ctx, incItems, thetaRad);
       }
 
-      // Layer 3E: All 25 oriented glyphs + active on-quartz signals
+      // Layer 3E-1: All visible oriented glyphs via direct setTransform (0 per-cube save/restore stack churn!)
       if (isAnimating) {
         ctx.save();
         ctx.imageSmoothingEnabled = false;
+      }
+      const canFastTransform = typeof ctx.setTransform === 'function' && typeof ctx.transform === 'function';
+      const fastScaleX = canFastTransform ? plan.mainScaleX : 0;
+      const fastScaleY = canFastTransform ? plan.mainScaleY : 0;
+      if (fastScaleX > 0) {
+        ctx.fillStyle = isAssay ? QUARTZ_STATES.assay_dim.glyphInk : QUARTZ_STATES.idle.glyphInk;
       }
       for (let k = 0; k < cubeItems.length; k++) {
         const it = cubeItems[k];
         const { glyphRad, showUnderline } = drawCubeGlyph25D(
           ctx, it.i, it.cellProj, it.cx, it.cy, it.drawH, thetaRad, isRotating, null, isAssay, trayRot, it.veinCtx,
+          fastScaleX, fastScaleY,
         );
         drawnPos[it.i] = {
           cubeDrawX: it.cx,
@@ -5057,40 +5339,57 @@ export function createTrayRenderer(options = {}) {
           glyphRad,
           showUnderline,
         };
-        const isPairedVeinFocus =
-          !isAssay && board.ruleset !== 'classic' && activeVeinHits === 1 && veinSet.has(it.i) && !traceSet.has(it.i);
-        const isGlintCell = !isAssay && viewState.glintCellIndex === it.i;
-        const cellVeinGleam = resolveCellVeinGleamIntensity({
-          ruleset: board.ruleset,
-          hasVein: it.veinCtx.hasVein,
-          isAssay,
-          tumbleActive: tumble.active,
-          veinGleamProgress: it.pose ? it.pose.veinGleamProgress : -1,
-        });
+      }
+      if (fastScaleX > 0) {
+        ctx.setTransform(fastScaleX, 0, 0, fastScaleY, 0, 0);
+      }
+      if (isAnimating) {
+        ctx.restore();
+      }
+
+      // Layer 3E-2: Guarded on-quartz signals (0 object allocations or calls on quiescent stones)
+      const checkPairedVein = !isAssay && board.ruleset !== 'classic' && activeVeinHits === 1;
+      const glintIdx = isAssay ? -1 : viewState.glintCellIndex;
+      const canGleam = !isAssay && !tumble.active && board.ruleset !== 'classic';
+      for (let k = 0; k < cubeItems.length; k++) {
+        const it = cubeItems[k];
+        const pose = it.pose;
+        const isPairedVeinFocus = checkPairedVein && it.veinCtx.hasVein && !traceSet.has(it.i);
+        const isGlintCell = glintIdx === it.i;
+        const hasRim = Boolean(pose && pose.rimSignal);
+        const cellVeinGleam =
+          canGleam && it.veinCtx.hasVein && pose && pose.veinGleamProgress >= 0 && pose.veinGleamProgress < 1
+            ? resolveCellVeinGleamIntensity({
+                ruleset: board.ruleset,
+                hasVein: true,
+                isAssay: false,
+                tumbleActive: false,
+                veinGleamProgress: pose.veinGleamProgress,
+              })
+            : 0;
         if (cellVeinGleam > 0) {
           veinGleamByCell[it.i] = +cellVeinGleam.toFixed(3);
           if (cellVeinGleam > peakVeinGleam) peakVeinGleam = cellVeinGleam;
         }
-        drawOnQuartzSignals(
-          ctx,
-          it.cx,
-          it.cy,
-          it.drawW,
-          it.drawH,
-          thetaRad,
-          {
-            pose: it.pose,
-            isPairedVeinFocus,
-            isGlintCell,
-            isHovered: it.isHovered,
-            topPoly: it.topPoly,
-            veinGleamIntensity: cellVeinGleam,
-          },
-          recordOnQuartzColor,
-        );
-      }
-      if (isAnimating) {
-        ctx.restore();
+        if (it.isHovered || isPairedVeinFocus || isGlintCell || hasRim || cellVeinGleam > 0) {
+          drawOnQuartzSignals(
+            ctx,
+            it.cx,
+            it.cy,
+            it.drawW,
+            it.drawH,
+            thetaRad,
+            {
+              pose,
+              isPairedVeinFocus,
+              isGlintCell,
+              isHovered: it.isHovered,
+              topPoly: it.topPoly,
+              veinGleamIntensity: cellVeinGleam,
+            },
+            recordOnQuartzColor,
+          );
+        }
       }
     }
 
@@ -5113,6 +5412,7 @@ export function createTrayRenderer(options = {}) {
         const stepNum = isAssay && assayStepMap.has(i) ? assayStepMap.get(i) : null;
         if (!hasVein && stepNum == null) continue;
         const drawn = drawnPos[i];
+        if (!drawn) continue;
         const isBridgeCube =
           (cubeStatesFrame[i] === 'bridge_3x' ||
             cubeStatesFrame[i] === 'bridge_3x_head' ||
@@ -5173,6 +5473,37 @@ export function createTrayRenderer(options = {}) {
         skipBackdrop: true,
       });
       stats.lastFrameVeilRotation = trayRot;
+    }
+
+    if (!dirtyClip) {
+      if (
+        !isRotating &&
+        !tumble.active &&
+        !isAssay &&
+        !isAnimating &&
+        !ghostVisible &&
+        canFastCopyTrayBase &&
+        (veilOpen == null || veilOpen >= 0.999)
+      ) {
+        frameCache.valid = true;
+        frameCache.layout = layout;
+        frameCache.trayRot = trayRot;
+        frameCache.ruleset = board.ruleset;
+        frameCache.seed = board.seed;
+        frameCache.facesRef = board.faces;
+        frameCache.orientationMode = board.orientationMode;
+        frameCache.glintCellIndex = viewState.glintCellIndex;
+        frameCache.focusedVisualIndex = viewState.focusedVisualIndex;
+        frameCache.hoverLogicalIndex = viewState.hoverLogicalIndex;
+        frameCache.highContrast = viewState.highContrast;
+        frameCache.lastLightEnabled = Boolean(frame.lastLightEnabled);
+        frameCache.lastLightRimAlpha = frameLastLightRim;
+        frameCache.compassOrientation = frameCompass;
+        frameCache.prevDirty = null;
+      } else {
+        frameCache.valid = false;
+        frameCache.prevDirty = null;
+      }
     }
 
     stats.lastFrameOnQuartzColors = Array.from(onQuartzColorSet);
@@ -5360,6 +5691,8 @@ export function createTrayRenderer(options = {}) {
     tumble.onComplete = null;
     tumble.completeFired = true;
     forceVeiled = true;
+    frameCache.valid = false;
+    frameCache.prevDirty = null;
     if (!opts?.deferRender) renderFrame();
     stopIdleRaf();
   }
@@ -5367,6 +5700,8 @@ export function createTrayRenderer(options = {}) {
   function openFromPause(opts = {}) {
     tumble.active = false;
     forceVeiled = false;
+    frameCache.valid = false;
+    frameCache.prevDirty = null;
     if (!opts?.deferRender) renderFrame();
   }
 
@@ -5389,6 +5724,8 @@ export function createTrayRenderer(options = {}) {
 
   function resize(next = {}) {
     if (destroyed) return layout;
+    frameCache.valid = false;
+    frameCache.prevDirty = null;
     const prevGrid = layout.gridSize;
     const nextOuter = next.outerPx ?? layout.outerPx;
     const nextWidth = next.width !== undefined ? next.width : (next.outerPx !== undefined ? next.outerPx : layout.width);
@@ -5456,6 +5793,8 @@ export function createTrayRenderer(options = {}) {
   }
 
   function setBoard(next = {}) {
+    frameCache.valid = false;
+    frameCache.prevDirty = null;
     const prevGrid = layout.gridSize;
     const prevRuleset = board.ruleset;
     if (Array.isArray(next.faces)) board.faces = next.faces.map(normalizeFace);
