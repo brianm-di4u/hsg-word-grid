@@ -335,6 +335,7 @@ export function createLayoutHudController(o = {}) {
   const { $, hide, txt, atr, cls } = makeDom(doc);
   let cur = S.S02_TITLE_BENCH, lay = computeViewportLayout({ vw: win ? win.innerWidth : 360, dvh: win ? win.innerHeight : 560 });
   let tId = null, dId = null, rId = null, sfId = null, rpId = null, mmId = null, anims = 0, pendingSpec = null, pGen = 0, nextDig = null;
+  let dupRow = null, dupBadge = null, dGen = 0;
 
   function syncNextDigDom() {
     const card = $('assay-next-dig');
@@ -408,21 +409,34 @@ export function createLayoutHudController(o = {}) {
     pendingSpec = null;
   };
 
+  const containsChild = (parent, child) => {
+    if (!parent?.children || !child) return false;
+    for (const c of parent.children) if (c === child) return true;
+    return false;
+  };
+
+  const clearDuplicateEcho = () => {
+    dGen++;
+    if (dId !== null) { clk.clearTimeout(dId); dId = null; }
+    if (dupBadge) { dupBadge.classList?.remove('is-dup-pulse'); dupBadge = null; }
+    if (dupRow) { dupRow.classList?.remove('is-dup-pulse'); dupRow = null; }
+    cls('hud-words-badge', 'is-dup-pulse', false);
+    const ls = $('desktop-ledger-list');
+    if (ls?.children) for (const li of ls.children) li.classList?.remove('is-dup-pulse');
+  };
+
   const clearHudTimers = () => {
     cancelPendingTraceBonus();
-    if (dId !== null) { clk.clearTimeout(dId); dId = null; }
+    clearDuplicateEcho();
     if (rId !== null) { clk.clearTimeout(rId); rId = null; }
     if (sfId !== null) { clk.clearTimeout(sfId); sfId = null; }
     if (rpId !== null) { clk.clearTimeout(rpId); rpId = null; }
     cls('hud-rank-delta', 'is-promoted', false);
     cls('hud-specimen-pip', 'is-flash', false);
     cls('btn-rival-pip', 'is-pip-pulse', false);
-    cls('hud-words-badge', 'is-dup-pulse', false);
     cls('trace-pill', 'is-mismatch', false);
     $('trace-pill')?.removeAttribute?.('data-mismatch');
     cls('trace-result-badge', 'micro-badge--mismatch', false);
-    const ls = $('desktop-ledger-list');
-    if (ls?.children) for (const li of ls.children) li.classList?.remove('is-dup-pulse');
     applyRivalPipPose(null);
     anims = 0;
   };
@@ -493,7 +507,7 @@ export function createLayoutHudController(o = {}) {
 
   function setScreen(n) {
     if (!S[n]) throw new Error(`Unknown screen: ${n}`);
-    if (n !== S.S07_ACTIVE_PLAY) cancelPendingTraceBonus();
+    if (n !== S.S07_ACTIVE_PLAY) { cancelPendingTraceBonus(); clearDuplicateEcho(); }
     cur = n;
     const sh = SHEET_SCREENS.includes(n), wb = WORKBENCH_SCREENS.includes(n);
     if (!sh) {
@@ -523,6 +537,9 @@ export function createLayoutHudController(o = {}) {
   function updateTracePreview(i = {}) {
     if (!i.specimenFlashing) cancelPendingTraceBonus();
     else clearMismatchTimer();
+    if (i.phase === 'covered' || i.phase === 'claim' || (i.phase === 'reject' && i.reason !== 'already_claimed')) {
+      clearDuplicateEcho();
+    }
     const sp = i.specimenBonusAwarded !== undefined ? Boolean(i.specimenBonusAwarded) : Boolean(i.isSpecimen);
     if (i.phase === 'claim' && sp && !i.specimenFlashing && isRed()) {
       const m = updateTracePreview({ ...i, isSpecimen: true, specimenBonusAwarded: true, specimenFlashing: true });
@@ -636,6 +653,10 @@ export function createLayoutHudController(o = {}) {
     const w = Math.max(0, Math.floor(Number(st.wordCount) || 0));
     txt('hud-score-val', String(Math.max(0, Math.floor(Number(st.score) || 0))));
     txt('hud-words-badge', `${w} ${w === 1 ? 'word' : 'words'}`);
+    if ((dupRow && (dupRow.isConnected === false || !containsChild($('desktop-ledger-list'), dupRow))) ||
+        (dupBadge && dupBadge.isConnected === false)) {
+      clearDuplicateEcho();
+    }
     txt('hud-specimen-count', String(Math.max(0, Math.floor(Number(st.specimenCount) || 0))));
     const ratio = rel ? Math.max(0, Math.min(1, (Number(st.harvestPct) || 0) / 100)) : Math.max(0, Math.min(1, Number(st.rankProgressRatio) || 0));
     $('hud-rank-fill')?.style?.setProperty?.('--rank-ratio', ratio.toFixed(4));
@@ -648,12 +669,22 @@ export function createLayoutHudController(o = {}) {
   }
 
   function pulseDuplicateWordFeedback(w) {
-    cls('hud-words-badge', 'is-dup-pulse', true);
+    clearDuplicateEcho();
+    const badge = $('hud-words-badge');
     const up = String(w || '').toUpperCase(), ls = $('desktop-ledger-list');
     let row = null;
-    if (ls?.children) for (const li of ls.children) { li.classList?.remove('is-dup-pulse'); if (li.getAttribute?.('data-word') === up) { row = li; li.classList?.add('is-dup-pulse'); } }
-    if (dId !== null) clk.clearTimeout(dId);
-    dId = clk.setTimeout(() => { dId = null; cls('hud-words-badge', 'is-dup-pulse', false); row?.classList?.remove('is-dup-pulse'); }, 220);
+    if (ls?.children) for (const li of ls.children) {
+      if (li.getAttribute?.('data-word') === up) { row = li; break; }
+    }
+    dupBadge = badge || null;
+    dupRow = row;
+    dupBadge?.classList?.add('is-dup-pulse');
+    dupRow?.classList?.add('is-dup-pulse');
+    const g = dGen;
+    dId = clk.setTimeout(() => {
+      if (g !== dGen) return;
+      clearDuplicateEcho();
+    }, 220);
   }
 
   // W6-S2-11: Highlight #hud-rank-delta (.is-promoted) when rank tier advances live during play.
@@ -697,7 +728,7 @@ export function createLayoutHudController(o = {}) {
   return {
     getScreen: () => cur, getLayout: () => lay, getActiveDomAnims: () => anims,
     applyRootPreferences, applyViewportLayout, setScreen, updateTracePreview,
-    updateHudSlots, pulseDuplicateWordFeedback, pulseRankPromotion, pulseRivalPip, applyRivalPipPose,
+    updateHudSlots, pulseDuplicateWordFeedback, clearDuplicateEcho, pulseRankPromotion, pulseRivalPip, applyRivalPipPose,
     settleMotionForReduction, updateAssayS11Bar, renderNextDig, clearHudTimers, cancelPendingTraceBonus,
   };
 }
@@ -1543,7 +1574,7 @@ export function createUiController(o = {}) {
     setAssayForensicsMeta: (m = {}) => { Object.assign(snap, m); },
     applyPreferences, applyViewportLayout: layoutHud.applyViewportLayout, setScreen,
     updateTracePreview: layoutHud.updateTracePreview, updateHudSlots: layoutHud.updateHudSlots,
-    pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, pulseRankPromotion: layoutHud.pulseRankPromotion,
+    pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, clearDuplicateEcho: layoutHud.clearDuplicateEcho, pulseRankPromotion: layoutHud.pulseRankPromotion,
     pulseRivalPip: layoutHud.pulseRivalPip, applyRivalPipPose: layoutHud.applyRivalPipPose,
     clearHudTimers: layoutHud.clearHudTimers, cancelPendingTraceBonus: layoutHud.cancelPendingTraceBonus, settleMotionForReduction, updateAssayS11Bar: layoutHud.updateAssayS11Bar, renderNextDig: layoutHud.renderNextDig,
     applyTitleState, openModeDrawer, setCubeOrientationSetting, setGraphicsQualityStatus, openPreStartVeil, toggleS06Classic, openPauseVeil, updatePauseSaveStatus, requestPauseAction,

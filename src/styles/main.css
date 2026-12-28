@@ -569,6 +569,7 @@ html[data-motion="auto"] :is(.btn.is-pressed:not(:disabled),.btn:not([data-press
 .rival-pip.is-pip-pulse{border-color:Highlight;box-shadow:inset 0 0 0 2px Highlight}
 .rival-pip.is-pip-pulse .rival-pip__text{text-decoration:underline;text-underline-offset:2px}
 .hud-specimen-pip.is-flash{outline:2px solid Highlight}
+.hud-words.is-dup-pulse,.ledger-row.is-dup-pulse{border-color:Highlight}
 .rank-meter__label.is-promoted{text-decoration:underline;text-underline-offset:2px}
 :is(button,a,input,[tabindex]):focus-visible{outline:3px solid Highlight;outline-offset:2px}
 :is(.specimen-card__toggle,.assay-word-row,.accordion-btn,.assay-def-card__spec-btn):focus-visible{outline:3px solid Highlight;outline-offset:-3px}

@@ -1698,6 +1698,7 @@ export function createGameController(opts = {}) {
   }
 
   function renderLedger() {
+    ui.clearDuplicateEcho();
     const list = $('desktop-ledger-list'), cnt = $('desktop-ledger-count');
     if (cnt) cnt.textContent = String(R.claims.length);
     if (!list || !doc?.createElement) return;
