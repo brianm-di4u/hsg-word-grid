@@ -98,6 +98,28 @@ export const AMBIENCE_BED_GAINS = Object.freeze({
   title_bench: Object.freeze([1.46, 1.16]),
 });
 
+// W4-S5-03 / W6-S5-17: Dissimilar gentle playbackRate base offsets and LFO modulation depths
+// derived from each bed's existing low-frequency oscillators (applied ONLY to the two ambience
+// BufferSourceNodes so the shared 2s noiseBuffer never repeats an aligned 2s/4s/6s grain).
+export const AMBIENCE_RATE_MOD = Object.freeze({
+  active_sluice: Object.freeze([
+    Object.freeze({ baseRate: 0.973, rateDepth: 0.032 }),
+    Object.freeze({ baseRate: 1.029, rateDepth: -0.026 }),
+  ]),
+  relaxed_creek_bed: Object.freeze([
+    Object.freeze({ baseRate: 1.024, rateDepth: 0.030 }),
+    Object.freeze({ baseRate: 0.978, rateDepth: -0.034 }),
+  ]),
+  assay_porch: Object.freeze([
+    Object.freeze({ baseRate: 0.979, rateDepth: 0.031 }),
+    Object.freeze({ baseRate: 1.027, rateDepth: -0.025 }),
+  ]),
+  title_bench: Object.freeze([
+    Object.freeze({ baseRate: 0.976, rateDepth: 0.030 }),
+    Object.freeze({ baseRate: 1.028, rateDepth: -0.033 }),
+  ]),
+});
+
 // W6-S5-06: Acoustic folk-string pick transient (-18 dB, 3 ms bandpass) & cedar/spruce wood-body formants
 export const FOLK_STRING_VOICING = Object.freeze({
   pickGainDb: -18,
@@ -1035,10 +1057,16 @@ function createAmbienceNodes(ctx, graph, ambId, startTime, durationSec, rng, des
   const nodes = [];
   const end = durationSec ? startTime + durationSec : null;
 
-  const addNoiseBed = (freq, q, level, lfoRate, lfoDepth, pan) => {
+  const addNoiseBed = (freq, q, level, lfoRate, lfoDepth, pan, rateSpec = null) => {
     const src = ctx.createBufferSource();
     src.buffer = graph.noiseBuffer;
     src.loop = true;
+    const baseRate = Number.isFinite(rateSpec?.baseRate) ? rateSpec.baseRate : 1.0;
+    const rateDepth = Number.isFinite(rateSpec?.rateDepth) ? rateSpec.rateDepth : 0;
+    if (src.playbackRate) {
+      if (typeof src.playbackRate.setValueAtTime === 'function') src.playbackRate.setValueAtTime(baseRate, startTime);
+      else src.playbackRate.value = baseRate;
+    }
     const flt = makeFilter(ctx, 'bandpass', Math.min(720, freq), q, 0, null);
     const g = makeGain(ctx, level, null);
     src.connect(flt);
@@ -1054,6 +1082,11 @@ function createAmbienceNodes(ctx, graph, ambId, startTime, durationSec, rng, des
       lfo.frequency.setValueAtTime(lfoRate, startTime);
       const lg = makeGain(ctx, level * lfoDepth, g.gain);
       lfo.connect(lg);
+      if (rateDepth !== 0 && src.playbackRate) {
+        const rg = makeGain(ctx, rateDepth, src.playbackRate);
+        lfo.connect(rg);
+        nodes.push(rg);
+      }
       lfo.start(startTime);
       if (end) lfo.stop(end + 0.05);
       nodes.push(lfo, lg);
@@ -1063,23 +1096,27 @@ function createAmbienceNodes(ctx, graph, ambId, startTime, durationSec, rng, des
   if (canonical === 'active_sluice') {
     // CD-WF4-11: Dry pine canopy hush ONLY (0% creek water, <= 750 Hz); W6-S6-06 trimmed -2.5 dB
     const [gA, gB] = AMBIENCE_BED_GAINS.active_sluice;
-    addNoiseBed(380, 0.9, gA, 0.14, 0.28, -0.22);
-    addNoiseBed(260, 0.85, gB, 0.09, 0.22, 0.22);
+    const [rA, rB] = AMBIENCE_RATE_MOD.active_sluice;
+    addNoiseBed(380, 0.9, gA, 0.14, 0.28, -0.22, rA);
+    addNoiseBed(260, 0.85, gB, 0.09, 0.22, 0.22, rB);
   } else if (canonical === 'relaxed_creek_bed') {
     // Pine canopy + distant <= 750 Hz Ouachita creek murmur
     const [gA, gB] = AMBIENCE_BED_GAINS.relaxed_creek_bed;
-    addNoiseBed(360, 0.85, gA, 0.16, 0.30, -0.28);
-    addNoiseBed(540, 0.95, gB, 0.24, 0.34, 0.30);
+    const [rA, rB] = AMBIENCE_RATE_MOD.relaxed_creek_bed;
+    addNoiseBed(360, 0.85, gA, 0.16, 0.30, -0.28, rA);
+    addNoiseBed(540, 0.95, gB, 0.24, 0.34, 0.30, rB);
   } else if (canonical === 'assay_porch') {
     // Open-porch cedar eaves pine breeze
     const [gA, gB] = AMBIENCE_BED_GAINS.assay_porch;
-    addNoiseBed(410, 0.85, gA, 0.15, 0.28, 0.25);
-    addNoiseBed(250, 0.8, gB, 0.11, 0.22, -0.25);
+    const [rA, rB] = AMBIENCE_RATE_MOD.assay_porch;
+    addNoiseBed(410, 0.85, gA, 0.15, 0.28, 0.25, rA);
+    addNoiseBed(250, 0.8, gB, 0.11, 0.22, -0.25, rB);
   } else {
     // title_bench: pine breeze + very distant <= 750 Hz valley creek horizon
     const [gA, gB] = AMBIENCE_BED_GAINS.title_bench;
-    addNoiseBed(340, 0.85, gA, 0.17, 0.30, -0.25);
-    addNoiseBed(520, 1.0, gB, 0.21, 0.28, 0.26);
+    const [rA, rB] = AMBIENCE_RATE_MOD.title_bench;
+    addNoiseBed(340, 0.85, gA, 0.17, 0.30, -0.25, rA);
+    addNoiseBed(520, 1.0, gB, 0.21, 0.28, 0.26, rB);
   }
 
   return nodes;
