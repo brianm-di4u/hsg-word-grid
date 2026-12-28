@@ -2835,9 +2835,10 @@ export function createGameController(opts = {}) {
       ruleset: R.ruleset, specimenMap: specMap, remainingGlints: R.glintsLeft, activeGlintCube: R.glintCube >= 0 ? R.glintCube : null,
     });
     if (!res.available) {
-      if (res.reason === 'all_common_found') {
+      if (res.reason === 'all_common_found' || res.reason === 'already_marked') {
+        const keepBracket = res.reason === 'already_marked' && R.glintCube >= 0;
         if (input.getState().chain?.length) syncActiveTracePreview();
-        else ui.updateTracePreview({ phase: 'empty', gridSize: R.gridSize, ruleset: R.ruleset, glintActive: false, emptyNotice: res.message });
+        else ui.updateTracePreview({ phase: 'empty', gridSize: R.gridSize, ruleset: R.ruleset, glintActive: keepBracket, glintWordLen: keepBracket ? R.glintLen : 0, emptyNotice: res.message });
         syncHud(); ariaGrid.getAnnouncer().announcePolite(res.message);
       }
       return res;

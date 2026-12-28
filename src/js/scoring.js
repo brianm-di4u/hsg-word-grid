@@ -546,35 +546,44 @@ export function computeRelaxedHarvest(foundWords, solvedOrBoard) {
   };
 }
 
-// Relaxed Vein Glint selector (ERR-09):
-// Targets unfound SCOWL-35 5+L words (preferring Specimens/Bridges, falling back to 4L then 3L),
-// disabling cleanly with 0 charge spent and 'All everyday words found!' at 100%.
+// Relaxed Vein Glint selector (ERR-09, W6-P-N04):
+// Excludes active/excluded start cubes BEFORE choosing the longest eligible SCOWL-35 bucket
+// (5+L -> 4L -> 3L, preferring Specimens/Bridges). Returns consumeCharge: false with reason
+// 'already_marked' when no different visible start exists, and 'all_common_found' at 100%.
 export function selectRelaxedGlintTarget(solvedOrBoard, foundWords, opts = {}) {
   const solved = unwrapSolved(solvedOrBoard);
   const foundSet = toNormalizedWordSet(foundWords);
   const ruleset = opts.ruleset === 'classic' ? 'classic' : solved.ruleset === 'classic' ? 'classic' : 'quartz';
   const specimenMap = opts.specimenMap || null;
   const remainingGlints = opts.remainingGlints ?? RELAXED_CONFIG.maxGlints;
+  const activeGlintCube =
+    Number.isInteger(opts.activeGlintCube) && opts.activeGlintCube >= 0
+      ? opts.activeGlintCube
+      : null;
   const excludeSet = new Set();
-  if (Number.isInteger(opts.activeGlintCube)) excludeSet.add(opts.activeGlintCube);
+  if (activeGlintCube !== null) excludeSet.add(activeGlintCube);
   if (opts.excludeCubes) {
     for (const c of opts.excludeCubes) {
       if (Number.isInteger(c)) excludeSet.add(c);
     }
   }
 
+  let hasAnyUnfoundCommon = false;
   const bucket5Plus = [];
   const bucket4 = [];
   const bucket3 = [];
 
   for (const entry of solved.words.values()) {
     if (!entry.isCommon || foundSet.has(entry.word)) continue;
+    hasAnyUnfoundCommon = true;
+    const startCube = entry.bestPath[0];
+    if (excludeSet.has(startCube)) continue;
     if (entry.length >= 5) bucket5Plus.push(entry);
     else if (entry.length === 4) bucket4.push(entry);
     else if (entry.length === 3) bucket3.push(entry);
   }
 
-  if (bucket5Plus.length === 0 && bucket4.length === 0 && bucket3.length === 0) {
+  if (!hasAnyUnfoundCommon) {
     return {
       available: false,
       reason: 'all_common_found',
@@ -604,6 +613,21 @@ export function selectRelaxedGlintTarget(solvedOrBoard, foundWords, opts = {}) {
     };
   }
 
+  if (bucket5Plus.length === 0 && bucket4.length === 0 && bucket3.length === 0) {
+    return {
+      available: false,
+      reason: 'already_marked',
+      consumeCharge: false,
+      message: 'Glint: this cube is the only remaining start',
+      targetCube: activeGlintCube,
+      word: null,
+      length: 0,
+      lengthBucket: null,
+      isSpecimen: false,
+      isBridge: false,
+    };
+  }
+
   let chosenBucket;
   let lengthBucket;
   if (bucket5Plus.length > 0) {
@@ -623,12 +647,10 @@ export function selectRelaxedGlintTarget(solvedOrBoard, foundWords, opts = {}) {
     const effVeinHits = ruleset === 'classic' ? 0 : entry.maxVeinHits;
     const isBridge = effVeinHits >= 2;
     const isSingleVein = effVeinHits === 1;
-    const isExcluded = excludeSet.has(startCube);
-    return { entry, startCube, isSpecimen, isBridge, isSingleVein, isExcluded };
+    return { entry, startCube, isSpecimen, isBridge, isSingleVein };
   });
 
   ranked.sort((a, b) => {
-    if (a.isExcluded !== b.isExcluded) return a.isExcluded ? 1 : -1;
     if (a.isSpecimen !== b.isSpecimen) return a.isSpecimen ? -1 : 1;
     if (a.isBridge !== b.isBridge) return a.isBridge ? -1 : 1;
     if (a.isSingleVein !== b.isSingleVein) return a.isSingleVein ? -1 : 1;

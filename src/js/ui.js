@@ -195,7 +195,11 @@ export function formatTracePreviewModel(i = {}) {
   }
   const text = i.emptyNotice ? String(i.emptyNotice)
     : i.glintActive
-    ? (Number(i.glintWordLen) >= 5 ? 'Glint: 5+ letter word starts here' : 'Glint: word starts here')
+    ? (Number(i.glintWordLen) >= 5
+      ? 'Glint: 5+ letter word starts here'
+      : Number(i.glintWordLen) >= 3
+        ? `Glint: ${Math.floor(Number(i.glintWordLen))}-letter word starts here`
+        : 'Glint: word starts here')
     : i.showRivalRuleCue
       ? (rs === 'classic' ? `Contested words cancel to 0 pts — find unique ${minL}+ letter words!` : `Contested words cancel to 0 pts — find unique ${minL}+ letter veins!`)
     : i.showRound1Cue ? formatAdaptiveOnboardingCue(g, i.primaryInput || 'hybrid', Boolean(i.tapOnly)) : '';
