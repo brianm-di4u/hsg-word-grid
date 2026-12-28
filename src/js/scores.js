@@ -63,7 +63,7 @@ export function connectScores({ win, $, clock, onTitle, onModes, onSummary, owns
   let ready = false, result = null, receipt = null, returnTo = null;
   const send = (type, payload = {}) => {
     try {
-      if (returnTo) quiet(true);
+      if (returnTo) quiet(true, returnTo.id || type);
       parent.postMessage({ channel, game, type, ...payload }, loc.origin);
     } catch { if (returnTo) quiet(false); returnTo = null; }
   };

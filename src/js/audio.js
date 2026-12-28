@@ -2849,9 +2849,11 @@ export function createAudioEngine(options = {}) {
         ? { sec: Number.isFinite(cueOpts.sec) ? cueOpts.sec : null, finalFive: Boolean(cueOpts.finalFive) }
         : {}),
       ...(Number.isInteger(cueOpts.turnGen) ? { turnGen: cueOpts.turnGen } : {}),
+      ...(id === 'ui_click' && cueOpts.id ? { controlId: String(cueOpts.id) } : {}),
     };
 
-    if (muted || isHidden() || (paused && !allowedWhilePaused)) {
+    const allowHostContact = Boolean(cueOpts.allowHostContact && id === 'ui_click' && hostQuiet && !tabHidden);
+    if (muted || (isHidden() && !allowHostContact) || (paused && !allowedWhilePaused)) {
       emitLog(target.raw, id, { ...cueMeta, pan: computedPan, gain: 0, skipped: true });
       return { played: false, reason: muted ? 'muted' : isHidden() ? 'hidden' : 'paused' };
     }
@@ -2862,7 +2864,7 @@ export function createAudioEngine(options = {}) {
       emitLog(target.raw, id, { ...cueMeta, pan: computedPan, gain: 0, noContext: true });
       return { played: false, reason: 'no_context' };
     }
-    if (!muted && !isHidden()) {
+    if (!muted && (!isHidden() || allowHostContact)) {
       if (graph.getLevels().muted) graph.setMuted(false, c.currentTime, 0.005);
       if (c.state === 'suspended' || c.state === 'interrupted') {
         try { c.resume?.().catch?.(() => {}); } catch {}
@@ -3270,13 +3272,19 @@ export function createAudioEngine(options = {}) {
   }
 
   // document.hidden / pagehide / hosted dialog: <= 15ms dry+wet retirement + ctx.suspend() + 0% idle CPU (W6-S5-10 / ERR-07)
-  function suspendForHidden(reason = 'hidden') {
-    if (reason === 'scores' || reason === 'host') hostQuiet = true;
+  function suspendForHidden(reason = 'hidden', opts = {}) {
+    const isHost = reason === 'scores' || reason === 'host';
+    if (isHost) hostQuiet = true;
     else tabHidden = true;
     retirePlayGeneration(reason, AUDIO.suspendRampMs / 1000);
     if (suspendTimerId !== null) { clock.clearTimeout(suspendTimerId); suspendTimerId = null; }
+    let contactDelayMs = 0;
+    if (isHost && opts?.contactId && !tabHidden) {
+      const res = playCue('ui_click', { id: opts.contactId, forceDry: true, allowHostContact: true });
+      if (res?.played) contactDelayMs = 36;
+    }
     if (graph && ctx) {
-      graph.setMuted(true, ctx.currentTime, AUDIO.suspendRampMs / 1000);
+      graph.setMuted(true, ctx.currentTime + contactDelayMs / 1000, AUDIO.suspendRampMs / 1000);
       if (reason === 'pagehide') {
         try { ctx.suspend?.().catch?.(() => {}); } catch {}
       } else {
@@ -3285,7 +3293,7 @@ export function createAudioEngine(options = {}) {
           if (isHidden() && ctx) {
             try { ctx.suspend?.().catch?.(() => {}); } catch {}
           }
-        }, AUDIO.suspendRampMs + 1);
+        }, contactDelayMs + AUDIO.suspendRampMs + 1);
       }
     }
     emitLog(reason === 'pagehide' ? 'audio_suspend_pagehide' : 'audio_suspend_hidden', 'audio_suspend', { reason, gain: 0 });

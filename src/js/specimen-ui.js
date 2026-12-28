@@ -212,6 +212,7 @@ export function createSpecimenCaseController(o = {}) {
   const getSess = typeof o.getSessionOnlyCards === 'function' ? o.getSessionOnlyCards : () => null;
   const onTray = typeof o.onTrayChange === 'function' ? o.onTrayChange : null;
   const onVignetteSlot = typeof o.onVignetteSlot === 'function' ? o.onVignetteSlot : null;
+  const onUiClick = typeof o.onUiClick === 'function' ? o.onUiClick : null;
   const trays = Array.isArray(data.trays) ? data.trays : [], cards = Array.isArray(data.cards) ? data.cards : [];
   const byTray = new Map(trays.map((t) => [t.id, []]));
   for (const c of cards) { const k = c.trayId || 'geology'; if (!byTray.has(k)) byTray.set(k, []); byTray.get(k).push(c); }
@@ -325,6 +326,7 @@ export function createSpecimenCaseController(o = {}) {
         meta.appendChild(mk('p', 'specimen-card__roots', `Found ${vm.count}×${vm.roots.length ? ` · ${vm.roots.join(', ')}` : ''}`));
         btn.appendChild(sb); btn.appendChild(meta); btn.appendChild(buildUseEl(doc, '#ico-chevron', 'ico ico--xs specimen-card__chev'));
         btn.addEventListener('click', () => {
+          onUiClick?.(btn.id || `spec-toggle-${vm.id}`);
           expCard = expCard === vm.id ? null : vm.id;
           syncExpandedCardsInPlace(body);
         });
@@ -413,9 +415,10 @@ export function createSpecimenCaseController(o = {}) {
   function bindDom() {
     if (!doc) return;
     const on = (e, t, fn) => { if (!e?.addEventListener) return; e.addEventListener(t, fn); unbinds.push(() => e.removeEventListener(t, fn)); };
-    on($('btn-field-record-toggle'), 'click', () => toggleFieldRecord());
-    for (const b of $('s04-tray-tabs')?.querySelectorAll?.('[data-tray]') || []) on(b, 'click', () => selectTray(b.getAttribute('data-tray')));
+    on($('btn-field-record-toggle'), 'click', () => { onUiClick?.('btn-field-record-toggle'); toggleFieldRecord(); });
+    for (const b of $('s04-tray-tabs')?.querySelectorAll?.('[data-tray]') || []) on(b, 'click', () => { onUiClick?.(b.id || `stab-${b.getAttribute('data-tray')}`); selectTray(b.getAttribute('data-tray')); });
     on($('btn-copy-daily-select'), 'click', () => {
+      onUiClick?.('btn-copy-daily-select');
       const ta = $('daily-copy-fallback-text');
       if (!ta) return;
       ta.focus?.({ preventScroll: true });
@@ -434,7 +437,7 @@ export function createSpecimenCaseController(o = {}) {
         }
       }
     });
-    on($('btn-copy-daily-close'), 'click', () => resetDailyCopyUi({ restoreFocus: true }));
+    on($('btn-copy-daily-close'), 'click', () => { onUiClick?.('btn-copy-daily-close'); resetDailyCopyUi({ restoreFocus: true }); });
   }
 
   function destroy() { resetDailyCopyUi(); while (unbinds.length) { try { unbinds.pop()(); } catch {} } }

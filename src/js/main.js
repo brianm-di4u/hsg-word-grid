@@ -370,7 +370,12 @@ export function createGameController(opts = {}) {
       onRotateClick: (d) => rotateBoard(d),
       onGlintClick: () => triggerGlint(),
       onReplayClick: () => replayCurrent(),
-      onLaunchMode: (cfg) => (cfg.mode === 'daily' ? openDailyFlow({ ruleset: cfg.ruleset }) : startMode(cfg)),
+      onLaunchMode: (cfg) => {
+        if (cfg.mode !== 'daily') return startMode(cfg);
+        const res = openDailyFlow({ ruleset: cfg.ruleset });
+        if (ui.getScreen() === S.S06_PRE_START_VEILED) audio.playCue('ui_click', { id: 'btn-s03-launch' });
+        return res;
+      },
       onRivalPreview: (rivalId) => audio.playCue('nk03_rival_preview', { rivalId }),
       onS06ClassicChange: (ruleset) => { audio.playCue('nk06_classic_toggle', { ruleset }); },
       onPauseAction: (act) => handlePauseAction(act),
@@ -406,6 +411,7 @@ export function createGameController(opts = {}) {
       },
       onSpecimenFlip: (ev) => audio.playCue('specimen_card_flip', ev),
       onOpenSpecimenCard: ({ cardId, trayId, returnFocusId, returnFocusEl }) => {
+        audio.playCue('ui_click', { id: returnFocusId || (cardId ? `btn-spec-note-${cardId}` : 'btn-spec-note') });
         specimenUi.render({ trayId, expandCardId: cardId });
         art.prefetchSpecimenVignettes();
         ui.openSpecimenCase({ returnFocusId, returnFocusEl, initialFocusId: cardId ? `spec-toggle-${cardId}` : null });
@@ -426,8 +432,8 @@ export function createGameController(opts = {}) {
     onTitle: () => ui.getScreen() === S.S02_TITLE_BENCH,
     onModes: () => ui.getScreen() === S.S03_MODE_RIVAL_DRAWER,
     onSummary: () => ui.getScreen() === S.S10_ASSAY_BEAT1_2_SUMMARY,
-    quiet: active => {
-      if (active) { clearAnnouncements(); ui.clearHudTimers(); audio.suspendForHidden('scores'); }
+    quiet: (active, contactId) => {
+      if (active) { clearAnnouncements(); ui.clearHudTimers(); audio.suspendForHidden('scores', contactId ? { contactId } : {}); }
       else audio.resumeFromVisible('scores');
     },
   });
@@ -1394,6 +1400,7 @@ export function createGameController(opts = {}) {
     document: doc, clock: clk, specimensData: specData, getSaveState: () => storage.getState(),
     getSessionOnlyCards: () => unsavedSpecs,
     onVignetteSlot: (imgEl, trayId, file) => art.mountVignetteImg(imgEl, trayId || file),
+    onUiClick: (id) => audio.playCue('ui_click', { id }),
   });
   specimenUi.bindDom();
 
@@ -3229,6 +3236,7 @@ export function createGameController(opts = {}) {
       btn.setAttribute('aria-label', `Open ${specCard.title} (${specCard.id}) Field Note in Specimen Case`);
       btn.textContent = `Field Note · ${specCard.title}`;
       btn.addEventListener('click', () => {
+        audio.playCue('ui_click', { id: 'btn-assay-def-note' });
         specimenUi.render({ trayId: specCard.trayId, expandCardId: specCard.id });
         art.prefetchSpecimenVignettes();
         ui.openSpecimenCase({
@@ -3561,6 +3569,7 @@ export function createGameController(opts = {}) {
       surf.textContent = `Showing ${PAGE_LIMIT} of ${items.length} words — Show All`;
       more.appendChild(surf);
       more.addEventListener('click', () => {
+        audio.playCue('ui_click', { id: 'btn-assay-show-all' });
         const focused = doc.activeElement === more;
         R.assayShowAll = true;
         ui.setAssayForensicsMeta({ assayShowAll: true });
@@ -3902,6 +3911,8 @@ export function createGameController(opts = {}) {
     if (!doc) return;
     const on = (el, t, fn, opt) => { if (!el?.addEventListener) return; el.addEventListener(t, fn, opt); unbinds.push(() => el.removeEventListener(t, fn, opt)); };
     const click = (id, fn) => on($(id), 'click', fn);
+    const uiClick = (id) => audio.playCue('ui_click', { id });
+    const navClick = (id, fn) => click(id, (ev) => { uiClick(id); return fn(ev); });
     const noteMod = (ev) => {
       if (!ev) return;
       if (ev.type === 'pointerdown') R.primaryInput = ev.pointerType === 'touch' ? 'touch' : 'hybrid';
@@ -3918,29 +3929,34 @@ export function createGameController(opts = {}) {
     click('btn-continue-game', (ev) => { noteMod(ev); continueSavedRun(); });
     click('btn-quick-dig', (ev) => { noteMod(ev); startMode({ mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz' }); });
     click('btn-quick-dig-5', (ev) => { noteMod(ev); startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: 'quartz' }); });
-    click('btn-daily-dig', (ev) => { noteMod(ev); openDailyFlow({ fromTitle: true }); });
-    click('btn-more-modes', () => ui.openModeDrawer({ defaultTab: 'rival', rivalRecords: storage.getState().rivals, cubeOrientation: storage.getState().settings.cubeOrientation }));
+    click('btn-daily-dig', (ev) => {
+      noteMod(ev);
+      const prev = ui.getScreen();
+      openDailyFlow({ fromTitle: true });
+      if (prev === S.S02_TITLE_BENCH && ui.getScreen() === S.S06_PRE_START_VEILED) uiClick('btn-daily-dig');
+    });
+    navClick('btn-more-modes', () => ui.openModeDrawer({ defaultTab: 'rival', rivalRecords: storage.getState().rivals, cubeOrientation: storage.getState().settings.cubeOrientation }));
     for (const id of ['btn-nav-specimens', 'title-specimen-peek', 'btn-assay-open-case']) {
-      click(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id }); art.prefetchSpecimenVignettes(); });
+      navClick(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id }); art.prefetchSpecimenVignettes(); });
     }
-    click('btn-nav-wordcheck', () => openWordCheckSheet('', { returnFocusId: 'btn-nav-wordcheck' }));
-    click('btn-s05-wordcheck', () => openWordCheckSheet('', { returnFocusId: 'btn-nav-settings' }));
-    click('btn-assay-wordcheck', () => openWordCheckSheet(R.assayWord || '', { returnFocusId: 'btn-assay-wordcheck' }));
-    click('btn-assay-wordcheck-mini', () => openWordCheckSheet(R.assayWord || '', { returnFocusId: 'btn-assay-wordcheck-mini' }));
-    click('btn-pause-wordcheck', () => { if (R.mode === 'relaxed') openWordCheckSheet('', { returnFocusId: 'btn-pause-wordcheck' }); });
-    click('btn-nav-settings', () => openSet({ tab: 'settings' }));
-    click('btn-nav-howto', () => openSet({ tab: 'howto', returnFocusId: 'btn-nav-howto' }));
-    click('btn-nav-about', () => ui.openAbout({}));
-    on($('wc-form'), 'submit', (ev) => { ev.preventDefault?.(); runWordCheck($('wc-input')?.value || ''); });
+    navClick('btn-nav-wordcheck', () => openWordCheckSheet('', { returnFocusId: 'btn-nav-wordcheck' }));
+    navClick('btn-s05-wordcheck', () => openWordCheckSheet('', { returnFocusId: 'btn-nav-settings' }));
+    navClick('btn-assay-wordcheck', () => openWordCheckSheet(R.assayWord || '', { returnFocusId: 'btn-assay-wordcheck' }));
+    navClick('btn-assay-wordcheck-mini', () => openWordCheckSheet(R.assayWord || '', { returnFocusId: 'btn-assay-wordcheck-mini' }));
+    click('btn-pause-wordcheck', () => { if (R.mode === 'relaxed') { uiClick('btn-pause-wordcheck'); openWordCheckSheet('', { returnFocusId: 'btn-pause-wordcheck' }); } });
+    navClick('btn-nav-settings', () => openSet({ tab: 'settings' }));
+    navClick('btn-nav-howto', () => openSet({ tab: 'howto', returnFocusId: 'btn-nav-howto' }));
+    navClick('btn-nav-about', () => ui.openAbout({}));
+    on($('wc-form'), 'submit', (ev) => { ev.preventDefault?.(); uiClick('btn-wc-submit'); runWordCheck($('wc-input')?.value || ''); });
     on($('wc-input'), 'input', () => { const v = $('wc-input')?.value || ''; if (!v.trim()) runWordCheck(''); });
     click('btn-s06-latch', (ev) => { noteMod(ev); openSluiceFromS06(); });
-    click('btn-s06-back', () => returnToTitle());
+    navClick('btn-s06-back', () => returnToTitle());
     if ($('btn-trace-preview')) {
       unbinds.push(bindTouchDedupButton($('btn-trace-preview'), () => {
         if (ui.getScreen() === S.S07_ACTIVE_PLAY && !enforceDeadline()) input.claimFromTracePreview();
       }, { clock: clk, document: doc, window: win }));
     }
-    click('btn-finish-assay', () => showRelaxedConfirm());
+    click('btn-finish-assay', () => { if (showRelaxedConfirm()) uiClick('btn-finish-assay'); });
     click('btn-relaxed-confirm-yes', () => {
       if (!ui.focus.isInlineConfirmActive('relaxed-confirm') || !R.active || R.mode !== 'relaxed' || R.run !== relaxedConfirmRun) {
         ui.focus.dismissInlineConfirm('owner_changed');
@@ -3949,10 +3965,11 @@ export function createGameController(opts = {}) {
       ui.focus.dismissInlineConfirm('confirmed');
       expireRound({ skipAutoCommit: true, immediateAssay: true });
     });
-    click('btn-relaxed-confirm-no', () => ui.focus.dismissInlineConfirm('cancel'));
+    navClick('btn-relaxed-confirm-no', () => ui.focus.dismissInlineConfirm('cancel'));
     click('btn-pause-resume-rail', () => resumeRound('rail_button'));
     click('btn-pause-daily-save', () => {
       if (R.mode === 'daily' && !R.isPracticeDaily) {
+        uiClick('btn-pause-daily-save');
         const run = R.run;
         ui.requestPauseAction('daily_save_exit', { mode: 'daily', isPracticeDaily: false, runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && R.mode === 'daily' && !R.isPracticeDaily && ui.getScreen() === S.S08_PAUSED_VEILED) });
       }
@@ -3960,33 +3977,38 @@ export function createGameController(opts = {}) {
     click('btn-pause-daily-finish', () => {
       if (R.mode === 'daily' && !R.isPracticeDaily) {
         const run = R.run;
-        ui.requestPauseAction('daily_finish_early', { mode: 'daily', isPracticeDaily: false, runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && R.mode === 'daily' && !R.isPracticeDaily && ui.getScreen() === S.S08_PAUSED_VEILED) });
+        const res = ui.requestPauseAction('daily_finish_early', { mode: 'daily', isPracticeDaily: false, runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && R.mode === 'daily' && !R.isPracticeDaily && ui.getScreen() === S.S08_PAUSED_VEILED) });
+        if (res?.prompted) uiClick('btn-pause-daily-finish');
       }
     });
     click('btn-pause-save-exit', () => {
       if (!(R.mode === 'daily' && !R.isPracticeDaily)) {
+        uiClick('btn-pause-save-exit');
         const run = R.run;
         ui.requestPauseAction('save_exit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && ui.getScreen() === S.S08_PAUSED_VEILED) });
       }
     });
     click('btn-pause-restart', () => {
       const run = R.run;
-      ui.requestPauseAction('restart', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), dailyDate: R.dailyDate, claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs(), runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && ui.getScreen() === S.S08_PAUSED_VEILED) });
+      const res = ui.requestPauseAction('restart', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), dailyDate: R.dailyDate, claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs(), runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && ui.getScreen() === S.S08_PAUSED_VEILED) });
+      if (res?.prompted) uiClick('btn-pause-restart');
     });
     click('btn-pause-quit', () => {
+      uiClick('btn-pause-quit');
       const run = R.run;
       ui.requestPauseAction('quit', { mode: R.mode, isPracticeDaily: Boolean(R.isPracticeDaily), claimedWords: R.claims.length, elapsedMs: scheduler.getElapsedMs(), runId: run?.id ?? null, validate: () => Boolean(R.active && R.run === run && ui.getScreen() === S.S08_PAUSED_VEILED) });
     });
-    click('btn-assay-title', () => returnToTitle());
-    click('btn-copy-daily', () => { handleCopyDailySummary(); });
+    navClick('btn-assay-title', () => returnToTitle());
+    navClick('btn-copy-daily', () => { handleCopyDailySummary(); });
     click('btn-heartbreaker', () => { const w = $('btn-heartbreaker')?.getAttribute('data-word'); if (w) openAssayTarget({ word: w, tab: 'finds', focusRow: true }); });
     click('btn-assay-nearmiss', () => {
       const w = R.nearMiss?.word || $('btn-assay-nearmiss')?.getAttribute('data-word');
+      if (!w) uiClick('btn-assay-nearmiss');
       openAssayTarget({ word: w, tab: 'near', focusRow: true });
     });
-    click('btn-nk08-clear', () => clearCubeFilter());
+    navClick('btn-nk08-clear', () => clearCubeFilter());
     click('btn-next-dig', () => R.nextDig?.action?.());
-    for (const b of $('assay-tabs')?.querySelectorAll?.('[data-tab]') || []) on(b, 'click', () => selectAssayTab(b.getAttribute('data-tab')));
+    for (const b of $('assay-tabs')?.querySelectorAll?.('[data-tab]') || []) on(b, 'click', () => { uiClick(b.id || `ftab-${b.getAttribute('data-tab')}`); selectAssayTab(b.getAttribute('data-tab')); });
     const ge = ariaGrid.getElement();
     if (ge) {
       on(ge, 'pointerdown', () => { clearGhost(); supFoc = true; clrFoc(); });
@@ -4027,10 +4049,10 @@ export function createGameController(opts = {}) {
       on(el, 'input', () => applyVol(false));
       on(el, 'change', () => applyVol(true));
     }
-    for (const b of $('set-motion-group')?.querySelectorAll?.('[data-motion-val]') || []) on(b, 'click', () => applySettings({ motion: b.getAttribute('data-motion-val') }));
-    for (const b of $('set-scale-group')?.querySelectorAll?.('[data-scale-val]') || []) on(b, 'click', () => applySettings({ uiScale: Number(b.getAttribute('data-scale-val')) }));
-    for (const b of $('set-hand-group')?.querySelectorAll?.('[data-hand-val]') || []) on(b, 'click', () => applySettings({ handedness: b.getAttribute('data-hand-val') }));
-    for (const b of $('set-orient-group')?.querySelectorAll?.('[data-orient-val]') || []) on(b, 'click', () => applySettings({ cubeOrientation: b.getAttribute('data-orient-val') }));
+    for (const b of $('set-motion-group')?.querySelectorAll?.('[data-motion-val]') || []) on(b, 'click', () => { uiClick(b.id || 'set-motion-group'); applySettings({ motion: b.getAttribute('data-motion-val') }); });
+    for (const b of $('set-scale-group')?.querySelectorAll?.('[data-scale-val]') || []) on(b, 'click', () => { uiClick(b.id || 'set-scale-group'); applySettings({ uiScale: Number(b.getAttribute('data-scale-val')) }); });
+    for (const b of $('set-hand-group')?.querySelectorAll?.('[data-hand-val]') || []) on(b, 'click', () => { uiClick(b.id || 'set-hand-group'); applySettings({ handedness: b.getAttribute('data-hand-val') }); });
+    for (const b of $('set-orient-group')?.querySelectorAll?.('[data-orient-val]') || []) on(b, 'click', () => { uiClick(b.id || 'set-orient-group'); applySettings({ cubeOrientation: b.getAttribute('data-orient-val') }); });
     for (const gid of ['set-quality-group', 'pause-quality-group']) {
       for (const b of $(gid)?.querySelectorAll?.('[data-quality-val]') || []) {
         on(b, 'click', () => {

@@ -1481,6 +1481,7 @@ export function createUiController(o = {}) {
           ev.preventDefault?.();
           ev.stopImmediatePropagation?.();
           cb.onKeyConsumed?.(ev);
+          if (act === 'close_top_layer' || act === 'dismiss_inline_confirm') cb.onUiClick?.(act);
           cb.onEscapeAction?.(act);
         }
       } else if (cur === S.S10_ASSAY_BEAT1_2_SUMMARY && (ev.key === 'Enter' || ev.key === ' ') && (ceremony.getPhase() === 'beat1a' || ceremony.getPhase() === 'beat1b')) {
