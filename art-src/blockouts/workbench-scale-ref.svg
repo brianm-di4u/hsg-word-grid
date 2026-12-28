@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800" width="1280" height="800">
+  <!-- WF-3 / W3-S3-02 Unified Metric Workbench Blockout (Scale: 2.5 px = 1.0 mm, Origin centered at Tray 640,390) -->
+  <rect width="1280" height="800" fill="#1F3324"/>
+  <!-- Cedar Workbench Surface -->
+  <rect x="40" y="64" width="1200" height="672" fill="#31241B" stroke="#8C7652" stroke-width="2"/>
+  <text x="640" y="38" text-anchor="middle" fill="#EDEAE2" font-family="system-ui,sans-serif" font-size="22">Quartz Scramble · Unified Metric Workbench Scale Blockout (2.5 px = 1 mm · Zero Tray Shrinkage)</text>
+
+  <!-- Viewport Crop Window Guides (1280x800, 1200x800, 960x800 desktop splits & quiet phone margin) -->
+  <!-- At 2.5 px/mm: 155 mm tray = 387.5 px; 960x800 visible desk span ~236 mm (590 px); 1280x800 visible desk span ~270 mm (675 px) -->
+  <rect x="302" y="102" width="676" height="576" fill="none" stroke="#4CE3D0" stroke-width="2" stroke-dasharray="10 6"/>
+  <text x="312" y="122" fill="#4CE3D0" font-family="system-ui,sans-serif" font-size="14">1280×800 Desk Crop Window (~270 mm)</text>
+  <rect x="345" y="126" width="590" height="528" fill="none" stroke="#F0B24A" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="355" y="146" fill="#F0B24A" font-family="system-ui,sans-serif" font-size="14">960×800 Split Crop Window (~236 mm · Outer Tool Edges Crop Naturally)</text>
+  <rect x="438" y="188" width="404" height="404" fill="none" stroke="#C99A92" stroke-width="2" stroke-dasharray="6 6"/>
+  <text x="640" y="610" text-anchor="middle" fill="#C99A92" font-family="system-ui,sans-serif" font-size="14">Phone Portrait (320–430 px) · Quiet Margins, Props Omitted</text>
+
+  <!-- Original 155 mm Field Sluice Tray Ruler (4x4 = 146 mm / 365 px, 5x5 = 157 mm / 392.5 px) -->
+  <g id="sluice-tray-ruler" transform="translate(640, 390)">
+    <!-- 5x5 157.25 mm Outer Envelope (393 px) -->
+    <rect x="-196.5" y="-196.5" width="393" height="393" fill="#2B2017" stroke="#8C7652" stroke-width="2.5"/>
+    <!-- 4x4 146.0 mm Outer Reference (365 px) -->
+    <rect x="-182.5" y="-182.5" width="365" height="365" fill="none" stroke="#F0B24A" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <!-- 4x4 28 mm Stone Sample (70x70 px) -->
+    <rect x="-148" y="-148" width="70" height="70" rx="8" fill="#EDEAE2" opacity="0.28" stroke="#EDEAE2" stroke-width="2"/>
+    <text x="-113" y="-108" text-anchor="middle" fill="#EDEAE2" font-family="system-ui,sans-serif" font-size="14">28 mm (4×4)</text>
+    <!-- 5x5 24 mm Stone Sample (60x60 px) -->
+    <rect x="-56" y="-148" width="60" height="60" rx="7" fill="#4CE3D0" opacity="0.25" stroke="#4CE3D0" stroke-width="2"/>
+    <text x="-26" y="-113" text-anchor="middle" fill="#4CE3D0" font-family="system-ui,sans-serif" font-size="13">24 mm (5×5)</text>
+    <!-- Sluice Ruler Scale Bar -->
+    <line x1="-193.75" y1="214" x2="193.75" y2="214" stroke="#F0B24A" stroke-width="2.5"/>
+    <line x1="-193.75" y1="206" x2="-193.75" y2="222" stroke="#F0B24A" stroke-width="2"/>
+    <line x1="193.75" y1="206" x2="193.75" y2="222" stroke="#F0B24A" stroke-width="2"/>
+    <text x="0" y="236" text-anchor="middle" fill="#F0B24A" font-family="system-ui,sans-serif" font-size="15">Original 155 mm Field Sluice Ruler (4×4: 146.0 mm · 5×5: 157.3 mm)</text>
+  </g>
+
+  <!-- Left Bench: Loose Mount Ida Desk Quartz Sample (56.0 x 40.5 x 44.9 mm -> 140 x 101 px at 2.5 px/mm, >= 5 mm / 12.5 px clear of tray) -->
+  <g id="prop-loose-quartz" transform="translate(291, 310)">
+    <rect x="0" y="0" width="140" height="101" fill="#4CE3D0" opacity="0.18" stroke="#4CE3D0" stroke-width="2"/>
+    <polygon points="70,12 108,86 32,86" fill="#EDEAE2" opacity="0.34" stroke="#EDEAE2" stroke-width="2"/>
+    <polygon points="44,36 66,86 18,86" fill="#D8F2EC" opacity="0.28" stroke="#EDEAE2" stroke-width="1.5"/>
+    <polygon points="98,32 124,86 78,86" fill="#E3F3F0" opacity="0.28" stroke="#EDEAE2" stroke-width="1.5"/>
+    <text x="70" y="-12" text-anchor="middle" fill="#4CE3D0" font-family="system-ui,sans-serif" font-size="14">Loose Desk Quartz Sample</text>
+    <text x="70" y="120" text-anchor="middle" fill="#EDEAE2" font-family="system-ui,sans-serif" font-size="13">56.0 × 40.5 × 44.9 mm</text>
+    <text x="70" y="138" text-anchor="middle" fill="#BFC7B0" font-family="system-ui,sans-serif" font-size="12">(Distinct from ~400 mm Title Outcrop)</text>
+  </g>
+
+  <!-- Upper-Right Bench: Folding Brass Loupe (20.0 mm lens = 50 px dia; 67.2 x 41.6 mm unfolded = 168 x 104 px) -->
+  <g id="prop-brass-loupe" transform="translate(849, 176)">
+    <rect x="0" y="0" width="168" height="104" fill="#F0B24A" opacity="0.14" stroke="#F0B24A" stroke-width="2"/>
+    <circle cx="42" cy="52" r="25" fill="#4CE3D0" opacity="0.26" stroke="#EDEAE2" stroke-width="2"/>
+    <rect x="68" y="24" width="84" height="56" rx="26" fill="none" stroke="#8C7652" stroke-width="2.5"/>
+    <text x="84" y="-10" text-anchor="middle" fill="#F0B24A" font-family="system-ui,sans-serif" font-size="14">Folding Brass Loupe (10×20 mm)</text>
+    <text x="84" y="122" text-anchor="middle" fill="#EDEAE2" font-family="system-ui,sans-serif" font-size="13">20.0 mm Lens · 67.2 × 41.6 mm</text>
+  </g>
+
+  <!-- Lower-Right Bench: Pocket Field Notebook (70.0 x 96.1 mm cover = 175 x 240 px; full w/ ribbon = 81.6 x 119.1 mm = 204 x 298 px) + Drafting Pencil (80.0 x 4.0 mm = 200 x 10 px) -->
+  <g id="prop-field-notebook" transform="translate(849, 344)">
+    <!-- Full bounding envelope incl. spine, clasp, ribbon -->
+    <rect x="0" y="0" width="204" height="298" fill="none" stroke="#8C7652" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <!-- 70 x 96 mm Cover -->
+    <rect x="12" y="10" width="175" height="240" fill="#2B2118" stroke="#F0B24A" stroke-width="2.5"/>
+    <!-- 80 x 4 mm Cedar Drafting Pencil -->
+    <line x1="22" y1="158" x2="202" y2="72" stroke="#EDEAE2" stroke-width="10" stroke-linecap="round"/>
+    <text x="102" y="-10" text-anchor="middle" fill="#F0B24A" font-family="system-ui,sans-serif" font-size="14">Pocket Field Notebook + Pencil</text>
+    <text x="102" y="274" text-anchor="middle" fill="#EDEAE2" font-family="system-ui,sans-serif" font-size="13">Cover: 70.0 × 96.1 mm</text>
+    <text x="102" y="292" text-anchor="middle" fill="#BFC7B0" font-family="system-ui,sans-serif" font-size="12">Pencil: 80.0 × 4.0 mm · Full: 81.6 × 119.1 mm</text>
+  </g>
+
+  <!-- Internal Adult Human Hand Silhouette (185 mm tall x 85 mm palm -> 462.5 x 212.5 px at 2.5 px/mm, 16 mm = 40 px fingertip) -->
+  <g id="hand-silhouette" transform="translate(64, 240)">
+    <path d="M52,462 L44,310 C22,284 4,240 10,208 C16,184 38,184 52,208 L64,236 L62,70 C62,44 98,44 98,70 L102,178 L108,24 C108,0 148,0 148,24 L148,174 L156,44 C156,20 192,20 192,44 L188,188 L198,94 C198,72 230,72 230,94 L220,270 C220,330 190,384 176,462 Z" fill="#EDEAE2" opacity="0.16" stroke="#EDEAE2" stroke-width="2.5"/>
+    <circle cx="128" cy="34" r="20" fill="none" stroke="#4CE3D0" stroke-width="2"/>
+    <text x="115" y="-18" text-anchor="middle" fill="#EDEAE2" font-family="system-ui,sans-serif" font-size="15">Internal Hand Silhouette</text>
+    <text x="115" y="0" text-anchor="middle" fill="#BFC7B0" font-family="system-ui,sans-serif" font-size="13">185 × 85 mm · 16 mm fingertip</text>
+  </g>
+
+  <!-- Footer Summary -->
+  <text x="640" y="772" text-anchor="middle" fill="#BFC7B0" font-family="system-ui,sans-serif" font-size="15">Scale Anchor: computeTray3DGridSpec (28 mm 4×4 / 24 mm 5×5) · Title Outcrop ~400 mm vs Desk Sample 56 mm · >=5 mm Tray Clearance</text>
+</svg>

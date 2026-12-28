@@ -402,6 +402,66 @@ export const GRID_CONFIGS = deepFreeze({
   },
 });
 
+// Unified real-world millimetre extents for desktop workbench props & scale blockouts (W3-S3-02 / CD-WF3-07).
+// Derived against GRID_CONFIGS[n].physicalCubeMm (28 mm on 4x4, 24 mm on 5x5; ~146/157 mm sluice tray).
+// Explicitly distinct from the ~400 mm (35-45 cm) Title cathedral quartz outcrop in art-src/blockouts/title-scale-ref.svg.
+export const WORKBENCH_PROP_METRICS_MM = deepFreeze({
+  trayReferenceNominalMm: 155,
+  titleCathedralOutcropMm: 400,
+  handReference: {
+    lengthMm: 185,
+    palmWidthMm: 85,
+    fingertipPadMm: 16,
+  },
+  quartz: {
+    label: 'Loose Desk Quartz Sample',
+    widthMm: 56.0,
+    depthMm: 40.49,
+    heightMm: 44.86,
+    meshWidthUnits: 1.8168,
+    meshDepthUnits: 1.3136,
+    meshHeightUnits: 1.4555,
+    spriteSolidWidthFrac: 104 / 208,
+    spriteSolidHeightFrac: 100 / 208,
+    trayClearanceMm: 5.0,
+  },
+  loupe: {
+    label: 'Folding Brass Loupe (10x20mm)',
+    lensDiameterMm: 20.0,
+    widthMm: 67.18,
+    depthMm: 41.64,
+    heightMm: 12.25,
+    meshLensDiameterUnits: 0.48,
+    meshWidthUnits: 1.6124,
+    meshDepthUnits: 0.9994,
+    meshHeightUnits: 0.294,
+    spriteSolidWidthFrac: 127 / 208,
+    spriteSolidHeightFrac: 54 / 208,
+    trayClearanceMm: 5.0,
+  },
+  notebook: {
+    label: 'Pocket Field Notebook & Pencil',
+    coverWidthMm: 70.0,
+    coverLengthMm: 96.12,
+    coverThicknessMm: 10.45,
+    pencilLengthMm: 79.98,
+    pencilDiameterMm: 3.97,
+    widthMm: 81.58,
+    depthMm: 119.10,
+    heightMm: 14.49,
+    meshCoverWidthUnits: 1.34,
+    meshCoverLengthUnits: 1.84,
+    meshPencilLengthUnits: 1.531,
+    meshPencilDiameterUnits: 0.076,
+    meshWidthUnits: 1.5617,
+    meshDepthUnits: 2.28,
+    meshHeightUnits: 0.2774,
+    spriteSolidWidthFrac: 108 / 208,
+    spriteSolidHeightFrac: 137 / 208,
+    trayClearanceMm: 5.0,
+  },
+});
+
 export const SCORING = deepFreeze({
   veinMultipliers: {
     none: 1,

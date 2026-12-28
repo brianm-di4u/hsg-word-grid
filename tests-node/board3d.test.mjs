@@ -45,6 +45,7 @@ import {
   decodePiece,
   estimateTextureGpuBytes,
   estimateWebglGpuVram,
+  evaluatePropCrop3D,
   evaluateTumbleCube,
   evaluateVeilLift,
   mergeBakedGeometries,
@@ -1073,7 +1074,7 @@ test('W6-S4-06: 2-digit Assay End-Diamond expands into chamfered pill-diamond wi
   assert.equal(darkHalos.length, 1, 'End-Diamond / chamfered pill-diamond paints subtle dark halo outline');
 });
 
-test('W6-S1-06: Desktop Assay Workbench keeps all 3 signature 3D props fitted & visible down to aspect >= 1.08', () => {
+test('W6-S1-06 / W3-S3-02: Desktop Assay Workbench keeps all 3 real-scale 3D props visible (edge-cropped) down to aspect >= 1.08', () => {
   assert.equal(DESKTOP_PROP_MIN_ASPECT, 1.08);
   const halfOuter = TRAY_3D_METRICS.outerSpan * 0.5;
   const viewports = [
@@ -1084,11 +1085,11 @@ test('W6-S1-06: Desktop Assay Workbench keeps all 3 signature 3D props fitted & 
   ];
 
   for (const vp of viewports) {
-    const f = computeDesktopPropLayout(vp.w, vp.h);
+    const f = computeDesktopPropLayout(vp.w, vp.h, 4);
     assert.equal(f.allowProps, true, `${vp.name}: allowProps === true`);
     assert.equal(f.isSplitDesktop, true, `${vp.name}: split desktop layout active`);
 
-    // Solve exact camera distance using the same PerspectiveCamera & verify every prop corner fits inside |ndc| <= 0.96
+    // Solve exact camera distance using the same PerspectiveCamera & verify real-scale prop crop & tray clearance
     const cam = new THREE.PerspectiveCamera(CAMERA_CONFIG.fovDesktop, f.aspect, CAMERA_CONFIG.near, CAMERA_CONFIG.far);
     const pitchRad = ((90 - CAMERA_CONFIG.pitchDesktopDeg) * Math.PI) / 180;
     const tz = 0.14;
@@ -1117,22 +1118,14 @@ test('W6-S1-06: Desktop Assay Workbench keeps all 3 signature 3D props fitted & 
     cam.lookAt(0, TRAY_3D_METRICS.floorY + 0.22, tz);
     cam.updateMatrixWorld(true);
 
-    const ps = f.props.fitScale;
-    const checks = [
-      ['quartz', f.props.quartz, 0.44 * ps, 0.44 * ps],
-      ['loupe', f.props.loupe, 0.42 * ps, 0.38 * ps],
-      ['notebook', f.props.notebook, 0.44 * ps, 0.56 * ps],
-    ];
-    for (const [label, p, hw, hd] of checks) {
-      assert.ok(Math.abs(p.x) - hw > halfOuter - 0.12, `${vp.name} ${label} stays outside tray outer rim`);
-      for (const [px, py, pz] of [
-        [p.x - hw, 0, p.z - hd], [p.x + hw, 0, p.z - hd],
-        [p.x - hw, 0.3, p.z + hd], [p.x + hw, 0.3, p.z + hd],
-      ]) {
-        tmp.set(px, py, pz).project(cam);
-        assert.ok(Math.abs(tmp.x) <= 0.96 && Math.abs(tmp.y) <= 0.96, `${vp.name} ${label} fits in view (ndc=${tmp.x.toFixed(3)},${tmp.y.toFixed(3)})`);
-      }
+    for (const label of ['quartz', 'loupe', 'notebook']) {
+      const p = f.props[label];
+      const crop = evaluatePropCrop3D(p.bounds, cam, vp.w, vp.h, halfOuter);
+      assert.equal(crop.intrusive, false, `${vp.name} ${label} stays strictly outside tray outer rim (clearance=${crop.trayClearanceWorld})`);
+      assert.ok(crop.trayClearanceWorld >= 0.14, `${vp.name} ${label} clearance >= 0.14 world units (got ${crop.trayClearanceWorld})`);
+      assert.equal(crop.visible, true, `${vp.name} ${label} stays visibly framed (visFrac=${crop.visFracX}x${crop.visFracY}, visPx=${crop.visPxW}x${crop.visPxH})`);
     }
+    assert.ok(f.props.loupeNotebookGapMm >= 5.0, `${vp.name} keeps >= 5 mm Z gap between loupe and notebook (got ${f.props.loupeNotebookGapMm} mm)`);
   }
 
   // Portrait mobile (360x360 compact square / 390x520 portrait) still hides side props cleanly

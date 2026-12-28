@@ -9,6 +9,7 @@ import {
   KINEMATICS,
   MICRO_ANATOMY,
   RENDER_BUDGETS,
+  WORKBENCH_PROP_METRICS_MM,
   buildTumbleContactPlan,
   getEffectiveDpr,
 } from './config.js';
@@ -2222,6 +2223,176 @@ function drawStationaryFocusRing(ctx, rect) {
   ctx.restore();
 }
 
+// Unified real-world millimetre 2.5D workbench prop layout & sprite crop bounds (W3-S3-02).
+// Mirrors board3d.js computeDesktopPropLayout against GRID_CONFIGS[n].physicalCubeMm (28/24 mm stones).
+export function compute25DPropLayout(layout, metrics = null) {
+  const m = metrics || compute25DStageMetrics(layout);
+  const gridSize = layout.gridSize === 5 ? 5 : 4;
+  const physicalCubeMm = GRID_CONFIGS[gridSize].physicalCubeMm;
+  const pm = WORKBENCH_PROP_METRICS_MM;
+  const aspect = m.stageW / Math.max(1, m.stageH);
+  const allowProps = Boolean(m.isFullStage && aspect >= 1.08 && m.stageW >= 540);
+  const cubeToTrayRatio = layout.cubeSize / Math.max(1, layout.outerPx);
+  const yForeshorten = m.planeH / Math.max(1, m.bottomW);
+
+  const rowAt = (t) => {
+    const trayW = m.topW + (m.bottomW - m.topW) * t;
+    const cubePx = trayW * cubeToTrayRatio;
+    const pxPerMm = cubePx / physicalCubeMm;
+    return {
+      y: m.topY + m.planeH * t,
+      trayW,
+      trayLeftX: m.centerX - trayW * 0.5,
+      trayRightX: m.centerX + trayW * 0.5,
+      cubePx,
+      pxPerMm,
+    };
+  };
+
+  const evaluateBox = (side, trayEdgeX, bodyLeft, bodyTop, bodyW, bodyH, pxPerMm, drawSz, spriteCenterFracX, spriteCenterFracY, extraMm) => {
+    const bodyRight = bodyLeft + bodyW;
+    const bodyBottom = bodyTop + bodyH;
+    const cx = (bodyLeft + bodyRight) * 0.5;
+    const cy = (bodyTop + bodyBottom) * 0.5;
+    const clearancePx = side === 'left' ? (trayEdgeX - bodyRight) : (bodyLeft - trayEdgeX);
+    const visLeft = Math.max(0, bodyLeft);
+    const visRight = Math.min(m.stageW, bodyRight);
+    const visTop = Math.max(0, bodyTop);
+    const visBottom = Math.min(m.stageH, bodyBottom);
+    const visPxW = Math.max(0, visRight - visLeft);
+    const visPxH = Math.max(0, visBottom - visTop);
+    const visFracX = bodyW > 1e-4 ? visPxW / bodyW : 0;
+    const visFracY = bodyH > 1e-4 ? visPxH / bodyH : 0;
+    const cropped = bodyLeft < 0 || bodyRight > m.stageW || bodyTop < 0 || bodyBottom > m.stageH;
+    const intrusive = clearancePx < 2;
+    const visible = allowProps && !intrusive && visFracX >= 0.26 && visFracY >= 0.45 && visPxW >= 72 && visPxH >= 72;
+    const drawX = cx - spriteCenterFracX * drawSz;
+    const drawY = cy - spriteCenterFracY * drawSz;
+    const snappedDrawX = Math.round(drawX);
+    const snappedDrawY = Math.round(drawY);
+    const snappedDrawSz = Math.round(drawSz);
+    return {
+      visible,
+      cropped,
+      intrusive,
+      cx: +cx.toFixed(2),
+      cy: +cy.toFixed(2),
+      pxPerMm: +pxPerMm.toFixed(4),
+      bodyLeft: +bodyLeft.toFixed(2),
+      bodyTop: +bodyTop.toFixed(2),
+      bodyRight: +bodyRight.toFixed(2),
+      bodyBottom: +bodyBottom.toFixed(2),
+      bodyW: +bodyW.toFixed(2),
+      bodyH: +bodyH.toFixed(2),
+      drawX: snappedDrawX,
+      drawY: snappedDrawY,
+      drawSz: snappedDrawSz,
+      snapResidualPxX: +Math.abs(drawX - snappedDrawX).toFixed(3),
+      snapResidualPxY: +Math.abs(drawY - snappedDrawY).toFixed(3),
+      snapResidualSzPx: +Math.abs(drawSz - snappedDrawSz).toFixed(3),
+      visPxW: +visPxW.toFixed(2),
+      visPxH: +visPxH.toFixed(2),
+      visFracX: +visFracX.toFixed(4),
+      visFracY: +visFracY.toFixed(4),
+      trayClearancePx: +clearancePx.toFixed(2),
+      trayClearanceMm: +(clearancePx / Math.max(1e-4, pxPerMm)).toFixed(2),
+      realWorldMm: extraMm,
+    };
+  };
+
+  // 1) Left bench: Loose Mount Ida desk quartz sample (56 x 40.5 x 44.9 mm, distinct from ~400 mm Title outcrop)
+  const rQ = rowAt(0.45);
+  const qBodyW = pm.quartz.widthMm * rQ.pxPerMm;
+  const qDrawSz = qBodyW / pm.quartz.spriteSolidWidthFrac;
+  const qBodyH = qDrawSz * pm.quartz.spriteSolidHeightFrac;
+  const qClearPx = pm.quartz.trayClearanceMm * rQ.pxPerMm;
+  const quartz = evaluateBox(
+    'left',
+    rQ.trayLeftX,
+    rQ.trayLeftX - qClearPx - qBodyW,
+    rQ.y - qBodyH * 0.5,
+    qBodyW,
+    qBodyH,
+    rQ.pxPerMm,
+    qDrawSz,
+    101 / 208,
+    117 / 208,
+    { width: pm.quartz.widthMm, depth: pm.quartz.depthMm, height: pm.quartz.heightMm },
+  );
+
+  // 2) Upper-right bench: Folding brass prospector's loupe (20 mm triplet lens, 67.2 x 41.6 mm unfolded)
+  const rL = rowAt(0.14);
+  const lBodyW = pm.loupe.widthMm * rL.pxPerMm;
+  const lDrawSz = lBodyW / pm.loupe.spriteSolidWidthFrac;
+  const lBodyH = lDrawSz * pm.loupe.spriteSolidHeightFrac;
+  const lClearPx = pm.loupe.trayClearanceMm * rL.pxPerMm;
+  const loupe = evaluateBox(
+    'right',
+    rL.trayRightX,
+    rL.trayRightX + lClearPx,
+    rL.y - lBodyH * 0.5,
+    lBodyW,
+    lBodyH,
+    rL.pxPerMm,
+    lDrawSz,
+    105.5 / 208,
+    101 / 208,
+    { lensDiameter: pm.loupe.lensDiameterMm, width: pm.loupe.widthMm, depth: pm.loupe.depthMm, height: pm.loupe.heightMm },
+  );
+
+  // 3) Lower-right bench: 70 x 96 mm pocket field notebook & 80 x 4 mm cedar drafting pencil
+  const rJ = rowAt(0.84);
+  const jBodyW = pm.notebook.widthMm * rJ.pxPerMm;
+  const jDrawSz = jBodyW / pm.notebook.spriteSolidWidthFrac;
+  const jBodyH = jDrawSz * pm.notebook.spriteSolidHeightFrac;
+  const jClearPx = pm.notebook.trayClearanceMm * rJ.pxPerMm;
+  const jMinTop = loupe.bodyBottom + 6.0 * rJ.pxPerMm;
+  const jBodyTop = Math.max(rJ.y - jBodyH * 0.5, jMinTop);
+  const notebook = evaluateBox(
+    'right',
+    rJ.trayRightX,
+    rJ.trayRightX + jClearPx,
+    jBodyTop,
+    jBodyW,
+    jBodyH,
+    rJ.pxPerMm,
+    jDrawSz,
+    104 / 208,
+    110.5 / 208,
+    {
+      coverWidth: pm.notebook.coverWidthMm,
+      coverLength: pm.notebook.coverLengthMm,
+      pencilLength: pm.notebook.pencilLengthMm,
+      pencilDiameter: pm.notebook.pencilDiameterMm,
+      width: pm.notebook.widthMm,
+      depth: pm.notebook.depthMm,
+      height: pm.notebook.heightMm,
+    },
+  );
+  notebook.coverW = +(pm.notebook.coverWidthMm * rJ.pxPerMm).toFixed(2);
+  notebook.coverH = +(pm.notebook.coverLengthMm * rJ.pxPerMm * yForeshorten).toFixed(2);
+  notebook.pencilLenPx = +(pm.notebook.pencilLengthMm * rJ.pxPerMm).toFixed(2);
+  notebook.pencilDiaPx = +(pm.notebook.pencilDiameterMm * rJ.pxPerMm).toFixed(2);
+
+  const midRow = rowAt(0.5);
+  return {
+    gridSize,
+    physicalCubeMm,
+    allowProps,
+    midPxPerMm: +midRow.pxPerMm.toFixed(4),
+    trayOuterMm: +(midRow.trayW / Math.max(1e-4, midRow.pxPerMm)).toFixed(2),
+    loupeNotebookGapMm: +((notebook.bodyTop - loupe.bodyBottom) / Math.max(1e-4, rJ.pxPerMm)).toFixed(2),
+    propsVisible: {
+      quartz: quartz.visible,
+      loupe: loupe.visible,
+      notebook: notebook.visible,
+    },
+    quartz,
+    loupe,
+    notebook,
+  };
+}
+
 // ── Sunlit / Lamp-Lit Full-Bleed Ouachita Cedar Workbench Backdrop ───────────
 function drawWorkbenchBackdrop25D(ctx, layout, m, opts = {}) {
   const { stageW, stageH, isFullStage } = m;
@@ -2294,34 +2465,18 @@ function drawWorkbenchBackdrop25D(ctx, layout, m, opts = {}) {
     );
     ctx.fillRect(0, 0, stageW, stageH);
 
-    // Tabletop ambient workbench props on wide margins (Cycles-rendered alpha sprites with procedural fallback)
+    // W3-S3-02: Tabletop ambient workbench props scaled from shared real-world WORKBENCH_PROP_METRICS_MM
+    // Outer edges crop naturally at the canvas boundary; narrow layouts omit cleanly without shrinking the tray.
     const sprites = opts.propSpriteImages || null;
-    const leftMargin = (m.centerX - m.bottomW * 0.5);
-    if (leftMargin >= 108) {
-      draw25DAmbientQuartzCluster(
-        ctx,
-        leftMargin * 0.48,
-        m.topY + m.planeH * 0.52,
-        Math.min(54, leftMargin * 0.34),
-        sprites?.quartzCluster || null,
-      );
+    const propLay = compute25DPropLayout(layout, m);
+    if (propLay.quartz.visible) {
+      draw25DAmbientQuartzCluster(ctx, propLay.quartz, sprites?.quartzCluster || null);
     }
-    const rightMargin = stageW - (m.centerX + m.bottomW * 0.5);
-    if (rightMargin >= 108) {
-      draw25DAmbientBrassLoupe(
-        ctx,
-        stageW - rightMargin * 0.48,
-        m.topY + m.planeH * 0.30,
-        Math.min(34, rightMargin * 0.24),
-        sprites?.brassLoupe || null,
-      );
-      draw25DAmbientFieldNotebook(
-        ctx,
-        stageW - rightMargin * 0.46,
-        m.topY + m.planeH * 0.72,
-        Math.min(62, rightMargin * 0.42),
-        sprites?.fieldJournal || null,
-      );
+    if (propLay.loupe.visible) {
+      draw25DAmbientBrassLoupe(ctx, propLay.loupe, sprites?.brassLoupe || null);
+    }
+    if (propLay.notebook.visible) {
+      draw25DAmbientFieldNotebook(ctx, propLay.notebook, sprites?.fieldJournal || null);
     }
   } else {
     // Square fallback stage: warm deep cedar shadow backdrop + restrained SE cool sky fill matching wide bench
@@ -2356,28 +2511,30 @@ function isSpriteReady(img) {
   return Boolean(img && ((img.naturalWidth || img.width) > 0) && ((img.naturalHeight || img.height) > 0));
 }
 
-// Clear Mount Ida quartz crystal cluster accent on left bench margin (Cycles alpha sprite per W6-S4-06, procedural fallback on ?art=0)
-function draw25DAmbientQuartzCluster(ctx, cx, cy, scale, spriteImg = null) {
+// Clear Mount Ida quartz loose desk specimen on left bench margin (56 mm physical scale, Cycles alpha sprite or ?art=0 fallback)
+function draw25DAmbientQuartzCluster(ctx, propSpec, spriteImg = null) {
   if (isSpriteReady(spriteImg)) {
-    const drawSz = scale * 2.95;
-    ctx.drawImage(spriteImg, cx - drawSz * 0.5, cy - drawSz * 0.5, drawSz, drawSz);
+    ctx.drawImage(spriteImg, propSpec.drawX, propSpec.drawY, propSpec.drawSz, propSpec.drawSz);
     return;
   }
+  const cx = propSpec.cx;
+  const cy = propSpec.cy;
+  const scale = propSpec.bodyW * 0.5;
   ctx.save();
   ctx.translate(cx, cy);
   // Soft tabletop shadow
   ctx.fillStyle = 'rgba(12, 8, 5, 0.38)';
   ctx.beginPath();
-  traceEllipseSafe(ctx, scale * 0.18, scale * 0.36, scale * 0.82, scale * 0.36, 0.12);
+  traceEllipseSafe(ctx, scale * 0.12, scale * 0.32, scale * 0.88, scale * 0.40, 0.08);
   ctx.fill();
-  // Dark Ouachita shale matrix base
+  // Dark Ouachita shale matrix base (56 x 40.5 mm)
   ctx.fillStyle = '#333632';
   ctx.beginPath();
-  ctx.moveTo(-scale * 0.65, scale * 0.24);
-  ctx.lineTo(-scale * 0.42, -scale * 0.04);
-  ctx.lineTo(scale * 0.48, -scale * 0.02);
-  ctx.lineTo(scale * 0.66, scale * 0.28);
-  ctx.lineTo(0, scale * 0.42);
+  ctx.moveTo(-scale * 0.92, scale * 0.28);
+  ctx.lineTo(-scale * 0.62, -scale * 0.08);
+  ctx.lineTo(scale * 0.68, -scale * 0.04);
+  ctx.lineTo(scale * 0.92, scale * 0.32);
+  ctx.lineTo(0, scale * 0.52);
   ctx.closePath();
   ctx.fill();
   // Three clear faceted hexagonal quartz crystal points
@@ -2394,7 +2551,6 @@ function draw25DAmbientQuartzCluster(ctx, cx, cy, scale, spriteImg = null) {
     ctx.lineTo(-w * 0.55, -h * 0.62);
     ctx.closePath();
     ctx.fill();
-    // Sunlit NW facet
     ctx.fillStyle = '#F7F8F5';
     ctx.beginPath();
     ctx.moveTo(0, -h);
@@ -2403,7 +2559,6 @@ function draw25DAmbientQuartzCluster(ctx, cx, cy, scale, spriteImg = null) {
     ctx.lineTo(-w * 0.55, -h * 0.62);
     ctx.closePath();
     ctx.fill();
-    // Shaded SE facet
     ctx.fillStyle = '#C9C6BC';
     ctx.beginPath();
     ctx.moveTo(0, -h);
@@ -2414,64 +2569,103 @@ function draw25DAmbientQuartzCluster(ctx, cx, cy, scale, spriteImg = null) {
     ctx.fill();
     ctx.restore();
   };
-  drawPoint(-scale * 0.26, scale * 0.18, scale * 0.36, scale * 0.72, -0.34);
-  drawPoint(scale * 0.26, scale * 0.20, scale * 0.32, scale * 0.66, 0.32);
-  drawPoint(0, scale * 0.14, scale * 0.46, scale * 1.05, -0.04);
+  drawPoint(-scale * 0.34, scale * 0.22, scale * 0.42, scale * 0.82, -0.34);
+  drawPoint(scale * 0.34, scale * 0.24, scale * 0.38, scale * 0.74, 0.32);
+  drawPoint(0, scale * 0.18, scale * 0.52, scale * 1.18, -0.04);
   ctx.restore();
 }
 
-function draw25DAmbientBrassLoupe(ctx, cx, cy, r, spriteImg = null) {
+// Folding brass prospector's loupe (20 mm triplet lens on inward tray-facing side, 67.2 x 41.6 mm unfolded)
+function draw25DAmbientBrassLoupe(ctx, propSpec, spriteImg = null) {
   if (isSpriteReady(spriteImg)) {
-    const drawSz = r * 3.45;
-    ctx.drawImage(spriteImg, cx - drawSz * 0.5, cy - drawSz * 0.5, drawSz, drawSz);
+    // Flip horizontally around body center so the 20 mm glass lens faces inward toward the tray, matching 3D rotY
+    ctx.save();
+    ctx.translate(propSpec.cx, propSpec.cy);
+    ctx.scale(-1, 1);
+    const ox = Math.round(-((105.5 / 208) * propSpec.drawSz));
+    const oy = Math.round(-((101 / 208) * propSpec.drawSz));
+    ctx.drawImage(spriteImg, ox, oy, propSpec.drawSz, propSpec.drawSz);
+    ctx.restore();
     return;
   }
+  const cx = propSpec.cx;
+  const cy = propSpec.cy;
+  const pxPerMm = propSpec.pxPerMm;
+  const lensR = 10.0 * pxPerMm; // 20 mm lens diameter
+  const lensCx = -propSpec.bodyW * 0.26;
   ctx.save();
   ctx.translate(cx, cy);
   ctx.fillStyle = 'rgba(12, 8, 5, 0.42)';
   ctx.beginPath();
-  traceEllipseSafe(ctx, 4, 6, r * 1.08, r * 0.92, -0.25);
+  traceEllipseSafe(ctx, 4, 6, propSpec.bodyW * 0.48, propSpec.bodyH * 0.48, 0.08);
   ctx.fill();
-  // Folded matte-brass shroud teardrop
-  ctx.fillStyle = BRASS_DECORATIVE.base;
+  // Folded matte-brass shroud teardrop extending outward to the right
+  ctx.fillStyle = BRASS_DECORATIVE.plateBase;
   ctx.beginPath();
-  traceEllipseSafe(ctx, r * 0.28, r * 0.18, r * 0.9, r * 0.64, 0.45);
+  traceEllipseSafe(ctx, propSpec.bodyW * 0.16, 0, propSpec.bodyW * 0.30, lensR * 1.05, 0.12);
   ctx.fill();
-  // Brass ring & clear glass lens
-  ctx.fillStyle = BRASS_DECORATIVE.highlight;
+  // Brass barrel & clear 20 mm optical glass lens on inward side
+  ctx.fillStyle = BRASS_DECORATIVE.plateLit;
   ctx.beginPath();
-  ctx.arc(0, 0, r * 0.78, 0, Math.PI * 2);
+  ctx.arc(lensCx, 0, lensR * 1.24, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = '#243430';
   ctx.beginPath();
-  ctx.arc(0, 0, r * 0.58, 0, Math.PI * 2);
+  ctx.arc(lensCx, 0, lensR, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = 'rgba(235, 246, 244, 0.24)';
   ctx.beginPath();
-  traceEllipseSafe(ctx, -r * 0.18, -r * 0.18, r * 0.24, r * 0.12, -0.6);
+  traceEllipseSafe(ctx, lensCx - lensR * 0.28, -lensR * 0.28, lensR * 0.36, lensR * 0.18, -0.6);
   ctx.fill();
   ctx.restore();
 }
 
-function draw25DAmbientFieldNotebook(ctx, cx, cy, s, spriteImg = null) {
+// Pocket field notebook (70 x 96 mm cover) & hexagonal cedar drafting pencil (80 x 4 mm)
+function draw25DAmbientFieldNotebook(ctx, propSpec, spriteImg = null) {
   if (isSpriteReady(spriteImg)) {
-    const drawSz = s * 2.45;
-    ctx.drawImage(spriteImg, cx - drawSz * 0.5, cy - drawSz * 0.5, drawSz, drawSz);
+    ctx.drawImage(spriteImg, propSpec.drawX, propSpec.drawY, propSpec.drawSz, propSpec.drawSz);
     return;
   }
+  const cw = propSpec.coverW || propSpec.bodyW * 0.86;
+  const ch = propSpec.coverH || propSpec.bodyH * 0.81;
+  const pLen = propSpec.pencilLenPx || (80.0 * propSpec.pxPerMm);
+  const pDia = Math.max(3, propSpec.pencilDiaPx || (4.0 * propSpec.pxPerMm));
+  const x0 = propSpec.bodyLeft + (propSpec.bodyW - cw) * 0.28;
+  const y0 = propSpec.bodyTop;
+  const cx = x0 + cw * 0.5;
+  const cy = y0 + ch * 0.5;
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.rotate(0.11);
+  ctx.rotate(0.05);
   ctx.fillStyle = 'rgba(12, 8, 5, 0.44)';
-  ctx.fillRect(-s * 0.52 + 5, -s * 0.68 + 7, s * 1.04, s * 1.36);
+  ctx.fillRect(-cw * 0.5 + 6, -ch * 0.5 + 8, cw, ch);
+  // Saddle-leather cover (70 x 96 mm)
   ctx.fillStyle = '#2B2118';
-  ctx.fillRect(-s * 0.52, -s * 0.68, s * 1.04, s * 1.36);
-  ctx.strokeStyle = BRASS_DECORATIVE.base;
-  ctx.lineWidth = 1.25;
-  ctx.strokeRect(-s * 0.44, -s * 0.60, s * 0.88, s * 1.20);
+  ctx.fillRect(-cw * 0.5, -ch * 0.5, cw, ch);
+  ctx.strokeStyle = BRASS_DECORATIVE.plateBase;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(-cw * 0.44, -ch * 0.45, cw * 0.88, ch * 0.90);
   // Brass clasp tab
-  ctx.fillStyle = BRASS_DECORATIVE.highlight;
-  ctx.fillRect(s * 0.44, -s * 0.12, s * 0.12, s * 0.24);
+  ctx.fillStyle = BRASS_DECORATIVE.plateLit;
+  ctx.fillRect(cw * 0.44, -ch * 0.08, cw * 0.08, ch * 0.16);
+  // Hexagonal cedar drafting pencil (80 x 4 mm) resting diagonally across cover
+  ctx.save();
+  ctx.translate(-cw * 0.04, -ch * 0.05);
+  ctx.rotate(-0.42);
+  ctx.fillStyle = '#754F30';
+  ctx.fillRect(-pLen * 0.44, -pDia * 0.5, pLen * 0.78, pDia);
+  ctx.fillStyle = '#C8A87E';
+  ctx.beginPath();
+  ctx.moveTo(-pLen * 0.50, 0);
+  ctx.lineTo(-pLen * 0.44, -pDia * 0.5);
+  ctx.lineTo(-pLen * 0.44, pDia * 0.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = BRASS_DECORATIVE.plateLit;
+  ctx.fillRect(pLen * 0.34, -pDia * 0.52, pLen * 0.09, pDia * 1.04);
+  ctx.fillStyle = '#A85848';
+  ctx.fillRect(pLen * 0.43, -pDia * 0.48, pLen * 0.07, pDia * 0.96);
+  ctx.restore();
   ctx.restore();
 }
 
@@ -6033,6 +6227,7 @@ export function createTrayRenderer(options = {}) {
   }
 
   function getRenderStats() {
+    const propLayout = compute25DPropLayout(layout, stageMetrics);
     return {
       renderer: 'canvas25d',
       dpr: plan.dpr,
@@ -6075,6 +6270,8 @@ export function createTrayRenderer(options = {}) {
       topTaper: stageMetrics.topTaper,
       tableArtLoaded: Boolean(tableArtImage),
       propSpritesLoaded,
+      propsVisible: propLayout.propsVisible,
+      propScaleMetrics: propLayout,
       lastFrameOnQuartzColors: [...stats.lastFrameOnQuartzColors],
       lastFrameVeinGleamPeak: stats.lastFrameVeinGleamPeak,
       lastFrameVeinGleamCells: { ...stats.lastFrameVeinGleamCells },

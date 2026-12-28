@@ -6,10 +6,12 @@
 import { THREE } from './three-lib.js';
 import {
   CUBE_ORIENTATION,
+  GRID_CONFIGS,
   KINEMATICS,
   MICRO_ANATOMY,
   PARTICLES,
   RENDER_BUDGETS,
+  WORKBENCH_PROP_METRICS_MM,
   buildTumbleContactPlan,
   getEffectiveDpr,
 } from './config.js';
@@ -260,8 +262,112 @@ export const CAMERA_CONFIG = Object.freeze({
 
 export const DESKTOP_PROP_MIN_ASPECT = 1.08;
 
-// Responsive 3D ambient prop layout across split-desktop S07/S08/S10/S11 (aspect >= 1.08) & wide screens (W6-S1-06)
-export function computeDesktopPropLayout(viewW, viewH) {
+// Exact Three.js local bounds (Blender x,z,-y) of the 3 sculpted workbench props (verified vs pieces-mesh.js).
+export const PROP_LOCAL_BOUNDS_3D = Object.freeze({
+  quartz: Object.freeze({ minX: -0.8694, maxX: 0.9474, minY: 0, maxY: 1.4555, minZ: -0.6807, maxZ: 0.6329 }),
+  loupe: Object.freeze({ minX: -0.6695, maxX: 0.9429, minY: 0, maxY: 0.2940, minZ: -0.3407, maxZ: 0.6587 }),
+  notebook: Object.freeze({ minX: -0.7393, maxX: 0.8224, minY: 0, maxY: 0.2774, minZ: -0.9300, maxZ: 1.3500 }),
+});
+
+export function computePropRotatedWorldBounds(local, scale, rotY, posX = 0, posZ = 0) {
+  const c = Math.cos(rotY);
+  const s = Math.sin(rotY);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  const xs = [local.minX, local.maxX];
+  const ys = [local.minY, local.maxY];
+  const zs = [local.minZ, local.maxZ];
+  for (let ix = 0; ix < 2; ix++) {
+    for (let iy = 0; iy < 2; iy++) {
+      for (let iz = 0; iz < 2; iz++) {
+        const sx = xs[ix] * scale;
+        const sy = ys[iy] * scale;
+        const sz = zs[iz] * scale;
+        const wx = posX + sx * c + sz * s;
+        const wz = posZ - sx * s + sz * c;
+        if (wx < minX) minX = wx;
+        if (wx > maxX) maxX = wx;
+        if (sy < minY) minY = sy;
+        if (sy > maxY) maxY = sy;
+        if (wz < minZ) minZ = wz;
+        if (wz > maxZ) maxZ = wz;
+      }
+    }
+  }
+  return {
+    minX: +minX.toFixed(4),
+    maxX: +maxX.toFixed(4),
+    minY: +minY.toFixed(4),
+    maxY: +maxY.toFixed(4),
+    minZ: +minZ.toFixed(4),
+    maxZ: +maxZ.toFixed(4),
+  };
+}
+
+// Evaluate outer-edge cropping & zero tray intrusion for a real-scale 3D prop (W3-S3-02).
+export function evaluatePropCrop3D(bounds, camera, viewW, viewH, halfOuter = TRAY_3D_METRICS.outerSpan * 0.5) {
+  if (!bounds || !camera) {
+    return { visible: false, cropped: false, intrusive: true, trayClearanceWorld: 0, visFracX: 0, visFracY: 0, visPxW: 0, visPxH: 0, fullPxW: 0, fullPxH: 0 };
+  }
+  const trayClearanceWorld = bounds.maxX < 0 ? (-halfOuter - bounds.maxX) : (bounds.minX - halfOuter);
+  const intrusive = trayClearanceWorld < 0.08;
+  const v = new THREE.Vector3();
+  let minNx = Infinity, maxNx = -Infinity, minNy = Infinity, maxNy = -Infinity;
+  const xs = [bounds.minX, bounds.maxX];
+  const ys = [bounds.minY, bounds.maxY];
+  const zs = [bounds.minZ, bounds.maxZ];
+  for (let ix = 0; ix < 2; ix++) {
+    for (let iy = 0; iy < 2; iy++) {
+      for (let iz = 0; iz < 2; iz++) {
+        v.set(xs[ix], ys[iy], zs[iz]).project(camera);
+        if (v.x < minNx) minNx = v.x;
+        if (v.x > maxNx) maxNx = v.x;
+        if (v.y < minNy) minNy = v.y;
+        if (v.y > maxNy) maxNy = v.y;
+      }
+    }
+  }
+  const fullW = Math.max(1e-5, maxNx - minNx);
+  const fullH = Math.max(1e-5, maxNy - minNy);
+  const visW = Math.max(0, Math.min(1, maxNx) - Math.max(-1, minNx));
+  const visH = Math.max(0, Math.min(1, maxNy) - Math.max(-1, minNy));
+  const visFracX = visW / fullW;
+  const visFracY = visH / fullH;
+  const fullPxW = fullW * 0.5 * viewW;
+  const fullPxH = fullH * 0.5 * viewH;
+  const visPxW = visW * 0.5 * viewW;
+  const visPxH = visH * 0.5 * viewH;
+  const cropped = minNx < -1 || maxNx > 1 || minNy < -1 || maxNy > 1;
+  const visible = !intrusive && visFracX >= 0.26 && visFracY >= 0.45 && visPxW >= 72 && visPxH >= 72;
+  return {
+    visible,
+    cropped,
+    intrusive,
+    trayClearanceWorld: +trayClearanceWorld.toFixed(4),
+    minNx: +minNx.toFixed(4),
+    maxNx: +maxNx.toFixed(4),
+    minNy: +minNy.toFixed(4),
+    maxNy: +maxNy.toFixed(4),
+    visFracX: +visFracX.toFixed(4),
+    visFracY: +visFracY.toFixed(4),
+    fullPxW: +fullPxW.toFixed(2),
+    fullPxH: +fullPxH.toFixed(2),
+    visPxW: +visPxW.toFixed(2),
+    visPxH: +visPxH.toFixed(2),
+    snapResidualPxW: +Math.abs(visPxW - Math.round(visPxW)).toFixed(3),
+    snapResidualPxH: +Math.abs(visPxH - Math.round(visPxH)).toFixed(3),
+  };
+}
+
+// Responsive 3D ambient prop layout anchored to ONE real-world millimetre scale relative to computeTray3DGridSpec (W3-S3-02).
+// Crops outer edges or omits props on narrow layouts before ever shrinking the playing field.
+export function computeDesktopPropLayout(viewW, viewH, gridSize = 4) {
+  const n = gridSize === 5 ? 5 : 4;
+  const spec = computeTray3DGridSpec(n);
+  const physicalCubeMm = GRID_CONFIGS[n].physicalCubeMm;
+  const unitsPerMm = spec.cubeSpan / physicalCubeMm;
+  const mmPerUnit = physicalCubeMm / spec.cubeSpan;
+  const trayOuterMm = +(spec.outerSpan * mmPerUnit).toFixed(2);
+
   const aspect = viewW / Math.max(1, viewH);
   const isPortrait = aspect < 0.94;
   const isCompactSquare = !isPortrait && aspect <= 1.08 && Math.min(viewW, viewH) <= 640;
@@ -286,21 +392,88 @@ export function computeDesktopPropLayout(viewW, viewH) {
           ? +(0.215 + tightT * 0.055).toFixed(4)
           : CAMERA_CONFIG.marginDesktop;
 
-  const props = isSplitDesktop
-    ? {
-      quartz: { x: -(halfOuter + 0.72 - tightT * 0.14), z: -0.32, scale: +(0.76 - tightT * 0.10).toFixed(3) },
-      loupe: { x: halfOuter + 0.64 - tightT * 0.12, z: -1.00, scale: +(0.80 - tightT * 0.12).toFixed(3) },
-      notebook: { x: halfOuter + 0.60 - tightT * 0.10, z: 0.44, scale: +(0.60 - tightT * 0.08).toFixed(3) },
-      fitScale: +(0.78 - tightT * 0.12).toFixed(3),
-    }
-    : {
-      quartz: { x: -(halfOuter + 0.94), z: -0.38, scale: 0.96 },
-      loupe: { x: halfOuter + 0.88, z: -1.16, scale: 0.98 },
-      notebook: { x: halfOuter + 0.82, z: 0.62, scale: 0.74 },
-      fitScale: 0.96,
-    };
+  const pm = WORKBENCH_PROP_METRICS_MM;
+  // Single viewport-invariant world scale per prop relative to the 28/24 mm stone ruler
+  const quartzScale = +((pm.quartz.widthMm / pm.quartz.meshWidthUnits) * unitsPerMm).toFixed(5);
+  const loupeScale = +((pm.loupe.lensDiameterMm / pm.loupe.meshLensDiameterUnits) * unitsPerMm).toFixed(5);
+  const notebookScale = +((pm.notebook.coverWidthMm / pm.notebook.meshCoverWidthUnits) * unitsPerMm).toFixed(5);
+
+  const quartzRotY = 0;
+  const loupeRotY = +(Math.PI - 0.32).toFixed(4);
+  const notebookRotY = 0.05;
+
+  const uQ = computePropRotatedWorldBounds(PROP_LOCAL_BOUNDS_3D.quartz, quartzScale, quartzRotY, 0, 0);
+  const uL = computePropRotatedWorldBounds(PROP_LOCAL_BOUNDS_3D.loupe, loupeScale, loupeRotY, 0, 0);
+  const uJ = computePropRotatedWorldBounds(PROP_LOCAL_BOUNDS_3D.notebook, notebookScale, notebookRotY, 0, 0);
+
+  // Place tray-facing edges strictly outside halfOuter + ~5 mm clearance so props never intrude at rest or 0..360 deg turn
+  const clearanceQ = Math.max(0.16, pm.quartz.trayClearanceMm * unitsPerMm);
+  const clearanceL = Math.max(0.16, pm.loupe.trayClearanceMm * unitsPerMm);
+  const clearanceJ = Math.max(0.16, pm.notebook.trayClearanceMm * unitsPerMm);
+
+  const xQ = +(-(halfOuter + clearanceQ) - uQ.maxX).toFixed(4);
+  const zQ = -0.35;
+  const xL = +((halfOuter + clearanceL) - uL.minX).toFixed(4);
+  const zL = -1.68;
+  const wbL = computePropRotatedWorldBounds(PROP_LOCAL_BOUNDS_3D.loupe, loupeScale, loupeRotY, xL, zL);
+  const xJ = +((halfOuter + clearanceJ) - uJ.minX).toFixed(4);
+  const zJ = +Math.max(0.86, wbL.maxZ + 0.22 - uJ.minZ).toFixed(4);
+
+  const wbQ = computePropRotatedWorldBounds(PROP_LOCAL_BOUNDS_3D.quartz, quartzScale, quartzRotY, xQ, zQ);
+  const wbJ = computePropRotatedWorldBounds(PROP_LOCAL_BOUNDS_3D.notebook, notebookScale, notebookRotY, xJ, zJ);
+
+  const props = {
+    quartz: {
+      x: xQ,
+      z: zQ,
+      scale: quartzScale,
+      rotY: quartzRotY,
+      bounds: wbQ,
+      realWorldMm: {
+        width: +(quartzScale * pm.quartz.meshWidthUnits * mmPerUnit).toFixed(2),
+        depth: +(quartzScale * pm.quartz.meshDepthUnits * mmPerUnit).toFixed(2),
+        height: +(quartzScale * pm.quartz.meshHeightUnits * mmPerUnit).toFixed(2),
+      },
+    },
+    loupe: {
+      x: xL,
+      z: zL,
+      scale: loupeScale,
+      rotY: loupeRotY,
+      bounds: wbL,
+      realWorldMm: {
+        lensDiameter: +(loupeScale * pm.loupe.meshLensDiameterUnits * mmPerUnit).toFixed(2),
+        width: +(loupeScale * pm.loupe.meshWidthUnits * mmPerUnit).toFixed(2),
+        depth: +(loupeScale * pm.loupe.meshDepthUnits * mmPerUnit).toFixed(2),
+        height: +(loupeScale * pm.loupe.meshHeightUnits * mmPerUnit).toFixed(2),
+      },
+    },
+    notebook: {
+      x: xJ,
+      z: zJ,
+      scale: notebookScale,
+      rotY: notebookRotY,
+      bounds: wbJ,
+      realWorldMm: {
+        coverWidth: +(notebookScale * pm.notebook.meshCoverWidthUnits * mmPerUnit).toFixed(2),
+        coverLength: +(notebookScale * pm.notebook.meshCoverLengthUnits * mmPerUnit).toFixed(2),
+        pencilLength: +(notebookScale * pm.notebook.meshPencilLengthUnits * mmPerUnit).toFixed(2),
+        pencilDiameter: +(notebookScale * pm.notebook.meshPencilDiameterUnits * mmPerUnit).toFixed(2),
+        width: +(notebookScale * pm.notebook.meshWidthUnits * mmPerUnit).toFixed(2),
+        depth: +(notebookScale * pm.notebook.meshDepthUnits * mmPerUnit).toFixed(2),
+        height: +(notebookScale * pm.notebook.meshHeightUnits * mmPerUnit).toFixed(2),
+      },
+    },
+    fitScale: 1.0,
+    loupeNotebookGapMm: +((wbJ.minZ - wbL.maxZ) * mmPerUnit).toFixed(2),
+  };
 
   return {
+    gridSize: n,
+    physicalCubeMm,
+    unitsPerMm: +unitsPerMm.toFixed(6),
+    mmPerUnit: +mmPerUnit.toFixed(4),
+    trayOuterMm,
     aspect,
     isPortrait,
     isCompactSquare,
@@ -368,7 +541,7 @@ export function fitTrayCamera(camera, viewW, viewH, spec, playTray = false) {
     return hi;
   }
 
-  const framing = computeDesktopPropLayout(viewW, viewH);
+  const framing = computeDesktopPropLayout(viewW, viewH, spec.gridSize);
   const { aspect, isPortrait, isCompactSquare, isCompactLandscape, margin } = framing;
   const side = Math.min(viewW, viewH);
   // A longer lens and steeper view reduce foreshortening while retaining
@@ -4607,8 +4780,8 @@ function buildAmbientProps(materials, loadedPieces) {
     { castShadow: (matName) => matName !== 'loupe_glass', receiveShadow: (matName) => matName !== 'loupe_glass' },
   );
   loupeGroup.name = 'prop-brass-loupe';
-  loupeGroup.position.set(TRAY_3D_METRICS.outerSpan * 0.5 + 0.86, 0, -1.14);
-  loupeGroup.rotation.y = 0.24;
+  loupeGroup.position.set(TRAY_3D_METRICS.outerSpan * 0.5 + 1.50, 0, -1.68);
+  loupeGroup.rotation.y = Math.PI - 0.32;
   propsGroup.add(loupeGroup);
   loadedPieces.add('brass_loupe');
 
@@ -4654,9 +4827,9 @@ function buildAmbientProps(materials, loadedPieces) {
     mergedDetails.receiveShadow = true;
     notebookGroup.add(mergedDetails);
   }
-  notebookGroup.position.set(TRAY_3D_METRICS.outerSpan * 0.5 + 0.78, 0, 0.58);
-  notebookGroup.scale.setScalar(0.76);
-  notebookGroup.rotation.y = -0.18;
+  notebookGroup.position.set(TRAY_3D_METRICS.outerSpan * 0.5 + 1.48, 0, 0.90);
+  notebookGroup.scale.setScalar(1.689);
+  notebookGroup.rotation.y = 0.05;
   propsGroup.add(notebookGroup);
   loadedPieces.add('field_journal');
 
@@ -5800,6 +5973,7 @@ export function createBoard3DRenderer(options = {}) {
   let lastFraming = { isCompactSquare: false, isPortrait: false, fitHalf: TRAY_3D_METRICS.outerSpan * 0.5 + 0.08 };
   let lastTrayRotScale = 1.0;
   let propsVisibility = { quartz: true, loupe: true, notebook: true };
+  let lastPropScaleMetrics = null;
 
   // Sleeping 0 Hz rAF & telemetry
   let destroyed = false;
@@ -6275,23 +6449,6 @@ export function createBoard3DRenderer(options = {}) {
   }
 
   // ── Camera Framing & Responsive Viewport Fit ───────────────────────────────
-  function propFitsInView(grp, halfW, halfD) {
-    if (!grp) return false;
-    const p = grp.position;
-    const v = new THREE.Vector3();
-    const pts = [
-      [p.x - halfW, 0, p.z - halfD],
-      [p.x + halfW, 0, p.z - halfD],
-      [p.x - halfW, 0.3, p.z + halfD],
-      [p.x + halfW, 0.3, p.z + halfD],
-    ];
-    for (const pt of pts) {
-      v.set(pt[0], pt[1], pt[2]).project(camera);
-      if (Math.abs(v.x) > 0.96 || Math.abs(v.y) > 0.96) return false;
-    }
-    return true;
-  }
-
   function updateCameraFraming() {
     const fit = fitTrayCamera(camera, viewW, viewH, state.spec, playTray);
     if (cubeSubGeos) {
@@ -6305,7 +6462,7 @@ export function createBoard3DRenderer(options = {}) {
         shoulder = fitQuartzShoulder(geometry,state.spec,side,crown);
       }
     }
-    const { isCompactSquare, isPortrait, allowProps, props } = fit.framing;
+    const { isCompactSquare, isPortrait, allowProps, props, gridSize, physicalCubeMm, mmPerUnit, trayOuterMm } = fit.framing;
     camPitchDeg = fit.camPitchDeg;
     camDist = fit.camDist;
     lastFraming = { isCompactSquare, isPortrait, fitHalf: fit.fitHalf };
@@ -6324,20 +6481,56 @@ export function createBoard3DRenderer(options = {}) {
     portraitFeatherMesh.visible = usePortraitFeather;
     scene.background.setHex(usePortraitFeather ? 0x1f3324 : 0x142117);
 
-    // W6-S1-06: Position 3D ambient workbench props responsively across S07, S08 & S10/S11 (aspect >= 1.08)
+    // W3-S3-02: Apply single real-world millimetre scale relative to computeTray3DGridSpec (28/24 mm stones).
+    // Outer edges crop naturally at the desk edge or omit cleanly without ever shrinking the playing field.
     quartzGroup.position.set(props.quartz.x, 0, props.quartz.z);
     quartzGroup.scale.setScalar(props.quartz.scale);
+    quartzGroup.rotation.y = props.quartz.rotY;
     loupeGroup.position.set(props.loupe.x, 0, props.loupe.z);
     loupeGroup.scale.setScalar(props.loupe.scale);
+    loupeGroup.rotation.y = props.loupe.rotY;
     notebookGroup.position.set(props.notebook.x, 0, props.notebook.z);
     notebookGroup.scale.setScalar(props.notebook.scale);
+    notebookGroup.rotation.y = props.notebook.rotY;
 
-    // Show 3D ambient workbench props strictly when viewport margins fit cleanly (split-desktop >= 1.08 & wide)
-    const ps = props.fitScale;
+    const halfOuter = TRAY_3D_METRICS.outerSpan * 0.5;
+    const cropQ = evaluatePropCrop3D(props.quartz.bounds, camera, viewW, viewH, halfOuter);
+    const cropL = evaluatePropCrop3D(props.loupe.bounds, camera, viewW, viewH, halfOuter);
+    const cropJ = evaluatePropCrop3D(props.notebook.bounds, camera, viewW, viewH, halfOuter);
+
     propsVisibility = {
-      quartz: allowProps && propFitsInView(quartzGroup, 0.44 * ps, 0.44 * ps),
-      loupe: allowProps && propFitsInView(loupeGroup, 0.42 * ps, 0.38 * ps),
-      notebook: allowProps && propFitsInView(notebookGroup, 0.44 * ps, 0.56 * ps),
+      quartz: allowProps && cropQ.visible,
+      loupe: allowProps && cropL.visible,
+      notebook: allowProps && cropJ.visible,
+    };
+    const packMetric = (specP, cropP, vis) => ({
+      visible: vis,
+      cropped: cropP.cropped,
+      intrusive: cropP.intrusive,
+      scale: specP.scale,
+      rotY: specP.rotY,
+      realWorldMm: { ...specP.realWorldMm },
+      trayClearanceMm: +(cropP.trayClearanceWorld * mmPerUnit).toFixed(2),
+      worldBounds: { ...specP.bounds },
+      fullPxW: cropP.fullPxW,
+      fullPxH: cropP.fullPxH,
+      visPxW: cropP.visPxW,
+      visPxH: cropP.visPxH,
+      visFracX: cropP.visFracX,
+      visFracY: cropP.visFracY,
+      snapResidualPxW: cropP.snapResidualPxW,
+      snapResidualPxH: cropP.snapResidualPxH,
+    });
+    lastPropScaleMetrics = {
+      gridSize,
+      physicalCubeMm,
+      mmPerUnit,
+      trayOuterMm,
+      allowProps,
+      loupeNotebookGapMm: props.loupeNotebookGapMm,
+      quartz: packMetric(props.quartz, cropQ, propsVisibility.quartz),
+      loupe: packMetric(props.loupe, cropL, propsVisibility.loupe),
+      notebook: packMetric(props.notebook, cropJ, propsVisibility.notebook),
     };
     quartzGroup.visible = propsVisibility.quartz;
     loupeGroup.visible = propsVisibility.loupe;
@@ -7922,6 +8115,7 @@ export function createBoard3DRenderer(options = {}) {
     if (gridChanged || !cubeSubGeos) {
       rebuildTopAtlas(true);
       rebuildGridGeometry();
+      updateCameraFraming();
       applyAreaAwareBackingBudget({ forceResize: false });
     } else {
       repaintSideAtlas(state.orientationMode === 'random');
@@ -8620,6 +8814,7 @@ export function createBoard3DRenderer(options = {}) {
       artDataBundleActive: Boolean(typeof window !== 'undefined' && window.__HSG_ART_DATA),
       meshesDataBundleActive: Boolean(getMeshCatalog()),
       propsVisible: { ...propsVisibility },
+      propScaleMetrics: lastPropScaleMetrics,
       cameraPitchDeg: camPitchDeg,
       cameraFov: camera.fov,
       cameraDistance: +camDist.toFixed(3),

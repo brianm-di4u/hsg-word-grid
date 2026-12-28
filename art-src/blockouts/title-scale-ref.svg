@@ -1,22 +1,60 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
-  <!-- WF-3 §2A / §3A / CD-WF3-07 Unified Metric Human-Hand Scale Overlay for bg-title-ouachita.webp -->
+  <!-- WF-3 §2A / §3A / CD-WF3-07 / W3-S3-02 Unified Metric Human-Hand Scale Overlay for bg-title-ouachita.webp -->
   <rect width="1280" height="720" fill="#1F3324"/>
-  <!-- Forest ridge horizon -->
+  <!-- Forest ridge horizon (Ouachita Mountains landmark · Hot Springs, Garland County, AR) -->
   <path d="M0 320 L260 220 L520 270 L840 190 L1100 250 L1280 210 V720 H0 Z" fill="#263B28"/>
   <!-- 85cm waist-high weathered cedar field bench (140-160mm rough-sawn planks) -->
   <rect x="0" y="430" width="1280" height="290" fill="#3A2C21"/>
   <line x1="0" y1="430" x2="1280" y2="430" stroke="#8C7652" stroke-width="3"/>
   <line x1="0" y1="530" x2="1280" y2="530" stroke="#231B15" stroke-width="2"/>
   <line x1="0" y1="630" x2="1280" y2="630" stroke="#231B15" stroke-width="2"/>
-  <!-- Upper-center 45%W x 30%H Hero Quartz Outcrop Safe Zone (~35-45cm clear Mount Ida crystal cluster) -->
+  <!-- Upper-center 45%W x 30%H Hero Quartz Outcrop Safe Zone (~35-45cm / ~400mm cathedral outcrop, DISTINCT from 56mm loose desk sample) -->
   <rect x="352" y="48" width="576" height="260" fill="none" stroke="#4CE3D0" stroke-width="3" stroke-dasharray="12 8"/>
   <polygon points="640,72 688,154 676,304 604,304 592,154" fill="#EDEAE2" opacity="0.35" stroke="#EDEAE2" stroke-width="2"/>
   <polygon points="560,148 594,196 590,304 532,304 528,198" fill="#E3F3F0" opacity="0.3" stroke="#EDEAE2" stroke-width="2"/>
   <polygon points="718,136 752,188 746,304 688,304 692,186" fill="#D8F2EC" opacity="0.3" stroke="#EDEAE2" stroke-width="2"/>
-  <text x="640" y="38" text-anchor="middle" fill="#4CE3D0" font-family="system-ui,sans-serif" font-size="22">45%W × 30%H Safe-Crop Clear Quartz Cathedral Outcrop (~40 cm)</text>
+  <text x="640" y="38" text-anchor="middle" fill="#4CE3D0" font-family="system-ui,sans-serif" font-size="21">45%W × 30%H Title Cathedral Quartz Outcrop (~400 mm / 40 cm · Distinct from 56 mm Desk Sample)</text>
+  <!-- Approved Title Location Badge Reference -->
+  <text x="640" y="336" text-anchor="middle" fill="#EDEAE2" font-family="system-ui,sans-serif" font-size="18">Ouachita Quartz · Hot Springs, Garland County, AR (Mount Ida Mineral Story in Montgomery County)</text>
   <!-- Lower CTA Dark Shadow Scrim Zone (L <= 22%) -->
   <rect x="0" y="468" width="1280" height="252" fill="#142117" opacity="0.65" stroke="#F0B24A" stroke-width="2" stroke-dasharray="10 8"/>
-  <text x="640" y="692" text-anchor="middle" fill="#F0B24A" font-family="system-ui,sans-serif" font-size="22">Lower Bench CTA Shadow Zone (L &lt;= 22%) · 140-160mm Cedar Planks · 15.5cm Sluice Reference</text>
+  <!-- Internal Metric Scale Strip (1 px = 1 mm reference on bench overlay: 155 mm sluice ruler, 28/24 mm stones, 185x85 mm adult hand, 56 mm desk sample, 70x96 mm notebook + 80x4 mm pencil) -->
+  <g id="sluice-ruler-and-hand" transform="translate(88, 488)">
+    <!-- Original 155 mm Field Sluice Tray Ruler -->
+    <rect x="0" y="18" width="155" height="155" fill="none" stroke="#F0B24A" stroke-width="2.5"/>
+    <rect x="14" y="32" width="28" height="28" fill="#EDEAE2" opacity="0.28" stroke="#EDEAE2" stroke-width="1.5"/>
+    <text x="28" y="50" text-anchor="middle" fill="#EDEAE2" font-family="system-ui,sans-serif" font-size="11">28</text>
+    <rect x="52" y="32" width="24" height="24" fill="#4CE3D0" opacity="0.24" stroke="#4CE3D0" stroke-width="1.5"/>
+    <text x="64" y="48" text-anchor="middle" fill="#4CE3D0" font-family="system-ui,sans-serif" font-size="10">24</text>
+    <line x1="0" y1="8" x2="155" y2="8" stroke="#F0B24A" stroke-width="2"/>
+    <text x="78" y="4" text-anchor="middle" fill="#F0B24A" font-family="system-ui,sans-serif" font-size="13">155 mm Sluice Ruler (4×4: 146 / 5×5: 157)</text>
+    <!-- Internal Adult Human Hand Silhouette (185 mm tall x 85 mm palm, 16 mm fingertip pad) -->
+    <g id="hand-silhouette" transform="translate(182, 0)">
+      <path d="M22,185 L18,124 C10,114 2,96 4,84 C6,75 15,75 21,84 L26,95 L25,28 C25,18 39,18 39,28 L41,72 L43,10 C43,0 59,0 59,10 L59,70 L62,18 C62,8 77,8 77,18 L75,76 L79,38 C79,29 92,29 92,38 L88,108 C88,132 76,154 70,185 Z" fill="#EDEAE2" opacity="0.22" stroke="#EDEAE2" stroke-width="2"/>
+      <circle cx="51" cy="14" r="8" fill="none" stroke="#4CE3D0" stroke-width="1.5"/>
+      <text x="104" y="44" fill="#EDEAE2" font-family="system-ui,sans-serif" font-size="13">Adult Hand Reference</text>
+      <text x="104" y="62" fill="#BFC7B0" font-family="system-ui,sans-serif" font-size="12">185 × 85 mm · 16 mm fingertip</text>
+    </g>
+    <!-- Loose Desk Quartz Sample (56 x 40.5 mm) contrasted with ~400 mm Title Outcrop -->
+    <g id="loose-desk-sample-ref" transform="translate(490, 62)">
+      <rect x="0" y="0" width="56" height="45" fill="#4CE3D0" opacity="0.2" stroke="#4CE3D0" stroke-width="2"/>
+      <polygon points="28,4 44,38 12,38" fill="#EDEAE2" opacity="0.4" stroke="#EDEAE2" stroke-width="1.5"/>
+      <text x="28" y="-8" text-anchor="middle" fill="#4CE3D0" font-family="system-ui,sans-serif" font-size="12">Loose Desk Sample</text>
+      <text x="28" y="60" text-anchor="middle" fill="#BFC7B0" font-family="system-ui,sans-serif" font-size="12">56 × 40.5 × 44.9 mm (~1/7 Title)</text>
+    </g>
+    <!-- Pocket Field Notebook (70 x 96 mm) + Drafting Pencil (80 x 4 mm) + Folding Loupe (20 mm lens) -->
+    <g id="desk-tools-ref" transform="translate(690, 26)">
+      <rect x="0" y="20" width="70" height="96" fill="#3A2C21" stroke="#F0B24A" stroke-width="2"/>
+      <line x1="8" y1="88" x2="80" y2="54" stroke="#EDEAE2" stroke-width="4" stroke-linecap="round"/>
+      <text x="35" y="132" text-anchor="middle" fill="#F0B24A" font-family="system-ui,sans-serif" font-size="12">70 × 96 mm Notebook</text>
+      <text x="35" y="148" text-anchor="middle" fill="#BFC7B0" font-family="system-ui,sans-serif" font-size="12">80 × 4 mm Pencil</text>
+      <circle cx="144" cy="68" r="10" fill="#4CE3D0" opacity="0.25" stroke="#F0B24A" stroke-width="2"/>
+      <rect x="154" y="54" width="44" height="28" rx="12" fill="none" stroke="#8C7652" stroke-width="2"/>
+      <text x="166" y="102" text-anchor="middle" fill="#F0B24A" font-family="system-ui,sans-serif" font-size="12">20 mm Loupe (67 × 42 mm)</text>
+      <text x="166" y="118" text-anchor="middle" fill="#BFC7B0" font-family="system-ui,sans-serif" font-size="12">Crop outer edge / omit on phone</text>
+    </g>
+  </g>
+  <text x="640" y="704" text-anchor="middle" fill="#F0B24A" font-family="system-ui,sans-serif" font-size="19">Lower Bench CTA Shadow Zone (L &lt;= 22%) · 140-160mm Cedar Planks · 155 mm Sluice &amp; Hand Reference</text>
   <!-- 315 deg NW Key Light -->
   <line x1="60" y1="60" x2="180" y2="180" stroke="#F0B24A" stroke-width="4"/>
   <polygon points="180,180 162,150 150,162" fill="#F0B24A"/>
