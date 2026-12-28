@@ -140,7 +140,6 @@ export function createGameController(opts = {}) {
   const dictB64 = opts.dictB64 !== undefined ? opts.dictB64 : getInlinedGlobal('DICT_B64');
 
   const $ = (id) => (doc?.getElementById ? doc.getElementById(id) : null);
-  const nextDigCard = $('assay-next-dig');
   const specMap = buildSpecimenWordMap(specData);
   const cardById = new Map((specData.cards || []).map((c) => [c.id, c]));
 
@@ -386,7 +385,7 @@ export function createGameController(opts = {}) {
       isHostDialogOpen: () => Boolean(scores?.isOpen?.()),
       onEscapeAction: (a) => (a === 'clear_chain' ? input.clearChain('escape') : a === 'pause' ? pauseRound('escape') : a === 'resume' && resumeRound('escape')),
       onOpenSettingsFromDrawer: (p) => openSet(p),
-      onAssayViewToggle: (nxt) => { if (nxt !== S.S10_ASSAY_BEAT1_2_SUMMARY) specimenUi?.resetDailyCopyUi?.(); input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll({ immediate: true }); },
+      onAssayViewToggle: (nxt) => { if (nxt !== S.S10_ASSAY_BEAT1_2_SUMMARY) specimenUi?.resetDailyCopyUi?.(); input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll({ immediate: true }); syncAssayNextDig({ refreshStorage: true }); },
       onInspectClick: () => { if (R.buriedSpec?.word) openAssayTarget({ word: R.buriedSpec.word, tab: 'finds', focusRow: true }); else ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); },
       onRestoreAssaySnapshot: (snap) => restoreAfterCase(snap),
       onBeat1BAudioTick: (ev) => audio.playCue('beat1b_strike_tick', ev),
@@ -414,7 +413,7 @@ export function createGameController(opts = {}) {
         audio.playCue('ui_click', { id: returnFocusId || (cardId ? `btn-spec-note-${cardId}` : 'btn-spec-note') });
         specimenUi.render({ trayId, expandCardId: cardId });
         art.prefetchSpecimenVignettes();
-        ui.openSpecimenCase({ returnFocusId, returnFocusEl, initialFocusId: cardId ? `spec-toggle-${cardId}` : null });
+        ui.openSpecimenCase({ returnFocusId, returnFocusEl, initialFocusId: cardId ? `spec-toggle-${cardId}` : null, rotation: R.rotation });
       },
       onModeDrawerRivalsReady: (listEl) => art.mountRivalDrawerPortraits(listEl),
       onRivalShowdownMounted: (rid, imgEl) => art.mountRivalImg(imgEl, rid),
@@ -3127,56 +3126,7 @@ export function createGameController(opts = {}) {
     const trayVis = res.initialScreen === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A';
     input.setAssayMode(true); input.setVeiled(!trayVis);
 
-    const cls = R.ruleset === 'classic';
-    const todayStr = getLocalDateString(clk.epochNow());
-    const dailyDone = storage.getDailyStatus(todayStr).completed;
-    const rivalRecs = storage.getState().rivals || {};
-    const curRivalIdx = RIVAL_IDS.indexOf(R.rivalId);
-    const nextTierId = curRivalIdx >= 0 && curRivalIdx + 1 < RIVAL_IDS.length ? RIVAL_IDS[curRivalIdx + 1] : null;
-    const nextUndefeatedRival = RIVAL_IDS.find((id) => !((rivalRecs[id]?.wins || 0) > 0)) || null;
-    if (R.mode === 'rival' && nextTierId && R.rivalSettlement?.outcome === 'win') {
-      R.nextDig = {
-        text: `Ready for Tier ${RIVALS[nextTierId].tier}: ${RIVALS[nextTierId].name}?`,
-        label: 'Next Rival',
-        action: () => startMode({ mode: 'rival', rivalId: nextTierId, gridSize: R.gridSize, durationSec: R.durationSec, ruleset: R.ruleset }),
-      };
-    } else if (!dailyDone && R.mode !== 'daily') {
-      R.nextDig = {
-        text: cls ? 'Try today’s shared 4×4 Pure Classic Daily Dig — 1 official shot.' : 'Try today’s shared 4×4 Daily Dig — 1 official shot.',
-        label: 'Daily Dig',
-        action: () => openDailyFlow({ ruleset: R.ruleset }),
-      };
-    } else if (R.gridSize !== 5) {
-      R.nextDig = {
-        text: cls ? 'Explore 5×5 Pure Classic (4+ letters) for longer words.' : 'Explore 5×5 Big Vein (4+ letters) for deeper bridges.',
-        label: 'Try 5×5',
-        action: () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: R.ruleset }),
-      };
-    } else if (nextUndefeatedRival && !(R.mode === 'rival' && R.rivalId === nextUndefeatedRival)) {
-      R.nextDig = {
-        text: `Face Tier ${RIVALS[nextUndefeatedRival].tier} ${RIVALS[nextUndefeatedRival].name} in ${cls ? 'Pure Classic ' : ''}AI Rivals.`,
-        label: 'Try Rivals',
-        action: () => startMode({ mode: 'rival', rivalId: nextUndefeatedRival, gridSize: 4, durationSec: 180, ruleset: R.ruleset }),
-      };
-    } else if (R.mode !== 'relaxed') {
-      R.nextDig = {
-        text: 'Unwind on an untimed Relaxed study tray with 3 Glints.',
-        label: 'Relaxed Tray',
-        action: () => startMode({ mode: 'relaxed', gridSize: R.gridSize, ruleset: R.ruleset }),
-      };
-    } else {
-      R.nextDig = {
-        text: 'Challenge Tier 4 Arthur Mercer on a timed tray.',
-        label: 'Try Rivals',
-        action: () => startMode({ mode: 'rival', rivalId: 'mercer', gridSize: 4, durationSec: 180, ruleset: R.ruleset }),
-      };
-    }
-    const nextDigCard = $('assay-next-dig');
-    if (nextDigCard) {
-      nextDigCard.removeAttribute('hidden');
-      if ($('next-dig-text')) $('next-dig-text').textContent = R.nextDig.text;
-      if ($('btn-next-dig-label')) $('btn-next-dig-label').textContent = R.nextDig.label;
-    }
+    syncAssayNextDig();
     syncLayoutAll({ immediate: true }); renderAssayList(); syncAria(); renderer.requestRender();
     if (R.assayWord) {
       const r0 = $(`assay-row-${R.assayWord}`);
@@ -3186,6 +3136,87 @@ export function createGameController(opts = {}) {
     defs.ensureLoaded().then(() => { if (inAssayScreen() && R.assayWord) renderAssayDefinition(R.assayWord); }).catch(() => {});
     renderAssayDefinition(R.assayWord);
     if (retired?.then) return retired.then(() => getState());
+  }
+
+  function resolveNextDigModel() {
+    if (!R.board) return null;
+    const cls = R.ruleset === 'classic';
+    const nowMs = clk.epochNow();
+    const todayStr = getLocalDateString(nowMs);
+    const dailySt = storage.getDailyStatus(todayStr);
+    const dailyEligible = !dailySt.completed && !dailySt.isPracticeOnly && storage.canPersist();
+    const rivalRecs = storage.getState().rivals || {};
+    const curRivalIdx = RIVAL_IDS.indexOf(R.rivalId);
+    const nextTierId = curRivalIdx >= 0 && curRivalIdx + 1 < RIVAL_IDS.length ? RIVAL_IDS[curRivalIdx + 1] : null;
+    const nextUndefeatedRival = RIVAL_IDS.find((id) => !((rivalRecs[id]?.wins || 0) > 0)) || null;
+    if (R.mode === 'rival' && nextTierId && R.rivalSettlement?.outcome === 'win') {
+      return {
+        kind: 'next_rival',
+        text: `Ready for Tier ${RIVALS[nextTierId].tier}: ${RIVALS[nextTierId].name}?`,
+        label: 'Next Rival',
+        action: () => startMode({ mode: 'rival', rivalId: nextTierId, gridSize: R.gridSize, durationSec: R.durationSec, ruleset: R.ruleset }),
+      };
+    }
+    if (dailyEligible && R.mode !== 'daily') {
+      if (dailySt.inProgress && dailySt.checkpoint) {
+        const cp = storage.resolveDailyCheckpointOnLoad(todayStr, nowMs);
+        if (cp.action === 'resume' || cp.action === 'expired_to_assay') {
+          const cpRule = cp.lockedRuleset === 'classic' ? 'classic' : 'quartz';
+          return {
+            kind: 'resume_daily',
+            text: cpRule === 'classic'
+              ? 'Resume today’s saved 4×4 Pure Classic Daily Dig.'
+              : 'Resume today’s saved 4×4 Daily Dig.',
+            label: 'Resume Daily',
+            action: () => openDailyFlow({ ruleset: cpRule }),
+          };
+        }
+      }
+      return {
+        kind: 'daily',
+        text: cls ? 'Try today’s shared 4×4 Pure Classic Daily Dig — 1 official shot.' : 'Try today’s shared 4×4 Daily Dig — 1 official shot.',
+        label: 'Daily Dig',
+        action: () => openDailyFlow({ ruleset: R.ruleset }),
+      };
+    }
+    if (R.gridSize !== 5) {
+      return {
+        kind: 'try_5x5',
+        text: cls ? 'Explore 5×5 Pure Classic (4+ letters) for longer words.' : 'Explore 5×5 Big Vein (4+ letters) for deeper bridges.',
+        label: 'Try 5×5',
+        action: () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: R.ruleset }),
+      };
+    }
+    if (nextUndefeatedRival && !(R.mode === 'rival' && R.rivalId === nextUndefeatedRival)) {
+      return {
+        kind: 'try_rivals',
+        text: `Face Tier ${RIVALS[nextUndefeatedRival].tier} ${RIVALS[nextUndefeatedRival].name} in ${cls ? 'Pure Classic ' : ''}AI Rivals.`,
+        label: 'Try Rivals',
+        action: () => startMode({ mode: 'rival', rivalId: nextUndefeatedRival, gridSize: 4, durationSec: 180, ruleset: R.ruleset }),
+      };
+    }
+    if (R.mode !== 'relaxed') {
+      return {
+        kind: 'relaxed',
+        text: 'Unwind on an untimed Relaxed study tray with 3 Glints.',
+        label: 'Relaxed Tray',
+        action: () => startMode({ mode: 'relaxed', gridSize: R.gridSize, ruleset: R.ruleset }),
+      };
+    }
+    return {
+      kind: 'try_rivals',
+      text: 'Challenge Tier 4 Arthur Mercer on a timed tray.',
+      label: 'Try Rivals',
+      action: () => startMode({ mode: 'rival', rivalId: 'mercer', gridSize: 4, durationSec: 180, ruleset: R.ruleset }),
+    };
+  }
+
+  function syncAssayNextDig({ refreshStorage = false } = {}) {
+    if (!inAssayScreen() || !R.board) return null;
+    if (refreshStorage) storage.refreshFromDisk();
+    R.nextDig = resolveNextDigModel();
+    ui.renderNextDig(R.nextDig);
+    return R.nextDig;
   }
 
   function renderAssayDefinition(word) {
@@ -3731,6 +3762,7 @@ export function createGameController(opts = {}) {
     input.setAssayMode(true);
     input.setVeiled(!(snap.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A'));
     syncAssayBar(); syncLayoutAll({ immediate: true });
+    syncAssayNextDig({ refreshStorage: true });
     renderAssayList(); syncSelectedAssayPath(); renderAssayDefinition(R.assayWord); syncAria(); renderer.requestRender();
   }
 
@@ -3937,7 +3969,7 @@ export function createGameController(opts = {}) {
     });
     navClick('btn-more-modes', () => ui.openModeDrawer({ defaultTab: 'rival', rivalRecords: storage.getState().rivals, cubeOrientation: storage.getState().settings.cubeOrientation }));
     for (const id of ['btn-nav-specimens', 'title-specimen-peek', 'btn-assay-open-case']) {
-      navClick(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id }); art.prefetchSpecimenVignettes(); });
+      navClick(id, () => { specimenUi.render(); ui.openSpecimenCase({ returnFocusId: id, rotation: R.rotation }); art.prefetchSpecimenVignettes(); });
     }
     navClick('btn-nav-wordcheck', () => openWordCheckSheet('', { returnFocusId: 'btn-nav-wordcheck' }));
     navClick('btn-s05-wordcheck', () => openWordCheckSheet('', { returnFocusId: 'btn-nav-settings' }));
@@ -4007,7 +4039,15 @@ export function createGameController(opts = {}) {
       openAssayTarget({ word: w, tab: 'near', focusRow: true });
     });
     navClick('btn-nk08-clear', () => clearCubeFilter());
-    click('btn-next-dig', () => R.nextDig?.action?.());
+    click('btn-next-dig', () => {
+      if (!inAssayScreen()) return;
+      const cur = R.nextDig;
+      if (cur?.kind === 'daily' || cur?.kind === 'resume_daily') {
+        syncAssayNextDig({ refreshStorage: true });
+        if (R.nextDig && R.nextDig.kind !== cur.kind) return;
+      }
+      R.nextDig?.action?.();
+    });
     for (const b of $('assay-tabs')?.querySelectorAll?.('[data-tab]') || []) on(b, 'click', () => { uiClick(b.id || `ftab-${b.getAttribute('data-tab')}`); selectAssayTab(b.getAttribute('data-tab')); });
     const ge = ariaGrid.getElement();
     if (ge) {
@@ -4184,7 +4224,9 @@ export function createGameController(opts = {}) {
           applyGraphicsQualityLive({ fromUser: false });
         }
         syncPauseSaveUi();
-        refreshTitle(); syncSettingsUi(); if (ui.getScreen() === S.S04_SPECIMEN_CASE) specimenUi.render();
+        refreshTitle(); syncSettingsUi();
+        if (inAssayScreen()) syncAssayNextDig();
+        if (ui.getScreen() === S.S04_SPECIMEN_CASE) specimenUi.render();
       }
     }));
   }

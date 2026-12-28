@@ -128,6 +128,7 @@ export function computeViewportLayout(o = {}) {
     canAssayCubeFilter: assayTrayLayout.cubeSize >= LAYOUT.minAssayInteractiveCubePx,
     compactSlot4, useShortLabels: uiScale >= 1.15 || (vpClass === 'A' && availableW < 356),
     compactOd1Assay: dvh <= LAYOUT.od1CompactAssayDvhMax,
+    compactAssayNextInSummary: vpClass === 'B' || (vpClass === 'A' && (vw < 360 || (dvh <= LAYOUT.portraitAssayAutoCollapseMaxDvh && uiScale >= 1.15))),
     portraitAssaySplit: vpClass === 'A' && dvh <= LAYOUT.portraitAssayAutoCollapseMaxDvh,
     rivalPanSlot, rivalPanValue: getRivalPanForLayout(rivalPanSlot),
     titleHeroMaxPx: Math.min(Math.floor(dvh * LAYOUT.titleHeroMaxRatio), LAYOUT.titleHeroMax360Px),
@@ -333,7 +334,43 @@ export function createLayoutHudController(o = {}) {
   const isRed = typeof o.isReducedMotion === 'function' ? o.isReducedMotion : () => false;
   const { $, hide, txt, atr, cls } = makeDom(doc);
   let cur = S.S02_TITLE_BENCH, lay = computeViewportLayout({ vw: win ? win.innerWidth : 360, dvh: win ? win.innerHeight : 560 });
-  let tId = null, dId = null, rId = null, sfId = null, rpId = null, mmId = null, anims = 0, pendingSpec = null, pGen = 0;
+  let tId = null, dId = null, rId = null, sfId = null, rpId = null, mmId = null, anims = 0, pendingSpec = null, pGen = 0, nextDig = null;
+
+  function syncNextDigDom() {
+    const card = $('assay-next-dig');
+    if (!card) return;
+    const inSummary = cur === S.S10_ASSAY_BEAT1_2_SUMMARY;
+    const inForensics = cur === S.S11_ASSAY_BEAT3_FORENSICS;
+    const hostInSummary = Boolean(lay.compactAssayNextInSummary);
+    const summary = $('assay-summary');
+    const replay = $('assay-replay-bar');
+    const targetParent = hostInSummary ? summary : (replay?.parentNode || null);
+    if (targetParent && card.parentNode !== targetParent) {
+      const hadFocus = Boolean(doc?.activeElement && (doc.activeElement === card || card.contains?.(doc.activeElement)));
+      if (hostInSummary) {
+        const footer = $('assay-od1-footer');
+        if (footer && footer.parentNode === summary && typeof summary.insertBefore === 'function') summary.insertBefore(card, footer);
+        else if (typeof summary.appendChild === 'function') summary.appendChild(card);
+      } else if (replay && typeof targetParent.insertBefore === 'function') {
+        targetParent.insertBefore(card, replay);
+      }
+      if (hadFocus && (inSummary || (!hostInSummary && inForensics))) safeFocus($('btn-next-dig'));
+    }
+    const show = Boolean(nextDig) && (inSummary || (!hostInSummary && inForensics));
+    if (nextDig) {
+      txt('next-dig-text', nextDig.text);
+      txt('btn-next-dig-label', nextDig.label);
+    }
+    hide('assay-next-dig', !show);
+  }
+
+  function renderNextDig(model = undefined) {
+    if (model !== undefined) {
+      nextDig = model && model.label ? { text: String(model.text || ''), label: String(model.label) } : null;
+    }
+    syncNextDigDom();
+    return nextDig ? { ...nextDig } : null;
+  }
 
   function applyRivalPipPose(pose = null) {
     const av = $('btn-rival-pip')?.querySelector?.('.rival-pip__avatar');
@@ -450,6 +487,7 @@ export function createLayoutHudController(o = {}) {
     if (a) { a.setAttribute('data-vp-class', lay.vpClass); a.style?.setProperty?.('--tray-size', `${lay.activeTrayPx}px`); a.style?.setProperty?.('--assay-tray-size', `${lay.assayTrayPx}px`); a.style?.setProperty?.('--pause-tray-size', `${lay.pauseTrayPx}px`); }
     if (a) a.setAttribute('data-compact-slot', String(lay.compactSlot4));
     if (previous !== lay.vpClass && WORKBENCH_SCREENS.includes(cur)) setScreen(cur);
+    else syncNextDigDom();
     return lay;
   }
 
@@ -477,7 +515,8 @@ export function createLayoutHudController(o = {}) {
       ['sheet-about', n === S.S12_ABOUT_PROVENANCE], ['sheet-wordcheck', n === S.S13_WORD_CHECK],
     ];
     for (const [id, show] of vis) hide(id, !show);
-    if (n !== S.S10_ASSAY_BEAT1_2_SUMMARY && n !== S.S11_ASSAY_BEAT3_FORENSICS) hide('assay-next-dig', true);
+    if (!sh && n !== S.S10_ASSAY_BEAT1_2_SUMMARY && n !== S.S11_ASSAY_BEAT3_FORENSICS) nextDig = null;
+    syncNextDigDom();
     return cur;
   }
 
@@ -659,7 +698,7 @@ export function createLayoutHudController(o = {}) {
     getScreen: () => cur, getLayout: () => lay, getActiveDomAnims: () => anims,
     applyRootPreferences, applyViewportLayout, setScreen, updateTracePreview,
     updateHudSlots, pulseDuplicateWordFeedback, pulseRankPromotion, pulseRivalPip, applyRivalPipPose,
-    settleMotionForReduction, updateAssayS11Bar, clearHudTimers, cancelPendingTraceBonus,
+    settleMotionForReduction, updateAssayS11Bar, renderNextDig, clearHudTimers, cancelPendingTraceBonus,
   };
 }
 
@@ -1506,7 +1545,7 @@ export function createUiController(o = {}) {
     updateTracePreview: layoutHud.updateTracePreview, updateHudSlots: layoutHud.updateHudSlots,
     pulseDuplicateWordFeedback: layoutHud.pulseDuplicateWordFeedback, pulseRankPromotion: layoutHud.pulseRankPromotion,
     pulseRivalPip: layoutHud.pulseRivalPip, applyRivalPipPose: layoutHud.applyRivalPipPose,
-    clearHudTimers: layoutHud.clearHudTimers, cancelPendingTraceBonus: layoutHud.cancelPendingTraceBonus, settleMotionForReduction, updateAssayS11Bar: layoutHud.updateAssayS11Bar,
+    clearHudTimers: layoutHud.clearHudTimers, cancelPendingTraceBonus: layoutHud.cancelPendingTraceBonus, settleMotionForReduction, updateAssayS11Bar: layoutHud.updateAssayS11Bar, renderNextDig: layoutHud.renderNextDig,
     applyTitleState, openModeDrawer, setCubeOrientationSetting, setGraphicsQualityStatus, openPreStartVeil, toggleS06Classic, openPauseVeil, updatePauseSaveStatus, requestPauseAction,
     openExpiryTransition, openAssay, toggleAssayView, openSpecimenCase, openSettings, openAbout, openWordCheck,
     triggerNk07SealGleam, cancelAllCeremonies,
