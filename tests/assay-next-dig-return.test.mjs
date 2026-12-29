@@ -34,31 +34,35 @@ async function claimRealWords(child, maxWords = 1) {
   return child.evaluate((limit) => {
     const st = window.__game.getState();
     const g = st.gridSize;
+    const faces = st.faces || [];
     const adj = (a, b) => {
       const ar = Math.floor(a / g), ac = a % g, br = Math.floor(b / g), bc = b % g;
       return a !== b && Math.abs(ar - br) <= 1 && Math.abs(ac - bc) <= 1;
     };
     const used = new Uint8Array(g * g);
+    const seen = new Set(st.foundWords || []);
     const path = [];
     let count = st.foundWords.length;
-    function dfs(idx, depth) {
+    function dfs(idx, depth, word) {
       if (count >= limit) return;
       used[idx] = 1;
       path.push(idx);
-      if (depth >= 3) {
+      const nextWord = word + String(faces[idx] || '').toUpperCase();
+      if (depth >= 3 && !seen.has(nextWord)) {
+        seen.add(nextWord);
         window.__game.act('tracePath', { path: [...path], submit: true });
         count = window.__game.getState().foundWords.length;
       }
       if (depth < 5 && count < limit) {
         for (let nxt = 0; nxt < g * g; nxt++) {
-          if (!used[nxt] && adj(idx, nxt)) dfs(nxt, depth + 1);
+          if (!used[nxt] && adj(idx, nxt)) dfs(nxt, depth + 1, nextWord);
           if (count >= limit) break;
         }
       }
       path.pop();
       used[idx] = 0;
     }
-    for (let i = 0; i < g * g && count < limit; i++) dfs(i, 1);
+    for (let i = 0; i < g * g && count < limit; i++) dfs(i, 1, '');
     const end = window.__game.getState();
     return { found: end.foundWords, score: end.score };
   }, maxWords);
@@ -230,7 +234,7 @@ export const tests = [
       await child.evaluate(() => {
         window.__game.act('startRival', { rivalId: 'boone', gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
       });
-      await claimRealWords(child, 35);
+      await claimRealWords(child, 80);
       await child.evaluate(() => {
         window.__game.act('finishRound', { immediateAssay: true });
         for (let i = 0; i < 16; i++) window.__game.step(200);
