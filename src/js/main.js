@@ -1534,6 +1534,11 @@ export function createGameController(opts = {}) {
     renderer.setState({ highContrast: st.contrast === 'high', orientationMode: R.orientationMode, motionProfile: nextMotion });
     if (rendererInitialized) renderer.renderFrame();
     syncLayoutAll({ immediate: true });
+    if (partial && 'uiScale' in partial) {
+      if (R.active) syncHud({ silent: true });
+      const te = $('trace-text');
+      if (te && $('trace-pill')?.getAttribute('data-phase') === 'tracing') te.scrollLeft = te.scrollWidth || 0;
+    }
     syncSettingsUi();
   }
 
