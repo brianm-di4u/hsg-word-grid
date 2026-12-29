@@ -1392,3 +1392,95 @@ test('board fingerprinting: computeBoardFingerprints is rotation-invariant and d
     assert.notEqual(mutFp.letterSetHash, baseFp.letterSetHash);
   }
 });
+
+test('W6-S3-03: AI Rival ladder is monotonic on Pure Classic, competitive vs Boone at skill=0.25 (65-90%), and <=60pp adjacent drop at skill=0.50/0.75', async () => {
+  const dict = await getDict();
+  const cubes = getCubes();
+  const specData = JSON.parse(fs.readFileSync(path.join(root, 'data/specimens.json'), 'utf8'));
+  const { calibrateRivals, calibrateRivalSkillBands, evaluateM4Gates, runCalibration } = await import('../tools/calibrate-cubes.mjs');
+
+  // 1. Pure Classic population calibration is strictly monotonic on 4x4 & 5x5 with <20% saturation and 0 bounds/ledger errors
+  for (const gridSize of [4, 5]) {
+    const cls = calibrateRivals(dict, cubes, specData, gridSize, 150, 180, 'classic');
+    assert.equal(cls.ruleset, 'classic');
+    const t = cls.tiers;
+    for (let i = 0; i < RIVAL_IDS.length - 1; i++) {
+      const a = RIVAL_IDS[i];
+      const b = RIVAL_IDS[i + 1];
+      assert.ok(t[a].humanWinRate > t[b].humanWinRate, `${gridSize}x${gridSize} classic win rate ${a}(${(t[a].humanWinRate * 100).toFixed(1)}%) > ${b}(${(t[b].humanWinRate * 100).toFixed(1)}%)`);
+      assert.ok(t[a].avgRivalGross < t[b].avgRivalGross, `${gridSize}x${gridSize} classic avgGross ${a} < ${b}`);
+      assert.ok(t[a].avgRivalNet < t[b].avgRivalNet, `${gridSize}x${gridSize} classic avgNet ${a} < ${b}`);
+    }
+    for (const id of RIVAL_IDS) {
+      assert.equal(t[id].boundsViolations, 0, `${gridSize}x${gridSize} classic ${id} boundsViolations === 0`);
+      assert.equal(t[id].unauthorizedRawEnableWords, 0, `${gridSize}x${gridSize} classic ${id} raw-ENABLE === 0`);
+      assert.equal(t[id].ledgerMismatches, 0, `${gridSize}x${gridSize} classic ${id} ledgerMismatches === 0`);
+      assert.ok(t[id].ceilingSaturationRate < 0.2, `${gridSize}x${gridSize} classic ${id} ceiling saturation < 20%`);
+    }
+  }
+
+  // 2. Fixed-skill bands (0.25, 0.50, 0.75, 0.90) on 4x4 180s for both Quartz and Pure Classic
+  for (const ruleset of ['quartz', 'classic']) {
+    const sb = calibrateRivalSkillBands(dict, cubes, specData, 4, { ruleset, durationSec: 180, matchesPerBand: 150 });
+    const b25 = sb.bands['0.25'];
+    assert.ok(
+      b25.winRates.boone >= 0.65 && b25.winRates.boone <= 0.9,
+      `${ruleset} skill=0.25 vs boone ${(b25.winRates.boone * 100).toFixed(1)}% in [65%, 90%]`,
+    );
+    for (const sKey of ['0.50', '0.75']) {
+      const band = sb.bands[sKey];
+      assert.ok(
+        band.maxAdjacentDrop <= 0.6,
+        `${ruleset} skill=${sKey} max adjacent drop ${(band.maxAdjacentDrop * 100).toFixed(1)}pp <= 60pp`,
+      );
+      const wr = RIVAL_IDS.map((id) => band.winRates[id]);
+      for (let i = 0; i < wr.length - 1; i++) {
+        assert.ok(wr[i] >= wr[i + 1], `${ruleset} skill=${sKey} non-increasing win rate across tiers`);
+      }
+    }
+  }
+
+  // 3. Break-guard checks on evaluateM4Gates for Pure Classic & fixed-skill thresholds
+  const baseOut = await runCalibration({
+    dict,
+    cubes,
+    specData,
+    seedsPerGrid: 60,
+    rivalMatchesPerTier: 100,
+    classicMatchesPerTier: 100,
+    durationMatchesPerTier: 60,
+    skillBandMatches: 150,
+    dailyDays: 5,
+    samplingTrials: 20,
+    checkPerCardFloor: false,
+    checkNaturalEnvelope: false,
+    checkSkillBands: true,
+  });
+  const rivalFailures = baseOut.failures.filter((f) => /rival|skill|classic|boone/i.test(f));
+  assert.deepEqual(rivalFailures, [], `rival/classic/skill-band calibration failed: ${rivalFailures.join('; ')}`);
+
+  const classicBreak = structuredClone(baseOut.results);
+  classicBreak.rivalsClassic[4].tiers.vance.humanWinRate = classicBreak.rivalsClassic[4].tiers.holloway.humanWinRate;
+  assert.ok(
+    evaluateM4Gates(classicBreak, { checkPerCardFloor: false, checkNaturalEnvelope: false, checkSkillBands: true })
+      .some((m) => /4x4 classic rival win-rate/.test(m)),
+    'evaluateM4Gates catches Pure Classic non-monotonicity',
+  );
+
+  const booneTooEasy = structuredClone(baseOut.results);
+  booneTooEasy.rivalSkillBands.quartz.bands['0.25'].winRates.boone = 0.99;
+  assert.ok(
+    evaluateM4Gates(booneTooEasy, { checkPerCardFloor: false, checkNaturalEnvelope: false, checkSkillBands: true })
+      .some((m) => /skill=0\.25 vs boone/.test(m)),
+    'evaluateM4Gates catches automatic Boone (>90%) at skill=0.25',
+  );
+
+  const cliffTooSteep = structuredClone(baseOut.results);
+  cliffTooSteep.rivalSkillBands.classic.bands['0.50'].maxAdjacentDrop = 0.72;
+  assert.ok(
+    evaluateM4Gates(cliffTooSteep, { checkPerCardFloor: false, checkNaturalEnvelope: false, checkSkillBands: true })
+      .some((m) => /classic skill=0\.50 max adjacent tier drop/.test(m)),
+    'evaluateM4Gates catches >60pp adjacent tier cliff at skill=0.50',
+  );
+});
+

@@ -59,17 +59,23 @@ export const M4_THRESHOLDS = Object.freeze({
   maxAvgSolveMs: ASSET_BUDGETS.maxSyncDfsMs, // 1.5 ms
   maxRivalCeilingSaturation: 0.2, // W6-S3-03: < 20% ceiling clamping across 120s/180s/300s
   maxDurationWinRateDrift: 0.18, // W6-S3-03: <= 18pp human win-rate drift between 180s and 120s/300s
+  noviceBooneWinMin: 0.65, // W6-S3-03: skill=0.25 vs Boone competitive floor (65%)
+  noviceBooneWinMax: 0.9, // W6-S3-03: skill=0.25 vs Boone competitive ceiling (90%)
+  maxAdjacentTierDrop: 0.6, // W6-S3-03: <= 60pp adjacent tier drop at skill=0.50 and skill=0.75
 });
 
 // Deterministic skill-distributed human benchmark population simulator (casual -> expert)
 // for evaluating strictly monotonic AI Rival win-rate curves & Contested-Claim overlap across 500 matches/tier.
-export function simulateHumanClaims(board, specimenMap, seedKey, durationSec = 180) {
+export function simulateHumanClaims(board, specimenMap, seedKey, durationSec = 180, opts = {}) {
   const solved = board.solved;
   const gridSize = board.gridSize;
-  const rng = createRng(deriveSeed(board.baseSeed, 'm4-human-bench', gridSize, seedKey, durationSec));
+  const ruleset = opts.ruleset === 'classic' ? 'classic' : 'quartz';
+  const hasFixedSkill = typeof opts.fixedSkill === 'number' && Number.isFinite(opts.fixedSkill);
+  const skillTag = hasFixedSkill ? Math.round(opts.fixedSkill * 1000) : 'pop';
+  const rng = createRng(deriveSeed(board.baseSeed, 'm4-human-bench', gridSize, seedKey, durationSec, ruleset, skillTag));
 
   // Draw a simulated human skill percentile s in [0, 1] (triangular-like blend centered at intermediate skill)
-  const skill = (rng.next() + rng.next()) * 0.5;
+  const skill = hasFixedSkill ? Math.max(0, Math.min(1, opts.fixedSkill)) : (rng.next() + rng.next()) * 0.5;
   const maxScowl = skill > 0.72 ? 50 : skill > 0.45 ? 40 : 35;
 
   const pool = [];
@@ -84,7 +90,7 @@ export function simulateHumanClaims(board, specimenMap, seedKey, durationSec = 1
   const maxBound = Math.round((gridSize === 5 ? 72 : 64) * maxScale);
   const captureRate = gridSize === 5 ? (0.16 + skill * 0.34) : (0.22 + skill * 0.46);
   const desired = Math.max(minBound, Math.min(maxBound, Math.round(solved.commonCount * captureRate * dScale)));
-  const veinBias = 0.15 + skill * 0.65;
+  const veinBias = ruleset === 'classic' ? 0 : (0.15 + skill * 0.65);
   const len5Boost = 0.7 + skill * 1.8;
   const len6Boost = 0.25 + skill * 2.4;
 
@@ -108,8 +114,10 @@ export function simulateHumanClaims(board, specimenMap, seedKey, durationSec = 1
       if (e.scowlTier <= 10) w *= 1.3 - skill * 0.25;
       else if (e.scowlTier <= 20) w *= 1.1;
       else if (e.scowlTier > 35) w *= 0.45;
-      if (e.maxVeinHits >= 2) w *= 1 + veinBias * 3.8;
-      else if (e.maxVeinHits === 1) w *= 1 + veinBias * 1.8;
+      if (ruleset !== 'classic') {
+        if (e.maxVeinHits >= 2) w *= 1 + veinBias * 3.8;
+        else if (e.maxVeinHits === 1) w *= 1 + veinBias * 1.8;
+      }
       if (lookupSpecimenCardId(e.word, specimenMap)) w *= 1.35;
       const stem = rootStem(e.word);
       const c = pickedRoots.get(stem) || 0;
@@ -229,7 +237,8 @@ export function calibrateGrid(dict, cubes, specData, gridSize, seedsCount = 1000
   };
 }
 
-export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier = 500, durationSec = 180) {
+export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier = 500, durationSec = 180, ruleset = 'quartz') {
+  const effectiveRuleset = ruleset === 'classic' ? 'classic' : 'quartz';
   const specMap = buildSpecimenWordMap(specData);
   const stats = {};
   for (const id of RIVAL_IDS) {
@@ -237,6 +246,7 @@ export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier 
       rivalId: id,
       tier: RIVALS[id].tier,
       durationSec,
+      ruleset: effectiveRuleset,
       matches: matchesPerTier,
       humanWins: 0,
       humanLosses: 0,
@@ -261,9 +271,10 @@ export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier 
     const board = generateBoard(dict, cubes, {
       gridSize,
       seed: `m4-rival-${gridSize}x${gridSize}-${m}`,
+      ruleset: effectiveRuleset,
       specimens: specMap,
     });
-    const humanClaims = simulateHumanClaims(board, specMap, m, durationSec);
+    const humanClaims = simulateHumanClaims(board, specMap, m, durationSec, { ruleset: effectiveRuleset });
 
     for (const rivalId of RIVAL_IDS) {
       const cfg = RIVALS[rivalId];
@@ -271,7 +282,7 @@ export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier 
       const { maxBound } = computeRivalWordBounds(cfg, gridSize, durationSec);
       const plan = precommitRivalPlan(board, rivalId, {
         durationSec,
-        ruleset: 'quartz',
+        ruleset: effectiveRuleset,
         specimenMap: specMap,
       });
 
@@ -294,7 +305,7 @@ export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier 
         board,
         gridSize,
         durationSec,
-        ruleset: 'quartz',
+        ruleset: effectiveRuleset,
         specimenMap: specMap,
       });
 
@@ -335,16 +346,73 @@ export function calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier 
     };
   }
 
-  return { gridSize, durationSec, matchesPerTier, tiers: summary };
+  return { gridSize, durationSec, ruleset: effectiveRuleset, matchesPerTier, tiers: summary };
 }
 
-export function calibrateRivalDurations(dict, cubes, specData, gridSize, matchesPerTier = 300, precomputed180 = null) {
+export function calibrateRivalDurations(dict, cubes, specData, gridSize, matchesPerTier = 300, precomputed180 = null, ruleset = 'quartz') {
+  const effectiveRuleset = ruleset === 'classic' ? 'classic' : 'quartz';
   const byDuration = {
-    120: calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier, 120),
-    180: precomputed180 || calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier, 180),
-    300: calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier, 300),
+    120: calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier, 120, effectiveRuleset),
+    180: precomputed180 || calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier, 180, effectiveRuleset),
+    300: calibrateRivals(dict, cubes, specData, gridSize, matchesPerTier, 300, effectiveRuleset),
   };
-  return { gridSize, matchesPerTier, byDuration };
+  return { gridSize, ruleset: effectiveRuleset, matchesPerTier, byDuration };
+}
+
+export function calibrateRivalSkillBands(dict, cubes, specData, gridSize = 4, opts = {}) {
+  const ruleset = opts.ruleset === 'classic' ? 'classic' : 'quartz';
+  const durationSec = opts.durationSec ?? 180;
+  const matchesPerBand = opts.matchesPerBand ?? 150;
+  const skills = Array.isArray(opts.skills) && opts.skills.length ? opts.skills : [0.25, 0.5, 0.75, 0.9];
+  const specMap = buildSpecimenWordMap(specData);
+
+  const boards = [];
+  for (let m = 1; m <= matchesPerBand; m++) {
+    boards.push(
+      generateBoard(dict, cubes, {
+        gridSize,
+        seed: `m4-skill-${gridSize}x${gridSize}-${m}`,
+        ruleset,
+        specimens: specMap,
+      }),
+    );
+  }
+
+  const bands = {};
+  for (let si = 0; si < skills.length; si++) {
+    const skill = skills[si];
+    const key = skill.toFixed(2);
+    const wins = Object.fromEntries(RIVAL_IDS.map((id) => [id, 0]));
+    for (let m = 0; m < boards.length; m++) {
+      const board = boards[m];
+      const humanClaims = simulateHumanClaims(board, specMap, m + 1, durationSec, { ruleset, fixedSkill: skill });
+      for (const rivalId of RIVAL_IDS) {
+        const plan = precommitRivalPlan(board, rivalId, { durationSec, ruleset, specimenMap: specMap });
+        const settled = settleRivalMatch(humanClaims, plan, {
+          board,
+          gridSize,
+          durationSec,
+          ruleset,
+          specimenMap: specMap,
+        });
+        if (settled.outcome === 'win') wins[rivalId]++;
+      }
+    }
+    const winRates = Object.fromEntries(RIVAL_IDS.map((id) => [id, wins[id] / matchesPerBand]));
+    const drops = [];
+    for (let i = 0; i < RIVAL_IDS.length - 1; i++) {
+      drops.push(winRates[RIVAL_IDS[i]] - winRates[RIVAL_IDS[i + 1]]);
+    }
+    bands[key] = {
+      skill,
+      matches: matchesPerBand,
+      winRates,
+      adjacentDrops: drops,
+      maxAdjacentDrop: Math.max(...drops),
+    };
+  }
+
+  return { gridSize, durationSec, ruleset, matchesPerBand, bands };
 }
 
 export function calibrateDailyAndSampling(dict, cubes, specData, opts = {}) {
@@ -462,50 +530,60 @@ export function evaluateM4Gates(results, opts = {}) {
     }
   }
 
-  for (const gridKey of [4, 5]) {
-    const r = results.rivals[gridKey].tiers;
-    const winRates = RIVAL_IDS.map((id) => r[id].humanWinRate);
-    const grossScores = RIVAL_IDS.map((id) => r[id].avgRivalGross);
-    const netScores = RIVAL_IDS.map((id) => r[id].avgRivalNet);
+  function checkRivalTierSet(tiers, labelPrefix) {
+    const winRates = RIVAL_IDS.map((id) => tiers[id].humanWinRate);
+    const grossScores = RIVAL_IDS.map((id) => tiers[id].avgRivalGross);
+    const netScores = RIVAL_IDS.map((id) => tiers[id].avgRivalNet);
 
     for (let i = 0; i < RIVAL_IDS.length - 1; i++) {
       const a = RIVAL_IDS[i];
       const b = RIVAL_IDS[i + 1];
       if (!(winRates[i] > winRates[i + 1])) {
         failures.push(
-          `${gridKey}x${gridKey} rival win-rate curve not strictly monotonic: ${a}=${(winRates[i] * 100).toFixed(1)}% <= ${b}=${(winRates[i + 1] * 100).toFixed(1)}%`,
+          `${labelPrefix} rival win-rate curve not strictly monotonic: ${a}=${(winRates[i] * 100).toFixed(1)}% <= ${b}=${(winRates[i + 1] * 100).toFixed(1)}%`,
         );
       }
       if (!(grossScores[i] < grossScores[i + 1])) {
         failures.push(
-          `${gridKey}x${gridKey} rival avgGross not strictly monotonic: ${a}=${grossScores[i].toFixed(1)} >= ${b}=${grossScores[i + 1].toFixed(1)}`,
+          `${labelPrefix} rival avgGross not strictly monotonic: ${a}=${grossScores[i].toFixed(1)} >= ${b}=${grossScores[i + 1].toFixed(1)}`,
         );
       }
       if (!(netScores[i] < netScores[i + 1])) {
         failures.push(
-          `${gridKey}x${gridKey} rival avgNet not strictly monotonic: ${a}=${netScores[i].toFixed(1)} >= ${b}=${netScores[i + 1].toFixed(1)}`,
+          `${labelPrefix} rival avgNet not strictly monotonic: ${a}=${netScores[i].toFixed(1)} >= ${b}=${netScores[i + 1].toFixed(1)}`,
         );
       }
     }
 
     for (const id of RIVAL_IDS) {
-      if (r[id].boundsViolations > 0) {
-        failures.push(`${gridKey}x${gridKey} rival ${id} exceeded human wordBounds ${r[id].boundsViolations} times`);
+      if (tiers[id].boundsViolations > 0) {
+        failures.push(`${labelPrefix} rival ${id} exceeded human wordBounds ${tiers[id].boundsViolations} times`);
       }
-      if (typeof r[id].ceilingSaturationRate === 'number' && r[id].ceilingSaturationRate >= M4_THRESHOLDS.maxRivalCeilingSaturation) {
+      if (typeof tiers[id].ceilingSaturationRate === 'number' && tiers[id].ceilingSaturationRate >= M4_THRESHOLDS.maxRivalCeilingSaturation) {
         failures.push(
-          `${gridKey}x${gridKey} 180s rival ${id} ceiling saturation ${(r[id].ceilingSaturationRate * 100).toFixed(1)}% >= 20%`,
+          `${labelPrefix} 180s rival ${id} ceiling saturation ${(tiers[id].ceilingSaturationRate * 100).toFixed(1)}% >= 20%`,
         );
       }
-      if (r[id].unauthorizedRawEnableWords > 0) {
-        failures.push(`${gridKey}x${gridKey} rival ${id} played ${r[id].unauthorizedRawEnableWords} unauthorized raw-ENABLE words`);
+      if (tiers[id].unauthorizedRawEnableWords > 0) {
+        failures.push(`${labelPrefix} rival ${id} played ${tiers[id].unauthorizedRawEnableWords} unauthorized raw-ENABLE words`);
       }
-      if (r[id].hotSpringsRollViolations > 0) {
-        failures.push(`${gridKey}x${gridKey} rival ${id} exceeded maxHotSpringsRolls`);
+      if (tiers[id].hotSpringsRollViolations > 0) {
+        failures.push(`${labelPrefix} rival ${id} exceeded maxHotSpringsRolls`);
       }
-      if (r[id].ledgerMismatches > 0) {
-        failures.push(`${gridKey}x${gridKey} rival ${id} had ${r[id].ledgerMismatches} Gross-Contested!=Net mismatches`);
+      if (tiers[id].ledgerMismatches > 0) {
+        failures.push(`${labelPrefix} rival ${id} had ${tiers[id].ledgerMismatches} Gross-Contested!=Net mismatches`);
       }
+    }
+  }
+
+  for (const gridKey of [4, 5]) {
+    const r = results.rivals[gridKey].tiers;
+    checkRivalTierSet(r, `${gridKey}x${gridKey}`);
+
+    // W6-S3-03: Pure Classic AI Rival calibration gate on both 4x4 and 5x5
+    const rc = results.rivalsClassic?.[gridKey]?.tiers;
+    if (rc) {
+      checkRivalTierSet(rc, `${gridKey}x${gridKey} classic`);
     }
 
     // W6-S3-03: 120s / 300s rival ceiling saturation (<20%), monotonicity, and win-rate parity checks
@@ -549,6 +627,33 @@ export function evaluateM4Gates(results, opts = {}) {
     }
   }
 
+  // W6-S3-03: Fixed-skill ladder smoothness & novice Boone competitiveness (Quartz & Pure Classic)
+  const checkSkillBands = opts.checkSkillBands ?? true;
+  if (checkSkillBands && results.rivalSkillBands) {
+    for (const ruleset of ['quartz', 'classic']) {
+      const sb = results.rivalSkillBands[ruleset];
+      if (!sb || !sb.bands) continue;
+      const b25 = sb.bands['0.25'];
+      if (b25) {
+        const bw = b25.winRates?.boone;
+        if (typeof bw === 'number' && (bw < M4_THRESHOLDS.noviceBooneWinMin || bw > M4_THRESHOLDS.noviceBooneWinMax)) {
+          failures.push(
+            `4x4 ${ruleset} skill=0.25 vs boone win rate ${(bw * 100).toFixed(1)}% outside [65%, 90%]`,
+          );
+        }
+      }
+      for (const sKey of ['0.50', '0.75']) {
+        const band = sb.bands[sKey];
+        if (!band) continue;
+        if (band.maxAdjacentDrop > M4_THRESHOLDS.maxAdjacentTierDrop) {
+          failures.push(
+            `4x4 ${ruleset} skill=${sKey} max adjacent tier drop ${(band.maxAdjacentDrop * 100).toFixed(1)}pp > ${(M4_THRESHOLDS.maxAdjacentTierDrop * 100).toFixed(0)}pp`,
+          );
+        }
+      }
+    }
+  }
+
   const d = results.sampling.daily;
   if (d.passedRate < 1) failures.push(`Daily Dig passedRate ${(d.passedRate * 100).toFixed(1)}% < 100%`);
   if (d.specimenGuaranteeRate < 1) failures.push(`Daily Dig Specimen guarantee ${(d.specimenGuaranteeRate * 100).toFixed(1)}% < 100%`);
@@ -579,11 +684,19 @@ export async function runCalibration(opts = {}) {
 
   const grid4 = calibrateGrid(dict, cubes, specData, 4, seedsPerGrid);
   const grid5 = calibrateGrid(dict, cubes, specData, 5, seedsPerGrid);
-  const rivals4 = calibrateRivals(dict, cubes, specData, 4, rivalMatchesPerTier, 180);
-  const rivals5 = calibrateRivals(dict, cubes, specData, 5, rivalMatchesPerTier, 180);
+  const rivals4 = calibrateRivals(dict, cubes, specData, 4, rivalMatchesPerTier, 180, 'quartz');
+  const rivals5 = calibrateRivals(dict, cubes, specData, 5, rivalMatchesPerTier, 180, 'quartz');
+  const classicMatches = Math.min(rivalMatchesPerTier, opts.classicMatchesPerTier ?? rivalMatchesPerTier);
+  const rivalsClassic4 = calibrateRivals(dict, cubes, specData, 4, classicMatches, 180, 'classic');
+  const rivalsClassic5 = calibrateRivals(dict, cubes, specData, 5, classicMatches, 180, 'classic');
   const durationMatches = Math.min(rivalMatchesPerTier, opts.durationMatchesPerTier ?? 300);
-  const rivalDurations4 = calibrateRivalDurations(dict, cubes, specData, 4, durationMatches, rivals4);
-  const rivalDurations5 = calibrateRivalDurations(dict, cubes, specData, 5, durationMatches, rivals5);
+  const rivalDurations4 = calibrateRivalDurations(dict, cubes, specData, 4, durationMatches, rivals4, 'quartz');
+  const rivalDurations5 = calibrateRivalDurations(dict, cubes, specData, 5, durationMatches, rivals5, 'quartz');
+  const skillBandMatches = opts.skillBandMatches ?? (rivalMatchesPerTier >= 200 ? 150 : Math.min(rivalMatchesPerTier, 80));
+  const rivalSkillBands = {
+    quartz: calibrateRivalSkillBands(dict, cubes, specData, 4, { ruleset: 'quartz', durationSec: 180, matchesPerBand: skillBandMatches }),
+    classic: calibrateRivalSkillBands(dict, cubes, specData, 4, { ruleset: 'classic', durationSec: 180, matchesPerBand: skillBandMatches }),
+  };
   const sampling = calibrateDailyAndSampling(dict, cubes, specData, { dailyDays, samplingTrials });
 
   const results = {
@@ -593,7 +706,9 @@ export async function runCalibration(opts = {}) {
     samplingTrials,
     grids: { 4: grid4, 5: grid5 },
     rivals: { 4: rivals4, 5: rivals5 },
+    rivalsClassic: { 4: rivalsClassic4, 5: rivalsClassic5 },
     rivalDurations: { 4: rivalDurations4, 5: rivalDurations5 },
+    rivalSkillBands,
     sampling,
     elapsedMs: +(performance.now() - t0).toFixed(1),
   };
@@ -601,6 +716,7 @@ export async function runCalibration(opts = {}) {
   const failures = evaluateM4Gates(results, {
     checkPerCardFloor: opts.checkPerCardFloor ?? seedsPerGrid >= 2000,
     checkNaturalEnvelope: opts.checkNaturalEnvelope ?? seedsPerGrid >= 500,
+    checkSkillBands: opts.checkSkillBands ?? skillBandMatches >= 100,
   });
 
   return {
@@ -648,7 +764,26 @@ if (isMain) {
         const line = RIVAL_IDS.map(
           (id) => `${id}:win=${pct(t[id].humanWinRate)},w=${t[id].avgRivalWords.toFixed(1)}/${computeRivalWordBounds(RIVALS[id], gKey, dur).maxBound},sat=${pct(t[id].ceilingSaturationRate || 0)},gross=${t[id].avgRivalGross.toFixed(1)}`,
         ).join(' | ');
-        console.log(`  [Rivals ${gKey}x${gKey} ${dur}s] ${line}`);
+        console.log(`  [Rivals ${gKey}x${gKey} ${dur}s quartz] ${line}`);
+      }
+      const tc = results.rivalsClassic?.[gKey]?.tiers;
+      if (tc) {
+        const line = RIVAL_IDS.map(
+          (id) => `${id}:win=${pct(tc[id].humanWinRate)},w=${tc[id].avgRivalWords.toFixed(1)}/${computeRivalWordBounds(RIVALS[id], gKey, 180).maxBound},sat=${pct(tc[id].ceilingSaturationRate || 0)},gross=${tc[id].avgRivalGross.toFixed(1)}`,
+        ).join(' | ');
+        console.log(`  [Rivals ${gKey}x${gKey} 180s classic] ${line}`);
+      }
+    }
+    if (results.rivalSkillBands) {
+      for (const ruleset of ['quartz', 'classic']) {
+        const sb = results.rivalSkillBands[ruleset];
+        if (!sb) continue;
+        for (const sKey of ['0.25', '0.50', '0.75', '0.90']) {
+          const b = sb.bands[sKey];
+          if (!b) continue;
+          const line = RIVAL_IDS.map((id) => `${id}=${pct(b.winRates[id])}`).join(' | ');
+          console.log(`  [Skill ${sKey} 4x4 180s ${ruleset}] ${line} | maxDrop=${(b.maxAdjacentDrop * 100).toFixed(1)}pp`);
+        }
       }
     }
     const d = results.sampling.daily;

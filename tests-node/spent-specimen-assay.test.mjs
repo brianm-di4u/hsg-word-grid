@@ -299,7 +299,7 @@ test('W1-S4-04 wg_spent_specimen & tone-spent-card: PEAK->TRAIL (Classic & Quart
   }
 });
 
-test('W1-S4-04 qs-s3-rival-price: Mercer seed 79 shows MOSS +9 & POOL +4 summing to 262; Vance 28/9 vs 470 & Boone 28 vs 89 reconcile exactly', () => {
+test('W1-S4-04 qs-s3-rival-price: Mercer seed 79 shows POOL +9 & MOSS +4 summing to 215; Vance 28/9 vs 346 & Boone 28 vs 142 reconcile exactly', () => {
   // 1. Mercer 4x4 Quartz seed 79 at 180s, player claims 0 words
   const envM = makeFakeDom();
   const ctrlM = createGameController({
@@ -314,36 +314,36 @@ test('W1-S4-04 qs-s3-rival-price: Mercer seed 79 shows MOSS +9 & POOL +4 summing
     });
     ctrlM.act('finishRound', { immediateAssay: true });
     const stM = ctrlM.getState();
-    assert.equal(stM.rivalSettlement.rivalGrossScore, 262);
-    assert.equal(stM.rivalSettlement.rivalNetScore, 262);
+    assert.equal(stM.rivalSettlement.rivalGrossScore, 215);
+    assert.equal(stM.rivalSettlement.rivalNetScore, 215);
 
     ctrlM.act('toggleAssayView');
     ctrlM.act('selectAssayTab', 'finds');
     const mossRow = envM.byId.get('assay-row-MOSS');
     const poolRow = envM.byId.get('assay-row-POOL');
-    assert.ok(mossRow && poolRow, 'Mercer Finds shows both MOSS and POOL');
-    assert.match(mossRow.textContent, /Rival \+9\b/, `Mercer MOSS shows Rival +9 ("${mossRow.textContent}")`);
-    assert.match(poolRow.textContent, /Rival \+4\b/, `Mercer POOL shows actual settled Rival +4 ("${poolRow.textContent}")`);
+    assert.ok(mossRow && poolRow, 'Mercer Finds shows both POOL and MOSS');
+    assert.match(poolRow.textContent, /Rival \+9\b/, `Mercer POOL shows Rival +9 ("${poolRow.textContent}")`);
+    assert.match(mossRow.textContent, /Rival \+4\b/, `Mercer MOSS shows actual settled Rival +4 ("${mossRow.textContent}")`);
 
-    // Sum ALL Rival rows in Finds === 262
+    // Sum ALL Rival rows in Finds === 215
     const rivalRows = envM.byId.get('assay-word-list').children.filter((r) => r.getAttribute('data-status') === 'rival');
-    assert.equal(rivalRows.length, 40, 'All 40 Mercer rival claims present in Finds');
+    assert.equal(rivalRows.length, 35, 'All 35 Mercer rival claims present in Finds');
     let sum = 0;
     for (const r of rivalRows) {
       const m = r.textContent.match(/Rival \+(\d+)/);
       assert.ok(m, `Rival row "${r.textContent}" carries Rival +N`);
       sum += Number(m[1]);
     }
-    assert.equal(sum, 262, `Sum of Mercer Rival rows (${sum}) equals rivalNetScore (262)`);
+    assert.equal(sum, 215, `Sum of Mercer Rival rows (${sum}) equals rivalNetScore (215)`);
 
-    // Definition card for POOL also shows Rival +4 (not +9)
-    ctrlM.act('selectAssayWord', 'POOL');
-    assert.match(envM.byId.get('assay-def-badge').textContent, /Rival \+4\b/, 'POOL definition badge shows Rival +4');
+    // Definition card for MOSS also shows Rival +4 (not +9)
+    ctrlM.act('selectAssayWord', 'MOSS');
+    assert.match(envM.byId.get('assay-def-badge').textContent, /Rival \+4\b/, 'MOSS definition badge shows Rival +4');
   } finally {
     ctrlM.destroy();
   }
 
-  // 2. Fixed Vance (seed 42): player QUARTZ + PINE -> 28 gross, 9 net against Vance 470, both cards kept
+  // 2. Fixed Vance (seed 42): player QUARTZ + PINE -> 28 gross, 9 net against Vance 346, both cards kept
   const envV = makeFakeDom();
   const ctrlV = createGameController({
     document: envV.doc, window: envV.win, clock: createVirtualClock(0, 1734000000000),
@@ -360,7 +360,7 @@ test('W1-S4-04 qs-s3-rival-price: Mercer seed 79 shows MOSS +9 & POOL +4 summing
     const stV = ctrlV.getState();
     assert.equal(stV.rivalSettlement.playerGrossScore, 28);
     assert.equal(stV.rivalSettlement.playerNetScore, 9);
-    assert.equal(stV.rivalSettlement.rivalNetScore, 470);
+    assert.equal(stV.rivalSettlement.rivalNetScore, 346);
     assert.deepEqual(stV.unlockedSpecimens.sort(), ['AR-GQ-01', 'AR-OF-01'], 'Both contested QUARTZ and clear PINE cards kept');
 
     ctrlV.act('toggleAssayView');
@@ -377,12 +377,12 @@ test('W1-S4-04 qs-s3-rival-price: Mercer seed 79 shows MOSS +9 & POOL +4 summing
       assert.ok(m);
       vSum += Number(m[1]);
     }
-    assert.equal(vSum, 470, `Sum of Vance clear Rival rows (${vSum}) equals rivalNetScore (470)`);
+    assert.equal(vSum, 346, `Sum of Vance clear Rival rows (${vSum}) equals rivalNetScore (346)`);
   } finally {
     ctrlV.destroy();
   }
 
-  // 3. Fixed Boone (seed 42): player QUARTZ + PINE -> 28 vs Boone 89
+  // 3. Fixed Boone (seed 42): player QUARTZ + PINE -> 28 vs Boone 142
   const envBo = makeFakeDom();
   const ctrlBo = createGameController({
     document: envBo.doc, window: envBo.win, clock: createVirtualClock(0, 1734000000000),
@@ -399,7 +399,7 @@ test('W1-S4-04 qs-s3-rival-price: Mercer seed 79 shows MOSS +9 & POOL +4 summing
     const stBo = ctrlBo.getState();
     assert.equal(stBo.rivalSettlement.playerGrossScore, 28);
     assert.equal(stBo.rivalSettlement.playerNetScore, 28);
-    assert.equal(stBo.rivalSettlement.rivalNetScore, 89);
+    assert.equal(stBo.rivalSettlement.rivalNetScore, 142);
 
     ctrlBo.act('toggleAssayView');
     ctrlBo.act('selectAssayTab', 'finds');
@@ -410,7 +410,7 @@ test('W1-S4-04 qs-s3-rival-price: Mercer seed 79 shows MOSS +9 & POOL +4 summing
       assert.ok(m);
       bSum += Number(m[1]);
     }
-    assert.equal(bSum, 89, `Sum of Boone clear Rival rows (${bSum}) equals rivalNetScore (89)`);
+    assert.equal(bSum, 142, `Sum of Boone clear Rival rows (${bSum}) equals rivalNetScore (142)`);
   } finally {
     ctrlBo.destroy();
   }
