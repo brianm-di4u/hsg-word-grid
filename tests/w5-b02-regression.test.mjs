@@ -107,4 +107,104 @@ export const tests = [
       t.equal(launched.rivalId, 'boone', `[${t.viewport}] Next Dig launches Tier 1 Boone directly`);
     },
   },
+  {
+    name: 'W6-P-N03: Android Back with open same-origin portal High Scores / Share Score dialog invokes zero dangling calls and recovers audio, focus & input on closed',
+    url: 'index.html?quality=25d&art=0',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      t.page.setDefaultTimeout(10000);
+      const baseUrl = t.page.url();
+      await t.page.setContent(`<!doctype html><html><body style="margin:0;padding:0;overflow:hidden">
+        <iframe id="game-frame" src="${baseUrl}" style="width:100vw;height:100vh;border:0;display:block"></iframe>
+        <script>
+          window.__msgs = [];
+          window.addEventListener('message', (e) => {
+            if (e.data && e.data.channel === 'hsg-scores-v1') window.__msgs.push({ origin: e.origin, data: e.data });
+          });
+        </script>
+      </body></html>`, { waitUntil: 'load' });
+      const child = t.page.frames().find((f) => f !== t.page.mainFrame());
+      const frame = t.page.frameLocator('#game-frame');
+      await child.waitForFunction(() => Boolean(window.__game?.getState().dictReady), null, { timeout: 10000 });
+      await child.evaluate(() => {
+        window.__game.act('freezeFx', true);
+        window.__game.backGuard({ android: true });
+      });
+
+      // Complete same-origin hsg-scores-v1 ready handshake
+      await t.page.waitForFunction(() => window.__msgs.some((m) => m.data.type === 'hello'));
+      await t.page.evaluate(() => {
+        document.getElementById('game-frame').contentWindow.postMessage({ channel: 'hsg-scores-v1', game: 'word-grid', type: 'ready' }, location.origin);
+      });
+      await child.waitForFunction(() => !document.getElementById('btn-high-scores').hidden);
+
+      // 1. Open High Scores from S03 Mode Drawer -> audio hostQuiet=true; trigger Android Back (popstate) while open
+      await frame.locator('#btn-more-modes').click();
+      await child.waitForFunction(() => window.__game.getState().screen === 'S03_MODE_RIVAL_DRAWER');
+      await frame.locator('#btn-drawer-scores').click();
+      await t.page.waitForFunction(() => window.__msgs.filter((m) => m.data.type === 'open').length === 1);
+      t.equal(await child.evaluate(() => window.__game.getState().audioState.hostQuiet), true, `[${t.viewport}] hostQuiet=true while High Scores open`);
+
+      // Dispatch popstate inside Android iframe while portal dialog is open
+      await child.evaluate(() => { window.dispatchEvent(new PopStateEvent('popstate', { state: null })); });
+      await t.waitFrames(2);
+      const midDrawer = await child.evaluate(() => ({
+        screen: window.__game.getState().screen,
+        hostQuiet: window.__game.getState().audioState.hostQuiet,
+      }));
+      t.equal(midDrawer.screen, 'S03_MODE_RIVAL_DRAWER', `[${t.viewport}] popstate while host dialog is open does not dismiss underlying S03 sheet`);
+      t.equal(midDrawer.hostQuiet, true, `[${t.viewport}] audio stays quiet until host sends closed`);
+
+      // Host closes dialog via valid same-origin closed -> audio resumes, focus returns to #btn-drawer-scores, Escape closes S03
+      await t.page.evaluate(() => {
+        document.getElementById('game-frame').contentWindow.postMessage({ channel: 'hsg-scores-v1', game: 'word-grid', type: 'closed' }, location.origin);
+      });
+      await child.waitForFunction(() => window.__game.getState().audioState.hostQuiet === false);
+      const afterDrawerClosed = await child.evaluate(() => ({
+        hostQuiet: window.__game.getState().audioState.hostQuiet,
+        activeId: document.activeElement?.id || '',
+      }));
+      t.equal(afterDrawerClosed.hostQuiet, false, `[${t.viewport}] hostQuiet clears on closed`);
+      t.equal(afterDrawerClosed.activeId, 'btn-drawer-scores', `[${t.viewport}] focus restores to #btn-drawer-scores`);
+
+      await frame.locator('#btn-s03-close').click();
+      await child.waitForFunction(() => window.__game.getState().screen === 'S02_TITLE_BENCH');
+
+      // 2. Finish a Solo round, open Share Score on S10 Summary -> trigger Android Back popstate -> close via host -> replay works cleanly
+      await frame.locator('#btn-quick-dig').click();
+      await child.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY');
+      await child.evaluate(() => {
+        for (let i = 0; i < 6; i++) window.__game.step(200);
+        window.__game.act('finishRound', { immediateAssay: true });
+        for (let i = 0; i < 4; i++) window.__game.step(200);
+        window.__game.act('toggleAssayView', 'S10_ASSAY_BEAT1_2_SUMMARY');
+      });
+      await child.waitForFunction(() => !document.getElementById('btn-share-score').hidden);
+      await frame.locator('#btn-share-score').click();
+      await t.page.waitForFunction(() => window.__msgs.filter((m) => m.data.type === 'share').length === 1);
+      t.equal(await child.evaluate(() => window.__game.getState().audioState.hostQuiet), true, `[${t.viewport}] hostQuiet=true while Share Score open`);
+
+      await child.evaluate(() => { window.dispatchEvent(new PopStateEvent('popstate', { state: null })); });
+      await t.waitFrames(2);
+      await t.page.evaluate(() => {
+        document.getElementById('game-frame').contentWindow.postMessage({ channel: 'hsg-scores-v1', game: 'word-grid', type: 'closed' }, location.origin);
+      });
+      await child.waitForFunction(() => window.__game.getState().audioState.hostQuiet === false);
+      const afterShareClosed = await child.evaluate(() => ({
+        hostQuiet: window.__game.getState().audioState.hostQuiet,
+        activeId: document.activeElement?.id || '',
+      }));
+      t.equal(afterShareClosed.hostQuiet, false, `[${t.viewport}] audio resumes cleanly after Share Score closed`);
+      t.equal(afterShareClosed.activeId, 'btn-share-score', `[${t.viewport}] focus restores to #btn-share-score`);
+
+      // Subsequent gameplay resumes normally (Replay launches live S07_ACTIVE_PLAY)
+      await frame.locator('#btn-assay-replay').click();
+      await child.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY');
+      t.equal(await child.evaluate(() => window.__game.getState().screen), 'S07_ACTIVE_PLAY', `[${t.viewport}] subsequent gameplay launches cleanly after host dialog recovery`);
+
+      // Verify zero undocumented message types sent to portal host
+      const msgTypes = await t.page.evaluate(() => Array.from(new Set(window.__msgs.map((m) => m.data.type))).sort());
+      t.equal(msgTypes.every((mt) => ['hello', 'open', 'share'].includes(mt)), true, `[${t.viewport}] only SCORES.md permitted message types emitted (${msgTypes.join(',')})`);
+    },
+  },
 ];

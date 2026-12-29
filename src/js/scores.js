@@ -127,6 +127,8 @@ export function connectScores({ win, $, clock, onTitle, onModes, onSummary, owns
     refresh: render,
     isOpen: () => !!returnTo,
     destroy() {
+      if (returnTo) quiet(false);
+      returnTo = null;
       win.removeEventListener('message', message);
       unbindOpen();
       unbindShare();

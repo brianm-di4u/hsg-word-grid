@@ -363,3 +363,35 @@ test('W1-S2-04: built index.html contains zero https:// external links', () => {
   const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
   assert.equal(/https:\/\//i.test(html), false, 'built index.html must contain zero https:// URLs');
 });
+
+test('W6-P-N03: main.js never calls nonexistent scores.close and scores.destroy() releases quiet latch when open', () => {
+  const mainSrc = fs.readFileSync(path.join(rootDir, 'src/js/main.js'), 'utf8');
+  assert.equal(/\bscores\s*(?:\?\.|\.)\s*close\b/.test(mainSrc), false, 'src/js/main.js must never invoke nonexistent scores.close()');
+
+  const popIdx = mainSrc.indexOf('function onBackPopState()');
+  assert.ok(popIdx >= 0, 'onBackPopState exists in src/js/main.js');
+  const popBody = mainSrc.slice(popIdx, popIdx + 1200);
+  const scoresOpenIdx = popBody.indexOf('scores?.isOpen?.()');
+  const layerIdx = popBody.indexOf('ui.focus.hasActiveLayer()');
+  assert.ok(scoresOpenIdx >= 0 && layerIdx >= 0 && scoresOpenIdx < layerIdx, 'onBackPopState checks scores?.isOpen?.() before dismissing underlying active layers');
+
+  // Verify destroy() while open releases quiet(false) cleanly and connectScores exposes no close()
+  const clock = createVirtualClock({ startMs: 0 });
+  const env = makeHostEnv();
+  const quietLog = [];
+  const ctrl = connectScores({
+    win: env.win, $: env.$, clock,
+    onTitle: () => true, onModes: () => false, onSummary: () => false,
+    ownsDailyResult: () => true,
+    quiet: (active) => quietLog.push(active),
+  });
+  assert.equal('close' in ctrl, false, 'connectScores returns strict hsg-scores-v1 handle without close()');
+  env.win.dispatchMessage({ source: env.parent, origin: 'https://www.hsargames.com', data: { channel: 'hsg-scores-v1', game: 'word-grid', type: 'ready' } });
+  env.els.get('btn-high-scores').click();
+  assert.equal(ctrl.isOpen(), true);
+  assert.deepEqual(quietLog, [true]);
+  ctrl.destroy();
+  assert.equal(ctrl.isOpen(), false);
+  assert.deepEqual(quietLog, [true, false], 'destroy() while host dialog is open releases quiet(false)');
+});
+

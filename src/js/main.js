@@ -3836,7 +3836,7 @@ export function createGameController(opts = {}) {
   const onGuardEntry = () => { try { return Boolean(win?.history?.state?.hsgGuard); } catch { return false; } };
   const backGuardLive = () => BG.android && Boolean(R.active && R.board);
   function armBackGuard() {
-    if (BG.armed || !backGuardLive() || typeof win?.history?.pushState !== 'function') return;
+    if (BG.armed || !backGuardLive() || scores?.isOpen?.() || typeof win?.history?.pushState !== 'function') return;
     try { win.history.pushState({ hsgGuard: 1 }, ''); BG.armed = true; BG.arms++; hideBackNote(); } catch { /* history locked (sandboxed frame) */ }
   }
   function disarmBackGuard() {
@@ -3897,11 +3897,14 @@ export function createGameController(opts = {}) {
     BG.caught++;
     BG.awaitPress = true;
     if (enforceDeadline()) return;
+    // The portal parent owns hsg-scores-v1 High Scores / Share Score dialogs and closes them via
+    // same-origin type:'closed' (which restores focus and audio). Do not dismiss underlying sheets
+    // or alter gameplay while a host dialog is open.
+    if (scores?.isOpen?.()) { hideBackNote(); return; }
     const interrupted = input.abortActiveDrag('back');
     // The Android convention: Back closes the top confirm or layer first without erasing a preserved chain.
     if (ui.focus.hasInlineConfirm()) { hideBackNote(); ui.focus.dismissInlineConfirm('escape'); return; }
     if (ui.focus.hasActiveLayer()) { hideBackNote(); ui.focus.closeLayer('escape'); return; }
-    if (scores?.isOpen?.()) { hideBackNote(); scores.close?.(); return; }
     const hadChain = input.clearChain('back');
     // A new trace belongs to play, even if a sheet just closed. Otherwise
     // keep the guard against a swipe whose first touch dismissed a layer.
