@@ -28,6 +28,7 @@ import {
 import { ASSAY_RANKS } from '../src/js/config.js';
 import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
 import { createDefaultSave } from '../src/js/storage.js';
+import { solveBoard } from '../src/js/board.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SPECIMENS_JSON = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/specimens.json'), 'utf8'));
@@ -1028,9 +1029,9 @@ test('W2-S5-03 hotfix: Z-Layer 2.5 finite particles & off-dict motes, Daily relo
   const beforeReload = JSON.parse(dailyStore.getItem('hsg_word_grid_save_v1'));
   assert.equal(beforeReload.dailyInProgress.remainingMs, 90000);
   assert.equal(beforeReload.dailyInProgress.paused, true);
-  assert.equal(beforeReload.career.totalWords, 1);
-  const specId = Object.keys(beforeReload.specimens)[0];
-  assert.equal(beforeReload.specimens[specId].count, 1);
+  assert.equal(beforeReload.dailyInProgress.deferredStats, true);
+  assert.equal(beforeReload.career.totalWords, 0, 'W6-S3-02: Official Daily defers career write until savedAsOfficial confirmation');
+  assert.deepEqual(beforeReload.specimens, {}, 'W6-S3-02: Official Daily defers Specimen seal until savedAsOfficial confirmation');
   c1.destroy();
 
   // Simulate full browser reload 30s later -> open S06 -> return to Title -> open S06 again
@@ -1043,8 +1044,8 @@ test('W2-S5-03 hotfix: Z-Layer 2.5 finite particles & off-dict motes, Daily relo
   const afterOpenS06 = JSON.parse(dailyStore.getItem('hsg_word_grid_save_v1'));
   assert.equal(afterOpenS06.dailyInProgress.remainingMs, 90000, 'Opening S06 on reload must NOT overwrite remainingMs to 0');
   assert.equal(afterOpenS06.dailyInProgress.paused, true, 'Opening S06 on reload must keep paused === true');
-  assert.equal(afterOpenS06.career.totalWords, 1, 'Reload resume must NOT double-count career.totalWords');
-  assert.equal(afterOpenS06.specimens[specId].count, 1, 'Reload resume must NOT double-count specimen count');
+  assert.equal(afterOpenS06.career.totalWords, 0, 'Reload resume keeps career deferred before Official completion');
+  assert.deepEqual(afterOpenS06.specimens, {}, 'Reload resume keeps specimens deferred before Official completion');
 
   c2.hooks.act('returnToTitle');
   c2.hooks.act('startDaily', { dateStr: '2026-12-02' });
@@ -1053,6 +1054,14 @@ test('W2-S5-03 hotfix: Z-Layer 2.5 finite particles & off-dict motes, Daily relo
   assert.equal(c2.hooks.getState().screen, 'S07_ACTIVE_PLAY');
   assert.equal(c2.hooks.getState().remainingMs, 90000);
   assert.equal(c2.hooks.getState().wordCount, 1);
+  // Complete Official Daily Dig -> deferred Career & Specimen commit atomically ONCE with zero double-counting
+  c2.hooks.act('finishRound', { immediateAssay: true });
+  const afterOfficialFinish = JSON.parse(dailyStore.getItem('hsg_word_grid_save_v1'));
+  assert.equal(afterOfficialFinish.career.totalWords, 1, 'Official Daily completion commits resumed word to career once');
+  const specId = Object.keys(afterOfficialFinish.specimens)[0];
+  assert.ok(specId, 'Official Daily completion commits resumed Specimen');
+  assert.equal(afterOfficialFinish.specimens[specId].count, 1, 'Official Daily completion commits Specimen count once without double-counting');
+  assert.equal(afterOfficialFinish.specimens[specId].seal, 'field_assayed', 'Official Daily completion grants Field-Assayed seal');
   c2.destroy();
 });
 
@@ -2755,4 +2764,120 @@ test('W6-S1-06: Field Record empty Personal Bests copy uses plain thematic langu
     ctrl.destroy();
   }
 });
+
+test('W6-S3-02: Practice Daily and downgraded two-tab Daily runs never mutate permanent Career records or Field-Assayed Specimen seals', async () => {
+  const dict = await getDict();
+  const baseEpoch = Date.UTC(2026, 11, 2, 16, 0, 0);
+  const store = makeMemoryStorage();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: baseEpoch });
+  const doc = makeWorkbenchMockDoc();
+  const ctrl = createGameController({
+    document: doc, window: makeMockWindow(1280, 800), clock: clk, dict,
+    cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: store, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  try {
+    // 1. Complete today's Official Daily Dig with 0 words claimed -> Specimen remains undiscovered
+    ctrl.hooks.act('startDaily', { dateStr: '2026-12-02', ruleset: 'quartz', openSluice: true, skipVeil: true });
+    const liveDaily = ctrl.hooks.getState();
+    const specWord = liveDaily.traySpecimens[0];
+    assert.ok(specWord, 'Daily Dig tray exposes a Buried Specimen word');
+    const solvedDaily = solveBoard(liveDaily.faces, dict, { gridSize: 4, veinIndices: liveDaily.veinIndices, ruleset: 'quartz' });
+    const bridgeEntry = Array.from(solvedDaily.words.values()).find((e) => e.isBridge && e.word !== specWord);
+    const anyExtraEntry = bridgeEntry || Array.from(solvedDaily.words.values()).find((e) => e.word !== specWord);
+    assert.ok(anyExtraEntry, 'Daily Dig tray has a second word (3x Bridge or valid word)');
+
+    ctrl.hooks.act('finishRound', { immediateAssay: true });
+    ctrl.hooks.step(400);
+    const beforePractice = JSON.parse(store.getItem('hsg_word_grid_save_v1'));
+    assert.deepEqual(beforePractice.career, { longestWord: '', bestBridgeScore: 0, totalWords: 0 });
+    assert.deepEqual(beforePractice.specimens, {});
+
+    // Pre-seed a relaxed_study seal on a different card OR same card to confirm Practice Daily neither unlocks nor upgrades seals
+    const specCardId = SPECIMENS_JSON.cards.find((c) => c.words.includes(specWord))?.id;
+    assert.ok(specCardId, `Spec word ${specWord} maps to a card`);
+
+    // 2. Launch Practice YYYY-MM-DD Tray via replay, claim revealed Buried Specimen + 3x Bridge word
+    ctrl.hooks.act('replay');
+    const pracLive = ctrl.hooks.getState();
+    assert.equal(pracLive.mode, 'daily');
+    assert.equal(pracLive.isPracticeDaily, true);
+    ctrl.hooks.act('typeWord', { word: specWord, submit: true });
+    ctrl.hooks.act('tracePath', { path: anyExtraEntry.bestPath, submit: true });
+    const pracScored = ctrl.hooks.getState();
+    assert.ok(pracScored.score > 0 && pracScored.wordCount >= 2, `Practice session scores claimed words (${pracScored.score} pts, ${pracScored.wordCount} words)`);
+
+    ctrl.hooks.act('finishRound', { immediateAssay: true });
+    ctrl.hooks.step(400);
+    const specBoxTxt = doc.getElementById('assay-specimen-box')?.textContent || '';
+    assert.match(specBoxTxt, /SESSION NOTE \(UNSAVED\)/i, `Practice Daily specimen card uses honest unsaved copy ("${specBoxTxt}")`);
+
+    // Persisted career & specimen records MUST remain completely unchanged!
+    const afterPractice = JSON.parse(store.getItem('hsg_word_grid_save_v1'));
+    assert.deepEqual(afterPractice.career, beforePractice.career, 'Practice Daily must not mutate career.totalWords / longestWord / bestBridgeScore');
+    assert.deepEqual(afterPractice.specimens, beforePractice.specimens, 'Practice Daily must not unlock or mutate Specimen Case seals/counts');
+    assert.equal(ctrl.hooks.getState().specimensCollected, 0);
+    assert.equal(ctrl.hooks.getState().specimensFieldAssayed, 0);
+
+    // 3. Also verify Practice Daily cannot upgrade an existing relaxed_study seal or increment its foundCount
+    ctrl.storage.recordSpecimenDiscovery({ cardId: specCardId, rootWord: specWord, isRelaxed: true });
+    const beforeRelaxedPractice = JSON.parse(store.getItem('hsg_word_grid_save_v1'));
+    assert.equal(beforeRelaxedPractice.specimens[specCardId].seal, 'relaxed_study');
+    assert.equal(beforeRelaxedPractice.specimens[specCardId].count, 1);
+    ctrl.hooks.act('replay');
+    ctrl.hooks.act('typeWord', { word: specWord, submit: true });
+    ctrl.hooks.act('finishRound', { immediateAssay: true });
+    ctrl.hooks.step(400);
+    const afterRelaxedPractice = JSON.parse(store.getItem('hsg_word_grid_save_v1'));
+    assert.equal(afterRelaxedPractice.specimens[specCardId].seal, 'relaxed_study', 'Practice Daily must not upgrade relaxed_study seal to field_assayed');
+    assert.equal(afterRelaxedPractice.specimens[specCardId].count, 1, 'Practice Daily must not increment existing Specimen foundCount');
+  } finally {
+    ctrl.destroy();
+  }
+
+  // 4. Two-tab concurrent Official Daily downgrade: Tab 1 claims Specimen + Bridge mid-round, Tab 2 claims Official Daily,
+  //    Tab 1 finishes and downgrades to Practice -> Tab 1 leaks ZERO Career or Specimen writes!
+  const sharedStore = makeMemoryStorage();
+  const clk1 = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: baseEpoch });
+  const doc1 = makeWorkbenchMockDoc();
+  const tab1 = createGameController({
+    document: doc1, window: makeMockWindow(1280, 800), clock: clk1, dict,
+    cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: sharedStore, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  try {
+    tab1.hooks.act('startDaily', { dateStr: '2026-12-02', ruleset: 'quartz', openSluice: true, skipVeil: true });
+    const t1Spec = tab1.hooks.getState().traySpecimens[0];
+    tab1.hooks.act('typeWord', { word: t1Spec, submit: true });
+    assert.equal(tab1.hooks.getState().wordCount, 1);
+
+    // Mid-round Official Daily has NOT leaked career or specimen writes yet
+    const midSave = JSON.parse(sharedStore.getItem('hsg_word_grid_save_v1'));
+    assert.deepEqual(midSave.career, { longestWord: '', bestBridgeScore: 0, totalWords: 0 }, 'Unconfirmed mid-round Official Daily defers career writes');
+    assert.deepEqual(midSave.specimens, {}, 'Unconfirmed mid-round Official Daily defers Specimen seals');
+
+    // Simulate another tab completing today's Official Daily Dig with 0 words and notifying storage sync
+    const otherTabSave = JSON.parse(sharedStore.getItem('hsg_word_grid_save_v1'));
+    otherTabSave.daily_official['2026-12-02'] = {
+      receipt: 'other-tab-receipt', score: 0, rank: null, words: 0,
+      gridSize: 4, durationSec: 180, ruleset: 'quartz', completedAtEpochMs: baseEpoch + 5000, specimensFound: 0,
+    };
+    otherTabSave.dailyInProgress = null;
+    sharedStore.setItem('hsg_word_grid_save_v1', JSON.stringify(otherTabSave));
+    tab1.storage.handleStorageEvent({ key: tab1.storage.key, newValue: JSON.stringify(otherTabSave) });
+
+    // Tab 1 finishes -> downgrades to Practice (Unranked) with ZERO permanent Career or Specimen leakage!
+    tab1.hooks.act('finishRound', { immediateAssay: true });
+    tab1.hooks.step(400);
+    assert.equal(tab1.hooks.getState().isPracticeDaily, true, 'Downgraded two-tab Daily resolves as Practice (Unranked)');
+    const finalSave = JSON.parse(sharedStore.getItem('hsg_word_grid_save_v1'));
+    assert.deepEqual(finalSave.career, { longestWord: '', bestBridgeScore: 0, totalWords: 0 }, 'Downgraded two-tab Daily leaks 0 Career words');
+    assert.deepEqual(finalSave.specimens, {}, 'Downgraded two-tab Daily leaks 0 Field-Assayed Specimen seals');
+    assert.match(doc1.getElementById('assay-specimen-box')?.textContent || '', /SESSION NOTE \(UNSAVED\)/i, 'Downgraded two-tab Daily marks Specimen preview SESSION NOTE (UNSAVED)');
+  } finally {
+    tab1.destroy();
+  }
+});
+
 

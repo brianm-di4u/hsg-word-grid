@@ -2066,30 +2066,46 @@ export function createGameController(opts = {}) {
     const sc = validated.score;
     R.foundSet.add(sc.word);
     if (sc.specimenBonusAwarded && sc.specimenCardId) R.awardedSpec.add(sc.specimenCardId);
-    const claim = { ...sc, path: [...path], source };
+    const isRes = Boolean(opt.isResume || source === 'resume');
+    const skipPermanentStats = Boolean(R.isPracticeDaily || (R.mode === 'daily' && R.synthetic));
+    const deferDailyStats = Boolean(!skipPermanentStats && R.mode === 'daily');
+    const claim = { ...sc, path: [...path], source, statsDeferred: Boolean(deferDailyStats && (!isRes || R.dailyDeferredStats)) };
     R.claims.push(claim);
     R.score += sc.totalPoints;
 
-    const isRes = Boolean(opt.isResume || source === 'resume');
     if (!isRes) {
       if (R.claims.length === 1) storage.updateOnboarding({ round1CueDismissed: true });
       if (R.mode === 'rival' && !storage.getState().onboarding.rivalRuleSeen) storage.updateOnboarding({ rivalRuleSeen: true });
-      storage.recordCareerWord({ word: sc.word, bridgeScore: sc.isBridge ? sc.totalPoints : 0 });
+      if (!skipPermanentStats && !deferDailyStats) {
+        storage.recordCareerWord({ word: sc.word, bridgeScore: sc.isBridge ? sc.totalPoints : 0 });
+      }
     }
 
     if (sc.specimenCardId) {
-      const hadSaved = Boolean(storage.getState().specimens?.[sc.specimenCardId]) && !unsavedSpecs.has(sc.specimenCardId);
-      const disc = isRes ? { isNewCard: false, upgradedSeal: false, persisted: hadSaved } : storage.recordSpecimenDiscovery({ cardId: sc.specimenCardId, rootWord: sc.word, isRelaxed: R.mode === 'relaxed' });
-      const durable = Boolean(disc.persisted || storage.getStatus().canPersist);
-      if (durable) unsavedSpecs.delete(sc.specimenCardId);
-      else if (!isRes && !hadSaved) unsavedSpecs.add(sc.specimenCardId);
-      if (!R.unlockedSpecs.some((s) => s.cardId === sc.specimenCardId)) {
-        const card = cardById.get(sc.specimenCardId);
-        R.unlockedSpecs.push({
-          cardId: sc.specimenCardId, trayId: card?.trayId || 'geology', word: sc.word, title: card?.title || sc.specimenCardId,
-          blurb: card?.note || '', habitatWhisper: card?.habitatWhisper || '', isNew: disc.isNewCard, upgradedSeal: disc.upgradedSeal,
-          sessionOnly: unsavedSpecs.has(sc.specimenCardId),
-        });
+      if (skipPermanentStats || deferDailyStats) {
+        if (!R.unlockedSpecs.some((s) => s.cardId === sc.specimenCardId)) {
+          const card = cardById.get(sc.specimenCardId);
+          const hadSaved = Boolean(storage.getState().specimens?.[sc.specimenCardId]) && !unsavedSpecs.has(sc.specimenCardId);
+          R.unlockedSpecs.push({
+            cardId: sc.specimenCardId, trayId: card?.trayId || 'geology', word: sc.word, title: card?.title || sc.specimenCardId,
+            blurb: card?.note || '', habitatWhisper: card?.habitatWhisper || '', isNew: false, upgradedSeal: false,
+            sessionOnly: skipPermanentStats || !hadSaved,
+          });
+        }
+      } else {
+        const hadSaved = Boolean(storage.getState().specimens?.[sc.specimenCardId]) && !unsavedSpecs.has(sc.specimenCardId);
+        const disc = isRes ? { isNewCard: false, upgradedSeal: false, persisted: hadSaved } : storage.recordSpecimenDiscovery({ cardId: sc.specimenCardId, rootWord: sc.word, isRelaxed: R.mode === 'relaxed' });
+        const durable = Boolean(disc.persisted || storage.getStatus().canPersist);
+        if (durable) unsavedSpecs.delete(sc.specimenCardId);
+        else if (!isRes && !hadSaved) unsavedSpecs.add(sc.specimenCardId);
+        if (!R.unlockedSpecs.some((s) => s.cardId === sc.specimenCardId)) {
+          const card = cardById.get(sc.specimenCardId);
+          R.unlockedSpecs.push({
+            cardId: sc.specimenCardId, trayId: card?.trayId || 'geology', word: sc.word, title: card?.title || sc.specimenCardId,
+            blurb: card?.note || '', habitatWhisper: card?.habitatWhisper || '', isNew: disc.isNewCard, upgradedSeal: disc.upgradedSeal,
+            sessionOnly: unsavedSpecs.has(sc.specimenCardId),
+          });
+        }
       }
     }
     if (R.mode === 'relaxed' && shouldClearRelaxedGlint(R.glintCube, path)) {
@@ -2177,6 +2193,7 @@ export function createGameController(opts = {}) {
       relaxedPulsed: new Set(), glintsLeft: RELAXED_CONFIG.maxGlints, glintCube: -1, glintLen: 0,
       rivalId: opt.rivalId || R.rivalId || 'boone', rivalPlan: null, rivalClaims: 0, rivalSettlement: null,
       dailyDate: prep.dailyDate || null, isPracticeDaily: Boolean(opt.isPracticeDaily),
+      dailyDeferredStats: opt.dailyDeferredStats !== undefined ? Boolean(opt.dailyDeferredStats) : Boolean(prep.mode === 'daily' && !opt.isPracticeDaily),
       isLastLight: false, midwayFired: false, autoBanked: 0, unlockedSpecs: [], buriedSpec: null, nearMiss: null,
       assayEntries: [], assayTab: 'finds', assayWord: null, assayPath: [], filterCube: -1, filterLetter: null, filterCount: 0, nextDig: null,
       prevChainVeinHits: 0, lastEscapementSec: -1, manualPaused: false,
@@ -2618,6 +2635,7 @@ export function createGameController(opts = {}) {
     const prac = ds.completed || !storage.canPersist();
     mountRound(prep, {
       isPracticeDaily: prac,
+      dailyDeferredStats: (res || exp) ? Boolean(cp.checkpoint.deferredStats) : !prac,
       resumeClaims: res || exp ? cp.checkpoint.claimedPaths : null,
       resumeWords: res || exp ? cp.checkpoint.foundWords : null,
       resumeRejectedClaimWords: res || exp ? cp.checkpoint.rejectedClaimWords : null,
@@ -2982,6 +3000,14 @@ export function createGameController(opts = {}) {
       verificationUncertain: rec.uncertain,
     });
     if (receipt.savedAsOfficial) {
+      if (targetCp.deferredStats) {
+        for (const c of rec.claims) {
+          storage.recordCareerWord({ word: c.word, bridgeScore: c.isBridge ? c.totalPoints : 0 });
+          if (c.specimenCardId) {
+            storage.recordSpecimenDiscovery({ cardId: c.specimenCardId, rootWord: c.word, isRelaxed: false });
+          }
+        }
+      }
       ariaGrid.getAnnouncer().announcePolite('Yesterday’s unfinished Daily Dig was finalized with your saved words.');
       if (ui.getScreen() === S.S02_TITLE_BENCH) refreshTitle();
     }
@@ -3018,8 +3044,36 @@ export function createGameController(opts = {}) {
         : storage.completeDailyRun({ startDate: R.dailyDate, ruleset: R.ruleset, score: R.score, rank: R.rankInfo.currentRank?.id || null, words: R.claims.length, specimensFound: R.awardedSpec.size, isPractice: false, verificationUncertain: Boolean(R.verificationUncertain) });
       dailyResult = res;
       R.run.receipt = res.entry;
-      if (res.practiceUnranked) { R.isPracticeDaily = true; bestNote = 'Practice (Unranked) · No official result saved for this play.'; }
-      else if (res.persisted && res.savedAsOfficial) bestNote = `Official Daily Dig locked · Streak: ${res.streak.current} ${res.streak.current === 1 ? 'day' : 'days'}`;
+      if (res.practiceUnranked) {
+        R.isPracticeDaily = true;
+        for (const u of R.unlockedSpecs) {
+          u.isNew = false;
+          u.upgradedSeal = false;
+          u.sessionOnly = true;
+        }
+        bestNote = 'Practice (Unranked) · No official result saved for this play.';
+      } else if (res.persisted && res.savedAsOfficial) {
+        if (!R.synthetic) {
+          for (const c of R.claims) {
+            if (!c.statsDeferred) continue;
+            storage.recordCareerWord({ word: c.word, bridgeScore: c.isBridge ? c.totalPoints : 0 });
+            if (c.specimenCardId) {
+              const hadSaved = Boolean(storage.getState().specimens?.[c.specimenCardId]) && !unsavedSpecs.has(c.specimenCardId);
+              const disc = storage.recordSpecimenDiscovery({ cardId: c.specimenCardId, rootWord: c.word, isRelaxed: false });
+              const durable = Boolean(disc.persisted || storage.getStatus().canPersist);
+              if (durable) unsavedSpecs.delete(c.specimenCardId);
+              else if (!hadSaved) unsavedSpecs.add(c.specimenCardId);
+              const u = R.unlockedSpecs.find((s) => s.cardId === c.specimenCardId);
+              if (u) {
+                u.isNew = Boolean(u.isNew || disc.isNewCard);
+                u.upgradedSeal = Boolean(u.upgradedSeal || disc.upgradedSeal);
+                u.sessionOnly = unsavedSpecs.has(c.specimenCardId);
+              }
+            }
+          }
+        }
+        bestNote = `Official Daily Dig locked · Streak: ${res.streak.current} ${res.streak.current === 1 ? 'day' : 'days'}`;
+      }
       R.lastDailySummary = {
         dateStr: R.dailyDate, ruleset: R.ruleset, isPractice: R.isPracticeDaily, score: R.score,
         rank: R.rankInfo.currentRank, rankLabel: R.rankInfo.currentRank?.label || 'Prospector',

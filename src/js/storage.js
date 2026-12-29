@@ -460,6 +460,7 @@ function sanitizeDailyCp(raw) {
     ...(rejectedClaimWords.length ? { rejectedClaimWords } : {}),
     ...(hadInvalidClaimedPaths ? { hadInvalidClaimedPaths: true } : {}),
     ...(verificationUncertain ? { verificationUncertain: true } : {}),
+    ...(raw.deferredStats ? { deferredStats: true } : {}),
     remainingMs: Math.max(0, Math.min(maxMs, finiteNum(raw.remainingMs, 0))),
     lastSavedEpochMs: nonNegInt(raw.lastSavedEpochMs),
     paused: Boolean(raw.paused),
@@ -1330,6 +1331,7 @@ export function createStorageManager(options = {}) {
         }
       : {
           startDate, ruleset, boardSeed, foundWords: [], claimedPaths: [],
+          deferredStats: true,
           rotation: normalizeQuarterTurn(rotation),
           ...(orientationMode === 'aligned' || orientationMode === 'random' ? { orientationMode } : {}),
           ...(orientInfo.degrees ? { cubeOrientations: orientInfo.degrees, orientationUnit: 'deg' } : {}),

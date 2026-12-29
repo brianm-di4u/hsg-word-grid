@@ -207,4 +207,77 @@ export const tests = [
       t.equal(msgTypes.every((mt) => ['hello', 'open', 'share'].includes(mt)), true, `[${t.viewport}] only SCORES.md permitted message types emitted (${msgTypes.join(',')})`);
     },
   },
+  {
+    name: 'W6-S3-02: Practice YYYY-MM-DD Tray scores claimed revealed Specimen & 3x Bridge in session without mutating Career or Specimen Case',
+    url: 'index.html?quality=25d&art=0',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      t.page.setDefaultTimeout(10000);
+      await t.page.waitForFunction(() => Boolean(window.__game?.getState().dictReady));
+      await t.page.evaluate(() => window.__game.act('freezeFx', true));
+
+      // 1. Complete today's Official Daily Dig with 0 words claimed so the daily Specimen stays undiscovered
+      await t.page.evaluate(() => window.__game.act('startDaily', { ruleset: 'quartz', openSluice: true, skipVeil: true }));
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY');
+      await t.page.evaluate(() => {
+        window.__game.act('finishRound', { immediateAssay: true });
+        for (let i = 0; i < 4; i++) window.__game.step(200);
+      });
+      await t.page.waitForFunction(() => /^S1[01]/.test(window.__game.getState().screen));
+
+      // 2. Open S11 Assay Forensics and note the revealed Buried Specimen word and a 3x Bridge word
+      await t.page.evaluate(() => {
+        window.__game.act('toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
+        window.__game.act('selectAssayTab', 'veins');
+      });
+      await t.waitFrames(2);
+      const revealed = await t.page.evaluate(() => {
+        const st = window.__game.getState();
+        const specWord = st.traySpecimens?.[0] || null;
+        const rows = Array.from(document.querySelectorAll('#assay-word-list .assay-word-row'));
+        const bridgeRow = rows.find((r) => /3×/.test(r.textContent || '') && r.getAttribute('data-word') !== specWord);
+        const anyRow = bridgeRow || rows.find((r) => r.getAttribute('data-word') !== specWord);
+        return {
+          specWord,
+          secondWord: anyRow ? anyRow.getAttribute('data-word') : null,
+          saveBefore: JSON.parse(localStorage.getItem('hsg_word_grid_save_v1') || '{}'),
+        };
+      });
+      t.expect(Boolean(revealed.specWord), `[${t.viewport}] Official Daily exposes Buried Specimen (${revealed.specWord})`);
+      t.expect(Boolean(revealed.secondWord), `[${t.viewport}] S11 Forensics reveals 3x Bridge / Vein word (${revealed.secondWord})`);
+      t.equal(revealed.saveBefore.career?.totalWords, 0, `[${t.viewport}] Career totalWords starts at 0`);
+      t.equal(Object.keys(revealed.saveBefore.specimens || {}).length, 0, `[${t.viewport}] Specimen Case starts empty`);
+
+      // 3. Click Practice YYYY-MM-DD Tray (#btn-assay-replay), claim revealed Specimen & 3x Bridge word
+      await t.page.click('#btn-assay-replay');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY' && window.__game.getState().isPracticeDaily === true);
+
+      const pracResult = await t.page.evaluate(({ specWord, secondWord }) => {
+        window.__game.act('typeWord', { word: specWord, submit: true });
+        window.__game.act('typeWord', { word: secondWord, submit: true });
+        const mid = window.__game.getState();
+        window.__game.act('finishRound', { immediateAssay: true });
+        for (let i = 0; i < 4; i++) window.__game.step(200);
+        window.__game.act('toggleAssayView', 'S10_ASSAY_BEAT1_2_SUMMARY');
+        return {
+          score: mid.score,
+          wordCount: mid.wordCount,
+          specBoxText: document.getElementById('assay-specimen-box')?.textContent || '',
+          saveAfter: JSON.parse(localStorage.getItem('hsg_word_grid_save_v1') || '{}'),
+        };
+      }, revealed);
+      t.expect(pracResult.score > 0 && pracResult.wordCount >= 2, `[${t.viewport}] Claimed words score in active Practice session (${pracResult.score} pts, ${pracResult.wordCount} words)`);
+      t.expect(/SESSION NOTE \(UNSAVED\)/i.test(pracResult.specBoxText), `[${t.viewport}] Practice Assay shows unsaved session note copy ("${pracResult.specBoxText}")`);
+      t.equal(pracResult.saveAfter.career?.totalWords, 0, `[${t.viewport}] Practice Daily leaves career.totalWords === 0`);
+      t.equal(pracResult.saveAfter.career?.longestWord, '', `[${t.viewport}] Practice Daily leaves career.longestWord empty`);
+      t.equal(pracResult.saveAfter.career?.bestBridgeScore, 0, `[${t.viewport}] Practice Daily leaves career.bestBridgeScore === 0`);
+      t.equal(Object.keys(pracResult.saveAfter.specimens || {}).length, 0, `[${t.viewport}] Practice Daily leaves persisted specimens empty`);
+
+      // 4. Open Specimen Case -> telemetry stays 0/28 Collected · 0 Field-Assayed
+      await t.page.evaluate(() => window.__game.act('openSpecimenCase'));
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S04_SPECIMEN_CASE');
+      const telemetry = await t.page.evaluate(() => document.getElementById('s04-telemetry')?.textContent?.trim() || '');
+      t.equal(telemetry, '0/28 Collected · 0 Field-Assayed', `[${t.viewport}] Specimen Case telemetry untouched after Practice Daily ("${telemetry}")`);
+    },
+  },
 ];

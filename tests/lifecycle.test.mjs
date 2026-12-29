@@ -462,13 +462,12 @@ export const tests = [
       await t.waitFrames(1);
 
       const saveBefore = await t.page.evaluate(() => JSON.parse(localStorage.getItem('hsg_word_grid_save_v1') || '{}'));
-      const specId = Object.keys(saveBefore.specimens || {})[0];
       t.equal(saveBefore.dailyInProgress?.remainingMs, 90000, 'Pre-reload checkpoint remainingMs === 90000');
       t.equal(saveBefore.dailyInProgress?.paused, true, 'Pre-reload checkpoint paused === true');
-      t.equal(saveBefore.career?.totalWords, 2, 'Pre-reload career.totalWords === 2');
-      t.equal(saveBefore.specimens?.[specId]?.count, 1, `Pre-reload specimen ${specId} count === 1`);
+      t.equal(saveBefore.career?.totalWords, 0, 'W6-S3-02: Pre-completion Official Daily defers career.totalWords');
+      t.equal(Object.keys(saveBefore.specimens || {}).length, 0, 'W6-S3-02: Pre-completion Official Daily defers Specimen seal');
 
-      // 2. Real page.reload() -> open S06 -> verify ZERO checkpoint wipe and ZERO stat double-count!
+      // 2. Real page.reload() -> open S06 -> verify ZERO checkpoint wipe and ZERO premature career/specimen writes!
       await t.page.reload({ waitUntil: 'domcontentloaded' });
       await waitDictReady(t);
       await t.page.click('#btn-daily-dig');
@@ -478,8 +477,8 @@ export const tests = [
       const saveAfterS06 = await t.page.evaluate(() => JSON.parse(localStorage.getItem('hsg_word_grid_save_v1') || '{}'));
       t.equal(saveAfterS06.dailyInProgress?.remainingMs, 90000, 'CD-WF1-13: S06 reload preserves remainingMs === 90000 (not 0)');
       t.equal(saveAfterS06.dailyInProgress?.paused, true, 'CD-WF1-13: S06 reload keeps paused === true');
-      t.equal(saveAfterS06.career?.totalWords, 2, 'S06 reload does NOT double-count career.totalWords');
-      t.equal(saveAfterS06.specimens?.[specId]?.count, 1, 'S06 reload does NOT double-count specimen count');
+      t.equal(saveAfterS06.career?.totalWords, 0, 'S06 reload keeps career deferred until Official completion');
+      t.equal(Object.keys(saveAfterS06.specimens || {}).length, 0, 'S06 reload keeps specimens deferred until Official completion');
 
       // 3. Back to Title -> CTA must STILL say "Resume Daily — 1:30" (NOT "0:00") -> re-open S06 -> Resume Dig cleanly!
       await t.page.click('#btn-s06-back');
@@ -496,6 +495,16 @@ export const tests = [
       t.equal(resumed.screen, 'S07_ACTIVE_PLAY', 'Resumed Official Daily Dig enters S07_ACTIVE_PLAY');
       t.equal(resumed.wordCount, 2, 'Both previously claimed words restored cleanly');
       t.expect(resumed.remainingMs >= 85000 && resumed.remainingMs <= 90000, `Resumed Daily clock stays at ~90s (got ${resumed.remainingMs}ms)`);
+
+      // 4. Finish resumed Official Daily Dig -> commits exactly 2 career words and 1 Field-Assayed specimen with zero double-count
+      await t.game('act', 'finishRound', { immediateAssay: true });
+      await stepMs(t, 400);
+      await t.waitFrames(2);
+      const saveAfterFinish = await t.page.evaluate(() => JSON.parse(localStorage.getItem('hsg_word_grid_save_v1') || '{}'));
+      const specId = Object.keys(saveAfterFinish.specimens || {})[0];
+      t.equal(saveAfterFinish.career?.totalWords, 2, 'Official Daily completion commits exact career.totalWords === 2');
+      t.equal(saveAfterFinish.specimens?.[specId]?.count, 1, `Official Daily completion commits specimen ${specId} count === 1`);
+      t.equal(saveAfterFinish.specimens?.[specId]?.seal, 'field_assayed', `Official Daily completion grants field_assayed seal to ${specId}`);
     },
   },
   {
