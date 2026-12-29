@@ -1245,11 +1245,15 @@ export function createUiController(o = {}) {
       const suf = nm.sufficient !== undefined ? Boolean(nm.sufficient) : (Boolean(nm.word) && (nm.wordPoints || 0) >= nm.pointsToNext);
       const grossTag = nm.isRivalMode ? ' (gross)' : '';
       const rivNote = nm.isRivalWord ? ', rival found' : '';
+      const isNearMiss = nm.pointsToNext <= Math.max(15, Math.round(snap.score * 0.25));
+      const gapLead = isNearMiss
+        ? `Just ${nm.pointsToNext} pts to ${nm.nextRankLabel}${grossTag}`
+        : `${nm.pointsToNext} pts to ${nm.nextRankLabel}${grossTag}`;
       txt('assay-nearmiss-text', nm.word
         ? (suf
-          ? `Just ${nm.pointsToNext} pts to ${nm.nextRankLabel}${grossTag} — ${nm.word} (+${nm.wordPoints}${rivNote}) reaches it`
-          : `Just ${nm.pointsToNext} pts to ${nm.nextRankLabel}${grossTag} — e.g. ${nm.word} (+${nm.wordPoints}${rivNote} leaves ${rem} more)`)
-        : `Just ${nm.pointsToNext} pts to ${nm.nextRankLabel}${grossTag} — inspect Near-Miss words`);
+          ? `${gapLead} — ${nm.word} (+${nm.wordPoints}${rivNote}) reaches it`
+          : `${gapLead} — e.g. ${nm.word} (+${nm.wordPoints}${rivNote} leaves ${rem} more)`)
+        : `${gapLead} — inspect Near-Miss words`);
       const nmIco = $('assay-nearmiss-ico') || $('btn-assay-nearmiss')?.querySelector?.('use');
       if (nmIco) {
         const cls = p.ruleset === 'classic';

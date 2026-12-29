@@ -426,12 +426,18 @@ export function computeAssayRankThresholds(cCommon, gridSize = 4, durationSec = 
   const ceiling = Math.max(0, Number(cCommon) || 0);
   const k = getAssayRankScaleK(gridSize, durationSec);
   const maxRatio = ASSAY_RANK_SCALE_K.maxCeilingRatio;
+  const topRatio = ASSAY_RANKS.length > 0 ? ASSAY_RANKS[ASSAY_RANKS.length - 1].ratio : 0;
+  const clampedTop = topRatio > 0 && topRatio * k > maxRatio;
+  const effectiveK = clampedTop ? maxRatio / topRatio : k;
   const thresholds = [];
   let prevPts = 0;
 
   for (let i = 0; i < ASSAY_RANKS.length; i++) {
     const r = ASSAY_RANKS[i];
-    const effectiveRatio = Math.min(r.ratio * k, maxRatio);
+    const effectiveRatio =
+      clampedTop && i === ASSAY_RANKS.length - 1
+        ? maxRatio
+        : Math.min(r.ratio * effectiveK, maxRatio);
     let points = ceiling > 0 ? Math.max(1, Math.round(ceiling * effectiveRatio)) : 0;
     if (ceiling > 0 && points < prevPts) points = prevPts;
     prevPts = points;
@@ -450,6 +456,7 @@ export function computeAssayRankThresholds(cCommon, gridSize = 4, durationSec = 
     gridSize,
     durationSec,
     k,
+    effectiveK,
     maxCeilingRatio: maxRatio,
     thresholds,
   };

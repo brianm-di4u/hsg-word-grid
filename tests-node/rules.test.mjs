@@ -1484,3 +1484,36 @@ test('W6-S3-03: AI Rival ladder is monotonic on Pure Classic, competitive vs Boo
   );
 });
 
+test('W6-S3-04: 4x4 300s proportionally scales lower Assay Rank tiers when Crown clamps at 0.95 so Motherlode-to-Crown width is >= 0.10 of C_common', () => {
+  const t4_300 = computeAssayRankThresholds(200, 4, 300);
+  const motherlode = t4_300.thresholds[4];
+  const crown = t4_300.thresholds[5];
+  assert.equal(motherlode.id, 'motherlode');
+  assert.equal(crown.id, 'crown');
+  assert.equal(crown.effectiveRatio, 0.95, 'Crown clamps at 0.95 of C_common');
+  assert.equal(crown.points, 190);
+  const bandWidth = crown.effectiveRatio - motherlode.effectiveRatio;
+  assert.ok(
+    bandWidth >= 0.1,
+    `4x4 300s Crown minus Motherlode ratio width (${bandWidth.toFixed(4)}) must be >= 0.10 of C_common`,
+  );
+  assert.ok(
+    crown.points - motherlode.points >= 20,
+    `4x4 300s Motherlode-to-Crown point span on C_common=200 (${crown.points - motherlode.points}) >= 20 pts`,
+  );
+  // Strictly ascending ratios across all 6 tiers with proportional spacing preserved
+  for (let i = 0; i < t4_300.thresholds.length - 1; i++) {
+    assert.ok(
+      t4_300.thresholds[i].effectiveRatio < t4_300.thresholds[i + 1].effectiveRatio,
+      `4x4 300s tier ${i} ratio < tier ${i + 1}`,
+    );
+  }
+  // Unclamped grids/durations remain exact ratio * k
+  const t4_180 = computeAssayRankThresholds(200, 4, 180);
+  assert.equal(t4_180.thresholds[4].effectiveRatio, 0.68);
+  assert.equal(t4_180.thresholds[5].effectiveRatio, 0.82);
+  const t5_300 = computeAssayRankThresholds(400, 5, 300);
+  assert.ok(Math.abs(t5_300.thresholds[5].effectiveRatio - 0.82 * 0.94) < 1e-9);
+});
+
+

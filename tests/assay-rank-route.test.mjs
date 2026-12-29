@@ -41,6 +41,7 @@ export const tests = [
       t.equal(summaryInfo.nmHidden, false, 'Near-miss button visible');
       t.equal(summaryInfo.nmWord, 'ARENAS', 'Suggested example is ARENAS');
       t.expect(/\+21.*29/i.test(summaryInfo.nmText), `Summary states ARENAS +21 leaves 29 ("${summaryInfo.nmText}")`);
+      t.expect(/^50 pts to Pebble\b/.test(summaryInfo.nmText) && !/^Just\b/i.test(summaryInfo.nmText), `W6-S3-04: 50-pt gap on 34-pt run omits "Just " ("${summaryInfo.nmText}")`);
 
       // Apply an incompatible cube filter (cell 0 = Qu) then return to Summary and click #btn-assay-nearmiss
       await t.page.evaluate(() => {

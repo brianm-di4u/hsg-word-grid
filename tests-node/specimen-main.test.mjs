@@ -2191,7 +2191,7 @@ test('W6-S2-02: State-aware Next-Dig routing honors CD-WF6-07 direct S07 Rival l
   ctrl.hooks.act('finishRound', { immediateAssay: true });
   assert.equal(doc.getElementById('btn-next-dig-label').textContent, 'Daily Dig', 'Unplayed Daily takes first priority after Solo 4x4');
   assert.equal(doc.getElementById('btn-assay-nearmiss').hasAttribute('hidden'), false, 'Sub-Crown round shows Near-Miss rank callout');
-  assert.match(doc.getElementById('assay-nearmiss-text').textContent, /Just \d+ pts to /);
+  assert.match(doc.getElementById('assay-nearmiss-text').textContent, /^\d+ pts to /);
 
   // 2. Assay All tab on rich board (>120 words) appends "Showing 120 of N words — Show All" button and expands on click
   ctrl.hooks.act('selectAssayTab', 'all');

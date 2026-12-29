@@ -1301,3 +1301,58 @@ test('Rival receipts stay visible through skip boundaries, ties, reduction and r
     }
   }
 });
+
+test('W6-S3-04: openAssay gates "Just " near-miss copy to pointsToNext <= max(15, round(score * 0.25))', () => {
+  const doc = makeFakeDom();
+  for (const id of [
+    'app', 'screen-workbench', 'assay-summary', 'assay-forensics', 'assay-s11-bar', 'assay-replay-bar',
+    'assay-next-dig', 'assay-heading', 'assay-total-score', 'assay-rank-crest', 'assay-mode-badge',
+    'btn-s10-inspect-label', 'btn-assay-replay-label', 'btn-copy-daily', 'assay-rank-fill', 'assay-rank-meta',
+    'assay-autobank-note', 'assay-best-note', 'btn-assay-nearmiss', 'assay-nearmiss-text', 'assay-rival-box',
+    'assay-specimen-box', 'btn-assay-open-case', 'assay-word-list', 'btn-assay-toggle', 'assay-s11-label',
+    'btn-nk08-clear', 'nk08-filter-text', 'assay-od1-pill', 'assay-od1-footer',
+  ]) doc.makeNode(id.startsWith('btn-') ? 'button' : 'div', id);
+  const ui = createUiController({ document: doc });
+
+  // 1. 24-pt run needing 59 pts to Pebble (59 > max(15, 6)=15) -> neutral '59 pts to Pebble' without 'Just'
+  ui.openAssay({
+    mode: 'rival',
+    rank: null,
+    score: 24,
+    nearMiss: { pointsToNext: 59, nextRankLabel: 'Pebble', word: 'ARENAS', wordPoints: 21, remainingAfter: 38, sufficient: false, isRivalMode: true },
+  });
+  const largeGapText = doc.getElementById('assay-nearmiss-text').textContent;
+  assert.ok(largeGapText.startsWith('59 pts to Pebble'), `24-pt run uses neutral lead ("${largeGapText}")`);
+  assert.equal(/\bJust\b/i.test(largeGapText), false, `24-pt run omits "Just" ("${largeGapText}")`);
+
+  // 2. 72-pt run needing 11 pts to Pebble (11 <= max(15, 18)=18) -> 'Just 11 pts to Pebble'
+  ui.openAssay({
+    mode: 'solo',
+    rank: null,
+    score: 72,
+    nearMiss: { pointsToNext: 11, nextRankLabel: 'Pebble', word: 'QUARTZ', wordPoints: 19, remainingAfter: 0, sufficient: true },
+  });
+  const closeGapText = doc.getElementById('assay-nearmiss-text').textContent;
+  assert.ok(closeGapText.startsWith('Just 11 pts to Pebble'), `72-pt run uses "Just 11 pts to Pebble" ("${closeGapText}")`);
+
+  // 3. Exact boundary at score=100 (threshold = max(15, 25) = 25): 25 -> 'Just', 26 -> neutral
+  ui.openAssay({
+    mode: 'solo',
+    rank: null,
+    score: 100,
+    nearMiss: { pointsToNext: 25, nextRankLabel: 'Quartz Seam', word: null },
+  });
+  assert.ok(doc.getElementById('assay-nearmiss-text').textContent.startsWith('Just 25 pts to Quartz Seam'));
+
+  ui.openAssay({
+    mode: 'solo',
+    rank: null,
+    score: 100,
+    nearMiss: { pointsToNext: 26, nextRankLabel: 'Quartz Seam', word: null },
+  });
+  assert.ok(doc.getElementById('assay-nearmiss-text').textContent.startsWith('26 pts to Quartz Seam'));
+  assert.equal(/\bJust\b/i.test(doc.getElementById('assay-nearmiss-text').textContent), false);
+
+  ui.destroy();
+});
+
