@@ -53,4 +53,58 @@ export const tests = [
       t.expect(/\bSolo\b/.test(rivalOnlyTxt) && /\bDaily\b/.test(rivalOnlyTxt) && /\bRelaxed\b/.test(rivalOnlyTxt), `[${t.viewport}] Rival-only profile clarifies Solo, Daily, Relaxed scope ("${rivalOnlyTxt}")`);
     },
   },
+  {
+    name: 'W6-S2-02: Next Dig card on 4x4 Solo Assay surfaces undefeated AI Rival after completed Daily and prior 5x5 and launches directly',
+    url: 'index.html?quality=25d&art=0',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      t.page.setDefaultTimeout(10000);
+      await t.page.waitForFunction(() => Boolean(window.__game?.getState().dictReady));
+      await t.page.evaluate(() => window.__game.act('freezeFx', true));
+
+      // 1. Complete today's Daily Dig and one 5x5 Solo round (0 AI Rival wins)
+      await t.page.evaluate(() => {
+        window.__game.act('startDaily', { ruleset: 'quartz', openSluice: true, skipVeil: true });
+      });
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY');
+      await t.page.evaluate(() => {
+        window.__game.act('finishRound', { immediateAssay: true });
+        for (let i = 0; i < 4; i++) window.__game.step(200);
+      });
+      await t.page.waitForFunction(() => /^S1[01]/.test(window.__game.getState().screen));
+
+      await t.page.evaluate(() => {
+        window.__game.act('startSolo', { gridSize: 5, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+        window.__game.act('finishRound', { immediateAssay: true });
+        for (let i = 0; i < 4; i++) window.__game.step(200);
+      });
+      await t.page.waitForFunction(() => /^S1[01]/.test(window.__game.getState().screen));
+
+      // 2. Complete a 4x4 Solo round and inspect #assay-next-dig
+      await t.page.evaluate(() => {
+        window.__game.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+        window.__game.act('finishRound', { immediateAssay: true });
+        for (let i = 0; i < 4; i++) window.__game.step(200);
+        window.__game.act('toggleAssayView', 'S10_ASSAY_BEAT1_2_SUMMARY');
+      });
+      await t.page.waitForFunction(() => !document.getElementById('assay-next-dig').hasAttribute('hidden'));
+
+      const card = await t.page.evaluate(() => ({
+        text: document.getElementById('next-dig-text')?.textContent?.trim() || '',
+        label: document.getElementById('btn-next-dig-label')?.textContent?.trim() || '',
+      }));
+      t.equal(card.label, 'Try Rivals', `[${t.viewport}] 4x4 Solo recommends Try Rivals instead of Try 5x5 (got "${card.label}")`);
+      t.expect(/Boone/i.test(card.text), `[${t.viewport}] Next Dig text names Tier 1 Caleb Boone ("${card.text}")`);
+
+      // 3. Clicking #btn-next-dig launches Caleb Boone directly into S07_ACTIVE_PLAY
+      await t.page.click('#btn-next-dig');
+      await t.page.waitForFunction(() => window.__game.getState().screen === 'S07_ACTIVE_PLAY');
+      const launched = await t.page.evaluate(() => {
+        const s = window.__game.getState();
+        return { screen: s.screen, mode: s.mode, rivalId: s.rivalId };
+      });
+      t.equal(launched.mode, 'rival', `[${t.viewport}] Next Dig launches rival mode`);
+      t.equal(launched.rivalId, 'boone', `[${t.viewport}] Next Dig launches Tier 1 Boone directly`);
+    },
+  },
 ];

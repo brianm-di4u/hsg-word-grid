@@ -3152,7 +3152,8 @@ export function createGameController(opts = {}) {
     const todayStr = getLocalDateString(nowMs);
     const dailySt = storage.getDailyStatus(todayStr);
     const dailyEligible = !dailySt.completed && !dailySt.isPracticeOnly && storage.canPersist();
-    const rivalRecs = storage.getState().rivals || {};
+    const sv = storage.getState();
+    const rivalRecs = sv.rivals || {};
     const curRivalIdx = RIVAL_IDS.indexOf(R.rivalId);
     const nextTierId = curRivalIdx >= 0 && curRivalIdx + 1 < RIVAL_IDS.length ? RIVAL_IDS[curRivalIdx + 1] : null;
     const nextUndefeatedRival = RIVAL_IDS.find((id) => !((rivalRecs[id]?.wins || 0) > 0)) || null;
@@ -3186,29 +3187,51 @@ export function createGameController(opts = {}) {
         action: () => openDailyFlow({ ruleset: R.ruleset }),
       };
     }
-    if (R.gridSize !== 5) {
-      return {
-        kind: 'try_5x5',
-        text: cls ? 'Explore 5×5 Pure Classic (4+ letters) for longer words.' : 'Explore 5×5 Big Vein (4+ letters) for deeper bridges.',
-        label: 'Try 5×5',
-        action: () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: R.ruleset }),
-      };
+    const hasTried5x5 = ['5x5_120s', '5x5_180s', '5x5_300s'].some(
+      (k) => (sv.solo_quartz?.[k]?.roundsPlayed || 0) > 0 || (sv.solo_classic?.[k]?.roundsPlayed || 0) > 0,
+    );
+    const hasPlayedRival = RIVAL_IDS.some(
+      (id) => ((rivalRecs[id]?.wins || 0) + (rivalRecs[id]?.losses || 0) + (rivalRecs[id]?.ties || 0)) > 0,
+    );
+    const hasPlayedRelaxed = (Number(sv.relaxed?.completedTrays) || 0) > 0;
+    const roundsDone = Math.max(0, Number(sv.onboarding?.roundsCompleted) || 0);
+
+    const mkTry5x5 = () => (R.gridSize !== 5 ? {
+      kind: 'try_5x5',
+      text: cls ? 'Explore 5×5 Pure Classic (4+ letters) for longer words.' : 'Explore 5×5 Big Vein (4+ letters) for deeper bridges.',
+      label: 'Try 5×5',
+      action: () => startMode({ mode: 'solo', gridSize: 5, durationSec: 180, ruleset: R.ruleset }),
+    } : null);
+    const mkTryRivals = () => (nextUndefeatedRival && !(R.mode === 'rival' && R.rivalId === nextUndefeatedRival) ? {
+      kind: 'try_rivals',
+      text: `Face Tier ${RIVALS[nextUndefeatedRival].tier} ${RIVALS[nextUndefeatedRival].name} in ${cls ? 'Pure Classic ' : ''}AI Rivals.`,
+      label: 'Try Rivals',
+      action: () => startMode({ mode: 'rival', rivalId: nextUndefeatedRival, gridSize: 4, durationSec: 180, ruleset: R.ruleset }),
+    } : null);
+    const mkRelaxed = () => (R.mode !== 'relaxed' ? {
+      kind: 'relaxed',
+      text: 'Unwind on an untimed Relaxed study tray with 3 Glints.',
+      label: 'Relaxed Tray',
+      action: () => startMode({ mode: 'relaxed', gridSize: R.gridSize, ruleset: R.ruleset }),
+    } : null);
+
+    let candidates;
+    if (!hasTried5x5 && roundsDone <= 2) {
+      candidates = [mkTry5x5, mkTryRivals, mkRelaxed];
+    } else if (hasTried5x5) {
+      candidates = [mkTryRivals, mkRelaxed, mkTry5x5];
+    } else if (!hasPlayedRival) {
+      candidates = [mkTryRivals, mkRelaxed, mkTry5x5];
+    } else if (!hasPlayedRelaxed) {
+      candidates = [mkRelaxed, mkTryRivals, mkTry5x5];
+    } else {
+      const rot = [mkTryRivals, mkRelaxed, mkTry5x5];
+      const shift = roundsDone % rot.length;
+      candidates = [...rot.slice(shift), ...rot.slice(0, shift)];
     }
-    if (nextUndefeatedRival && !(R.mode === 'rival' && R.rivalId === nextUndefeatedRival)) {
-      return {
-        kind: 'try_rivals',
-        text: `Face Tier ${RIVALS[nextUndefeatedRival].tier} ${RIVALS[nextUndefeatedRival].name} in ${cls ? 'Pure Classic ' : ''}AI Rivals.`,
-        label: 'Try Rivals',
-        action: () => startMode({ mode: 'rival', rivalId: nextUndefeatedRival, gridSize: 4, durationSec: 180, ruleset: R.ruleset }),
-      };
-    }
-    if (R.mode !== 'relaxed') {
-      return {
-        kind: 'relaxed',
-        text: 'Unwind on an untimed Relaxed study tray with 3 Glints.',
-        label: 'Relaxed Tray',
-        action: () => startMode({ mode: 'relaxed', gridSize: R.gridSize, ruleset: R.ruleset }),
-      };
+    for (const make of candidates) {
+      const model = make();
+      if (model) return model;
     }
     return {
       kind: 'try_rivals',

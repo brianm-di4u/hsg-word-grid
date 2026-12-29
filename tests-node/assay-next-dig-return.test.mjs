@@ -519,3 +519,78 @@ test('W5-P-N04 (qs-next-after-reference): Solo + Rival returns from Case & Looku
 
   ctrl.destroy();
 });
+
+test('W6-S2-02: Next Dig funnel surfaces undefeated AI Rivals and Relaxed Study for 4x4 players instead of trapping in Try 5x5', async () => {
+  const dict = await getDict();
+  const doc = makeMockDom();
+  const win = makeHostedWindow(1280, 800);
+  const storageBackend = makeMemoryStorage();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  try {
+    // 1. Complete today's Daily Dig + one 5x5 Solo round, with 0 AI Rival wins
+    ctrl.act('startDaily', { ruleset: 'quartz', openSluice: true, skipVeil: true });
+    ctrl.act('finishRound', { immediateAssay: true });
+    ctrl.step(400);
+
+    ctrl.act('startSolo', { gridSize: 5, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+    ctrl.act('finishRound', { immediateAssay: true });
+    ctrl.step(400);
+
+    // 2. Finish a 4x4 Solo round -> MUST recommend Tier 1 Caleb Boone (NOT repeat Try 5x5)
+    ctrl.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+    ctrl.act('finishRound', { immediateAssay: true });
+    ctrl.step(400);
+
+    assert.equal(doc.getElementById('assay-next-dig').hasAttribute('hidden'), false, 'Next Dig card visible on 4x4 Solo Assay');
+    assert.equal(doc.getElementById('btn-next-dig-label').textContent, 'Try Rivals', '4x4 Solo after prior 5x5 recommends Try Rivals instead of Try 5x5');
+    assert.match(doc.getElementById('next-dig-text').textContent, /Boone/i, 'Next Dig text recommends Tier 1 Caleb Boone');
+
+    // Clicking #btn-next-dig launches Boone directly into S07_ACTIVE_PLAY
+    doc.getElementById('btn-next-dig').click();
+    assert.equal(ctrl.getState().screen, 'S07_ACTIVE_PLAY', 'Clicking Try Rivals launches directly into S07_ACTIVE_PLAY');
+    assert.equal(ctrl.getState().mode, 'rival');
+    assert.equal(ctrl.getState().rivalId, 'boone');
+
+    // 3. Losing to Boone on 4x4 does NOT loop back to Try 5x5 or self-recommend Boone -> surfaces Relaxed Study
+    ctrl.act('finishRound', { immediateAssay: true });
+    for (let i = 0; i < 12; i++) ctrl.step(250);
+    assert.equal(doc.getElementById('btn-next-dig-label').textContent, 'Relaxed Tray', 'After 4x4 Boone loss with prior 5x5, Next Dig recommends Relaxed Tray');
+
+    // 4. 4x4-only player (never tried 5x5) playing repeated 4x4 rounds breaks out of Try 5x5 into Rivals & Relaxed
+    const doc2 = makeMockDom();
+    const win2 = makeHostedWindow(1280, 800);
+    const store2 = makeMemoryStorage();
+    const clk2 = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+    const ctrl2 = createGameController({
+      document: doc2, window: win2, clock: clk2,
+      dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+      storageBackend: store2, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+    });
+    try {
+      ctrl2.act('startDaily', { ruleset: 'quartz', openSluice: true, skipVeil: true });
+      ctrl2.act('finishRound', { immediateAssay: true });
+      ctrl2.step(400);
+      assert.equal(doc2.getElementById('btn-next-dig-label').textContent, 'Try 5×5', 'Initial 4x4 Daily completion introduces Try 5x5');
+
+      // 2nd & 3rd 4x4 Solo rounds without touching 5x5 -> breaks out to Try Rivals
+      ctrl2.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+      ctrl2.act('finishRound', { immediateAssay: true });
+      ctrl2.step(400);
+      ctrl2.act('startSolo', { gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+      ctrl2.act('finishRound', { immediateAssay: true });
+      ctrl2.step(400);
+      assert.equal(doc2.getElementById('btn-next-dig-label').textContent, 'Try Rivals', 'Repeated 4x4-only play breaks out of Try 5x5 loop into Try Rivals');
+    } finally {
+      ctrl2.destroy();
+    }
+  } finally {
+    ctrl.destroy();
+  }
+});
+
