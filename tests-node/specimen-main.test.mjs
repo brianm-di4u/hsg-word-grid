@@ -2709,3 +2709,50 @@ test('A temporary tray uses the empty hint, leaving the score, timer and first i
     ctrl.destroy();
   }
 });
+
+test('W6-S1-06: Field Record empty Personal Bests copy uses plain thematic language naming Solo, Daily, Relaxed, Glowing Quartz & Pure Classic with zero jargon', () => {
+  for (const label of ['fresh save', 'rival-only save']) {
+    const doc = makeMockDocument();
+    const telemetry = doc.createElement('p');
+    telemetry.id = 's04-telemetry';
+    const recBtn = doc.createElement('button');
+    recBtn.id = 'btn-field-record-toggle';
+    const recPanel = doc.createElement('div');
+    recPanel.id = 'field-record-panel';
+    recPanel.setAttribute('hidden', '');
+    const tabList = doc.createElement('div');
+    tabList.id = 's04-tray-tabs';
+    const caseBody = doc.createElement('div');
+    caseBody.id = 'specimen-case-body';
+    doc.body.appendChild(telemetry);
+    doc.body.appendChild(recBtn);
+    doc.body.appendChild(recPanel);
+    doc.body.appendChild(tabList);
+    doc.body.appendChild(caseBody);
+
+    const save = createDefaultSave();
+    if (label === 'rival-only save') {
+      save.rivals.boone = { wins: 1, losses: 0, ties: 0, bestMargin: 14 };
+    }
+    const ctrl = createSpecimenCaseController({
+      document: doc,
+      specimensData: SPECIMENS_JSON,
+      getSaveState: () => save,
+    });
+    ctrl.bindDom();
+    ctrl.render({ recordExpanded: true });
+
+    const emptyEl = recPanel.querySelectorAll('.fr-empty')[0];
+    assert.ok(emptyEl, `${label}: renders .fr-empty paragraph under Personal Bests`);
+    const txt = emptyEl.textContent.trim();
+    assert.equal(/\bsegregated\b/i.test(txt), false, `${label}: must not contain 'segregated' (got "${txt}")`);
+    assert.match(txt, /\bSolo\b/, `${label}: names Solo ("${txt}")`);
+    assert.match(txt, /\bDaily\b/, `${label}: names Daily ("${txt}")`);
+    assert.match(txt, /\bRelaxed\b/, `${label}: names Relaxed ("${txt}")`);
+    assert.match(txt, /Glowing Quartz/, `${label}: names Glowing Quartz ("${txt}")`);
+    assert.match(txt, /Pure Classic/, `${label}: names Pure Classic ("${txt}")`);
+    assert.match(txt, /personal bests/i, `${label}: names personal bests ("${txt}")`);
+    ctrl.destroy();
+  }
+});
+

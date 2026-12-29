@@ -245,7 +245,7 @@ export function createSpecimenCaseController(o = {}) {
 
     const bSec = mk('div', 'field-record__section');
     bSec.appendChild(mk('h3', 'field-record__title', 'Personal Bests'));
-    if (!m.bests.length) bSec.appendChild(mk('p', 'fr-empty', 'Complete a dig to record segregated personal bests here.'));
+    if (!m.bests.length) bSec.appendChild(mk('p', 'fr-empty', 'Complete a Solo, Daily, or Relaxed dig to log separate Glowing Quartz and Pure Classic personal bests here.'));
     else {
       const bl = mk('div', 'fr-best-list');
       for (const b of m.bests) { const row = mk('div', 'fr-best-row'); row.appendChild(mk('span', 'fr-best-row__grp', `${b.group} · ${b.label}`)); row.appendChild(mk('span', 'fr-best-row__val', `${b.scoreText} (${b.detailText})`)); bl.appendChild(row); }
