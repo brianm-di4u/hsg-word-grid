@@ -537,6 +537,9 @@ export function createLayoutHudController(o = {}) {
       hide('screen-title', n !== S.S02_TITLE_BENCH);
       hide('screen-workbench', !wb);
     }
+    const isRel = $('app')?.getAttribute?.('data-mode') === 'relaxed';
+    const desktopTimed = !isRel && lay.vpClass === 'D';
+    const activeOrExpiry = n === S.S07_ACTIVE_PLAY || n === S.S09_EXPIRY_AUTO_COMMIT;
     const vis = [
       ['veil-prestart', n === S.S06_PRE_START_VEILED], ['veil-paused', n === S.S08_PAUSED_VEILED],
       ['pause-rail', n === S.S08_PAUSED_VEILED], ['expiry-banner', n === S.S09_EXPIRY_AUTO_COMMIT],
@@ -544,13 +547,17 @@ export function createLayoutHudController(o = {}) {
       ['assay-forensics', n === S.S11_ASSAY_BEAT3_FORENSICS],
       ['assay-s11-bar', n === S.S11_ASSAY_BEAT3_FORENSICS || (n === S.S10_ASSAY_BEAT1_2_SUMMARY && (lay.vpClass === 'B' || lay.vpClass === 'D'))],
       ['assay-replay-bar', n === S.S10_ASSAY_BEAT1_2_SUMMARY || n === S.S11_ASSAY_BEAT3_FORENSICS],
-      ['desktop-ledger', n === S.S07_ACTIVE_PLAY && lay.vpClass === 'D'],
-      ['hud-hourglass-card', n === S.S07_ACTIVE_PLAY && lay.vpClass === 'D' && $('app')?.getAttribute?.('data-mode') !== 'relaxed'],
+      ['desktop-ledger', activeOrExpiry && lay.vpClass === 'D'],
+      ['hud-hourglass-card', activeOrExpiry && desktopTimed],
       ['sheet-backdrop', sh], ['sheet-modes', n === S.S03_MODE_RIVAL_DRAWER],
       ['sheet-specimens', n === S.S04_SPECIMEN_CASE], ['sheet-settings', n === S.S05_RULES_AND_SETTINGS],
       ['sheet-about', n === S.S12_ABOUT_PROVENANCE], ['sheet-wordcheck', n === S.S13_WORD_CHECK],
     ];
     for (const [id, show] of vis) hide(id, !show);
+    if (activeOrExpiry) {
+      hide('hud-timer-box', isRel || desktopTimed);
+      hide('slot-1', desktopTimed);
+    }
     if (!sh && n !== S.S10_ASSAY_BEAT1_2_SUMMARY && n !== S.S11_ASSAY_BEAT3_FORENSICS) nextDig = null;
     syncNextDigDom();
     syncAssaySummaryScrollCue();
@@ -644,9 +651,11 @@ export function createLayoutHudController(o = {}) {
 
   function updateHudSlots(st = {}) {
     const m = st.mode || 'solo', rs = st.ruleset === 'classic' ? 'classic' : 'quartz', rel = m === 'relaxed';
+    const desktopTimed = !rel && lay.vpClass === 'D';
     atr('app', 'data-mode', m); atr('app', 'data-ruleset', rs);
-    hide('hud-timer-box', rel); hide('btn-finish-assay', !rel);
-    hide('hud-hourglass-card', rel || cur !== S.S07_ACTIVE_PLAY || lay.vpClass !== 'D');
+    hide('hud-timer-box', rel || desktopTimed); hide('btn-finish-assay', !rel);
+    hide('slot-1', desktopTimed);
+    hide('hud-hourglass-card', rel || (cur !== S.S07_ACTIVE_PLAY && cur !== S.S09_EXPIRY_AUTO_COMMIT) || lay.vpClass !== 'D');
     if (!rel) {
       const remMs = st.remainingMs ?? 180000;
       const totMs = Math.max(1000, Number(st.totalDurationMs) || 180000);
