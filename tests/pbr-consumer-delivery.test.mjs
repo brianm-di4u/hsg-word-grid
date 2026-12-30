@@ -107,6 +107,7 @@ export const tests = [
       await t.shot('w3-s4-04-compact-core-mobile');
 
       // 2. Widen to desktop (1280x800): ONLY the 8 missing prop maps decode & upload; core maps are REUSED (0 duplicate uploads!)
+      pbrRequests.length = 0;
       await t.page.setViewportSize({ width: 1280, height: 800 });
       await t.waitFrames(4);
       await t.page.waitForFunction(() => {
@@ -170,7 +171,7 @@ export const tests = [
       await t.page.waitForFunction(() => {
         const rs = window.__game?.getRenderStats?.();
         return rs && rs.renderer === 'webgl3d' && rs.pbrLiveBoundCount === 18;
-      }, { timeout: WAIT_TIMEOUT });
+      }, null, { timeout: t.gpu ? WAIT_TIMEOUT : 60000 });
       await t.waitFrames(2);
       const qUltra = await t.game('getRenderStats');
       t.equal(qUltra.pbrCatalogCount, 18, '[quality-cycle Ultra] catalog === 18');
