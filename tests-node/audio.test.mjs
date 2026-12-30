@@ -1317,3 +1317,27 @@ test('W6-S5-06: all 5 stringed folk voices add restrained (-18 dB) 3ms bandpass 
     }
   }
 });
+
+test('W6-S5-02: reject_too_short broadens 420-850 Hz mid-band cedar body (Q 1.8-2.4) and trace_peel lifts release clarity with zero buzzers', () => {
+  const cShort = makeMockAudioContext();
+  const gShort = createAudioGraph(cShort, { sfxVolume: 0.85, musicVolume: 0.55, seed: 7 });
+  const resShort = playCueOnGraph(cShort, gShort, 'reject_too_short', 1.0, { seed: 7 });
+  assert.ok(resShort.gain >= 0.30, `reject_too_short gain telemetry lifted (${resShort.gain} >= 0.30)`);
+  const midBps = cShort.created.filters.filter(
+    (f) => f.type === 'bandpass' && f.frequency.value >= 420 && f.frequency.value <= 850 && f.Q.value >= 1.8 && f.Q.value <= 2.4,
+  );
+  assert.ok(midBps.length >= 2, `reject_too_short mounts >=2 broad 420-850 Hz Q 1.8-2.4 bandpass cedar taps (got ${midBps.length})`);
+  for (const osc of cShort.created.oscillators) {
+    assert.ok(osc.type !== 'square' && osc.type !== 'sawtooth', `reject_too_short never uses ${osc.type} buzzer`);
+    const onsetHz = osc.frequency.events[0]?.v ?? osc.frequency.value;
+    assert.ok(onsetHz >= 220, `reject_too_short body onset stays above 185 Hz phone roll-off (${onsetHz.toFixed(1)} Hz)`);
+  }
+
+  const cPeel = makeMockAudioContext();
+  const gPeel = createAudioGraph(cPeel, { sfxVolume: 0.85, musicVolume: 0.55, seed: 7 });
+  const resPeel = playCueOnGraph(cPeel, gPeel, 'trace_peel', 1.0, { seed: 7, step: 3 });
+  assert.ok(resPeel.gain >= 0.28, `trace_peel gain lifted above 0.17 baseline (${resPeel.gain} >= 0.28)`);
+  const peelLpf = cPeel.created.filters.find((f) => f.type === 'lowpass' && f.frequency.value >= 1950);
+  assert.ok(peelLpf, 'trace_peel opens LPF to >= 2 kHz band for clear phone-speaker release');
+});
+

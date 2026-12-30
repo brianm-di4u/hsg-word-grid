@@ -1427,5 +1427,80 @@ test('W6-P-N02: S11 selected Assay rows render status-neutral inspection caret i
   assert.match(mainJs, /setAttribute\('data-marker', 'inspect-caret'\)/, 'main.js tags S11 row marker with data-marker="inspect-caret"');
 });
 
+test('W6-S5-03 (CD-WF6-26): desktop timed play hides redundant #hud-timer-box/#slot-1, keeps #hud-hourglass-card sole timepiece & preserves Relaxed #btn-finish-assay', () => {
+  assert.match(CSS, /\.hg-svg--compact,#hud-timer-box,\.bench-root:not\(\[data-mode="relaxed"\]\) #slot-1\{display:none\}/, 'Desktop CSS hides #hud-timer-box and timed #slot-1 while preserving Relaxed #slot-1');
+  assert.match(CSS, /\.bench-root:is\(\[data-screen\^="S07"\],\[data-screen\^="S09"\]\) \.workbench-rail\{display:flex\}/, 'Desktop rail stays visible across S07 and S09 without layout shift');
 
+  const doc = makeFakeDom();
+  for (const id of [
+    'app', 'screen-boot', 'screen-title', 'screen-workbench', 'slot-1', 'hud-timer-box', 'hud-timer-val',
+    'hud-lastlight-ico', 'btn-finish-assay', 'btn-finish-assay-label', 'hud-score-val', 'hud-words-badge',
+    'hud-specimen-count', 'hud-rank-fill', 'hud-rank-delta', 'hud-hourglass-card', 'hud-hourglass-time',
+    'hud-hourglass-label', 'hud-hourglass-pct', 'desktop-ledger',
+  ]) doc.makeNode(id.startsWith('btn-') ? 'button' : 'div', id);
 
+  const ui = createUiController({ document: doc });
+  ui.layoutHud.applyViewportLayout({ vw: 1280, dvh: 800, gridSize: 4 });
+  ui.layoutHud.setScreen(SCREENS.S07_ACTIVE_PLAY);
+  ui.layoutHud.updateHudSlots({ mode: 'solo', ruleset: 'quartz', remainingMs: 120000, totalDurationMs: 180000, isLastLight: false });
+  assert.equal(doc.getElementById('hud-timer-box').hasAttribute('hidden'), true, 'Desktop timed hides #hud-timer-box');
+  assert.equal(doc.getElementById('slot-1').hasAttribute('hidden'), true, 'Desktop timed hides #slot-1 to reclaim rail height');
+  assert.equal(doc.getElementById('hud-hourglass-card').hasAttribute('hidden'), false, 'Desktop timed keeps #hud-hourglass-card visible');
+  assert.equal(doc.getElementById('hud-hourglass-time').textContent, '2:00', 'Desktop hourglass displays 2:00');
+  assert.equal(doc.getElementById('hud-timer-val').textContent, '2:00', 'Hidden #hud-timer-val stays synchronized');
+
+  // Relaxed mode on desktop shows #slot-1 and #btn-finish-assay, hides hourglass card & timer box
+  ui.layoutHud.updateHudSlots({ mode: 'relaxed', ruleset: 'quartz', wordCount: 2, harvestPct: 10 });
+  assert.equal(doc.getElementById('slot-1').hasAttribute('hidden'), false, 'Desktop Relaxed shows #slot-1');
+  assert.equal(doc.getElementById('btn-finish-assay').hasAttribute('hidden'), false, 'Desktop Relaxed shows #btn-finish-assay');
+  assert.equal(doc.getElementById('hud-timer-box').hasAttribute('hidden'), true, 'Desktop Relaxed hides #hud-timer-box');
+  assert.equal(doc.getElementById('hud-hourglass-card').hasAttribute('hidden'), true, 'Desktop Relaxed hides #hud-hourglass-card');
+
+  // Resizing to mobile timed restores #hud-timer-box and hides #hud-hourglass-card
+  ui.layoutHud.applyViewportLayout({ vw: 390, dvh: 844, gridSize: 4 });
+  ui.layoutHud.updateHudSlots({ mode: 'solo', ruleset: 'quartz', remainingMs: 90000, totalDurationMs: 180000, isLastLight: false });
+  assert.equal(doc.getElementById('slot-1').hasAttribute('hidden'), false, 'Mobile timed shows #slot-1');
+  assert.equal(doc.getElementById('hud-timer-box').hasAttribute('hidden'), false, 'Mobile timed shows #hud-timer-box');
+  assert.equal(doc.getElementById('hud-hourglass-card').hasAttribute('hidden'), true, 'Mobile timed hides desktop #hud-hourglass-card');
+  ui.destroy();
+});
+
+test('W6-S2-03: Pause Options mounts Cube Letter Orientation radiogroup synced live and Pause Rules explains engraved base-lines', () => {
+  const optStart = HTML.indexOf('id="ppanel-options"');
+  const ruleStart = HTML.indexOf('id="ppanel-rules"', optStart);
+  const ruleEnd = HTML.indexOf('id="assay-summary"', ruleStart);
+  const pauseOptionsHtml = HTML.slice(optStart, ruleStart);
+  const pauseRulesHtml = HTML.slice(ruleStart, ruleEnd);
+
+  assert.ok(pauseOptionsHtml.includes('id="pause-orient-group"'), '#ppanel-options mounts #pause-orient-group');
+  assert.ok(pauseOptionsHtml.includes('id="pause-orient-auto"') && pauseOptionsHtml.includes('id="pause-orient-aligned"') && pauseOptionsHtml.includes('id="pause-orient-random"'), '#ppanel-options mounts Auto/Aligned/Random radio buttons');
+  assert.ok(pauseOptionsHtml.includes('id="pause-orient-hint"'), '#ppanel-options mounts #pause-orient-hint status line');
+  assert.match(pauseRulesHtml, /base-line/i, '#ppanel-rules explains engraved base-lines on rotated trays');
+  assert.match(pauseRulesHtml, /M, W, N, and Z/, '#ppanel-rules cites ambiguous letters M, W, N, and Z');
+
+  const doc = makeFakeDom();
+  for (const id of ['s03-orient-group', 's03-orient-hint', 'pause-orient-group', 'pause-orient-hint']) {
+    doc.makeNode('div', id);
+  }
+  const pGrp = doc.getElementById('pause-orient-group');
+  for (const v of ['auto', 'aligned', 'random']) {
+    const b = doc.makeNode('button', `pause-orient-${v}`);
+    b.setAttribute('role', 'radio');
+    b.setAttribute('data-orient-val', v);
+    b.setAttribute('aria-checked', v === 'auto' ? 'true' : 'false');
+    pGrp.appendChild(b);
+  }
+  const ui = createUiController({ document: doc });
+  ui.setCubeOrientationSetting('aligned', { mode: 'solo', rivalId: null });
+  assert.equal(doc.getElementById('pause-orient-aligned').getAttribute('aria-checked'), 'true', 'pause-orient-aligned checked');
+  assert.equal(doc.getElementById('pause-orient-auto').getAttribute('aria-checked'), 'false', 'pause-orient-auto unchecked');
+  assert.match(doc.getElementById('pause-orient-hint').textContent, /stay upright/i, '#pause-orient-hint updates for Aligned');
+  ui.setCubeOrientationSetting('auto', { mode: 'rival', rivalId: 'holloway' });
+  assert.match(doc.getElementById('pause-orient-hint').textContent, /rotated cubes vs Nora/i, '#pause-orient-hint reflects active rival context');
+  ui.destroy();
+});
+
+test('W6-S5-04: desktop Mode Drawer adds bottom breathing room on #sheet-modes .sheet__body to prevent #s03-orient-hint descender clipping', () => {
+  assert.match(CSS, /#sheet-modes \.sheet__body\{gap:6px;padding:4px 5px 10px\}/, 'Desktop #sheet-modes .sheet__body reserves 10px bottom breathing padding');
+  assert.match(CSS, /#sheet-modes \.setup-block\{gap:3px\}/, 'Desktop #sheet-modes tightens setup-block gap cleanly');
+});
