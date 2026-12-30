@@ -183,3 +183,109 @@ test('W2-S5-10: src/js/art.js dynamically injects vendor/font-heading.css post-p
   assert.equal(headlessArt.isBootSettled(), true);
   headlessArt.destroy();
 });
+
+test('W5-B04 / W6-S6-01: main.css defines cross-OS Linux/Android serif fallback rules alongside Georgia metrics', () => {
+  const mainCss = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'main.css'), 'utf8');
+  assert.ok(mainCss.includes('local("Noto Serif Bold")'), 'QSHeadingFallback includes Noto Serif Bold for Linux/Android/ChromeOS');
+  assert.ok(mainCss.includes('local("Droid Serif Bold")'), 'QSHeadingFallback includes Droid Serif Bold for Android');
+  assert.ok(mainCss.includes('local("Liberation Serif Bold")'), 'fallback stack includes calibrated Liberation Serif Bold');
+  assert.ok(mainCss.includes('local("DejaVu Serif Bold")'), 'fallback stack includes calibrated DejaVu Serif Bold');
+  assert.ok(mainCss.includes('font-family:"QSHeadingFallbackLib"'), 'defines Liberation Serif calibrated fallback family');
+  assert.ok(mainCss.includes('font-family:"QSHeadingFallbackDejaVu"'), 'defines DejaVu Serif calibrated fallback family');
+});
+
+test('W5-B04 / W6-S6-02: src/js/prepaint.js hydrates #btn-continue-game synchronously for resumable saves and safely no-ops for OD1/blocked/empty storage', async () => {
+  const { default: vm } = await import('node:vm');
+  const srcHtml = fs.readFileSync(path.join(ROOT, 'src', 'index.html'), 'utf8');
+  assert.ok(srcHtml.includes('<script src="js/prepaint.js"></script>'), 'src/index.html wires prepaint.js immediately after #screen-title');
+  const code = fs.readFileSync(path.join(ROOT, 'src', 'js', 'prepaint.js'), 'utf8');
+
+  const runPrepaint = (storageImpl) => {
+    const btnAttrs = new Map([['hidden', '']]);
+    const scrClasses = new Set();
+    const dailyClasses = new Set();
+    const metaEl = { textContent: '' };
+    const els = {
+      'btn-continue-game': {
+        removeAttribute(k) { btnAttrs.delete(k); },
+        hasAttribute(k) { return btnAttrs.has(k); },
+      },
+      'screen-title': {
+        classList: {
+          add(c) { scrClasses.add(c); },
+          contains(c) { return scrClasses.has(c); },
+        },
+      },
+      'continue-cta-meta': metaEl,
+      'btn-daily-dig': {
+        classList: {
+          add(c) { dailyClasses.add(c); },
+          contains(c) { return dailyClasses.has(c); },
+        },
+      },
+    };
+    const sandbox = {
+      localStorage: storageImpl,
+      document: { getElementById: (id) => els[id] || null },
+      Date,
+      JSON,
+      Array,
+      Number,
+      String,
+      Boolean,
+      Math,
+    };
+    vm.runInNewContext(code, sandbox);
+    return {
+      btnHidden: btnAttrs.has('hidden'),
+      hasContinueClass: scrClasses.has('has-continue-btn'),
+      metaText: metaEl.textContent,
+      dailyCoHero: dailyClasses.has('is-co-hero'),
+    };
+  };
+
+  // 1. Active resumable Solo run -> reveals #btn-continue-game & .has-continue-btn & populates meta
+  const activeSave = JSON.stringify({
+    schemaVersion: 1,
+    onboarding: { roundsCompleted: 2 },
+    activeRun: {
+      mode: 'solo',
+      gridSize: 4,
+      faces: Array(16).fill('A'),
+      remainingMs: 120000,
+      paused: true,
+      lastSavedEpochMs: Date.now(),
+      foundWords: ['QUARTZ'],
+    },
+  });
+  const r1 = runPrepaint({ getItem: () => activeSave });
+  assert.equal(r1.btnHidden, false, 'active Solo run removes hidden on #btn-continue-game');
+  assert.equal(r1.hasContinueClass, true, 'active Solo run adds .has-continue-btn');
+  assert.equal(r1.metaText, '4×4 Solo · 2:00 left', 'active Solo run pre-populates exact continue meta');
+  assert.equal(r1.dailyCoHero, true, 'Visit 2+ pre-applies .is-co-hero on #btn-daily-dig');
+
+  // 2. Owner Decision 1 newer schemaVersion > 1 -> stays hidden
+  const od1Save = JSON.stringify({ schemaVersion: 99, activeRun: { mode: 'solo', gridSize: 4, faces: Array(16).fill('A'), remainingMs: 120000 } });
+  const r2 = runPrepaint({ getItem: () => od1Save });
+  assert.equal(r2.btnHidden, true, 'OD1 schemaVersion > 1 keeps #btn-continue-game hidden');
+  assert.equal(r2.hasContinueClass, false, 'OD1 schemaVersion > 1 omits .has-continue-btn');
+
+  // 3. Blocked storage throwing SecurityError -> zero errors, stays hidden
+  const r3 = runPrepaint({ getItem() { throw new Error('SecurityError'); } });
+  assert.equal(r3.btnHidden, true, 'blocked storage safely keeps #btn-continue-game hidden');
+  assert.equal(r3.hasContinueClass, false, 'blocked storage safely omits .has-continue-btn');
+
+  // 4. Corrupt JSON -> zero errors, stays hidden
+  const r4 = runPrepaint({ getItem: () => '{bad json' });
+  assert.equal(r4.btnHidden, true, 'corrupt JSON safely keeps #btn-continue-game hidden');
+});
+
+test('W5-B04 / W6-S6-03: src/js/main.js demand-gates assets/meshes-data.js and keeps late load recovery alive past 1500ms timeout', () => {
+  const mainJs = fs.readFileSync(path.join(ROOT, 'src', 'js', 'main.js'), 'utf8');
+  const bootTail = mainJs.slice(mainJs.indexOf('art.loadBootArt()'));
+  assert.equal(/^  ensureMeshesDataLoaded\(\);$/m.test(bootTail), false, 'boot must not unconditionally call ensureMeshesDataLoaded()');
+  assert.ok(bootTail.includes("fallbackReason === 'meshes-not-loaded'"), 'boot guards ensureMeshesDataLoaded() behind meshes-not-loaded');
+  assert.ok(mainJs.includes('const onTimeout = () =>'), 'separates timeout settlement from script load listener');
+  assert.ok(mainJs.includes('tryLateUpgrade();'), 'script load listener always attempts late 3D upgrade even after timeout');
+});
+
