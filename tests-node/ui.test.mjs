@@ -1415,4 +1415,17 @@ test('W6-P-N01: S10 pins #btn-s10-inspect outside scrollable #assay-summary in #
   ui.destroy();
 });
 
+test('W6-P-N02: S11 selected Assay rows render status-neutral inspection caret instead of checkbox-checkmark across standard and forced-colors', () => {
+  assert.equal(/:is\(\.rival-card\[aria-checked="true"\],\.assay-word-row\[aria-current="true"\]\)\s+\.choice-mark/.test(CSS), false, 'Assay rows no longer share .rival-card checkbox-checkmark rule');
+  assert.match(CSS, /\.rival-card\[aria-checked="true"\] \.choice-mark\{[^}]*background:var\(--bd1\)/, 'Rival picker retains checked radio mark');
+  assert.match(CSS, /\.assay-word-row \.choice-mark\{[^}]*border:0;[^}]*background:transparent/, 'Assay row marker strips checkbox border and teal fill');
+  assert.match(CSS, /\.assay-word-row \.choice-mark::after\{[^}]*transform:none;/, 'Assay row marker removes 45deg checkmark rotation');
+  assert.match(CSS, /\.assay-word-row\[aria-current="true"\] \.choice-mark::after\{content:"\\25B8"\}/, 'Assay row marker renders right-pointing triangle caret glyph');
+  assert.match(CSS, /@media \(forced-colors: active\)[\s\S]*\.assay-word-row\[aria-current="true"\] \.choice-mark\{border:0;background:transparent;color:HighlightText\}/, 'Forced-colors keeps borderless HighlightText inspection caret');
+  const mainJs = fs.readFileSync(path.join(ROOT, 'src/js/main.js'), 'utf8');
+  assert.match(mainJs, /choice-mark choice-mark--inspect/, 'main.js tags S11 row marker with .choice-mark--inspect');
+  assert.match(mainJs, /setAttribute\('data-marker', 'inspect-caret'\)/, 'main.js tags S11 row marker with data-marker="inspect-caret"');
+});
+
+
 

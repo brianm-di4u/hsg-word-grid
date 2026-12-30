@@ -240,5 +240,96 @@ export const tests = [
       t.equal(afterClick.actionsHidden, true, `${t.viewport}: #assay-s10-actions hides on S11`);
     },
   },
+  {
+    name: 'W6-P-N02: S11 selected Missed/Buried rows render status-neutral inspection caret (zero teal checkbox-checkmark) across standard, high-contrast & forced-colors',
+    url: 'index.html?quality=25d&art=0',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      t.page.setDefaultTimeout(12000);
+      await waitReady(t);
+      const isDesktop = t.viewport === 'desktop';
+      if (isDesktop) await t.page.setViewportSize({ width: 1280, height: 800 });
+      else await t.page.setViewportSize({ width: 390, height: 844 });
+      await t.waitFrames(2);
+
+      // Finish 4x4 Solo round with 0 claimed words so every word is Missed / Buried Specimen
+      await t.page.evaluate((faces) => {
+        __game.act('setForcedBoard', { faces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180, seed: 42 });
+        __game.act('finishRound', { immediateAssay: true });
+        for (let i = 0; i < 6; i++) __game.step(200);
+        __game.act('toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
+        __game.act('selectAssayTab', 'finds');
+        __game.act('selectAssayWord', 'TONIC');
+      }, FACES_3SPEC);
+      await t.waitFrames(2);
+
+      const inspectCurrentRow = async (modeLabel) => t.page.evaluate((lbl) => {
+        const cur = document.querySelector('.assay-word-row[aria-current="true"]');
+        const other = document.querySelector('.assay-word-row:not([aria-current="true"])');
+        const mark = cur?.querySelector('.choice-mark');
+        const oMark = other?.querySelector('.choice-mark');
+        const mCs = mark ? getComputedStyle(mark) : null;
+        const aCs = mark ? getComputedStyle(mark, '::after') : null;
+        return {
+          lbl,
+          word: cur?.getAttribute('data-word') || '',
+          status: cur?.getAttribute('data-status') || '',
+          markerAttr: mark?.getAttribute('data-marker') || '',
+          markVis: mCs?.visibility || '',
+          otherVis: oMark ? getComputedStyle(oMark).visibility : 'hidden',
+          markBorderTopW: parseFloat(mCs?.borderTopWidth || '0'),
+          markBg: mCs?.backgroundColor || '',
+          afterContent: aCs?.content || '',
+          afterWidth: parseFloat(aCs?.width || '0'),
+          afterHeight: parseFloat(aCs?.height || '0'),
+          afterTransform: aCs?.transform || '',
+          afterBorderRightW: parseFloat(aCs?.borderRightWidth || '0'),
+          afterBorderBottomW: parseFloat(aCs?.borderBottomWidth || '0'),
+          afterClipPath: aCs?.clipPath || '',
+          rowBorderL: cur ? parseFloat(getComputedStyle(cur).borderLeftWidth || '0') : 0,
+        };
+      }, modeLabel);
+
+      const assertCaret = (r) => {
+        t.equal(r.status, 'missed', `[${t.viewport} ${r.lbl}] selected row ${r.word} is unclaimed (missed/buried)`);
+        t.equal(r.markerAttr, 'inspect-caret', `[${t.viewport} ${r.lbl}] marker tagged data-marker="inspect-caret"`);
+        t.equal(r.markVis, 'visible', `[${t.viewport} ${r.lbl}] current row inspection caret visible`);
+        t.equal(r.otherVis, 'hidden', `[${t.viewport} ${r.lbl}] unselected row inspection caret hidden`);
+        t.equal(r.markBorderTopW, 0, `[${t.viewport} ${r.lbl}] zero checkbox border around caret`);
+        t.equal(r.markBg, 'rgba(0, 0, 0, 0)', `[${t.viewport} ${r.lbl}] zero filled teal checkbox background (got ${r.markBg})`);
+        t.expect(r.afterContent !== 'none' && r.afterWidth >= 8 && r.afterHeight >= 8, `[${t.viewport} ${r.lbl}] visible caret geometry (${r.afterWidth}x${r.afterHeight})`);
+        t.equal(r.afterTransform, 'none', `[${t.viewport} ${r.lbl}] zero rotated 45deg checkmark transform`);
+        t.equal(r.afterBorderRightW, 0, `[${t.viewport} ${r.lbl}] zero checkmark border-right`);
+        t.equal(r.afterBorderBottomW, 0, `[${t.viewport} ${r.lbl}] zero checkmark border-bottom`);
+        t.expect(r.afterContent.includes('▸'), `[${t.viewport} ${r.lbl}] renders right-pointing triangle caret glyph (got ${r.afterContent})`);
+        t.expect(r.rowBorderL >= 5, `[${t.viewport} ${r.lbl}] retains non-color 6px solid leading border (${r.rowBorderL}px)`);
+      };
+
+      // 1. Standard mode (Buried Specimen TONIC)
+      assertCaret(await inspectCurrentRow('standard-buried'));
+
+      // Switch to All tab and select a plain missed non-specimen word too
+      await t.page.evaluate(() => {
+        __game.act('selectAssayTab', 'all');
+        const plain = [...document.querySelectorAll('.assay-word-row[data-status="missed"]:not(.assay-word-row--specimen-buried)')][0];
+        if (plain) plain.click();
+      });
+      await t.waitFrames(2);
+      assertCaret(await inspectCurrentRow('standard-missed'));
+
+      // 2. High-Contrast Chrome
+      await t.game('act', 'setContrast', 'high');
+      await t.waitFrames(1);
+      assertCaret(await inspectCurrentRow('high-contrast'));
+      await t.game('act', 'setContrast', 'standard');
+
+      // 3. Windows forced-colors: active
+      await t.page.emulateMedia({ forcedColors: 'active' });
+      await t.waitFrames(2);
+      assertCaret(await inspectCurrentRow('forced-colors'));
+      await t.page.emulateMedia({ forcedColors: 'none' });
+    },
+  },
 ];
+
 

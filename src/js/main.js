@@ -3651,7 +3651,7 @@ export function createGameController(opts = {}) {
       btn.setAttribute('data-word', it.word); btn.setAttribute('data-status', it.status);
       if (it.word === R.assayWord) btn.setAttribute('aria-current', 'true');
       const lead = doc.createElement('span'); lead.className = 'assay-word-row__lead';
-      const mark = doc.createElement('span'); mark.className = 'choice-mark'; mark.setAttribute('aria-hidden', 'true');
+      const mark = doc.createElement('span'); mark.className = 'choice-mark choice-mark--inspect'; mark.setAttribute('data-marker', 'inspect-caret'); mark.setAttribute('aria-hidden', 'true');
       const ws = doc.createElement('span'); ws.className = 'assay-word-row__word';
       ws.textContent = isClaimedSpec && isEarnedSpec ? `✦ ${it.word}` : it.word;
       lead.appendChild(mark); lead.appendChild(ws);
