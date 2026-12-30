@@ -40,6 +40,8 @@ import {
   assignCubeInclusions,
   verifyRotationNoOverlap,
   computeCubeMicroAnatomy,
+  compute25DTumbleSideFace,
+  resolveTrayVeinBadgeCubePx,
   segmentsCross,
   createTrayRenderer,
 } from '../src/js/render.js';
@@ -1113,3 +1115,173 @@ test('W6-S4-06: 2.5D fallback embeds valid Cycles alpha WebP prop sprites & comp
   assert.equal(sharedLog.shadowBlurWrites, 0);
   renderer.destroy();
 });
+
+test('W6-S4-02: 2.5D mid-tumble side flanks fit strictly inside octagon chamfered flat-edge span with NW 2-band shading and 0 detached flat bars', () => {
+  // Below threshold returns null
+  assert.equal(
+    compute25DTumbleSideFace({ cx: 100, cy: 100, drawW: 80, drawH: 80, cellWidth: 80, cellHeight: 80, outerCut: 0.11, sinFlip: 0.04, flipAxis: 'x' }),
+    null,
+  );
+
+  for (const flipAxis of ['x', 'y']) {
+    for (const sinFlip of [-0.92, -0.48, 0.48, 0.92]) {
+      for (const state of ['idle', 'vein_2x', 'bridge_3x', 'assay_dim']) {
+        const cx = 140;
+        const cy = 180;
+        const drawW = flipAxis === 'x' ? 42 : 92;
+        const drawH = flipAxis === 'y' ? 42 : 92;
+        const cellWidth = 92;
+        const cellHeight = 92;
+        const outerCut = 0.11;
+        const flank = compute25DTumbleSideFace({
+          cx,
+          cy,
+          drawW,
+          drawH,
+          cellWidth,
+          cellHeight,
+          outerCut,
+          sinFlip,
+          flipAxis,
+          state,
+        });
+        assert.ok(flank, `flank computed for axis=${flipAxis} sin=${sinFlip} state=${state}`);
+        const maxAllowedDepth = Math.min(cellWidth, cellHeight) * 0.14 * Math.abs(sinFlip);
+        assert.ok(
+          flank.slabDepth <= maxAllowedDepth + 1e-6,
+          `slabDepth ${flank.slabDepth} <= ${maxAllowedDepth}`,
+        );
+        assert.notEqual(flank.nearFill, '#DAE5E9', 'zero legacy flat #DAE5E9 fill');
+        assert.notEqual(flank.nearFill, '#C7D6DC', 'zero legacy flat #C7D6DC fill');
+        assert.notEqual(flank.nearFill, flank.farFill, '2-band directional shading uses distinct near/far tones');
+        assert.ok(typeof flank.strokeColor === 'string' && flank.strokeColor.startsWith('#'), 'flank has mineral contour stroke');
+
+        // Every vertex stays strictly inside the octagon's chamfered flat-edge span (0 protruding corners!)
+        if (flipAxis === 'x') {
+          const maxHalfH = drawH * (0.5 - outerCut);
+          for (const pt of flank.outerVerts) {
+            assert.ok(
+              Math.abs(pt.y - cy) <= maxHalfH + 1e-6,
+              `x-flip vertex y=${pt.y} stays within chamfered flat-edge span [${cy - maxHalfH}, ${cy + maxHalfH}]`,
+            );
+          }
+          // Outer corners taper strictly inside near corners
+          assert.ok(flank.outerVerts[1].y > flank.outerVerts[0].y, 'outer top corner chamfers inward');
+          assert.ok(flank.outerVerts[2].y < flank.outerVerts[3].y, 'outer bottom corner chamfers inward');
+        } else {
+          const maxHalfW = drawW * (0.5 - outerCut);
+          for (const pt of flank.outerVerts) {
+            assert.ok(
+              Math.abs(pt.x - cx) <= maxHalfW + 1e-6,
+              `y-flip vertex x=${pt.x} stays within chamfered flat-edge span [${cx - maxHalfW}, ${cx + maxHalfW}]`,
+            );
+          }
+          assert.ok(flank.outerVerts[1].x > flank.outerVerts[0].x, 'outer left corner chamfers inward');
+          assert.ok(flank.outerVerts[2].x < flank.outerVerts[3].x, 'outer right corner chamfers inward');
+        }
+      }
+    }
+  }
+
+  // Live mock-canvas mid-tumble draw emits zero legacy #DAE5E9 / #C7D6DC fills and zero shadowBlur
+  const sharedLog = { shadowBlurWrites: 0, highSmoothingWrites: 0, drawImages: 0, compositeOps: new Set(), texts: [] };
+  const { createCanvas } = makeMockCanvasFactory(sharedLog);
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+  const mainCanvas = createCanvas(960, 800);
+  const renderer = createTrayRenderer({
+    canvas: mainCanvas,
+    createCanvas,
+    clock,
+    width: 960,
+    height: 800,
+    outerPx: 500,
+    gridSize: 4,
+    dpr: 1,
+    faces: ['Qu', 'A', 'R', 'T', 'S', 'E', 'Z', 'O', 'P', 'I', 'N', 'E', 'C', 'L', 'A', 'S'],
+    veinIndices: [1, 10],
+    seed: 42,
+  });
+  renderer.startTumble({ seed: 42 });
+  mainCanvas._ctx.ops.length = 0;
+  renderer.step(280);
+  renderer.renderFrame();
+  const legacyFlatFills = mainCanvas._ctx.ops.filter(
+    (o) => o.op === 'fill' && (o.fillStyle === '#DAE5E9' || o.fillStyle === '#C7D6DC'),
+  );
+  assert.equal(legacyFlatFills.length, 0, 'live 2.5D mid-tumble frame draws 0 legacy flat #DAE5E9/#C7D6DC bars');
+  assert.equal(sharedLog.shadowBlurWrites, 0);
+  renderer.destroy();
+});
+
+test('W6-S4-04: 2.5D Vein badges stay format-uniform per tray across foreshortened rows and all 90-deg rotations (mobile 4x4 & desktop 4x4)', () => {
+  // Mobile 390x844 4x4 tray (366x366 play canvas) straddles veinFullLabelMinCubePx=68 between back row (~65.86px) and row 2 (~73.76px)
+  const mobileLay = computeTrayLayout({ width: 366, height: 366, outerPx: 366, gridSize: 4, dpr: 2, playTray: true });
+  const mobileRects = projectCellRects25D(mobileLay, 0);
+  const backRowSz = mobileRects[1].size;
+  const midRowSz = mobileRects[10].size;
+  const uniformMobileS = resolveTrayVeinBadgeCubePx(mobileLay);
+  assert.ok(backRowSz < MICRO_ANATOMY.veinFullLabelMinCubePx, `mobile 4x4 back row (${backRowSz}) < 68px`);
+  assert.ok(midRowSz >= MICRO_ANATOMY.veinFullLabelMinCubePx, `mobile 4x4 row 2 (${midRowSz}) >= 68px`);
+  assert.equal(uniformMobileS, Math.min(mobileLay.cubeSize, mobileLay.projectedMinCubePx));
+
+  // Micro-anatomy with tray-uniform veinBadgeCubeSize produces identical label & 0 underline overlap on both rows
+  for (const isBridge of [false, true]) {
+    const mBack = computeCubeMicroAnatomy(backRowSz, {
+      ruleset: 'quartz', hasVein: true, isBridge, isAssay: false, dpr: 2,
+      drawW: mobileRects[1].width, drawH: mobileRects[1].height,
+      showUnderline: true, glyphAngleDeg: 180, veinBadgeCubeSize: uniformMobileS,
+    });
+    const mMid = computeCubeMicroAnatomy(midRowSz, {
+      ruleset: 'quartz', hasVein: true, isBridge, isAssay: false, dpr: 2,
+      drawW: mobileRects[10].width, drawH: mobileRects[10].height,
+      showUnderline: true, glyphAngleDeg: 180, veinBadgeCubeSize: uniformMobileS,
+    });
+    assert.equal(mBack.veinPill.label, mMid.veinPill.label, `row 0 & row 2 badges match (isBridge=${isBridge})`);
+    assert.equal(mBack.veinPill.label, isBridge ? '◇3' : '◇2');
+    assert.equal(mBack.underlineOverlap, false, 'back-row underline clears compact Vein badge');
+    assert.equal(mMid.underlineOverlap, false, 'mid-row underline clears compact Vein badge');
+  }
+
+  // Live mock-canvas renderer across all 4 rotations on mobile 4x4 (compact uniform) and desktop 4x4 (full uniform)
+  const cases = [
+    { label: 'mobile-4x4', width: 366, height: 366, outerPx: 366, dpr: 2, playTray: true, expRest: '◇2', expBridge: '◇3' },
+    { label: 'desktop-4x4', width: 960, height: 800, outerPx: 500, dpr: 1, playTray: true, expRest: '◇ 2x', expBridge: '◇—◇ 3x' },
+  ];
+  for (const c of cases) {
+    const sharedLog = { shadowBlurWrites: 0, highSmoothingWrites: 0, drawImages: 0, compositeOps: new Set(), texts: [] };
+    const { createCanvas } = makeMockCanvasFactory(sharedLog);
+    const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+    const mainCanvas = createCanvas(c.width, c.height);
+    const renderer = createTrayRenderer({
+      canvas: mainCanvas,
+      createCanvas,
+      clock,
+      width: c.width,
+      height: c.height,
+      outerPx: c.outerPx,
+      gridSize: 4,
+      dpr: c.dpr,
+      playTray: c.playTray,
+      faces: ['Qu', 'A', 'R', 'T', 'S', 'E', 'Z', 'O', 'P', 'I', 'N', 'E', 'C', 'L', 'A', 'S'],
+      veinIndices: [1, 10], // row 0 and row 2
+      seed: 42,
+    });
+    for (const rot of [0, 1, 2, 3]) {
+      renderer.setState({ rotation: rot, tracePath: [] });
+      renderer.renderFrame();
+      const restBadges = renderer.getRenderStats().lastFrameVeinBadges;
+      assert.equal(restBadges.length, 2, `[${c.label} rot=${rot}] 2 rest badges`);
+      assert.equal(restBadges[0].label, c.expRest, `[${c.label} rot=${rot}] rest badge 0 === ${c.expRest}`);
+      assert.equal(restBadges[1].label, c.expRest, `[${c.label} rot=${rot}] rest badge 1 === ${c.expRest}`);
+
+      renderer.setState({ rotation: rot, tracePath: [10, 5, 1, 2] });
+      renderer.renderFrame();
+      const brBadges = renderer.getRenderStats().lastFrameVeinBadges;
+      assert.equal(brBadges.length, 2, `[${c.label} rot=${rot}] 2 bridge badges`);
+      assert.equal(brBadges[0].label, c.expBridge, `[${c.label} rot=${rot}] bridge badge 0 === ${c.expBridge}`);
+      assert.equal(brBadges[1].label, c.expBridge, `[${c.label} rot=${rot}] bridge badge 1 === ${c.expBridge}`);
+    }
+    renderer.destroy();
+  }
+});
+

@@ -678,3 +678,25 @@ test('W6-S6-04 / W6-S6-12: classic-script assets/art-data.js parity & file:// un
   assert.equal(artDefer.isIdle(), true, 'isIdle() becomes true once deferred PBR maps settle');
   artDefer.destroy();
 });
+
+test('W6-S4-07: journal-cover-albedo uses blind-tooled border & spine-side quartz emblem (zero cover text sliced at desktop split rail) with byte-identical art-data mirror', () => {
+  const bakeSrc = fs.readFileSync(path.join(ROOT, 'art-src/blender/bake_pbr.py'), 'utf8');
+  assert.ok(bakeSrc.includes('def compose_journal_cover_albedo'), 'bake_pbr.py exports compose_journal_cover_albedo');
+  assert.equal(/draw_word\(\s*['"]OUACHITA['"]/.test(bakeSrc), false, 'bake_pbr.py no longer stamps edge-bisected OUACHITA cover text');
+  assert.equal(/draw_word\(\s*['"]FIELD ASSAY['"]/.test(bakeSrc), false, 'bake_pbr.py no longer stamps edge-bisected FIELD ASSAY cover text');
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, MANIFEST_REL), 'utf8'));
+  const entry = manifest.pbrFiles.find((f) => f.id === 'journal-cover-albedo');
+  assert.ok(entry, 'manifest.pbrFiles indexes journal-cover-albedo');
+  const webpPath = path.join(ROOT, 'assets', entry.file);
+  const webpBuf = fs.readFileSync(webpPath);
+  assert.equal(webpBuf.subarray(0, 4).toString('ascii'), 'RIFF', 'journal-cover-albedo.webp RIFF header');
+  assert.equal(webpBuf.subarray(8, 12).toString('ascii'), 'WEBP', 'journal-cover-albedo.webp WEBP magic');
+  assert.ok(webpBuf.length <= entry.maxBytes, `journal-cover-albedo.webp (${webpBuf.length} B) <= ${entry.maxBytes} B`);
+  assert.equal(webpBuf.length, entry.bytes, 'manifest bytes match disk WebP');
+
+  const artDataRaw = fs.readFileSync(path.join(ROOT, ART_DATA_REL), 'utf8');
+  const parity = compareArtMirror(path.join(ROOT, 'assets'), manifest, artDataRaw);
+  assert.equal(parity.ok, true, `assets/art-data.js byte-identical parity (${parity.errors.join('; ')})`);
+});
+
