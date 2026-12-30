@@ -1254,6 +1254,15 @@ function compute25DVeinPillDims(S, isAssay, veinMarker) {
   return { width, height, strad: 0 };
 }
 
+// W6-S4-04 (W6-S2-04, W6-S3-07): Single tray-uniform projected cube metric for Vein badge format
+// resolution across all foreshortened 2.5D rows and 0/90/180/270-degree rotations.
+export function resolveTrayVeinBadgeCubePx(layout) {
+  if (!layout) return 72;
+  const base = Number(layout.cubeSize) || 72;
+  const minProj = Number(layout.projectedMinCubePx);
+  return Number.isFinite(minProj) && minProj > 0 ? Math.min(base, minProj) : base;
+}
+
 // W3-S2-06 & W3-S1-03: Single-source 2.5D Canvas orientation base-line sizing by projected output & DPR.
 // Snaps to device pixels for a >= 7:1 unblended core, suppresses micro-deboss strictly below 68px,
 // and keeps the full rotated bar strictly clear of glyphs, ◇3/◇2 vein pills, and step badges across all 4 rotations.
@@ -1262,6 +1271,9 @@ export function compute25DUnderlineLayout(baseDim, opts = {}) {
   const drawH = Math.max(S, Number(opts.drawH) || S);
   const isAssay = Boolean(opts.isAssay);
   const dpr = Math.max(1, Number(opts.dpr) || 1);
+  const veinBadgeS = Number.isFinite(Number(opts.veinBadgeCubeSize)) && Number(opts.veinBadgeCubeSize) > 0
+    ? Number(opts.veinBadgeCubeSize)
+    : S;
   const microDeboss = !isAssay && opts.microDeboss !== false && S >= KINEMATICS.microDebossMinCubePx;
   const compactAssay = isAssay && S < MICRO_ANATOMY.compactAssayMaxCubePx;
   const minCssBarH = Math.max(2.6, 3.0 / dpr);
@@ -1277,7 +1289,7 @@ export function compute25DUnderlineLayout(baseDim, opts = {}) {
       ruleset: opts.ruleset || 'quartz',
       hasVein: true,
       isBridge: Boolean(opts.isBridge),
-      cubeSize: S,
+      cubeSize: veinBadgeS,
       isAssay,
     });
     const vpDims = compute25DVeinPillDims(S, isAssay, veinMarker);
@@ -1299,6 +1311,9 @@ export function compute25DUnderlineLayout(baseDim, opts = {}) {
 
 export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
   const S = Math.max(24, Number(cubeSize) || 58);
+  const veinBadgeS = Number.isFinite(Number(opts.veinBadgeCubeSize)) && Number(opts.veinBadgeCubeSize) > 0
+    ? Math.max(24, Number(opts.veinBadgeCubeSize))
+    : S;
   const drawW = Math.max(S, Number(opts.drawW) || S);
   const drawH = Math.max(S, Number(opts.drawH) || S);
   const dpr = Math.max(1, Number(opts.dpr) || 1);
@@ -1321,6 +1336,7 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
     isBridge,
     ruleset: opts.ruleset,
     microDeboss: opts.microDeboss,
+    veinBadgeCubeSize: veinBadgeS,
   });
 
   let glyphW;
@@ -1354,7 +1370,7 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
     ruleset: opts.ruleset,
     hasVein,
     isBridge,
-    cubeSize: S,
+    cubeSize: veinBadgeS,
     isAssay,
   });
   let veinPill = null;
@@ -1371,6 +1387,7 @@ export function computeCubeMicroAnatomy(cubeSize, opts = {}) {
       bottom: y + vpDims.height,
       straddlePx: vpDims.strad,
       label: veinMarker.label,
+      compact: veinMarker.compact,
       isBridge: veinMarker.isBridge,
       multiplier: veinMarker.multiplier,
     };
@@ -2043,9 +2060,9 @@ function drawOnQuartzSignals(ctx, cx, cy, drawW, drawH, thetaRad, opts, recordCo
 function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale, cornerAlpha, opts) {
   const {
     isAssay, isQu, hasVein, isBridge, stepNum, stepTotal, stepOutDir, isSpecimenPath,
-    dividerPx, ruleset, dpr, showUnderline, glyphAngleDeg, highContrast,
+    dividerPx, ruleset, dpr, showUnderline, glyphAngleDeg, highContrast, veinBadgeCubeSize,
   } = opts;
-  if (!hasVein && stepNum == null) return;
+  if (!hasVein && stepNum == null) return null;
 
   const projectedCubePx = Math.min(layoutCubeSize, drawW, drawH);
   const micro = computeCubeMicroAnatomy(projectedCubePx, {
@@ -2064,6 +2081,7 @@ function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale
     showUnderline: Boolean(showUnderline),
     glyphAngleDeg: glyphAngleDeg || 0,
     highContrast: Boolean(highContrast),
+    veinBadgeCubeSize,
   });
 
   const s = gridScale || 1;
@@ -2202,6 +2220,7 @@ function drawCornerRigPills(ctx, cx, cy, drawW, drawH, layoutCubeSize, gridScale
   }
 
   ctx.restore();
+  return micro.veinPill || null;
 }
 
 // ── Z-Layer 5: Stationary CellSocket Concentric Dual-Ring Focus (RC-02) ──────
@@ -4648,6 +4667,7 @@ export function createTrayRenderer(options = {}) {
     lastFrameRouteOverlay: resolveActiveRouteOverlay({ veiled: false }),
     lastFrameMotePasses: 0,
     lastFrameOnQuartzColors: [],
+    lastFrameVeinBadges: [],
     lastFrameVeinGleamPeak: 0,
     lastFrameVeinGleamCells: {},
   };
@@ -4807,6 +4827,7 @@ export function createTrayRenderer(options = {}) {
       ? (tumblePose.angleDeg * Math.PI) / 180
       : continuousCubeAngleRad(logicalIdx, trayRot, thetaRad, board.orientationMode, board.cubeOrientations);
     const showUnderline = needsOrientationUnderline(face, board.orientationMode);
+    const trayVeinBadgeCubeSize = resolveTrayVeinBadgeCubePx(layout);
 
     if (gCanvas && faceVisible) {
       if (fastScaleX > 0 && !tumblePose && typeof ctx.setTransform === 'function') {
@@ -4821,6 +4842,7 @@ export function createTrayRenderer(options = {}) {
               isBridge: Boolean(veinCtx && veinCtx.isBridge),
               ruleset: board.ruleset,
               microDeboss: layout.microDebossEnabled,
+              veinBadgeCubeSize: trayVeinBadgeCubeSize,
             })
           : null;
         if (!isRotating && absRad < 1e-5 && !ul) {
@@ -4914,6 +4936,7 @@ export function createTrayRenderer(options = {}) {
               isBridge: Boolean(veinCtx && veinCtx.isBridge),
               ruleset: board.ruleset,
               microDeboss: layout.microDebossEnabled,
+              veinBadgeCubeSize: trayVeinBadgeCubeSize,
             })
           : null;
         const gLift = ul ? ul.glyphLift : 0;
@@ -5166,6 +5189,7 @@ export function createTrayRenderer(options = {}) {
       });
       stats.lastFrameVeilRotation = veilRot;
       stats.lastFrameOnQuartzColors = [];
+      stats.lastFrameVeinBadges = [];
       stats.lastFrameVeinGleamPeak = 0;
       stats.lastFrameVeinGleamCells = {};
       stats.ghostTraceVisible = false;
@@ -5889,7 +5913,9 @@ export function createTrayRenderer(options = {}) {
     const cornerAlpha = tumble.active
       ? clamp((tumble.elapsedMs - tumble.durationMs * 0.72) / (tumble.durationMs * 0.25), 0, 1)
       : (frame.cornerRigAlpha != null ? frame.cornerRigAlpha : 1);
+    const frameVeinBadges = [];
     if (cornerAlpha > 0.02) {
+      const trayVeinCubePx = resolveTrayVeinBadgeCubePx(layout);
       for (let k = 0; k < drawOrder.length; k++) {
         const i = drawOrder[k];
         const hasVein = board.ruleset !== 'classic' && veinSet.has(i);
@@ -5913,7 +5939,7 @@ export function createTrayRenderer(options = {}) {
             stepOutDir = { ux: dx / len, uy: dy / len };
           }
         }
-        drawCornerRigPills(ctx, drawn.cubeDrawX, drawn.cubeDrawY, drawn.drawW, drawn.drawH, layout.cubeSize, gridScale, cornerAlpha, {
+        const renderedVeinPill = drawCornerRigPills(ctx, drawn.cubeDrawX, drawn.cubeDrawY, drawn.drawW, drawn.drawH, layout.cubeSize, gridScale, cornerAlpha, {
           ruleset: board.ruleset,
           isAssay,
           isQu: normalizeFace(board.faces[i] || 'A') === 'Qu',
@@ -5928,9 +5954,19 @@ export function createTrayRenderer(options = {}) {
           showUnderline: drawn.showUnderline,
           glyphAngleDeg: ((drawn.glyphRad || 0) * 180) / Math.PI,
           highContrast: viewState.highContrast,
+          veinBadgeCubeSize: trayVeinCubePx,
         });
+        if (renderedVeinPill) {
+          frameVeinBadges.push({
+            logicalIndex: i,
+            label: renderedVeinPill.label,
+            compact: Boolean(renderedVeinPill.compact),
+            isBridge: Boolean(renderedVeinPill.isBridge),
+          });
+        }
       }
     }
+    stats.lastFrameVeinBadges = frameVeinBadges;
 
     // Z-Layer 5: Stationary CellSocket Concentric Dual-Ring Keyboard Focus (RC-02)
     if (!tumble.active && viewState.focusedVisualIndex >= 0 && viewState.focusedVisualIndex < cellCount && Math.abs(thetaRad) < 1e-5) {
@@ -6411,6 +6447,7 @@ export function createTrayRenderer(options = {}) {
       propsVisible: propLayout.propsVisible,
       propScaleMetrics: propLayout,
       lastFrameOnQuartzColors: [...stats.lastFrameOnQuartzColors],
+      lastFrameVeinBadges: stats.lastFrameVeinBadges.map((b) => ({ ...b })),
       lastFrameVeinGleamPeak: stats.lastFrameVeinGleamPeak,
       lastFrameVeinGleamCells: { ...stats.lastFrameVeinGleamCells },
       microDebossEnabled: layout.microDebossEnabled,
