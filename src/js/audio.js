@@ -1268,12 +1268,12 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.26, pan: 0 };
   }
 
-  // 4. trace_peel (descending cedar-quartz release tap, LPF 1.8 kHz, -3 dB)
+  // 4. trace_peel (descending cedar-quartz release tap, LPF 2.2 kHz, mid-band audible on phone speakers)
   if (id === 'trace_peel') {
     const idx = Math.max(0, Math.min(TRACE_PENTATONIC_MIDI.length - 1, (Number(opts.step) || 2) - 1));
     const j = jitter(rng, 10);
-    tone(midiToHz(TRACE_PENTATONIC_MIDI[idx]) * j.f, t, 2, 28 * j.dec, 18, 0.17 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.10 }, null, 1800 * j.flt);
-    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.17, pan };
+    tone(midiToHz(TRACE_PENTATONIC_MIDI[idx]) * j.f, t, 2, 28 * j.dec, 18, 0.33 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.10 }, null, 2200 * j.flt);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.33, pan };
   }
 
   // 5. trace_clear (Escape dry cedar brush 240-700 Hz BP, 75ms)
@@ -1360,13 +1360,13 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.26, pan: 0 };
   }
 
-  // 12. reject_too_short (soft muted cedar wood tap: dual modes 185 Hz Q=3.5 + 420 Hz Q=4.0, D=32ms, -6 dB)
+  // 12. reject_too_short (mid-band cedar wood tap: 420-850 Hz body Q=2.0 + 760 Hz knock Q=2.2 + 240->175 Hz cedar resonance)
   if (id === 'reject_too_short') {
     const j = jitter(rng, 18);
-    noiseHit(t, 1.5, 32 * j.dec, 22, 0.28 * j.g, 'bandpass', 185 * j.flt, 3.5, { bus: 'gameplay', wetSend: 0.08 }, null, j.off);
-    noiseHit(t, 1.5, 28 * j.dec, 18, 0.22 * j.g, 'bandpass', 420 * j.flt, 4.0, { bus: 'gameplay', wetSend: 0.08 }, null, j.off + 0.1);
-    tone(185 * j.f, t, 1.5, 30 * j.dec, 20, 0.14 * j.g, 'sine', { bus: 'gameplay', wetSend: 0.08 }, 155);
-    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.22, pan: 0 };
+    noiseHit(t, 1.5, 32 * j.dec, 20, 0.72 * j.g, 'bandpass', 560 * j.flt, 2.0, { bus: 'gameplay', wetSend: 0.08 }, 450 * j.flt, j.off);
+    noiseHit(t, 1.0, 22 * j.dec, 14, 0.48 * j.g, 'bandpass', 760 * j.flt, 2.2, { bus: 'gameplay', wetSend: 0.08 }, null, j.off + 0.1);
+    tone(240 * j.f, t, 1.5, 30 * j.dec, 20, 0.36 * j.g, 'triangle', { bus: 'gameplay', wetSend: 0.08 }, 175 * j.f, 920 * j.flt);
+    return { bus: 'sfxGameplayBus', pitchRatio: j.f, gain: 0.36, pan: 0 };
   }
 
   // 13. reject_already_claimed (crisp 68ms descending double-quartz knock: 1120+2480 -> 980+2190 Hz)
