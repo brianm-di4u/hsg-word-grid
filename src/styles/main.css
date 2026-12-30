@@ -1,4 +1,5 @@
 @font-face{font-family:"QSHeadingFallback";font-style:normal;font-weight:700;src:local("Georgia Bold"),local("Georgia-Bold"),local("Georgia"),local("Noto Serif Bold"),local("Noto Serif"),local("Droid Serif Bold"),local("Droid Serif");size-adjust:102.2%;ascent-override:94%;descent-override:24.5%;line-gap-override:0%}
+@font-face{font-family:"QSHeadingFallbackGeo";font-style:normal;font-weight:700;src:local("Georgia Bold"),local("Georgia-Bold"),local("Georgia");size-adjust:100.8%;ascent-override:95.3%;descent-override:24.8%;line-gap-override:0%}
 @font-face{font-family:"QSHeadingFallbackLib";font-style:normal;font-weight:700;src:local("Liberation Serif Bold"),local("Liberation Serif"),local("Times New Roman Bold"),local("Times New Roman"),local("Caladea Bold"),local("FreeSerif Bold");size-adjust:119.8%;ascent-override:80.2%;descent-override:20.9%;line-gap-override:0%}
 @font-face{font-family:"QSHeadingFallbackDejaVu";font-style:normal;font-weight:700;src:local("DejaVu Serif Bold"),local("DejaVu Serif"),local("Nimbus Roman Bold");size-adjust:94.1%;ascent-override:102.1%;descent-override:26.6%;line-gap-override:0%}
 :root{
@@ -8,7 +9,7 @@
 --br1:#7A6646;--br2:#8C7652;--ink:#EDEAE2;--ink0:#F4F6F5;--ink2:#BFC7B0;
 --canc:#ADB3A8;--inkd:#A5B09B;--bd1:#4CE3D0;--bd:#BFC7B0;--sl:#2A9D8F;--och:#F0B24A;
 --fo:#FFFFFF;--fi:#2B2A27;--ui-scale:1;--mo-rail-dir:1;--tray-size:336px;
---f-hd:"Arvo","QSHeadingFallback","QSHeadingFallbackLib","QSHeadingFallbackDejaVu",Georgia,"Noto Serif","Liberation Serif","DejaVu Serif",serif;--f-ui:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+--f-hd:"Arvo","QSHeadingFallback","QSHeadingFallbackLib","QSHeadingFallbackDejaVu","QSHeadingFallbackGeo",Georgia,"Noto Serif","Liberation Serif","DejaVu Serif",serif;--f-ui:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 --f-mo:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 --t-xs:calc(11px * var(--ui-scale));--t-cap:calc(11.5px * var(--ui-scale));--t-meta:calc(12px * var(--ui-scale));
 --t-sub:calc(12.5px * var(--ui-scale));--t-sm:calc(13px * var(--ui-scale));--t-lead:calc(13.5px * var(--ui-scale));
