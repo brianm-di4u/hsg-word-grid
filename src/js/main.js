@@ -850,6 +850,9 @@ export function createGameController(opts = {}) {
     activeRendererType = 'canvas25d';
     activeQualityTier = '25d';
     stampRendererAttr('canvas25d', '25d');
+    if (fallbackReason === 'meshes-not-loaded' && !hasMeshesData() && canLoadExternalMeshesScript && !meshesDataPromise) {
+      ensureMeshesDataLoaded();
+    }
     return activeRendererType;
   }
 
@@ -893,56 +896,102 @@ export function createGameController(opts = {}) {
     (win?.__HSG_MESHES_DATA && typeof win.__HSG_MESHES_DATA === 'object')
     || (typeof globalThis !== 'undefined' && globalThis.__HSG_MESHES_DATA && typeof globalThis.__HSG_MESHES_DATA === 'object')
   );
-  const needsExternalMeshesScript =
-    allow3DInEnv && typeof opts.create3DRenderer !== 'function' && !initialQueryGlOff
-    && Boolean(doc?.head && typeof doc.createElement === 'function') && !hasMeshesData();
-  let meshesDataSettled = !needsExternalMeshesScript;
+  const canLoadExternalMeshesScript =
+    allow3DInEnv && typeof opts.create3DRenderer !== 'function'
+    && Boolean(doc?.head && typeof doc.createElement === 'function');
+  let meshesDataSettled = true;
   let meshesDataPromise = null;
   let meshesDataTimer = null;
+  let meshesScriptEl = null;
+  let pendingWebglSwitchOpts = null;
 
   function ensureMeshesDataLoaded() {
     if (hasMeshesData()) {
       meshesDataSettled = true;
       return Promise.resolve(true);
     }
-    if (!needsExternalMeshesScript || destroyed || !doc?.head || typeof doc.createElement !== 'function') {
+    if (!canLoadExternalMeshesScript || destroyed || !doc?.head || typeof doc.createElement !== 'function') {
       meshesDataSettled = true;
       return Promise.resolve(false);
     }
     if (meshesDataPromise) return meshesDataPromise;
     meshesDataSettled = false;
     meshesDataPromise = new Promise((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
+      let settled = false;
+      const clearTimer = () => {
         if (meshesDataTimer !== null) {
           try { globalThis.clearTimeout(meshesDataTimer); } catch {}
           meshesDataTimer = null;
         }
+      };
+      const settle = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimer();
         meshesDataSettled = true;
-        const ok = hasMeshesData();
-        if (!destroyed && ok && rendererInitialized && activeRendererType === 'canvas25d' && fallbackReason === 'meshes-not-loaded') {
-          applyGraphicsQualityLive({ fromUser: false });
+        resolve(Boolean(ok));
+      };
+      const tryLateUpgrade = () => {
+        if (destroyed || !hasMeshesData()) return;
+        if (rendererInitialized && activeRendererType === 'canvas25d' && fallbackReason === 'meshes-not-loaded') {
+          const sw = pendingWebglSwitchOpts;
+          pendingWebglSwitchOpts = null;
+          if (sw) {
+            switchRenderer('webgl3d', sw);
+            if (typeof syncQualityStatusUi === 'function') syncQualityStatusUi();
+          } else {
+            const plan = computeQualityPlan();
+            if (plan.rendererType === 'webgl3d') {
+              applyGraphicsQualityLive({ fromUser: false });
+              if (typeof syncQualityStatusUi === 'function') syncQualityStatusUi();
+            }
+          }
         }
-        resolve(ok);
+      };
+      const onLoad = () => {
+        clearTimer();
+        const ok = hasMeshesData();
+        if (!ok) {
+          meshesDataPromise = null;
+          meshesScriptEl = null;
+        }
+        settle(ok);
+        tryLateUpgrade();
+      };
+      const onError = () => {
+        clearTimer();
+        if (meshesScriptEl && meshesScriptEl.parentNode) {
+          try { meshesScriptEl.parentNode.removeChild(meshesScriptEl); } catch {}
+        }
+        meshesScriptEl = null;
+        meshesDataPromise = null;
+        settle(false);
+      };
+      const onTimeout = () => {
+        meshesDataTimer = null;
+        // Unblock boot/isIdle() into temporary 2.5D fallback while leaving onLoad live for late 3D recovery.
+        settle(hasMeshesData());
       };
       if (typeof globalThis.setTimeout === 'function') {
-        meshesDataTimer = globalThis.setTimeout(finish, 1500);
+        meshesDataTimer = globalThis.setTimeout(onTimeout, 1500);
       }
       const existing = typeof doc.querySelector === 'function' ? doc.querySelector('script[data-hsg-meshes-data="1"]') : null;
       if (existing) {
-        if (hasMeshesData()) { finish(); return; }
-        existing.addEventListener?.('load', finish, { once: true });
-        existing.addEventListener?.('error', finish, { once: true });
+        if (hasMeshesData()) { onLoad(); return; }
+        if (meshesScriptEl !== existing) {
+          meshesScriptEl = existing;
+          existing.addEventListener?.('load', onLoad, { once: true });
+          existing.addEventListener?.('error', onError, { once: true });
+        }
         return;
       }
       const sc = doc.createElement('script');
       sc.defer = true;
       sc.src = MESHES_DATA_SCRIPT_SRC;
       sc.setAttribute?.('data-hsg-meshes-data', '1');
-      sc.addEventListener?.('load', finish, { once: true });
-      sc.addEventListener?.('error', finish, { once: true });
+      meshesScriptEl = sc;
+      sc.addEventListener?.('load', onLoad, { once: true });
+      sc.addEventListener?.('error', onError, { once: true });
       doc.head.appendChild(sc);
     });
     return meshesDataPromise;
@@ -957,7 +1006,8 @@ export function createGameController(opts = {}) {
       deferredWarmupIdle = null;
       deferredWarmupTimer = null;
       if (destroyed || rendererInitialized) return;
-      if (!meshesDataSettled && !hasMeshesData()) {
+      const plan = computeQualityPlan();
+      if (plan.rendererType === 'webgl3d' && !hasMeshesData() && canLoadExternalMeshesScript && !meshesDataSettled) {
         ensureMeshesDataLoaded().then(() => {
           if (!destroyed && !rendererInitialized) ensureRendererReady({ renderInitial: true });
         });
@@ -973,6 +1023,10 @@ export function createGameController(opts = {}) {
       const effBeforeProbe = initialQueryQuality || (initialQueryGlOff ? '25d' : initSetting);
       if (effBeforeProbe === 'auto' && !hardwareProbed) {
         ensureHardwareProbe();
+      }
+      const plan = computeQualityPlan(initSetting);
+      if (plan.rendererType === 'webgl3d' && !hasMeshesData() && canLoadExternalMeshesScript) {
+        ensureMeshesDataLoaded();
       }
       if (win && typeof win.requestIdleCallback === 'function') {
         deferredWarmupIdle = win.requestIdleCallback(runSlice2, { timeout: 80 });
@@ -1004,6 +1058,7 @@ export function createGameController(opts = {}) {
 
   function downgradeTo25D(reason = 'fallback') {
     if (destroyed) return false;
+    pendingWebglSwitchOpts = null;
     if (isBoardCovered()) syncCoverSafetyMask({ forceOpaque: true });
     clearDeferredWarmup();
     reconcileTurnForRendererChange();
@@ -1070,7 +1125,8 @@ export function createGameController(opts = {}) {
     const prev = activeRenderer;
     const freshCanvas = prev ? replaceSluiceCanvas() : activeCanvas;
     const stage = computeStageDimensions(ui.getLayout(), ui.getScreen());
-    const b3 = create3DInstance(freshCanvas, stage, swOpts.forceWebGL !== undefined ? swOpts.forceWebGL : 'on', desiredTier);
+    const forceGl = swOpts.forceWebGL !== undefined ? swOpts.forceWebGL : 'on';
+    const b3 = create3DInstance(freshCanvas, stage, forceGl, desiredTier);
     if (!b3 || !b3.ok) {
       activeCanvas = replaceSluiceCanvas();
       activeRenderer = create25DInstance(activeCanvas, stage);
@@ -1080,8 +1136,13 @@ export function createGameController(opts = {}) {
       fallbackReason = b3?.reason || 'webgl-switch-failed';
       stampRendererAttr('canvas25d', '25d');
       rehydrateSwappedRenderer(wasVeiled);
+      if (fallbackReason === 'meshes-not-loaded' && !hasMeshesData() && canLoadExternalMeshesScript) {
+        pendingWebglSwitchOpts = { qualityTier: desiredTier, forceWebGL: forceGl };
+        ensureMeshesDataLoaded();
+      }
       return activeRendererType;
     }
+    pendingWebglSwitchOpts = null;
     try { prev?.destroy?.(); } catch {}
     activeRenderer = b3;
     activeRendererType = 'webgl3d';
@@ -1110,6 +1171,7 @@ export function createGameController(opts = {}) {
       plan = computeQualityPlan(setting);
     }
     if (plan.rendererType === 'canvas25d') {
+      pendingWebglSwitchOpts = null;
       if (!rendererInitialized || activeRendererType !== 'canvas25d') {
         downgradeTo25D(plan.fallbackReason || webglProbeResult.why || 'manual-25d');
       } else {
@@ -1121,6 +1183,7 @@ export function createGameController(opts = {}) {
         syncCoverSafetyMask();
       }
     } else if (rendererInitialized && activeRendererType === 'webgl3d') {
+      pendingWebglSwitchOpts = null;
       if (activeRenderer?.setQuality) {
         const applied = activeRenderer.setQuality(plan.qualityTier);
         activeQualityTier = applied || plan.qualityTier;
@@ -4456,9 +4519,18 @@ export function createGameController(opts = {}) {
       case 'setRenderer': {
         const res = switchRenderer(typeof payload === 'string' ? payload : p.renderer, p);
         syncQualityStatusUi();
+        if (activeRendererType === 'canvas25d' && fallbackReason === 'meshes-not-loaded' && meshesDataPromise) {
+          return meshesDataPromise.then(() => { syncQualityStatusUi(); return activeRendererType; });
+        }
         return res;
       }
-      case 'setGraphicsQuality': applySettings({ graphicsQuality: typeof payload === 'string' ? payload : (p.graphicsQuality ?? p.quality) }); return getState();
+      case 'setGraphicsQuality': {
+        applySettings({ graphicsQuality: typeof payload === 'string' ? payload : (p.graphicsQuality ?? p.quality) });
+        if (activeRendererType === 'canvas25d' && fallbackReason === 'meshes-not-loaded' && meshesDataPromise) {
+          return meshesDataPromise.then(() => { syncQualityStatusUi(); return getState(); });
+        }
+        return getState();
+      }
       case 'simulateSlowFrames': {
         watchdogDowngraded = true;
         const ok = downgradeTo25D('slow_frames');
@@ -4611,7 +4683,9 @@ export function createGameController(opts = {}) {
   bindAll(); ui.setScreen(S.S02_TITLE_BENCH); syncSettingsUi(); refreshTitle(); if (rendererInitialized) renderer.renderFrame();
   art.loadHeadingFont();
   art.loadBootArt();
-  ensureMeshesDataLoaded();
+  if (rendererInitialized && activeRendererType === 'canvas25d' && fallbackReason === 'meshes-not-loaded') {
+    ensureMeshesDataLoaded();
+  }
   audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
   audio.setAmbience('title_bench');
 
