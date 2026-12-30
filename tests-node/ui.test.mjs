@@ -1365,3 +1365,54 @@ test('W6-S5-01: S11 .assay-def-card uses flexible min/max bounds, compact header
   assert.match(CSS, /@media \(max-width: 430px\)[\s\S]*\.assay-def-card\{max-height:calc\(188px \* var\(--ui-scale\)\)/, 'Mobile <=430px .assay-def-card max-height accommodates >=44px Field Note button without clipping');
 });
 
+test('W6-P-N01: S10 pins #btn-s10-inspect outside scrollable #assay-summary in #assay-s10-actions and toggles scroll cue on overflow', () => {
+  const sumStart = HTML.indexOf('<div id="assay-summary"');
+  const actStart = HTML.indexOf('<div id="assay-s10-actions"');
+  const forStart = HTML.indexOf('<div id="assay-forensics"');
+  const inspIdx = HTML.indexOf('id="btn-s10-inspect"');
+  assert.ok(sumStart > 0 && actStart > sumStart && forStart > actStart, '#assay-s10-actions sits between #assay-summary and #assay-forensics');
+  assert.ok(inspIdx > actStart && inspIdx < forStart, '#btn-s10-inspect lives inside pinned #assay-s10-actions (outside scrollable #assay-summary)');
+  assert.ok(HTML.includes('id="assay-summary-scroll-cue"'), 'scroll affordance cue exists inside #assay-summary');
+
+  const doc = makeFakeDom();
+  for (const id of [
+    'app', 'screen-workbench', 'assay-summary', 'assay-summary-scroll-cue', 'assay-s10-actions',
+    'assay-forensics', 'assay-s11-bar', 'assay-replay-bar', 'assay-next-dig', 'assay-heading',
+    'assay-total-score', 'assay-rank-crest', 'assay-mode-badge', 'btn-s10-inspect-label',
+    'btn-assay-replay-label', 'btn-copy-daily', 'assay-rank-fill', 'assay-rank-meta',
+    'assay-autobank-note', 'assay-best-note', 'btn-assay-nearmiss', 'assay-nearmiss-text',
+    'assay-rival-box', 'assay-specimen-box', 'btn-assay-open-case', 'assay-word-list',
+    'btn-assay-toggle', 'assay-s11-label', 'btn-nk08-clear', 'nk08-filter-text', 'assay-od1-pill', 'assay-od1-footer',
+  ]) doc.makeNode(id.startsWith('btn-') ? 'button' : 'div', id);
+
+  const sm = doc.getElementById('assay-summary');
+  sm.clientHeight = 550;
+  sm.scrollHeight = 820;
+  sm.scrollTop = 0;
+
+  const ui = createUiController({ document: doc });
+  ui.openAssay({
+    mode: 'rival',
+    score: 40,
+    unlockedSpecimens: [
+      { cardId: 'AR-GQ-01', trayId: 'geology', word: 'QUARTZ', title: 'Clear Mount Ida Quartz', blurb: 'Act 128.', isNew: true },
+      { cardId: 'AR-OF-01', trayId: 'forest', word: 'PINE', title: 'East-West Ouachita Ridges', blurb: 'Ridges.', isNew: true },
+    ],
+    buriedSpecimen: { word: 'TONIC', habitatWhisper: 'Hot spring tonic.' },
+  });
+  assert.equal(doc.getElementById('assay-s10-actions').hasAttribute('hidden'), false, '#assay-s10-actions visible on S10');
+  assert.equal(doc.getElementById('assay-specimen-box').classList.contains('specimen-beat--multi'), true, '2+ unlocked specimens apply compact .specimen-beat--multi class');
+  assert.equal(doc.getElementById('assay-summary-scroll-cue').hasAttribute('hidden'), false, 'scroll cue visible when #assay-summary overflows');
+
+  // Scrolling to bottom hides the scroll cue cleanly
+  sm.scrollTop = 270;
+  ui.layoutHud.syncAssaySummaryScrollCue();
+  assert.equal(doc.getElementById('assay-summary-scroll-cue').hasAttribute('hidden'), true, 'scroll cue hides once scrolled to bottom');
+
+  // Switching to S11 hides #assay-s10-actions cleanly
+  ui.toggleAssayView(SCREENS.S11_ASSAY_BEAT3_FORENSICS);
+  assert.equal(doc.getElementById('assay-s10-actions').hasAttribute('hidden'), true, '#assay-s10-actions hidden on S11');
+  ui.destroy();
+});
+
+

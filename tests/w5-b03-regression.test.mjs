@@ -144,4 +144,101 @@ export const tests = [
       t.equal(afterBack.focusedId, 'btn-assay-def-note', `${t.viewport}: Back restores focus to #btn-assay-def-note`);
     },
   },
+  {
+    name: 'W6-P-N01: Desktop S10 Rival Showdown with 2 unlocked Specimens pins #btn-s10-inspect above 800px fold and shows clean scroll affordance',
+    url: 'index.html?quality=25d&art=0',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      t.page.setDefaultTimeout(12000);
+      await waitReady(t);
+      const isDesktop = t.viewport === 'desktop';
+      if (isDesktop) await t.page.setViewportSize({ width: 1280, height: 800 });
+      else await t.page.setViewportSize({ width: 390, height: 844 });
+      await t.waitFrames(2);
+
+      // Rival Showdown vs Nora Holloway claiming 2 distinct Specimens (QUARTZ + PINE) while leaving TONIC buried
+      await t.page.evaluate((faces) => {
+        __game.act('setForcedBoard', { faces, veinIndices: [1, 10], mode: 'rival', rivalId: 'holloway', ruleset: 'quartz', durationSec: 180, seed: 42 });
+        __game.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true }); // QUARTZ
+        __game.act('tracePath', { path: [8, 9, 10, 11], submit: true }); // PINE
+        __game.act('tracePath', { path: [8, 13, 14, 10, 5], submit: true }); // PLANE (contested)
+        __game.act('tracePath', { path: [4, 5, 1, 2], submit: true }); // SEAR (contested)
+        __game.act('finishRound', { immediateAssay: true });
+        for (let i = 0; i < 10; i++) __game.step(250);
+      }, FACES_3SPEC);
+      await t.waitFrames(3);
+
+      const s10 = await t.page.evaluate(() => {
+        const sm = document.getElementById('assay-summary');
+        const actions = document.getElementById('assay-s10-actions');
+        const btn = document.getElementById('btn-s10-inspect');
+        const cue = document.getElementById('assay-summary-scroll-cue');
+        const smR = sm.getBoundingClientRect();
+        const btnR = btn.getBoundingClientRect();
+        const cards = document.querySelectorAll('#assay-specimen-box .specimen-unlock-card').length;
+        return {
+          screen: __game.getState().screen,
+          innerHeight: window.innerHeight,
+          cards,
+          inActions: Boolean(actions && actions.contains(btn) && !sm.contains(btn)),
+          actionsHidden: actions?.hidden ?? true,
+          btnTop: +btnR.top.toFixed(1),
+          btnBottom: +btnR.bottom.toFixed(1),
+          btnW: +btnR.width.toFixed(1),
+          btnH: +btnR.height.toFixed(1),
+          label: document.getElementById('btn-s10-inspect-label')?.textContent?.trim() || '',
+          summaryOverflowY: sm.scrollHeight - sm.clientHeight,
+          cueVisible: Boolean(cue && !cue.hidden && getComputedStyle(cue).display !== 'none'),
+          btnBelowSummary: btnR.top >= smR.bottom - 1,
+          docOverflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+        };
+      });
+
+      t.equal(s10.screen, 'S10_ASSAY_BEAT1_2_SUMMARY', `${t.viewport}: enters S10 Summary`);
+      t.expect(s10.cards >= 2, `${t.viewport}: >=2 unlocked Specimen cards rendered (got ${s10.cards})`);
+      t.equal(s10.inActions, true, `${t.viewport}: #btn-s10-inspect sits in pinned #assay-s10-actions outside scrollable #assay-summary`);
+      t.equal(s10.actionsHidden, false, `${t.viewport}: #assay-s10-actions visible`);
+      t.expect(s10.btnTop >= 0 && s10.btnBottom <= s10.innerHeight, `${t.viewport}: #btn-s10-inspect visible above fold without scrolling (${s10.btnTop}..${s10.btnBottom} <= ${s10.innerHeight})`);
+      t.expect(s10.btnW >= 44 && s10.btnH >= 44, `${t.viewport}: #btn-s10-inspect >= 44x44px (${s10.btnW}x${s10.btnH})`);
+      t.equal(s10.btnBelowSummary, true, `${t.viewport}: #btn-s10-inspect never clipped inside #assay-summary`);
+      t.expect(/Trace Buried Specimen|Inspect Missed Words/i.test(s10.label), `${t.viewport}: inspect CTA copy ("${s10.label}")`);
+      t.equal(s10.docOverflowX, false, `${t.viewport}: zero horizontal overflow`);
+
+      if (s10.summaryOverflowY > 4) {
+        t.equal(s10.cueVisible, true, `${t.viewport}: overflowing #assay-summary displays scroll affordance cue`);
+        // Scroll to bottom -> cue hides cleanly and 2nd Specimen button is reachable
+        await t.page.evaluate(() => {
+          const sm = document.getElementById('assay-summary');
+          sm.scrollTop = sm.scrollHeight;
+          sm.dispatchEvent(new Event('scroll'));
+        });
+        await t.waitFrames(2);
+        const atBottom = await t.page.evaluate(() => {
+          const cue = document.getElementById('assay-summary-scroll-cue');
+          const pineBtn = document.getElementById('btn-spec-note-AR-OF-01');
+          const sm = document.getElementById('assay-summary');
+          const br = pineBtn?.getBoundingClientRect();
+          const sr = sm.getBoundingClientRect();
+          return {
+            cueHidden: Boolean(!cue || cue.hidden),
+            pineVisible: Boolean(br && br.top >= sr.top - 2 && br.bottom <= sr.bottom + 2),
+          };
+        });
+        t.equal(atBottom.cueHidden, true, `${t.viewport}: scroll cue hides cleanly at bottom of #assay-summary`);
+        t.equal(atBottom.pineVisible, true, `${t.viewport}: 2nd Specimen CTA (PINE) fully visible when scrolled to bottom`);
+      }
+
+      // Clicking pinned #btn-s10-inspect without scrolling enters S11 and hides #assay-s10-actions
+      await t.page.evaluate(() => { document.getElementById('assay-summary').scrollTop = 0; });
+      await t.page.click('#btn-s10-inspect');
+      await t.waitFrames(2);
+      const afterClick = await t.page.evaluate(() => ({
+        screen: __game.getState().screen,
+        actionsHidden: document.getElementById('assay-s10-actions')?.hidden ?? true,
+      }));
+      t.equal(afterClick.screen, 'S11_ASSAY_BEAT3_FORENSICS', `${t.viewport}: clicking pinned #btn-s10-inspect enters S11`);
+      t.equal(afterClick.actionsHidden, true, `${t.viewport}: #assay-s10-actions hides on S11`);
+    },
+  },
 ];
+

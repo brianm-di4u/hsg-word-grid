@@ -505,8 +505,25 @@ export function createLayoutHudController(o = {}) {
     if (a) { a.setAttribute('data-vp-class', lay.vpClass); a.style?.setProperty?.('--tray-size', `${lay.activeTrayPx}px`); a.style?.setProperty?.('--assay-tray-size', `${lay.assayTrayPx}px`); a.style?.setProperty?.('--pause-tray-size', `${lay.pauseTrayPx}px`); }
     if (a) a.setAttribute('data-compact-slot', String(lay.compactSlot4));
     if (previous !== lay.vpClass && WORKBENCH_SCREENS.includes(cur)) setScreen(cur);
-    else syncNextDigDom();
+    else { syncNextDigDom(); syncAssaySummaryScrollCue(); }
     return lay;
+  }
+
+  function syncAssaySummaryScrollCue() {
+    const sm = $('assay-summary');
+    const cue = $('assay-summary-scroll-cue');
+    if (!sm || !cue) return false;
+    if (sm.hasAttribute('hidden')) {
+      hide('assay-summary-scroll-cue', true);
+      sm.removeAttribute('data-scroll-more');
+      return false;
+    }
+    const overflow = (sm.scrollHeight || 0) - (sm.clientHeight || 0);
+    const remaining = overflow - (sm.scrollTop || 0);
+    const hasMore = overflow > 4 && remaining > 4;
+    hide('assay-summary-scroll-cue', !hasMore);
+    sm.setAttribute('data-scroll-more', hasMore ? 'true' : 'false');
+    return hasMore;
   }
 
   function setScreen(n) {
@@ -523,7 +540,8 @@ export function createLayoutHudController(o = {}) {
     const vis = [
       ['veil-prestart', n === S.S06_PRE_START_VEILED], ['veil-paused', n === S.S08_PAUSED_VEILED],
       ['pause-rail', n === S.S08_PAUSED_VEILED], ['expiry-banner', n === S.S09_EXPIRY_AUTO_COMMIT],
-      ['assay-summary', n === S.S10_ASSAY_BEAT1_2_SUMMARY], ['assay-forensics', n === S.S11_ASSAY_BEAT3_FORENSICS],
+      ['assay-summary', n === S.S10_ASSAY_BEAT1_2_SUMMARY], ['assay-s10-actions', n === S.S10_ASSAY_BEAT1_2_SUMMARY],
+      ['assay-forensics', n === S.S11_ASSAY_BEAT3_FORENSICS],
       ['assay-s11-bar', n === S.S11_ASSAY_BEAT3_FORENSICS || (n === S.S10_ASSAY_BEAT1_2_SUMMARY && (lay.vpClass === 'B' || lay.vpClass === 'D'))],
       ['assay-replay-bar', n === S.S10_ASSAY_BEAT1_2_SUMMARY || n === S.S11_ASSAY_BEAT3_FORENSICS],
       ['desktop-ledger', n === S.S07_ACTIVE_PLAY && lay.vpClass === 'D'],
@@ -535,6 +553,7 @@ export function createLayoutHudController(o = {}) {
     for (const [id, show] of vis) hide(id, !show);
     if (!sh && n !== S.S10_ASSAY_BEAT1_2_SUMMARY && n !== S.S11_ASSAY_BEAT3_FORENSICS) nextDig = null;
     syncNextDigDom();
+    syncAssaySummaryScrollCue();
     return cur;
   }
 
@@ -733,13 +752,13 @@ export function createLayoutHudController(o = {}) {
     getScreen: () => cur, getLayout: () => lay, getActiveDomAnims: () => anims,
     applyRootPreferences, applyViewportLayout, setScreen, updateTracePreview,
     updateHudSlots, pulseDuplicateWordFeedback, clearDuplicateEcho, pulseRankPromotion, pulseRivalPip, applyRivalPipPose,
-    settleMotionForReduction, updateAssayS11Bar, renderNextDig, clearHudTimers, cancelPendingTraceBonus,
+    settleMotionForReduction, updateAssayS11Bar, renderNextDig, syncAssaySummaryScrollCue, clearHudTimers, cancelPendingTraceBonus,
   };
 }
 
 export function createAssayCeremonyController(o = {}) {
   const clk = o.clock || gameClock, doc = o.document || (typeof document !== 'undefined' ? document : null);
-  const { $, hide, txt, atr, mk } = makeDom(doc);
+  const { $, hide, txt, atr, cls, mk } = makeDom(doc);
   const isRed = typeof o.isReducedMotion === 'function' ? o.isReducedMotion : () => false;
   const onTick = typeof o.onBeat1BAudioTick === 'function' ? o.onBeat1BAudioTick : null;
   const onCA = typeof o.onCancelAudio === 'function' ? o.onCancelAudio : null;
@@ -849,6 +868,7 @@ export function createAssayCeremonyController(o = {}) {
     const box = $('assay-specimen-box'); if (!box) return;
     clrK(box);
     const hasU = Array.isArray(specs) && specs.length > 0;
+    cls('assay-specimen-box', 'specimen-beat--multi', hasU && specs.length >= 2);
     hide('btn-assay-open-case', !hasU);
     if (!hasU && !buried) { hide('assay-specimen-box', true); return; }
     hide('assay-specimen-box', false);
@@ -941,12 +961,18 @@ export function createUiController(o = {}) {
   let moPref = 'auto', gId = null, od1Dis = false, od1Blk = false, statRo = false, pendP = null, spRet = null, wcRet = null;
   const isRed = () => resolveEffectiveMotion(moPref, win) === 'reduced';
   const layoutHud = createLayoutHudController({ document: doc, window: win, clock: clk, isReducedMotion: isRed });
+  const scheduleScrollCue = () => {
+    layoutHud.syncAssaySummaryScrollCue();
+    win?.requestAnimationFrame?.(() => layoutHud.syncAssaySummaryScrollCue());
+  };
   const focus = createFocusManager({ document: doc, clock: clk });
   const ceremony = createAssayCeremonyController({
     clock: clk, document: doc, isReducedMotion: isRed,
     onBeat1BAudioTick: cb.onBeat1BAudioTick, onCancelAudio: cb.onCancelAudio,
-    onExternalCancel: cb.onExternalCancel, onBeat1Settled: cb.onBeat1Settled,
-    onSpecimenFlip: cb.onSpecimenFlip, onOpenSpecimenCard: cb.onOpenSpecimenCard,
+    onExternalCancel: cb.onExternalCancel,
+    onBeat1Settled: (s) => { scheduleScrollCue(); cb.onBeat1Settled?.(s); },
+    onSpecimenFlip: (info) => { scheduleScrollCue(); cb.onSpecimenFlip?.(info); },
+    onOpenSpecimenCard: cb.onOpenSpecimenCard,
     onRivalShowdownMounted: cb.onRivalShowdownMounted,
   });
 
@@ -1269,6 +1295,7 @@ export function createUiController(o = {}) {
     layoutHud.setScreen(res.initialScreen); syncS11(res.summaryExpanded);
     ceremony.startShowdown(p.rivalSettlement || null, { expiryAtMs: p.expiryAtMs ?? clk.now() });
     ceremony.startSpecimenReveal(p.unlockedSpecimens || [], p.buriedSpecimen || null);
+    scheduleScrollCue();
     safeFocus(res.summaryExpanded ? $('assay-heading') : $('ftab-' + snap.forensicsTab));
     return res;
   }
@@ -1280,6 +1307,7 @@ export function createUiController(o = {}) {
     if (nxt === S.S11_ASSAY_BEAT3_FORENSICS) ceremony.finishPresentation();
     layoutHud.setScreen(nxt); syncS11(nxt === S.S10_ASSAY_BEAT1_2_SUMMARY);
     if (nxt === S.S11_ASSAY_BEAT3_FORENSICS && ls) ls.scrollTop = snap.scrollTop || 0;
+    if (nxt === S.S10_ASSAY_BEAT1_2_SUMMARY) scheduleScrollCue();
     const out = { screen: nxt, snapshot: { ...snap } };
     cb.onAssayViewToggle?.(nxt, out.snapshot);
     if (nxt !== cur && !opts.preserveFocus) safeFocus(nxt === S.S11_ASSAY_BEAT3_FORENSICS ? $('ftab-' + snap.forensicsTab) : $('assay-heading'));
@@ -1425,6 +1453,7 @@ export function createUiController(o = {}) {
         target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       }
     });
+    on($('assay-summary'), 'scroll', () => layoutHud.syncAssaySummaryScrollCue());
     for (const id of ['s03-mode-tabs', 's03-rival-list', 's03-grid-section', 's03-dur-section', 's03-orient-group', 'assay-tabs', 's04-tray-tabs', 's05-tabs', 'set-motion-group', 'set-scale-group', 'set-hand-group', 'set-orient-group', 'set-quality-group', 'pause-quality-group']) {
       const e = $(id); if (e) unbinds.push(bindRovingGroup(e, { onSelect: (t) => t?.click?.() }));
     }
