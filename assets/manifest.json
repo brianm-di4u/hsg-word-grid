@@ -4,8 +4,8 @@
     "bootBytes": 79796,
     "maxBootBytes": 256000,
     "totalBytes": 147584,
-    "pbrBytes": 237984,
-    "totalAllWebpBytes": 385568,
+    "pbrBytes": 234376,
+    "totalAllWebpBytes": 381960,
     "maxTotalBytes": 2560000
   },
   "files": [
@@ -265,9 +265,9 @@
       "colorSpace": "srgb",
       "w": 512,
       "h": 512,
-      "bytes": 28308,
+      "bytes": 24700,
       "maxBytes": 122880,
-      "sha256": "5fdc8911f1add22247efbf5e71cc1f4ae4893303a42f70d834507ddcb445657f"
+      "sha256": "b0138084092d5955c204d869eb7749ace81496ac0c1f6b3812f08362b199da1e"
     },
     {
       "id": "shale-albedo",

@@ -10,7 +10,10 @@ import math
 import os
 import sys
 
-import bpy
+try:
+    import bpy
+except ImportError:
+    bpy = None
 import numpy as np
 
 ARGS = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
@@ -228,8 +231,14 @@ def _height_to_normal(height_map, strength=2.2, wrap_x=True, wrap_y=True):
 
 
 def _save_png(path, rgb_float, is_srgb=True):
-    """Save top-down float32 (H, W, 3) in [0..1] as lossless 8-bit PNG via Blender image API."""
+    """Save top-down float32 (H, W, 3) in [0..1] as lossless 8-bit PNG via Blender image API (or Pillow standalone)."""
     h, w = rgb_float.shape[:2]
+    if bpy is None:
+        from PIL import Image
+        arr8 = np.round(np.clip(rgb_float, 0.0, 1.0) * 255.0).astype(np.uint8)
+        Image.fromarray(arr8, mode='RGB').save(path, format='PNG')
+        print(f'baked {os.path.basename(path)} ({w}x{h}) [standalone]')
+        return
     rgba = np.ones((h, w, 4), dtype=np.float32)
     rgba[:, :, :3] = np.clip(rgb_float, 0.0, 1.0)
     # Flip top-down back to Blender bottom-up
@@ -525,8 +534,164 @@ def bake_compass_dial(outdir):
 
 
 # ================================================================== 5. PEBBLED SADDLE LEATHER & FIELD JOURNAL COVER
+def compose_journal_cover_albedo(leather_albedo):
+    """Compose 512x512 upright Field Journal front cover from 256x256 Cycles pebbled leather albedo.
+
+    W6-S4-07: Replaces centered gold-foil English lettering ('OUACHITA / FIELD ASSAY', which got sliced
+    mid-word at the 1280x800 split-pane HUD divider while honoring CD-WF3-19 true metric prop scale)
+    with a classic 1920s geologist's blind-tooled saddle-leather border, waxed-linen perimeter saddle
+    stitching, spine hinge crease, symmetrical antique-gold mitered corner brackets, and a small
+    spine-side antique-gold Ouachita quartz crystal emblem positioned strictly inside u <= 0.35 so
+    outer-edge desktop cropping never bisects words or motifs.
+    """
+    cw, ch = 512, 512
+    cover = np.tile(leather_albedo.astype(np.float32), (2, 2, 1))[:ch, :cw, :].copy()
+    yy, xx = np.mgrid[0:ch, 0:cw].astype(np.float32)
+    u = xx / cw
+    v = yy / ch
+
+    # Warm saddle-worn edge burnishing vignette
+    edge_d = np.minimum(np.minimum(u, 1.0 - u), np.minimum(v, 1.0 - v))
+    burnish = np.clip(0.68 + 0.34 * np.clip(edge_d / 0.14, 0.0, 1.0), 0.65, 1.02)
+    cover *= burnish[..., None]
+
+    # Blind-tooled dark perimeter crease grooves (outer + inner mitered border)
+    c_blind = _rgb('#1A110B')
+    c_blind_hi = _rgb('#4C3726')
+    for inset, strength in ((0.044, 0.76), (0.088, 0.74)):
+        in_x = (u >= inset) & (u <= 1.0 - inset)
+        in_y = (v >= inset) & (v <= 1.0 - inset)
+        d_box = np.minimum(
+            np.where(in_y, np.minimum(np.abs(u - inset), np.abs(u - (1.0 - inset))), 1.0),
+            np.where(in_x, np.minimum(np.abs(v - inset), np.abs(v - (1.0 - inset))), 1.0),
+        )
+        bm = np.clip(1.0 - d_box / 0.0046, 0.0, 1.0)
+        cover = _lerp_rgb(cover, c_blind, bm * strength)
+
+    # Classic bookbinder's blind-tooled vertical spine hinge crease along left edge (u = 0.126..0.138)
+    hinge_m = np.zeros((ch, cw), dtype=np.float32)
+    for hx in (0.124 * cw, 0.136 * cw):
+        np.maximum(hinge_m, _draw_segment_sdf(xx, yy, hx, 0.088 * ch, hx, 0.912 * ch, 1.5), out=hinge_m)
+    cover = _lerp_rgb(cover, c_blind, hinge_m * 0.68)
+    # Subtle raised-leather catch highlight beside spine crease
+    hinge_hi = _draw_segment_sdf(xx, yy, 0.130 * cw, 0.092 * ch, 0.130 * cw, 0.908 * ch, 1.0)
+    cover = _lerp_rgb(cover, c_blind_hi, hinge_hi * 0.28)
+
+    # Inner blind-tooled ornamental panel frame strictly inside front board (u = 0.162..0.902, v = 0.116..0.884)
+    pl, pr, pt, pb = 0.162 * cw, 0.902 * cw, 0.116 * ch, 0.884 * ch
+    panel_m = np.zeros((ch, cw), dtype=np.float32)
+    for (x0, y0, x1, y1, hw) in (
+        (pl, pt, pr, pt, 1.4),
+        (pl, pb, pr, pb, 1.4),
+        (pl, pt, pl, pb, 1.4),
+        (pr, pt, pr, pb, 1.4),
+        (pl + 8.0, pt + 8.0, pr - 8.0, pt + 8.0, 0.95),
+        (pl + 8.0, pb - 8.0, pr - 8.0, pb - 8.0, 0.95),
+        (pl + 8.0, pt + 8.0, pl + 8.0, pb - 8.0, 0.95),
+        (pr - 8.0, pt + 8.0, pr - 8.0, pb - 8.0, 0.95),
+    ):
+        np.maximum(panel_m, _draw_segment_sdf(xx, yy, x0, y0, x1, y1, hw), out=panel_m)
+    cover = _lerp_rgb(cover, c_blind, panel_m * 0.70)
+
+    # Stitched waxed-linen perimeter saddle stitches (dashed along inset=0.064)
+    c_stitch = _rgb('#CBB58A')
+    st_in = 0.064
+    stitch_m = np.zeros((ch, cw), dtype=np.float32)
+    for k in range(28):
+        t0 = st_in + (k / 28.0) * (1.0 - 2.0 * st_in)
+        t1 = t0 + 0.017
+        for (x0, y0, x1, y1) in (
+            (t0 * cw, st_in * ch, t1 * cw, st_in * ch),
+            (t0 * cw, (1.0 - st_in) * ch, t1 * cw, (1.0 - st_in) * ch),
+            (st_in * cw, t0 * ch, st_in * cw, t1 * ch),
+            ((1.0 - st_in) * cw, t0 * ch, (1.0 - st_in) * cw, t1 * ch),
+        ):
+            np.maximum(stitch_m, _draw_segment_sdf(xx, yy, x0, y0, x1, y1, 1.7), out=stitch_m)
+    cover = _lerp_rgb(cover, c_stitch, stitch_m * 0.85)
+
+    # Antique-gold debossed corner brackets (all 4 corners symmetrically) + spine-side Ouachita quartz crystal emblem.
+    # Zero English text anywhere on the cover; spine-side crystal emblem sits cleanly at u = 0.21..0.34, v = 0.20..0.39
+    # so 1280x800 split-pane cropping (u ~ 0.45..0.52) leaves the motif 100% intact with quiet pebbled leather at the rail!
+    c_foil = _rgb('#C9AA6C')
+    foil_shadow = np.zeros((ch, cw), dtype=np.float32)
+    foil_m = np.zeros((ch, cw), dtype=np.float32)
+
+    def add_foil_seg(x0, y0, x1, y1, hw):
+        np.maximum(foil_shadow, _draw_segment_sdf(xx - 1.2, yy - 1.2, x0, y0, x1, y1, hw + 0.9), out=foil_shadow)
+        np.maximum(foil_m, _draw_segment_sdf(xx, yy, x0, y0, x1, y1, hw), out=foil_m)
+
+    # Four symmetrical antique-gold mitered corner flourishes with miniature diamond studs
+    arm = 24.0
+    in_off = 12.0
+    for (cx0, cy0, sx, sy) in (
+        (pl + in_off, pt + in_off,  1.0,  1.0),
+        (pr - in_off, pt + in_off, -1.0,  1.0),
+        (pl + in_off, pb - in_off,  1.0, -1.0),
+        (pr - in_off, pb - in_off, -1.0, -1.0),
+    ):
+        add_foil_seg(cx0, cy0, cx0 + sx * arm, cy0, 1.35)
+        add_foil_seg(cx0, cy0, cx0, cy0 + sy * arm, 1.35)
+        add_foil_seg(cx0 + sx * 5.0, cy0 + sy * 5.0, cx0 + sx * (arm - 8.0), cy0 + sy * 5.0, 0.85)
+        add_foil_seg(cx0 + sx * 5.0, cy0 + sy * 5.0, cx0 + sx * 5.0, cy0 + sy * (arm - 8.0), 0.85)
+        # Miniature diamond rivet in corner elbow
+        dx_c, dy_c = cx0 + sx * 10.5, cy0 + sy * 10.5
+        dr = 3.2
+        add_foil_seg(dx_c, dy_c - dr, dx_c + dr, dy_c, 0.95)
+        add_foil_seg(dx_c + dr, dy_c, dx_c, dy_c + dr, 0.95)
+        add_foil_seg(dx_c, dy_c + dr, dx_c - dr, dy_c, 0.95)
+        add_foil_seg(dx_c - dr, dy_c, dx_c, dy_c - dr, 0.95)
+
+    # Spine-side antique-gold Ouachita quartz crystal crest (pure geometric mineral prism, centered at x=142 u=0.277, y=154 v=0.301)
+    ex, ey = 142.0, 154.0
+    # Outer slender hexagonal-lozenge surveyor's badge frame (span x: 112..172 -> u: 0.219..0.336, y: 108..200 -> v: 0.211..0.391)
+    frame_pts = [
+        (ex, ey - 46.0),
+        (ex + 28.0, ey - 22.0),
+        (ex + 28.0, ey + 22.0),
+        (ex, ey + 46.0),
+        (ex - 28.0, ey + 22.0),
+        (ex - 28.0, ey - 22.0),
+    ]
+    for i in range(len(frame_pts)):
+        p0 = frame_pts[i]
+        p1 = frame_pts[(i + 1) % len(frame_pts)]
+        add_foil_seg(p0[0], p0[1], p1[0], p1[1], 1.25)
+
+    # Central terminated hexagonal quartz crystal prism + faceted crown lines
+    cryst_pts = [
+        (ex, ey - 31.0),
+        (ex + 10.5, ey - 16.0),
+        (ex + 10.5, ey + 20.0),
+        (ex, ey + 30.0),
+        (ex - 10.5, ey + 20.0),
+        (ex - 10.5, ey - 16.0),
+    ]
+    for i in range(len(cryst_pts)):
+        p0 = cryst_pts[i]
+        p1 = cryst_pts[(i + 1) % len(cryst_pts)]
+        add_foil_seg(p0[0], p0[1], p1[0], p1[1], 1.35)
+    # Internal crystal facet ridge & termination ribs
+    add_foil_seg(ex, ey - 31.0, ex, ey + 30.0, 0.95)
+    add_foil_seg(ex - 10.5, ey - 16.0, ex + 10.5, ey - 16.0, 0.95)
+    add_foil_seg(ex - 10.5, ey + 20.0, ex + 10.5, ey + 20.0, 0.90)
+
+    # Twin flanking miniature quartz crystal points sprouting symmetrically from prism base
+    for sgn in (-1.0, 1.0):
+        add_foil_seg(ex + sgn * 10.5, ey + 15.0, ex + sgn * 20.0, ey + 3.0, 1.05)
+        add_foil_seg(ex + sgn * 20.0, ey + 3.0, ex + sgn * 18.5, ey - 8.5, 1.05)
+        add_foil_seg(ex + sgn * 18.5, ey - 8.5, ex + sgn * 10.5, ey - 2.0, 1.05)
+
+    # Short refined horizontal blind-tooled & gold rules above/below emblem (strictly x = 114..170 -> u = 0.223..0.332)
+    add_foil_seg(ex - 26.0, ey - 55.0, ex + 26.0, ey - 55.0, 1.0)
+    add_foil_seg(ex - 26.0, ey + 55.0, ex + 26.0, ey + 55.0, 1.0)
+
+    cover = _lerp_rgb(cover, c_blind, foil_shadow * 0.65)
+    cover = _lerp_rgb(cover, c_foil, foil_m * 0.84)
+    return cover
+
+
 def bake_leather_and_journal(outdir):
-    """Organic Cycles 4D Voronoi pebbled dark espresso saddle-leather + stitched gold-foil field journal cover."""
+    """Organic Cycles 4D Voronoi pebbled dark espresso saddle-leather + stitched blind-tooled field journal cover."""
     w, h = 256, 256
     # Organic leather pebble grain via Cycles 4D Voronoi F1 + Distance-to-Edge + hide creases!
     v_f1 = _bake_cycles_4d_noise(w, h, scale_u=26.0, scale_v=26.0, voronoi=True, voronoi_feature='F1', seed_offset=2.1)
@@ -554,87 +719,7 @@ def bake_leather_and_journal(outdir):
     _save_png(os.path.join(outdir, 'leather-normal.png'), normal, is_srgb=False)
     _save_png(os.path.join(outdir, 'leather-orm.png'), orm, is_srgb=False)
 
-    # Hero Field Journal Front Cover (512x512 upright UV): tiled pebbled leather + edge burnishing +
-    # cream-linen saddle stitching + blind-tooled frame + antique-gold foil 'OUACHITA · FIELD ASSAY' emblem!
-    cw, ch = 512, 512
-    cover = np.tile(albedo, (2, 2, 1))
-    yy, xx = np.mgrid[0:ch, 0:cw].astype(np.float32)
-    u = xx / cw
-    v = yy / ch
-
-    # Warm saddle-worn edge burnishing vignette
-    edge_d = np.minimum(np.minimum(u, 1.0 - u), np.minimum(v, 1.0 - v))
-    burnish = np.clip(0.68 + 0.34 * np.clip(edge_d / 0.14, 0.0, 1.0), 0.65, 1.02)
-    cover *= burnish[..., None]
-
-    # Blind-tooled dark perimeter crease groove
-    c_blind = _rgb('#1A110B')
-    for inset in (0.045, 0.088):
-        in_x = (u >= inset) & (u <= 1.0 - inset)
-        in_y = (v >= inset) & (v <= 1.0 - inset)
-        d_box = np.minimum(
-            np.where(in_y, np.minimum(np.abs(u - inset), np.abs(u - (1.0 - inset))), 1.0),
-            np.where(in_x, np.minimum(np.abs(v - inset), np.abs(v - (1.0 - inset))), 1.0),
-        )
-        bm = np.clip(1.0 - d_box / 0.0045, 0.0, 1.0)
-        cover = _lerp_rgb(cover, c_blind, bm * 0.72)
-
-    # Stitched waxed-linen perimeter saddle stitches (dashed along inset=0.065)
-    c_stitch = _rgb('#CBB58A')
-    st_in = 0.064
-    stitch_m = np.zeros((ch, cw), dtype=np.float32)
-    for k in range(28):
-        t0 = st_in + (k / 28.0) * (1.0 - 2.0 * st_in)
-        t1 = t0 + 0.017
-        for (x0, y0, x1, y1) in (
-            (t0 * cw, st_in * ch, t1 * cw, st_in * ch),
-            (t0 * cw, (1.0 - st_in) * ch, t1 * cw, (1.0 - st_in) * ch),
-            (st_in * cw, t0 * ch, st_in * cw, t1 * ch),
-            ((1.0 - st_in) * cw, t0 * ch, (1.0 - st_in) * cw, t1 * ch),
-        ):
-            np.maximum(stitch_m, _draw_segment_sdf(xx, yy, x0, y0, x1, y1, 1.7), out=stitch_m)
-    cover = _lerp_rgb(cover, c_stitch, stitch_m * 0.85)
-
-    # Gold-foil debossed cover emblem seated cleanly in upper half (v = 0.18..0.44, clear of diagonal pencil!)
-    c_foil = _rgb('#CFB072')
-    foil_m = np.zeros((ch, cw), dtype=np.float32)
-    # Ornate gold foil cartouche rules + miniature 4-pt quartz diamond flourish
-    for (x0, y0, x1, y1, hw) in (
-        (110, 96, 402, 96, 1.6),
-        (134, 214, 378, 214, 1.6),
-        (256, 62, 266, 76, 1.5), (266, 76, 256, 90, 1.5),
-        (256, 90, 246, 76, 1.5), (246, 76, 256, 62, 1.5),
-        (140, 76, 232, 76, 1.1), (280, 76, 372, 76, 1.1),
-    ):
-        np.maximum(foil_m, _draw_segment_sdf(xx, yy, x0, y0, x1, y1, hw), out=foil_m)
-
-    # Crisp vector letter strokes for 'OUACHITA' & 'FIELD ASSAY'
-    font = {
-        'O': [(-0.35,-0.5,0.35,-0.5),(0.35,-0.5,0.42,0),(0.42,0,0.35,0.5),(0.35,0.5,-0.35,0.5),(-0.35,0.5,-0.42,0),(-0.42,0,-0.35,-0.5)],
-        'U': [(-0.38,-0.5,-0.38,0.35),(-0.38,0.35,-0.22,0.5),(-0.22,0.5,0.22,0.5),(0.22,0.5,0.38,0.35),(0.38,0.35,0.38,-0.5)],
-        'A': [(-0.42,0.5,0,-0.5),(0,-0.5,0.42,0.5),(-0.26,0.12,0.26,0.12)],
-        'C': [(0.38,-0.36,0.18,-0.5),(0.18,-0.5,-0.22,-0.5),(-0.22,-0.5,-0.40,-0.28),(-0.40,-0.28,-0.40,0.28),(-0.40,0.28,-0.22,0.5),(-0.22,0.5,0.18,0.5),(0.18,0.5,0.38,0.36)],
-        'H': [(-0.38,-0.5,-0.38,0.5),(0.38,-0.5,0.38,0.5),(-0.38,0,0.38,0)],
-        'I': [(0,-0.5,0,0.5),(-0.24,-0.5,0.24,-0.5),(-0.24,0.5,0.24,0.5)],
-        'T': [(-0.42,-0.5,0.42,-0.5),(0,-0.5,0,0.5)],
-        'F': [(-0.36,-0.5,-0.36,0.5),(-0.36,-0.5,0.40,-0.5),(-0.36,0,0.28,0)],
-        'E': [(-0.36,-0.5,-0.36,0.5),(-0.36,-0.5,0.38,-0.5),(-0.36,0,0.28,0),(-0.36,0.5,0.38,0.5)],
-        'L': [(-0.36,-0.5,-0.36,0.5),(-0.36,0.5,0.38,0.5)],
-        'D': [(-0.36,-0.5,-0.36,0.5),(-0.36,-0.5,0.18,-0.5),(0.18,-0.5,0.40,-0.22),(0.40,-0.22,0.40,0.22),(0.40,0.22,0.18,0.5),(0.18,0.5,-0.36,0.5)],
-        'S': [(0.36,-0.38,0.18,-0.5),(0.18,-0.5,-0.20,-0.5),(-0.20,-0.5,-0.36,-0.32),(-0.36,-0.32,-0.34,-0.08),(-0.34,-0.08,0.34,0.10),(0.34,0.10,0.36,0.34),(0.36,0.34,0.18,0.5),(0.18,0.5,-0.20,0.5),(-0.20,0.5,-0.38,0.36)],
-        'Y': [(-0.40,-0.5,0,0),(0.40,-0.5,0,0),(0,0,0,0.5)],
-    }
-
-    def draw_word(word, y_pos, sc, step, sw):
-        x_start = 256.0 - (len(word) - 1) * step * 0.5
-        for idx, ch_c in enumerate(word):
-            if ch_c in font:
-                _draw_poly_letter(foil_m, xx, yy, font[ch_c], x_start + idx * step, y_pos, sc, sw)
-
-    draw_word('OUACHITA', 136.0, 26.0, 34.0, 2.2)
-    draw_word('FIELD ASSAY', 184.0, 17.0, 22.0, 1.6)
-    cover = _lerp_rgb(cover, c_foil, foil_m * 0.88)
-
+    cover = compose_journal_cover_albedo(albedo)
     _save_png(os.path.join(outdir, 'journal-cover-albedo.png'), cover, is_srgb=True)
 
 
@@ -711,6 +796,16 @@ def bake_quartz_normal(outdir):
 
 
 def main():
+    cli_args = ARGS if ARGS else sys.argv[1:]
+    if len(cli_args) >= 3 and cli_args[0] == '--journal-cover-only':
+        from PIL import Image
+        leather_path = os.path.abspath(cli_args[1])
+        out_png = os.path.abspath(cli_args[2])
+        os.makedirs(os.path.dirname(out_png), exist_ok=True)
+        leather = np.asarray(Image.open(leather_path).convert('RGB'), dtype=np.float32) / 255.0
+        cover = compose_journal_cover_albedo(leather)
+        _save_png(out_png, cover, is_srgb=True)
+        return
     outdir = os.path.abspath(ARGS[0] if ARGS else os.path.join(os.path.dirname(__file__), 'renders', 'pbr'))
     os.makedirs(outdir, exist_ok=True)
     _setup_cycles_bake()
