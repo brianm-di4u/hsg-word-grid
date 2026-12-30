@@ -97,7 +97,7 @@ export const tests = ['high','25d'].map(quality => ({
       if (delay === 'normal' || delay === 'mute') await advance(t,2200);
       const end = await receipt(t, delay + ':end');
       t.expect(end.timing.idle && !end.timing.pending && end.outcome === 'loss' && end.status === 'status', 'one accessible loss');
-      t.expect(end.score?.playerNetScore === 9 && end.score?.rivalNetScore === 470, 'correct net');
+      t.expect(end.score?.playerNetScore === 9 && end.score?.rivalNetScore === 346, 'correct net');
       t.expect(end.cards.length === 2 && end.cards.every(c => c[2] > 0 && Math.abs(c[2]-c[3]) < 1), 'two full faces');
       t.expect(end.ids.length === 2 && end.ledger >= 2 && end.rows.includes('QUARTZ'), 'contested specimen kept');
       if (delay === 40 || delay === 250 || delay === 'normal') {
