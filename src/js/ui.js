@@ -1058,10 +1058,12 @@ export function createUiController(o = {}) {
     if (t === 'rival') renderRivalTag(setup.rivalId, recs);
   }
 
-  function setCubeOrientationSetting(val) {
+  function setCubeOrientationSetting(val, activeCtx = null) {
     setup.cubeOrientation = CUBE_ORIENTATION.modes.includes(val) ? val : CUBE_ORIENTATION.defaultMode;
     setGrp('s03-orient-group', 'data-orient-val', setup.cubeOrientation);
     txt('s03-orient-hint', formatCubeOrientationHint(setup.cubeOrientation, { mode: setup.mode, rivalId: setup.rivalId }));
+    setGrp('pause-orient-group', 'data-orient-val', setup.cubeOrientation);
+    if (activeCtx) txt('pause-orient-hint', formatCubeOrientationHint(setup.cubeOrientation, activeCtx));
     return setup.cubeOrientation;
   }
 
@@ -1471,7 +1473,7 @@ export function createUiController(o = {}) {
       }
     });
     on($('assay-summary'), 'scroll', () => layoutHud.syncAssaySummaryScrollCue());
-    for (const id of ['s03-mode-tabs', 's03-rival-list', 's03-grid-section', 's03-dur-section', 's03-orient-group', 'assay-tabs', 's04-tray-tabs', 's05-tabs', 'set-motion-group', 'set-scale-group', 'set-hand-group', 'set-orient-group', 'set-quality-group', 'pause-quality-group']) {
+    for (const id of ['s03-mode-tabs', 's03-rival-list', 's03-grid-section', 's03-dur-section', 's03-orient-group', 'assay-tabs', 's04-tray-tabs', 's05-tabs', 'set-motion-group', 'set-scale-group', 'set-hand-group', 'set-orient-group', 'pause-orient-group', 'set-quality-group', 'pause-quality-group']) {
       const e = $(id); if (e) unbinds.push(bindRovingGroup(e, { onSelect: (t) => t?.click?.() }));
     }
     const pT = $('pause-rail')?.querySelector?.('[role="tablist"]');

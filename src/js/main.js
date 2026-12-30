@@ -1496,9 +1496,9 @@ export function createGameController(opts = {}) {
     $('ico-mute-use')?.querySelector?.('use')?.setAttribute('href', st.audio.muted ? '#ico-sound-off' : '#ico-sound-on');
     const orientPref = st.cubeOrientation || CUBE_ORIENTATION.defaultMode;
     R.orientationMode = resolveCubeOrientationMode(orientPref, { mode: R.mode, rivalId: R.rivalId });
-    ui.setCubeOrientationSetting(orientPref);
+    ui.setCubeOrientationSetting(orientPref, { mode: R.mode, rivalId: R.rivalId });
     syncQualityStatusUi();
-    for (const [gid, attr, val] of [['set-motion-group', 'data-motion-val', st.motion], ['set-scale-group', 'data-scale-val', st.uiScale], ['set-hand-group', 'data-hand-val', st.handedness], ['set-orient-group', 'data-orient-val', orientPref]]) {
+    for (const [gid, attr, val] of [['set-motion-group', 'data-motion-val', st.motion], ['set-scale-group', 'data-scale-val', st.uiScale], ['set-hand-group', 'data-hand-val', st.handedness], ['set-orient-group', 'data-orient-val', orientPref], ['pause-orient-group', 'data-orient-val', orientPref]]) {
       for (const b of $(gid)?.querySelectorAll?.('[role="radio"]') || []) {
         const on = b.getAttribute(attr) === String(val);
         b.setAttribute('aria-checked', on ? 'true' : 'false');
@@ -4246,7 +4246,11 @@ export function createGameController(opts = {}) {
     for (const b of $('set-motion-group')?.querySelectorAll?.('[data-motion-val]') || []) on(b, 'click', () => { uiClick(b.id || 'set-motion-group'); applySettings({ motion: b.getAttribute('data-motion-val') }); });
     for (const b of $('set-scale-group')?.querySelectorAll?.('[data-scale-val]') || []) on(b, 'click', () => { uiClick(b.id || 'set-scale-group'); applySettings({ uiScale: Number(b.getAttribute('data-scale-val')) }); });
     for (const b of $('set-hand-group')?.querySelectorAll?.('[data-hand-val]') || []) on(b, 'click', () => { uiClick(b.id || 'set-hand-group'); applySettings({ handedness: b.getAttribute('data-hand-val') }); });
-    for (const b of $('set-orient-group')?.querySelectorAll?.('[data-orient-val]') || []) on(b, 'click', () => { uiClick(b.id || 'set-orient-group'); applySettings({ cubeOrientation: b.getAttribute('data-orient-val') }); });
+    for (const gid of ['set-orient-group', 'pause-orient-group']) {
+      for (const b of $(gid)?.querySelectorAll?.('[data-orient-val]') || []) {
+        on(b, 'click', () => { uiClick(b.id || gid); applySettings({ cubeOrientation: b.getAttribute('data-orient-val') }); });
+      }
+    }
     for (const gid of ['set-quality-group', 'pause-quality-group']) {
       for (const b of $(gid)?.querySelectorAll?.('[data-quality-val]') || []) {
         on(b, 'click', () => {
