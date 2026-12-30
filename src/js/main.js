@@ -3363,13 +3363,25 @@ export function createGameController(opts = {}) {
       return btn;
     };
     const mkText = (s) => (typeof doc.createTextNode === 'function' ? doc.createTextNode(s) : Object.assign(doc.createElement('span'), { textContent: s }));
+    const renderBodyNodes = (buildGloss) => {
+      if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
+      const glossEl = doc.createElement('p');
+      glossEl.className = 'assay-def-card__gloss';
+      buildGloss(glossEl);
+      bodyEl.appendChild(glossEl);
+      let nb = null;
+      if (specEarned) {
+        const actions = doc.createElement('div');
+        actions.className = 'assay-def-card__actions';
+        nb = makeSpecFieldNoteBtn();
+        actions.appendChild(nb);
+        bodyEl.appendChild(actions);
+      }
+      if (hadNoteFocus && nb) nb.focus?.({ preventScroll: true });
+    };
     if (!defs.isReady()) {
-      if (specEarned && doc?.createElement) {
-        if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
-        const nb = makeSpecFieldNoteBtn();
-        bodyEl.appendChild(nb);
-        bodyEl.appendChild(mkText('Loading offline meaning…'));
-        if (hadNoteFocus) nb.focus?.({ preventScroll: true });
+      if (doc?.createElement) {
+        renderBodyNodes((g) => g.appendChild(mkText('Loading offline meaning…')));
       } else {
         bodyEl.textContent = 'Loading offline meaning…';
       }
@@ -3377,10 +3389,8 @@ export function createGameController(opts = {}) {
         if (inAssayScreen() && R.assayWord === w) renderAssayDefinition(w);
       }).catch(() => {
         if (inAssayScreen() && R.assayWord === w && bodyEl) {
-          if (specEarned && doc?.createElement) {
-            if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
-            bodyEl.appendChild(makeSpecFieldNoteBtn());
-            bodyEl.appendChild(mkText('Valid word in Quartz Scramble.'));
+          if (doc?.createElement) {
+            renderBodyNodes((g) => g.appendChild(mkText('Valid word in Quartz Scramble.')));
           } else {
             bodyEl.textContent = 'Valid word in Quartz Scramble.';
           }
@@ -3391,28 +3401,22 @@ export function createGameController(opts = {}) {
     const def = defs.lookup(w);
     const senses = def?.senses?.length ? orderContextualSenses(w, def.senses, { isSpecimen: isSpec, lemma: def.lemma }) : [];
     if (senses.length > 0) {
-      if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
       const s0 = senses[0];
       if (doc?.createElement) {
-        let nb = null;
-        if (specEarned) { nb = makeSpecFieldNoteBtn(); bodyEl.appendChild(nb); }
-        const pos = doc.createElement('span');
-        pos.className = 'assay-def-card__pos';
-        pos.textContent = s0.pos;
-        bodyEl.appendChild(pos);
-        const prefix = def.inflectionNote ? `(${def.inflectionNote}) ` : '';
-        bodyEl.appendChild(mkText(`${prefix}${s0.gloss}`));
-        if (hadNoteFocus && nb) nb.focus?.({ preventScroll: true });
+        renderBodyNodes((g) => {
+          const pos = doc.createElement('span');
+          pos.className = 'assay-def-card__pos';
+          pos.textContent = s0.pos;
+          g.appendChild(pos);
+          const prefix = def.inflectionNote ? `(${def.inflectionNote}) ` : '';
+          g.appendChild(mkText(`${prefix}${s0.gloss}`));
+        });
       } else {
         const spPrefix = specEarned ? `Field Note: ${specCard.title} — ` : '';
         bodyEl.textContent = `${spPrefix}${s0.pos}. ${s0.gloss}`;
       }
-    } else if (specEarned && doc?.createElement) {
-      if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
-      const nb = makeSpecFieldNoteBtn();
-      bodyEl.appendChild(nb);
-      bodyEl.appendChild(mkText('Valid word in Quartz Scramble’s word list.'));
-      if (hadNoteFocus) nb.focus?.({ preventScroll: true });
+    } else if (doc?.createElement) {
+      renderBodyNodes((g) => g.appendChild(mkText('Valid word in Quartz Scramble’s word list.')));
     } else {
       bodyEl.textContent = specEarned ? `Field Note: ${specCard.title} — Valid word in Quartz Scramble’s word list.` : 'Valid word in Quartz Scramble’s word list.';
     }

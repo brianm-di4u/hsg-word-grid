@@ -1356,3 +1356,12 @@ test('W6-S3-04: openAssay gates "Just " near-miss copy to pointsToNext <= max(15
   ui.destroy();
 });
 
+test('W6-S5-01: S11 .assay-def-card uses flexible min/max bounds, compact header stack beside Lookup, and >=44px Field Note action slot', () => {
+  assert.match(HTML, /<div class="assay-def-card__head">\s*<div class="assay-def-card__title">/, '.assay-def-card__head groups word and badge in .assay-def-card__title beside Lookup');
+  assert.match(HTML, /<div id="assay-def-body" class="assay-def-card__body"><\/div>/, '#assay-def-body uses block container for gloss paragraph and Field Note action row');
+  assert.match(CSS, /\.assay-def-card\{[^}]*height:auto;min-height:calc\(96px \* var\(--ui-scale\)\);max-height:calc\(204px \* var\(--ui-scale\)\)/, '.assay-def-card replaces rigid fixed height with flexible min/max bounds');
+  assert.equal(/\.assay-def-card\{[^}]*(?:^|;)height:calc\(112px/.test(CSS), false, '.assay-def-card no longer locks fixed 112px height');
+  assert.match(CSS, /\.assay-def-card__spec\{[^}]*min-height:44px;min-width:44px;/, '.assay-def-card__spec enforces >=44x44px touch target floor');
+  assert.match(CSS, /@media \(max-width: 430px\)[\s\S]*\.assay-def-card\{max-height:calc\(188px \* var\(--ui-scale\)\)/, 'Mobile <=430px .assay-def-card max-height accommodates >=44px Field Note button without clipping');
+});
+
