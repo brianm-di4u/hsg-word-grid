@@ -811,6 +811,8 @@ export function createAssayCeremonyController(o = {}) {
     atr('rival-outcome-seal', 'aria-label', `${label}, Clear ${pNet} to ${rNet}`);
     if (doc?.activeElement === $('btn-beat1-skip')) safeFocus($('assay-heading'));
     hide('btn-beat1-skip', true);
+    cls('beat1b-list', 'is-pending-chips', false);
+    cls('assay-rival-box', 'is-pending-hb', false);
     if (s.heartbreaker) {
       txt('heartbreaker-text', `Heartbreaker: ${s.heartbreaker.word} (${s.heartbreaker.playerPoints} pts contested · Tap to trace)`);
       atr('btn-heartbreaker', 'data-word', s.heartbreaker.word); hide('btn-heartbreaker', false);
@@ -827,6 +829,8 @@ export function createAssayCeremonyController(o = {}) {
     txt('rival-outcome-seal', 'Counting…'); atr('rival-outcome-seal', 'data-outcome', 'pending'); atr('rival-outcome-seal', 'aria-label', 'Counting');
     hide('btn-heartbreaker', true); atr('btn-heartbreaker', 'data-word', ''); txt('heartbreaker-text', '');
     clrK($('beat1b-list')); hide('btn-beat1-skip', true);
+    cls('beat1b-list', 'is-pending-chips', false);
+    cls('assay-rival-box', 'is-pending-hb', false);
     if (!s) {
       hide('assay-rival-box', true);
       const rImg = $('rival-showdown-img');
@@ -845,6 +849,8 @@ export function createAssayCeremonyController(o = {}) {
     ph = 'beat1a';
     txt('tally-player-net', 'Clear …'); txt('tally-rival-net', 'Clear …'); txt('tally-contested-count', '✕ 0');
     clrK($('beat1b-list')); hide('btn-beat1-skip', false);
+    cls('beat1b-list', 'is-pending-chips', list.length > 0);
+    cls('assay-rival-box', 'is-pending-hb', Boolean(s.heartbreaker));
     schedule(tallyTimers, () => {
       if (!cur) return;
       ph = 'beat1b';
@@ -941,6 +947,8 @@ export function createAssayCeremonyController(o = {}) {
   function cancelAllCeremonies(p = {}) {
     const had = timerCount() > 0 || activeCount() > 0;
     cancel(tallyTimers); settleCards(); ph = 'idle'; skipAt = -Infinity; cur = null;
+    cls('beat1b-list', 'is-pending-chips', false);
+    cls('assay-rival-box', 'is-pending-hb', false);
     if (!p.silent) { if (had) onCA?.(AUDIO.beat1BCancelFadeMs); onExt?.(); }
     return had;
   }

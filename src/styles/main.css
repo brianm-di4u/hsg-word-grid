@@ -1,4 +1,6 @@
-@font-face{font-family:"QSHeadingFallback";font-style:normal;font-weight:700;src:local("Georgia Bold"),local("Georgia-Bold"),local("Georgia"),local("Times New Roman Bold"),local("Times New Roman");size-adjust:100.8%;ascent-override:95.3%;descent-override:24.8%;line-gap-override:0%}
+@font-face{font-family:"QSHeadingFallback";font-style:normal;font-weight:700;src:local("Georgia Bold"),local("Georgia-Bold"),local("Georgia"),local("Noto Serif Bold"),local("Noto Serif"),local("Droid Serif Bold"),local("Droid Serif");size-adjust:102.2%;ascent-override:94%;descent-override:24.5%;line-gap-override:0%}
+@font-face{font-family:"QSHeadingFallbackLib";font-style:normal;font-weight:700;src:local("Liberation Serif Bold"),local("Liberation Serif"),local("Times New Roman Bold"),local("Times New Roman"),local("Caladea Bold"),local("FreeSerif Bold");size-adjust:119.8%;ascent-override:80.2%;descent-override:20.9%;line-gap-override:0%}
+@font-face{font-family:"QSHeadingFallbackDejaVu";font-style:normal;font-weight:700;src:local("DejaVu Serif Bold"),local("DejaVu Serif"),local("Nimbus Roman Bold");size-adjust:94.1%;ascent-override:102.1%;descent-override:26.6%;line-gap-override:0%}
 :root{
 --bg:#1F3324;--scrim:#142117;--folio:#263B28;--ch:#2F4A2C;--ch-h:#395935;--ch-p:#233821;
 --caut:#2B2A27;--dis:#253726;--cta:#174A54;--cta-h:#1F5F6B;--cta-p:#113840;
@@ -6,7 +8,7 @@
 --br1:#7A6646;--br2:#8C7652;--ink:#EDEAE2;--ink0:#F4F6F5;--ink2:#BFC7B0;
 --canc:#ADB3A8;--inkd:#A5B09B;--bd1:#4CE3D0;--bd:#BFC7B0;--sl:#2A9D8F;--och:#F0B24A;
 --fo:#FFFFFF;--fi:#2B2A27;--ui-scale:1;--mo-rail-dir:1;--tray-size:336px;
---f-hd:"Arvo","QSHeadingFallback",Georgia,serif;--f-ui:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+--f-hd:"Arvo","QSHeadingFallback","QSHeadingFallbackLib","QSHeadingFallbackDejaVu",Georgia,"Noto Serif","Liberation Serif","DejaVu Serif",serif;--f-ui:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 --f-mo:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 --t-xs:calc(11px * var(--ui-scale));--t-cap:calc(11.5px * var(--ui-scale));--t-meta:calc(12px * var(--ui-scale));
 --t-sub:calc(12.5px * var(--ui-scale));--t-sm:calc(13px * var(--ui-scale));--t-lead:calc(13.5px * var(--ui-scale));
@@ -261,7 +263,8 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .desktop-ledger__list{list-style:none;margin:0;padding:6px 8px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
 .ledger-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 8px;border-radius:5px;font-size:var(--t-sm);font-weight:600;font-variant-numeric:tabular-nums;background:rgba(20,33,23,.48);border:1px solid transparent}
 .ledger-row.is-dup-pulse{border-color:var(--ink);background:var(--scrim)}
-.assay-summary__head,.assay-score-card__row,.rival-showdown__head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.assay-summary__head,.assay-score-card__row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.rival-showdown__head{display:grid;grid-template-columns:minmax(0,1fr) minmax(56px,auto);grid-template-rows:auto auto;align-items:center;column-gap:8px;row-gap:4px;min-height:44px}
 .assay-heading,.sheet__title{margin:0;font-family:var(--f-hd);font-size:clamp(1.125rem,3.8vw,1.375rem);color:var(--ink0)}
 .ledger-badge{padding:2px 8px;border-radius:4px;background:var(--folio);border:1px solid var(--br2);color:var(--ink2);font-size:var(--t-meta);font-weight:600}
 .assay-score-card,.rival-showdown,.howto-card,.provenance-list{padding:10px 12px;border-radius:7px;background:#1F3223;border:1px solid var(--br1);box-shadow:0 4px 12px rgba(7,11,8,.32);display:flex;flex-direction:column;gap:6px}
@@ -270,10 +273,11 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .assay-note{margin:0;font-size:var(--t-meta);color:var(--ink2)}
 .nearmiss-chip{width:100%;min-height:44px;padding:6px 10px;display:flex;align-items:center;gap:6px;background:var(--scrim);color:var(--och);border:1.5px solid var(--och);border-radius:6px;font-family:var(--f-ui);font-size:var(--t-sub);font-weight:700;text-align:left;cursor:pointer}
 .nearmiss-chip:hover{background:var(--ch-p)}
-.rival-showdown__id{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.rival-showdown__id{grid-column:1;grid-row:1;display:flex;align-items:center;gap:8px;min-width:0}
 .rival-showdown__avatar{width:36px;height:36px}
 .rival-showdown__name{font-weight:700;color:var(--ink0)}
-.outcome-seal{padding:2px 8px;border-radius:4px;background:var(--cta);color:var(--ink0);font-size:var(--t-meta);font-weight:700}
+.outcome-seal{grid-column:1;grid-row:2;justify-self:start;padding:2px 8px;border-radius:4px;background:var(--cta);color:var(--ink0);font-size:var(--t-meta);font-weight:700}
+.rival-showdown__head #btn-beat1-skip{grid-column:2;grid-row:1 / span 2;align-self:center;justify-self:end}
 .outcome-seal[data-outcome="loss"]{background:var(--caut);color:var(--ink);border:1px solid var(--bd)}
 .outcome-seal[data-outcome="pending"],.outcome-seal[data-outcome="tie"]{background:var(--ced);color:var(--ink);border:1px solid var(--br2)}
 .rival-showdown__tally{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;text-align:center}
@@ -282,10 +286,12 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .tally-col__net{font-size:var(--t-body);font-weight:800;color:var(--ink0);font-variant-numeric:tabular-nums}
 .tally-col__cancel{font-size:var(--t-sm);font-weight:700;color:var(--canc);font-variant-numeric:tabular-nums}
 .contested-list{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:4px}
+.contested-list.is-pending-chips{min-height:24px}
 .contested-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:4px;background:var(--scrim);color:var(--canc);border:1px dashed var(--canc);font-size:var(--t-meta);font-weight:600;opacity:1}
 .contested-chip__txt{text-decoration:line-through;text-decoration-thickness:1.5px}
 .contested-chip__spec{text-decoration:none;display:inline-block;padding:0 4px;border-radius:3px;background:var(--spec);color:var(--ink0)}
-.heartbreaker-chip{width:100%;min-height:44px;padding:6px 10px;display:flex;align-items:center;gap:6px;background:var(--scrim);color:var(--canc);border:1.5px dashed var(--canc);border-radius:6px;font-size:var(--t-sm);font-weight:600;cursor:pointer}
+.heartbreaker-chip{width:100%;min-height:50px;padding:6px 10px;display:flex;align-items:center;gap:6px;background:var(--scrim);color:var(--canc);border:1.5px dashed var(--canc);border-radius:6px;font-size:var(--t-sm);font-weight:600;cursor:pointer;text-align:left}
+.rival-showdown.is-pending-hb::after{content:"";display:block;min-height:50px;flex:none}
 .specimen-unlock-card{padding:10px 12px;border-radius:6px;background:var(--folio);border:1.5px solid var(--spec2);transform:scaleX(1)}
 .specimen-unlock-card.is-revealing{transition:transform 220ms var(--e-out)}
 /* Expose a narrow edge on the cue frame, before the first transition tick. */
