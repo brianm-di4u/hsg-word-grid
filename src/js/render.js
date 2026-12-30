@@ -4332,6 +4332,157 @@ function drawCubeExtrusionAndShadow(ctx, cx, cy, drawW, drawH, extrudeH, state, 
   }
 }
 
+// W6-S4-02 (W6-S1-05, W6-S5-05): Pure chamfer-constrained 2.5D mid-tumble side-face geometry & NW-lit mineral shading.
+// Anchors strictly within the octagon's chamfered flat-edge span (halfW = drawW * (0.5 - outerCutRatio)),
+// caps slabDepth <= 0.14 * min(cellProjW, cellProjH) * absSin, and splits into 2 directional mineral bands
+// plus a subtle contour stroke with ZERO per-frame createLinearGradient allocations (CD-WF3-02).
+export function compute25DTumbleSideFace(opts = {}) {
+  const sinFlip = Number(opts.sinFlip) || 0;
+  const absSin = Math.abs(sinFlip);
+  if (absSin <= 0.06) return null;
+
+  const cx = Number(opts.cx) || 0;
+  const cy = Number(opts.cy) || 0;
+  const drawW = Math.max(4, Number(opts.drawW) || 4);
+  const drawH = Math.max(4, Number(opts.drawH) || 4);
+  const cellW = Math.max(4, Number(opts.cellWidth) || drawW);
+  const cellH = Math.max(4, Number(opts.cellHeight) || drawH);
+  const flipAxis = opts.flipAxis === 'x' ? 'x' : 'y';
+  const outerCutRatio = Math.max(0.01, Math.min(MICRO_ANATOMY.chamferRatio, Number(opts.outerCut) || MICRO_ANATOMY.chamferRatio));
+
+  const maxSlabDepth = Math.min(cellW, cellH) * 0.14 * absSin;
+  const slabDepth = maxSlabDepth;
+  if (slabDepth < 0.75) return null;
+
+  const sideSign = sinFlip >= 0 ? 1 : -1;
+  const chamferX = drawW * outerCutRatio;
+  const chamferY = drawH * outerCutRatio;
+  const clsIdx = resolveWallStripClass(opts.state || 'idle');
+  const pal = WALL_STRIP_PALETTES[clsIdx] || WALL_STRIP_PALETTES[0];
+
+  // Directional NW (315 deg) key-light mineral shading matched to WALL_STRIP_PALETTES (0% amethyst)
+  const isNwLit = sideSign < 0;
+  const nearFill = isNwLit ? pal.frontTop : pal.frontBot;
+  const farFill = isNwLit ? pal.frontBot : pal.rightBevel;
+  const strokeColor = isNwLit ? (clsIdx === 0 ? '#6F8087' : pal.rimEdge) : pal.rimEdge;
+
+  let halfSpan;
+  let outerCutPx;
+  let outerVerts;
+  let nearVerts;
+  let farVerts;
+
+  if (flipAxis === 'x') {
+    halfSpan = Math.max(1, drawH * 0.5 - chamferY);
+    const seamOverlap = Math.min(0.75, drawW * 0.04);
+    const edgeX = cx + sideSign * Math.max(0, drawW * 0.5 - seamOverlap);
+    const outerX = cx + sideSign * (drawW * 0.5 + slabDepth);
+    outerCutPx = Math.min(chamferY * 0.55, slabDepth * 0.42, halfSpan * 0.35);
+    const midX = edgeX + (outerX - edgeX) * 0.52;
+    const midCut = outerCutPx * 0.52;
+
+    outerVerts = [
+      { x: edgeX, y: cy - halfSpan },
+      { x: outerX, y: cy - halfSpan + outerCutPx },
+      { x: outerX, y: cy + halfSpan - outerCutPx },
+      { x: edgeX, y: cy + halfSpan },
+    ];
+    nearVerts = [
+      outerVerts[0],
+      { x: midX, y: cy - halfSpan + midCut },
+      { x: midX, y: cy + halfSpan - midCut },
+      outerVerts[3],
+    ];
+    farVerts = [
+      nearVerts[1],
+      outerVerts[1],
+      outerVerts[2],
+      nearVerts[2],
+    ];
+  } else {
+    halfSpan = Math.max(1, drawW * 0.5 - chamferX);
+    const seamOverlap = Math.min(0.75, drawH * 0.04);
+    const edgeY = cy + sideSign * Math.max(0, drawH * 0.5 - seamOverlap);
+    const outerY = cy + sideSign * (drawH * 0.5 + slabDepth);
+    outerCutPx = Math.min(chamferX * 0.55, slabDepth * 0.42, halfSpan * 0.35);
+    const midY = edgeY + (outerY - edgeY) * 0.52;
+    const midCut = outerCutPx * 0.52;
+
+    outerVerts = [
+      { x: cx - halfSpan, y: edgeY },
+      { x: cx - halfSpan + outerCutPx, y: outerY },
+      { x: cx + halfSpan - outerCutPx, y: outerY },
+      { x: cx + halfSpan, y: edgeY },
+    ];
+    nearVerts = [
+      outerVerts[0],
+      { x: cx - halfSpan + midCut, y: midY },
+      { x: cx + halfSpan - midCut, y: midY },
+      outerVerts[3],
+    ];
+    farVerts = [
+      nearVerts[1],
+      outerVerts[1],
+      outerVerts[2],
+      nearVerts[2],
+    ];
+  }
+
+  return {
+    flipAxis,
+    sideSign,
+    slabDepth,
+    maxSlabDepth,
+    outerCutRatio,
+    chamferX,
+    chamferY,
+    halfSpan,
+    outerCutPx,
+    nearFill,
+    farFill,
+    strokeColor,
+    outerVerts,
+    nearVerts,
+    farVerts,
+  };
+}
+
+function draw25DTumbleSideFace(ctx, flank) {
+  if (!flank) return;
+  const n = flank.nearVerts;
+  const f = flank.farVerts;
+  const o = flank.outerVerts;
+
+  ctx.fillStyle = flank.nearFill;
+  ctx.beginPath();
+  ctx.moveTo(n[0].x, n[0].y);
+  ctx.lineTo(n[1].x, n[1].y);
+  ctx.lineTo(n[2].x, n[2].y);
+  ctx.lineTo(n[3].x, n[3].y);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = flank.farFill;
+  ctx.beginPath();
+  ctx.moveTo(f[0].x, f[0].y);
+  ctx.lineTo(f[1].x, f[1].y);
+  ctx.lineTo(f[2].x, f[2].y);
+  ctx.lineTo(f[3].x, f[3].y);
+  ctx.closePath();
+  ctx.fill();
+
+  const prevLw = ctx.lineWidth;
+  ctx.strokeStyle = flank.strokeColor;
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(o[0].x, o[0].y);
+  ctx.lineTo(o[1].x, o[1].y);
+  ctx.lineTo(o[2].x, o[2].y);
+  ctx.lineTo(o[3].x, o[3].y);
+  ctx.stroke();
+  ctx.lineWidth = prevLw;
+}
+
 function defaultCreateCanvas(w, h) {
   if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
     const c = document.createElement('canvas');
@@ -4839,34 +4990,21 @@ export function createTrayRenderer(options = {}) {
       skipShadow: Boolean(opts.skipShadow),
     });
 
-    // 1B. Projected rotating adjacent quartz side face along the shared flip edge (W4-S1-03, W3-S5-03)
-    const sinFlip = tumblePose ? (tumblePose.sinFlip || 0) : 0;
-    const absSin = Math.abs(sinFlip);
-    if (tumblePose && absSin > 0.06) {
-      const slabDepth = Math.max(2, Math.min(cellProj.width, cellProj.height) * 0.20 * absSin);
-      const sideSign = sinFlip >= 0 ? 1 : -1;
-      const cut = Math.min(layout.outerCut * 0.85, slabDepth * 0.45, Math.min(drawW, drawH) * 0.14);
-      ctx.fillStyle = sideSign > 0 ? '#C7D6DC' : '#DAE5E9';
-      ctx.beginPath();
-      if (tumblePose.flipAxis === 'x') {
-        const edgeX = cubeDrawX + sideSign * Math.max(0, drawW * 0.5 - layout.outerCut * 0.35);
-        const outerX = edgeX + sideSign * slabDepth;
-        const halfH = drawH * 0.46;
-        ctx.moveTo(edgeX, cubeDrawY - halfH);
-        ctx.lineTo(outerX, cubeDrawY - halfH + cut);
-        ctx.lineTo(outerX, cubeDrawY + halfH - cut);
-        ctx.lineTo(edgeX, cubeDrawY + halfH);
-      } else {
-        const edgeY = cubeDrawY + sideSign * Math.max(0, drawH * 0.5 - layout.outerCut * 0.35);
-        const outerY = edgeY + sideSign * slabDepth;
-        const halfW = drawW * 0.46;
-        ctx.moveTo(cubeDrawX - halfW, edgeY);
-        ctx.lineTo(cubeDrawX - halfW + cut, outerY);
-        ctx.lineTo(cubeDrawX + halfW - cut, outerY);
-        ctx.lineTo(cubeDrawX + halfW, edgeY);
-      }
-      ctx.closePath();
-      ctx.fill();
+    // 1B. Projected rotating adjacent quartz side face along the shared flip edge (W4-S1-03, W3-S5-03, W6-S4-02)
+    if (tumblePose && Math.abs(tumblePose.sinFlip || 0) > 0.06) {
+      const flank = compute25DTumbleSideFace({
+        cx: cubeDrawX,
+        cy: cubeDrawY,
+        drawW,
+        drawH,
+        cellWidth: cellProj.width,
+        cellHeight: cellProj.height,
+        outerCut: layout.outerCut,
+        sinFlip: tumblePose.sinFlip,
+        flipAxis: tumblePose.flipAxis,
+        state,
+      });
+      if (flank) draw25DTumbleSideFace(ctx, flank);
     }
 
     // 2. Frosted octagonal top crown (pre-baked cubeAtlasCanvas blit at rest/tumble/compression)
