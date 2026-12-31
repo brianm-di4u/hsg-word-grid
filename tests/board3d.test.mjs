@@ -110,6 +110,30 @@ export const tests = [
           img.src = './assets/bg-table-cedar.webp';
         });
 
+        // W6-S6-03: software-GL / 2.5D boots intentionally skip loading assets/meshes-data.js at startup.
+        // Because this standalone ESM test forces 3D via board3d.createBoard3DRenderer(), load meshes-data.js
+        // on demand via a classic <script> whenever window.__HSG_MESHES_DATA is not yet populated.
+        if (!window.__HSG_MESHES_DATA || typeof window.__HSG_MESHES_DATA !== 'object') {
+          await new Promise((resolve, reject) => {
+            const existing = document.querySelector('script[data-hsg-meshes-data="1"]');
+            if (existing) {
+              if (window.__HSG_MESHES_DATA && typeof window.__HSG_MESHES_DATA === 'object') {
+                resolve();
+                return;
+              }
+              existing.addEventListener('load', () => resolve(), { once: true });
+              existing.addEventListener('error', () => reject(new Error('Failed to load ./assets/meshes-data.js')), { once: true });
+              return;
+            }
+            const sc = document.createElement('script');
+            sc.src = './assets/meshes-data.js';
+            sc.setAttribute('data-hsg-meshes-data', '1');
+            sc.onload = () => resolve();
+            sc.onerror = () => reject(new Error('Failed to load ./assets/meshes-data.js'));
+            document.head.appendChild(sc);
+          });
+        }
+
         const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC });
         const particles = createParticlePool({ clock });
 
