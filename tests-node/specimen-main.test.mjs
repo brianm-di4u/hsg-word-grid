@@ -2880,4 +2880,162 @@ test('W6-S3-02: Practice Daily and downgraded two-tab Daily runs never mutate pe
   }
 });
 
+test('W6-S6-03: explicit 3D boot plans preload assets/meshes-data.js before dictReady/warmup while 2.5D and software-GL auto issue 0 requests', async () => {
+  const swProbe = () => ({ ok: false, why: 'software-gl', name: 'Google SwiftShader WebGL', forced: false });
+  const hwProbe = () => ({ ok: true, why: 'ok', name: 'ANGLE (NVIDIA GeForce RTX 4070)', forced: false });
+
+  function bootScenario({ search = '?art=0', savedQuality = null, probe = swProbe } = {}) {
+    const doc = makeWorkbenchMockDoc();
+    const head = doc.createElement('head');
+    doc.head = head;
+    doc.documentElement.appendChild(head);
+    const origCreate = doc.createElement;
+    doc.createElement = (tag) => {
+      const el = origCreate(tag);
+      if (String(tag).toLowerCase() === 'canvas') {
+        const mockC = makeMockCanvas();
+        el.width = mockC.width;
+        el.height = mockC.height;
+        el.getContext = mockC.getContext;
+      }
+      return el;
+    };
+    const sluiceCanvas = doc.createElement('canvas');
+    sluiceCanvas.id = 'sluice-canvas';
+    doc.getElementById('tray-wrap').appendChild(sluiceCanvas);
+    doc.querySelector = (sel) => {
+      if (sel === 'script[data-hsg-meshes-data="1"]') {
+        return head.children.find((c) => c.tagName === 'SCRIPT' && c.getAttribute('data-hsg-meshes-data') === '1') || null;
+      }
+      return null;
+    };
+
+    const rafQueue = [];
+    const idleQueue = [];
+    const win = makeMockWindow(1280, 800, { search });
+    win.location = { search, protocol: 'http:' };
+    win.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+    win.cancelAnimationFrame = () => {};
+    win.requestIdleCallback = (fn) => { idleQueue.push(fn); return idleQueue.length; };
+    win.cancelIdleCallback = () => {};
+
+    const store = makeMemoryStorage();
+    if (savedQuality) {
+      const save = createDefaultSave();
+      save.settings.graphicsQuality = savedQuality;
+      store.setItem('hsg_word_grid_save_v1', JSON.stringify(save));
+    }
+
+    const prevGlobalMeshes = globalThis.__HSG_MESHES_DATA;
+    const prevGlobalDoc = globalThis.document;
+    delete globalThis.__HSG_MESHES_DATA;
+    globalThis.document = doc;
+
+    const ctrl = createGameController({
+      document: doc,
+      window: win,
+      clock: createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC }),
+      dictB64: DICT_B64_TEXT,
+      cubesData: CUBES_JSON,
+      specimensData: SPECIMENS_JSON,
+      storageBackend: store,
+      probeWebGL: probe,
+      deferRenderer: true,
+    });
+
+    const getMeshScripts = () =>
+      head.children.filter((c) => c.tagName === 'SCRIPT' && c.getAttribute('data-hsg-meshes-data') === '1');
+    const flushWarmup = () => {
+      while (rafQueue.length || idleQueue.length) {
+        while (rafQueue.length) rafQueue.shift()(16);
+        while (idleQueue.length) idleQueue.shift()({ didTimeout: false, timeRemaining: () => 50 });
+      }
+    };
+    const cleanup = () => {
+      ctrl.destroy();
+      if (prevGlobalMeshes !== undefined) globalThis.__HSG_MESHES_DATA = prevGlobalMeshes;
+      else delete globalThis.__HSG_MESHES_DATA;
+      if (prevGlobalDoc !== undefined) globalThis.document = prevGlobalDoc;
+      else delete globalThis.document;
+    };
+    return { ctrl, win, getMeshScripts, flushWarmup, cleanup };
+  }
+
+  // 1. Explicit 3D intents MUST inject assets/meshes-data.js synchronously at boot (BEFORE dictReady / rAF / idle!)
+  for (const tc of [
+    { label: '?quality=high', search: '?quality=high&art=0' },
+    { label: '?quality=ultra', search: '?quality=ultra&art=0' },
+    { label: '?gl=1', search: '?gl=1&art=0' },
+    { label: '?gl=3d', search: '?gl=3d&art=0' },
+    { label: '?gl=on', search: '?gl=on&art=0' },
+    { label: 'saved high', search: '?art=0', savedQuality: 'high' },
+    { label: 'saved ultra', search: '?art=0', savedQuality: 'ultra' },
+  ]) {
+    const sc = bootScenario({ search: tc.search, savedQuality: tc.savedQuality, probe: swProbe });
+    try {
+      const scripts = sc.getMeshScripts();
+      assert.equal(scripts.length, 1, `${tc.label}: injects assets/meshes-data.js synchronously at boot`);
+      assert.equal(scripts[0].src, 'assets/meshes-data.js', `${tc.label}: script src is assets/meshes-data.js`);
+      assert.equal(sc.ctrl.hooks.getState().rendererInitialized, false, `${tc.label}: keeps 3D renderer deferred at boot`);
+    } finally {
+      sc.cleanup();
+    }
+  }
+
+  // 2. Explicit 3D boot holds dictReady until in-flight meshes-data.js settles (eliminates slow-HTTP startSolo/continue race)
+  {
+    const sc = bootScenario({ search: '?quality=high&art=0', probe: swProbe });
+    try {
+      const scripts = sc.getMeshScripts();
+      assert.equal(scripts.length, 1, 'race guard: meshes-data.js injected at boot');
+      // Allow async loadDict(DICT_B64_TEXT) to finish while meshes-data.js is still in flight
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(sc.ctrl.hooks.getState().dictReady, false, 'race guard: dictReady waits for in-flight explicit-3D meshes-data.js');
+
+      // Complete meshes-data.js script load -> dictReady resolves immediately with meshes populated
+      sc.win.__HSG_MESHES_DATA = { quartz_cube: {} };
+      scripts[0].dispatchEvent({ type: 'load' });
+      await sc.ctrl.waitForDict();
+      assert.equal(sc.ctrl.hooks.getState().dictReady, true, 'race guard: dictReady flips true once meshes-data.js loads');
+    } finally {
+      sc.cleanup();
+    }
+  }
+
+  // 3. Strictly 0-request demand-gating on 2.5D and software-GL Auto (at boot AND after dictReady + deferred warmup!)
+  for (const tc of [
+    { label: '?quality=25d', search: '?quality=25d&art=0' },
+    { label: '?gl=0', search: '?gl=0&art=0' },
+    { label: 'saved 25d', search: '?art=0', savedQuality: '25d' },
+    { label: '?quality=25d&gl=1', search: '?quality=25d&gl=1&art=0' },
+    { label: '?quality=auto overrides saved high (software-GL)', search: '?quality=auto&art=0', savedQuality: 'high' },
+    { label: 'default auto (software-GL)', search: '?art=0', savedQuality: 'auto' },
+  ]) {
+    const sc = bootScenario({ search: tc.search, savedQuality: tc.savedQuality, probe: swProbe });
+    try {
+      assert.equal(sc.getMeshScripts().length, 0, `${tc.label}: 0 meshes-data.js requests at boot`);
+      await sc.ctrl.waitForDict();
+      sc.flushWarmup();
+      assert.equal(sc.getMeshScripts().length, 0, `${tc.label}: strictly 0 meshes-data.js requests after warmup`);
+      assert.equal(sc.ctrl.hooks.getState().renderer, 'canvas25d', `${tc.label}: settles on canvas25d`);
+    } finally {
+      sc.cleanup();
+    }
+  }
+
+  // 4. Hardware-GPU Auto keeps 0 requests at boot (deferred DCL) and loads assets/meshes-data.js post-paint after probe
+  {
+    const sc = bootScenario({ search: '?art=0', savedQuality: 'auto', probe: hwProbe });
+    try {
+      assert.equal(sc.getMeshScripts().length, 0, 'hardware-GPU auto: 0 meshes-data.js requests synchronously at boot');
+      await sc.ctrl.waitForDict();
+      sc.flushWarmup();
+      assert.equal(sc.getMeshScripts().length, 1, 'hardware-GPU auto: demand-loads assets/meshes-data.js post-paint after GPU probe');
+    } finally {
+      sc.cleanup();
+    }
+  }
+});
+
+
 

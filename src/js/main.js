@@ -636,6 +636,19 @@ export function createGameController(opts = {}) {
     });
   }
 
+  function resolveBootPreProbePlan() {
+    const setting = normalizeGraphicsQualityMode(storage.getState().settings.graphicsQuality);
+    return resolveGraphicsQualityPlan({
+      setting,
+      explicitUserSwitch: false,
+      queryQuality: initialQueryQuality,
+      queryGlOff: initialQueryGlOff,
+      queryGlOn: initialQueryGlOn,
+      hasHardwareGpu: false,
+      watchdogDowngraded: false,
+    });
+  }
+
   function replaceSluiceCanvas() {
     if (opts.canvas !== undefined) return opts.canvas;
     const oldEl = $('sluice-canvas') || activeCanvas;
@@ -4687,8 +4700,13 @@ export function createGameController(opts = {}) {
   bindAll(); ui.setScreen(S.S02_TITLE_BENCH); syncSettingsUi(); refreshTitle(); if (rendererInitialized) renderer.renderFrame();
   art.loadHeadingFont();
   art.loadBootArt();
-  if (rendererInitialized && activeRendererType === 'canvas25d' && fallbackReason === 'meshes-not-loaded') {
-    ensureMeshesDataLoaded();
+  const bootNeedsExplicit3D = resolveBootPreProbePlan().rendererType === 'webgl3d';
+  let bootMeshesPromise = null;
+  if (
+    (rendererInitialized && activeRendererType === 'canvas25d' && fallbackReason === 'meshes-not-loaded')
+    || (bootNeedsExplicit3D && !hasMeshesData() && canLoadExternalMeshesScript)
+  ) {
+    bootMeshesPromise = ensureMeshesDataLoaded();
   }
   audio.setMusicState('STATE_TITLE_PORCH', { rivalId: null, ruleset: 'quartz' });
   audio.setAmbience('title_bench');
@@ -4717,10 +4735,19 @@ export function createGameController(opts = {}) {
     else if (deferRendererInit && !rendererInitialized) scheduleDeferredRendererWarmup();
   }
 
+  function finishBootAfterExplicitMeshes(loaded) {
+    if (destroyed) return;
+    if (bootMeshesPromise && !hasMeshesData() && !meshesDataSettled) {
+      bootMeshesPromise.then(() => { if (!destroyed) finishBoot(loaded); });
+      return;
+    }
+    finishBoot(loaded);
+  }
+
   if (!dictReady && typeof dictB64 === 'string' && dictB64.length > 0) {
     const go = () => {
       if (destroyed) return;
-      loadDict(dictB64).then(finishBoot).catch((e) => {
+      loadDict(dictB64).then(finishBootAfterExplicitMeshes).catch((e) => {
         dictErr = e;
         flushPendingArtToRenderer();
         if (resolveDict) { resolveDict(null); resolveDict = null; }
