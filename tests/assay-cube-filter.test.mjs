@@ -200,9 +200,9 @@ export const tests = [
       t.expect(/Route \+1.*Rival \+2\b/.test(snap.defBadge), `Boone exploratory SEA def badge shows Route +1 · Rival +2 ("${snap.defBadge}")`);
       await t.shot(`w1-s4-05-boone-sea-s15-${t.viewport}`, { wait: false });
 
-      // 3. Holloway contested PINE [8,9,10,11] (seed 1) -> excluded under E5, present under E11, Buried QUARTZ link clears incompatible filter
+      // 3. Holloway contested PINE [8,9,10,11] (seed 42) -> excluded under E5, present under E11, Buried QUARTZ link clears incompatible filter
       await t.page.evaluate((faces) => {
-        __game.act('setForcedBoard', { mode: 'rival', rivalId: 'holloway', gridSize: 4, durationSec: 180, ruleset: 'quartz', faces, veinIndices: [1, 10], seed: 1 });
+        __game.act('setForcedBoard', { mode: 'rival', rivalId: 'holloway', gridSize: 4, durationSec: 180, ruleset: 'quartz', faces, veinIndices: [1, 10], seed: 42 });
         __game.act('tracePath', { path: [8, 9, 10, 11], submit: true });
         __game.act('finishRound', { immediateAssay: true });
         for (let i = 0; i < 4; i++) __game.step(200);

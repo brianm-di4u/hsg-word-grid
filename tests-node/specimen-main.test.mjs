@@ -3037,5 +3037,64 @@ test('W6-S6-03: explicit 3D boot plans preload assets/meshes-data.js before dict
   }
 });
 
+test('W6-S3-02: S10 Next Dig surfaces brief orientation cue when advancing from Aligned Boone to Rotated Holloway under Auto orientation', async () => {
+  const dict = await getDict();
+  const doc = makeWorkbenchMockDoc();
+  const win = makeMockWindow(1280, 800);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0, initialEpochMs: 1775228400000 });
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk,
+    dict, cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // Low-word forced tray where player easily beats Boone with 100% deterministic win
+  const easyFaces = ['Qu', 'A', 'R', 'T', 'S', 'E', 'Z', 'O', 'P', 'I', 'N', 'E', 'C', 'L', 'A', 'S'];
+  const beatBoone = () => {
+    ctrl.hooks.act('setForcedBoard', {
+      faces: easyFaces, veinIndices: [1, 10], mode: 'rival', rivalId: 'boone', ruleset: 'quartz', durationSec: 180, seed: 42,
+    });
+    // Claim every valid word on the board via board solver so player is guaranteed to beat Boone cleanly
+    const solved = ctrl.hooks.getState().board?.solved;
+    for (const w of ['QUARTZ', 'PINE', 'PINES', 'SPINE', 'SPINES', 'SPLAT', 'PLATS', 'PLATE', 'PLATES', 'SLATE', 'SLATES', 'STALE', 'STEAL', 'LEAST', 'TALES', 'RATES', 'STARE', 'STARES', 'TEARS', 'SEARS', 'PEARS', 'SPEAR', 'SPEARS', 'REAPS', 'LEAPS', 'PLEAS', 'PALES', 'LAPSE', 'LAPSES', 'SALINE', 'PLANE', 'PLANES', 'LANES', 'CLEAN', 'CLEANS', 'LEANS', 'DEALS', 'CLANS', 'SCANS', 'CANES', 'PANES', 'PAINS', 'PLAINS', 'PLAIN', 'SPAIN', 'STAIN', 'SATIN', 'SAINT', 'TRAIN', 'TRAINS', 'STRAIN', 'RAIN', 'RAINS', 'GRAIN', 'CAIN', 'SANE', 'SINE', 'NINE', 'LINE', 'LINES', 'LINER', 'LINERS', 'MINER', 'TINES', 'TINE', 'TILE', 'TILES', 'PILE', 'PILES', 'MILE', 'PALE', 'TALE', 'SALE', 'LATE', 'RATE', 'MATE', 'DATE', 'GATE', 'PLATE', 'SLAT', 'PLAT', 'SPAR', 'STAR', 'TARS', 'RATS', 'ARTS', 'CART', 'PART', 'TART', 'ZEST', 'ZERO', 'ZONE', 'ROSE', 'NOSE', 'POSE', 'LOSE', 'DOSE', 'TONE', 'BONE', 'CONE', 'LONE', 'NONE', 'ONE', 'ORE', 'ARE', 'ERA', 'EAR', 'TAR', 'RAT', 'ART', 'SAT', 'PAT', 'CAT', 'LAP', 'SAP', 'NAP', 'PAN', 'CAN', 'TAN', 'RAN', 'FAN', 'MAN', 'PEN', 'TEN', 'NET', 'SET', 'PET', 'LET', 'MET', 'SEA', 'TEA', 'PEA', 'EAT', 'ATE', 'OAT', 'TOE', 'ROE', 'FOE', 'ZOO', 'TOO', 'LOO', 'ION', 'PIN', 'TIN', 'SIN', 'BIN', 'KIN', 'LIN', 'NIL', 'OIL', 'AIL', 'ALE', 'ALP', 'APE', 'APT', 'ARC', 'ARK', 'ARM', 'ASH', 'ASP', 'ASS', 'AWE', 'AXE', 'AYE']) {
+      if (solved && !solved.words?.has?.(w)) continue;
+      ctrl.hooks.act('typeWord', { word: w, submit: true });
+    }
+    ctrl.hooks.act('finishRound', { immediateAssay: true });
+  };
+
+  try {
+    // 1. Default 'auto' orientation: Boone is 'aligned', Holloway resolves to 'random' -> Next Dig surfaces brief orientation cue
+    assert.equal(ctrl.hooks.getState().cubeOrientationSetting, 'auto');
+    beatBoone();
+    assert.equal(ctrl.hooks.getState().rivalSettlement?.outcome, 'win', 'Player beats Boone cleanly');
+    assert.equal(ctrl.hooks.getState().cubeOrientationMode, 'aligned', 'OD-W4-03: Boone stays Aligned under Auto');
+    assert.equal(doc.getElementById('btn-next-dig-label').textContent, 'Next Rival');
+    assert.match(
+      doc.getElementById('next-dig-text').textContent,
+      /Nora Holloway\? Rotated cubes ahead \(base-lines mark bottom\)\./,
+      'W6-S3-02: Next Dig surfaces concise Aligned -> Rotated cue when advancing from Boone to Holloway',
+    );
+
+    // Clicking Next Rival launches Holloway directly into S07 in 'random' mode (OD-W4-03 preserved)
+    doc.getElementById('btn-next-dig').click();
+    assert.equal(ctrl.hooks.getState().screen, 'S07_ACTIVE_PLAY');
+    assert.equal(ctrl.hooks.getState().rivalId, 'holloway');
+    assert.equal(ctrl.hooks.getState().cubeOrientationMode, 'random', 'OD-W4-03: Holloway launches Rotated under Auto');
+
+    // 2. Explicit 'aligned' setting: no orientation transition -> cue omitted
+    ctrl.hooks.act('setCubeOrientation', 'aligned');
+    beatBoone();
+    assert.equal(ctrl.hooks.getState().rivalSettlement?.outcome, 'win');
+    assert.equal(
+      doc.getElementById('next-dig-text').textContent,
+      'Ready for Tier 2: Nora Holloway?',
+      'Explicit Aligned setting omits orientation transition cue',
+    );
+  } finally {
+    ctrl.destroy();
+  }
+});
+
 
 

@@ -1516,4 +1516,72 @@ test('W6-S3-04: 4x4 300s proportionally scales lower Assay Rank tiers when Crown
   assert.ok(Math.abs(t5_300.thresholds[5].effectiveRatio - 0.82 * 0.94) < 1e-9);
 });
 
+test('W6-S3-02: novice skill=0.25 Boone->Holloway transition is <=60pp with Holloway >=25% on Quartz & Classic while preserving OD-W4-03 Auto orientation', async () => {
+  const dict = await getDict();
+  const cubes = getCubes();
+  const specData = JSON.parse(fs.readFileSync(path.join(root, 'data/specimens.json'), 'utf8'));
+  const { calibrateRivalSkillBands, evaluateM4Gates, runCalibration } = await import('../tools/calibrate-cubes.mjs');
+
+  // 1. OD-W4-03 / CD-WF0-17 Auto cube orientation remains untouched (Boone aligned, Holloway..Mercer random)
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'boone' }), 'aligned');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'holloway' }), 'random');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'vance' }), 'random');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'mercer' }), 'random');
+
+  // 2. skill=0.25 novice smoothness & Holloway >=25% floor across Quartz and Pure Classic
+  for (const ruleset of ['quartz', 'classic']) {
+    const sb = calibrateRivalSkillBands(dict, cubes, specData, 4, { ruleset, durationSec: 180, matchesPerBand: 150 });
+    const b25 = sb.bands['0.25'];
+    assert.ok(
+      b25.winRates.boone >= 0.65 && b25.winRates.boone <= 0.9,
+      `${ruleset} skill=0.25 vs boone ${(b25.winRates.boone * 100).toFixed(1)}% in [65%, 90%]`,
+    );
+    assert.ok(
+      b25.winRates.holloway >= 0.25,
+      `${ruleset} skill=0.25 vs holloway ${(b25.winRates.holloway * 100).toFixed(1)}% >= 25%`,
+    );
+    const bhDrop = b25.winRates.boone - b25.winRates.holloway;
+    assert.ok(
+      bhDrop <= 0.6,
+      `${ruleset} skill=0.25 Boone->Holloway drop ${(bhDrop * 100).toFixed(1)}pp <= 60pp`,
+    );
+    assert.ok(
+      b25.maxAdjacentDrop <= 0.6,
+      `${ruleset} skill=0.25 max adjacent drop ${(b25.maxAdjacentDrop * 100).toFixed(1)}pp <= 60pp`,
+    );
+    for (const sKey of ['0.50', '0.75']) {
+      assert.ok(
+        sb.bands[sKey].maxAdjacentDrop <= 0.6,
+        `${ruleset} skill=${sKey} max adjacent drop ${(sb.bands[sKey].maxAdjacentDrop * 100).toFixed(1)}pp <= 60pp`,
+      );
+    }
+  }
+
+  // 3. evaluateM4Gates catches skill=0.25 cliff (>60pp) and Holloway novice floor (<25%)
+  const baseOut = await runCalibration({
+    dict,
+    cubes,
+    specData,
+    seedsPerGrid: 40,
+    rivalMatchesPerTier: 80,
+    classicMatchesPerTier: 80,
+    durationMatchesPerTier: 50,
+    skillBandMatches: 150,
+    dailyDays: 5,
+    samplingTrials: 20,
+    checkPerCardFloor: false,
+    checkNaturalEnvelope: false,
+    checkSkillBands: true,
+  });
+  const rivalFailures = baseOut.failures.filter((f) => /rival|skill|classic|boone|holloway/i.test(f));
+  assert.deepEqual(rivalFailures, [], `W6-S3-02 calibration failures: ${rivalFailures.join('; ')}`);
+
+  const noviceCliff = structuredClone(baseOut.results);
+  noviceCliff.rivalSkillBands.quartz.bands['0.25'].winRates.holloway = 0.06;
+  noviceCliff.rivalSkillBands.quartz.bands['0.25'].maxAdjacentDrop = 0.8;
+  const cliffMsgs = evaluateM4Gates(noviceCliff, { checkPerCardFloor: false, checkNaturalEnvelope: false, checkSkillBands: true });
+  assert.ok(cliffMsgs.some((m) => /skill=0\.25 vs holloway/.test(m)), 'evaluateM4Gates catches Holloway novice floor < 25%');
+  assert.ok(cliffMsgs.some((m) => /skill=0\.25 max adjacent tier drop/.test(m)), 'evaluateM4Gates catches skill=0.25 adjacent cliff > 60pp');
+});
+
 

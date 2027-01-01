@@ -375,8 +375,8 @@ test('W4-P-N02: full controller aligns screen, speech, audio, skip <=40ms cancel
   const $ = (id) => doc.getElementById(id);
   const act = (...a) => ctrl.hooks.act(...a);
 
-  // Match 1: Seed 42 Vance forced loss (QUARTZ + PINE = 28 gross -> 9 net vs 346 loss, QUARTZ contested heartbreaker, 2 cards)
-  act('setForcedBoard', { faces: FIXTURE_4X4, veinIndices: [1, 10], mode: 'rival', rivalId: 'vance', ruleset: 'quartz', durationSec: 180, seed: 42 });
+  // Match 1: Seed 1 Vance forced loss (QUARTZ + PINE = 28 gross -> 9 net vs 341 loss, QUARTZ contested heartbreaker, 2 cards)
+  act('setForcedBoard', { faces: FIXTURE_4X4, veinIndices: [1, 10], mode: 'rival', rivalId: 'vance', ruleset: 'quartz', durationSec: 180, seed: 1 });
   act('typeWord', { word: 'QUARTZ', submit: true });
   act('typeWord', { word: 'PINE', submit: true });
   ctrl.hooks.clearAudioLog();
@@ -394,7 +394,7 @@ test('W4-P-N02: full controller aligns screen, speech, audio, skip <=40ms cancel
   const preOutcomeCues = ctrl.hooks.getAudioLog().filter((e) => e.event.startsWith('assay_outcome_'));
   assert.equal(preOutcomeCues.length, 0, 'zero outcome audio cues while pending');
 
-  // Skip during Beat 1B strikes -> fades pending strikes within 40ms, settles to 9 vs 346 loss, announces verdict + net
+  // Skip during Beat 1B strikes -> fades pending strikes within 40ms, settles to 9 vs 341 loss, announces verdict + net
   clk.advance(620); // inside Beat 1B
   $('btn-beat1-skip').focus();
   $('btn-beat1-skip').click();
@@ -403,10 +403,10 @@ test('W4-P-N02: full controller aligns screen, speech, audio, skip <=40ms cancel
   assert.equal($('rival-outcome-seal').textContent, 'Rival Prevails');
   assert.equal($('rival-outcome-seal').getAttribute('data-outcome'), 'loss');
   assert.equal($('tally-player-net').textContent, 'Clear 9');
-  assert.equal($('tally-rival-net').textContent, 'Clear 346');
+  assert.equal($('tally-rival-net').textContent, 'Clear 341');
   assert.equal($('btn-heartbreaker').hidden, false);
   assert.equal($('btn-heartbreaker').getAttribute('data-word'), 'QUARTZ');
-  assert.equal($('sr-live-polite').textContent, 'Rival Prevails. Clear 9 to 346.');
+  assert.equal($('sr-live-polite').textContent, 'Rival Prevails. Clear 9 to 341.');
   assert.equal($('assay-specimen-box').children.length, 2, 'both earned cards survive Skip');
   const postLossCues = ctrl.hooks.getAudioLog().filter((e) => e.event.startsWith('assay_outcome_'));
   assert.deepEqual(postLossCues.map((e) => e.event), ['assay_outcome_loss'], 'exactly one loss cue on settlement');

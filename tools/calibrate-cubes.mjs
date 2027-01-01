@@ -61,7 +61,8 @@ export const M4_THRESHOLDS = Object.freeze({
   maxDurationWinRateDrift: 0.18, // W6-S3-03: <= 18pp human win-rate drift between 180s and 120s/300s
   noviceBooneWinMin: 0.65, // W6-S3-03: skill=0.25 vs Boone competitive floor (65%)
   noviceBooneWinMax: 0.9, // W6-S3-03: skill=0.25 vs Boone competitive ceiling (90%)
-  maxAdjacentTierDrop: 0.6, // W6-S3-03: <= 60pp adjacent tier drop at skill=0.50 and skill=0.75
+  noviceHollowayWinMin: 0.25, // W6-S3-02: skill=0.25 vs Holloway novice win floor (25%)
+  maxAdjacentTierDrop: 0.6, // W6-S3-03 / W6-S3-02: <= 60pp adjacent tier drop at skill=0.25, 0.50, and 0.75
 });
 
 // Deterministic skill-distributed human benchmark population simulator (casual -> expert)
@@ -641,8 +642,14 @@ export function evaluateM4Gates(results, opts = {}) {
             `4x4 ${ruleset} skill=0.25 vs boone win rate ${(bw * 100).toFixed(1)}% outside [65%, 90%]`,
           );
         }
+        const hw = b25.winRates?.holloway;
+        if (typeof hw === 'number' && hw < M4_THRESHOLDS.noviceHollowayWinMin) {
+          failures.push(
+            `4x4 ${ruleset} skill=0.25 vs holloway win rate ${(hw * 100).toFixed(1)}% < ${(M4_THRESHOLDS.noviceHollowayWinMin * 100).toFixed(0)}%`,
+          );
+        }
       }
-      for (const sKey of ['0.50', '0.75']) {
+      for (const sKey of ['0.25', '0.50', '0.75']) {
         const band = sb.bands[sKey];
         if (!band) continue;
         if (band.maxAdjacentDrop > M4_THRESHOLDS.maxAdjacentTierDrop) {

@@ -83,11 +83,11 @@ export const tests = [
         };
       });
 
-      // 1. First loss: Seed 42 Vance (QUARTZ + PINE = 28 gross -> 9 net vs 346 loss, QUARTZ heartbreaker, 2 earned cards)
+      // 1. First loss: Seed 1 Vance (QUARTZ + PINE = 28 gross -> 9 net vs 341 loss, QUARTZ heartbreaker, 2 earned cards)
       await t.game('act', 'setMotion', 'full');
       await t.game('act', 'setForcedBoard', {
         faces: FIXTURE_4X4, veinIndices: [1, 10], mode: 'rival', rivalId: 'vance',
-        ruleset: 'quartz', durationSec: 180, seed: 42,
+        ruleset: 'quartz', durationSec: 180, seed: 1,
       });
       await t.game('act', 'typeWord', { word: 'QUARTZ', submit: true });
       await t.game('act', 'typeWord', { word: 'PINE', submit: true });
@@ -121,10 +121,10 @@ export const tests = [
       t.expect(Boolean(fade1 && fade1.fadeMs <= 40), `[${t.viewport}] Skip emits beat1b_cancel_fade <= 40ms (got ${JSON.stringify(fade1)})`);
       t.equal(settled1.sealOutcome, 'loss', `[${t.viewport}] settled seal outcome is loss`);
       t.equal(settled1.sealText, 'Rival Prevails', `[${t.viewport}] settled seal label is Rival Prevails`);
-      t.equal(settled1.sealAria, 'Rival Prevails, Clear 9 to 346', `[${t.viewport}] settled seal aria-label names verdict + clear net`);
+      t.equal(settled1.sealAria, 'Rival Prevails, Clear 9 to 341', `[${t.viewport}] settled seal aria-label names verdict + clear net`);
       t.equal(settled1.playerNet, 'Clear 9', `[${t.viewport}] settled player net is Clear 9`);
-      t.equal(settled1.rivalNet, 'Clear 346', `[${t.viewport}] settled rival net is Clear 346`);
-      t.equal(settled1.livePolite, 'Rival Prevails. Clear 9 to 346.', `[${t.viewport}] polite speech matches verdict + clear net`);
+      t.equal(settled1.rivalNet, 'Clear 341', `[${t.viewport}] settled rival net is Clear 341`);
+      t.equal(settled1.livePolite, 'Rival Prevails. Clear 9 to 341.', `[${t.viewport}] polite speech matches verdict + clear net`);
       t.equal(settled1.hbHidden, false, `[${t.viewport}] Match 1 heartbreaker visible after settlement`);
       t.equal(settled1.hbWord, 'QUARTZ', `[${t.viewport}] Match 1 heartbreaker targets QUARTZ`);
       t.equal(settled1.cards.length, 2, `[${t.viewport}] both earned cards preserved on Skip`);

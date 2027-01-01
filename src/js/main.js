@@ -3288,9 +3288,16 @@ export function createGameController(opts = {}) {
     const nextTierId = curRivalIdx >= 0 && curRivalIdx + 1 < RIVAL_IDS.length ? RIVAL_IDS[curRivalIdx + 1] : null;
     const nextUndefeatedRival = RIVAL_IDS.find((id) => !((rivalRecs[id]?.wins || 0) > 0)) || null;
     if (R.mode === 'rival' && nextTierId && R.rivalSettlement?.outcome === 'win') {
+      const nextOrient = resolveCubeOrientationMode(sv.settings?.cubeOrientation || CUBE_ORIENTATION.defaultMode, {
+        mode: 'rival',
+        rivalId: nextTierId,
+      });
+      const orientNote = R.orientationMode === 'aligned' && nextOrient === 'random'
+        ? ' Rotated cubes ahead (base-lines mark bottom).'
+        : '';
       return {
         kind: 'next_rival',
-        text: `Ready for Tier ${RIVALS[nextTierId].tier}: ${RIVALS[nextTierId].name}?`,
+        text: `Ready for Tier ${RIVALS[nextTierId].tier}: ${RIVALS[nextTierId].name}?${orientNote}`,
         label: 'Next Rival',
         action: () => startMode({ mode: 'rival', rivalId: nextTierId, gridSize: R.gridSize, durationSec: R.durationSec, ruleset: R.ruleset }),
       };

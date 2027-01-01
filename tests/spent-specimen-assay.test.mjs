@@ -1,8 +1,8 @@
 // W2-B06 (W1-S4-04 + merged W1-S5-09, W6-S3-09) Browser Regression:
 // 1. Spent Specimen aliases (PEAK->TRAIL on Classic & Quartz, BATH->BATHS) price remaining
 //    opportunity without a second +5, display Card Banked (never Buried), and match replay score.
-// 2. Rival Assay rows use actual settled rival points (Mercer seed 79: POOL +9, MOSS +4, sum 215;
-//    Vance fixed: 28/9 vs 346 with contested QUARTZ showing ✦ Kept + 19 gross + ✕ 0; Boone fixed: 28 vs 142).
+// 2. Rival Assay rows use actual settled rival points (Mercer seed 79: MOSS +9, POOL +4, sum 203;
+//    Vance fixed: 28/9 vs 341 with contested QUARTZ showing ✦ Kept + 19 gross + ✕ 0; Boone fixed: 28 vs 167).
 
 const PEAK_FACES = [...'TSNIAKPEOTAIERLB'];
 const BATH_FACES = ['B', 'A', 'T', 'H', 'E', 'R', 'A', 'S', 'P', 'O', 'I', 'N', 'T', 'L', 'X', 'Y'];
@@ -22,7 +22,7 @@ async function openForensics(t) {
 
 export const tests = [
   {
-    name: 'W1-S4-04 spent-specimen-assay: PEAK->TRAIL, BATH->BATHS, Mercer 79 (215), Vance (28/9 vs 346), Boone (28 vs 142)',
+    name: 'W1-S4-04 spent-specimen-assay: PEAK->TRAIL, BATH->BATHS, Mercer 79 (203), Vance (28/9 vs 341), Boone (28 vs 167)',
     url: 'index.html?quality=25d&art=0',
     viewports: ['desktop', 'mobile'],
     async run(t) {
@@ -65,7 +65,7 @@ export const tests = [
       t.expect(bathsRow.includes('(4)'), `Spent BATHS shows (4), got "${bathsRow}"`);
       t.expect(/Card Banked/i.test(bathsRow), `Spent BATHS shows Card Banked ("${bathsRow}")`);
 
-      // 3. Mercer 4x4 Quartz seed 79 at 180s (empty player): POOL +9, MOSS +4, sum of Rival rows === 215
+      // 3. Mercer 4x4 Quartz seed 79 at 180s (empty player): MOSS +9, POOL +4, sum of Rival rows === 203
       await t.page.evaluate(() => {
         __game.act('startRival', { rivalId: 'mercer', gridSize: 4, durationSec: 180, ruleset: 'quartz', seed: 79, skipVeil: true });
         __game.act('finishRound', { immediateAssay: true });
@@ -73,7 +73,7 @@ export const tests = [
       });
       await openForensics(t);
       await t.page.click('#ftab-finds');
-      await t.page.click('#assay-row-MOSS');
+      await t.page.click('#assay-row-POOL');
       await t.waitFrames(2);
       const mercerSnap = await t.page.evaluate(() => {
         const st = __game.getState();
@@ -89,21 +89,21 @@ export const tests = [
           sum,
           moss: document.getElementById('assay-row-MOSS')?.textContent || '',
           pool: document.getElementById('assay-row-POOL')?.textContent || '',
-          mossBadge: document.getElementById('assay-def-badge')?.textContent || '',
+          poolBadge: document.getElementById('assay-def-badge')?.textContent || '',
         };
       });
-      t.equal(mercerSnap.rGross, 215, 'Mercer gross 215');
-      t.equal(mercerSnap.rNet, 215, 'Mercer net 215');
-      t.equal(mercerSnap.count, 35, 'Mercer 35 clear rival claims');
-      t.expect(/Rival \+9\b/.test(mercerSnap.pool), `Mercer POOL shows Rival +9 ("${mercerSnap.pool}")`);
-      t.expect(/Rival \+4\b/.test(mercerSnap.moss), `Mercer MOSS shows Rival +4 ("${mercerSnap.moss}")`);
-      t.expect(/Rival \+4\b/.test(mercerSnap.mossBadge), `Mercer MOSS definition badge shows Rival +4 ("${mercerSnap.mossBadge}")`);
-      t.equal(mercerSnap.sum, 215, `Mercer Finds rival sum (${mercerSnap.sum}) === 215`);
+      t.equal(mercerSnap.rGross, 203, 'Mercer gross 203');
+      t.equal(mercerSnap.rNet, 203, 'Mercer net 203');
+      t.equal(mercerSnap.count, 34, 'Mercer 34 clear rival claims');
+      t.expect(/Rival \+9\b/.test(mercerSnap.moss), `Mercer MOSS shows Rival +9 ("${mercerSnap.moss}")`);
+      t.expect(/Rival \+4\b/.test(mercerSnap.pool), `Mercer POOL shows Rival +4 ("${mercerSnap.pool}")`);
+      t.expect(/Rival \+4\b/.test(mercerSnap.poolBadge), `Mercer POOL definition badge shows Rival +4 ("${mercerSnap.poolBadge}")`);
+      t.equal(mercerSnap.sum, 203, `Mercer Finds rival sum (${mercerSnap.sum}) === 203`);
       await t.shot(`w1-s4-04-mercer-moss-${t.viewport}`, { wait: false });
 
-      // 4. Fixed Vance (seed 42): player QUARTZ + PINE -> 28 gross / 9 net vs 346, both cards kept, contested shows gross + ✕ 0
+      // 4. Fixed Vance (seed 1): player QUARTZ + PINE -> 28 gross / 9 net vs 341, both cards kept, contested shows gross + ✕ 0
       await t.page.evaluate((faces) => {
-        __game.act('setForcedBoard', { mode: 'rival', rivalId: 'vance', gridSize: 4, durationSec: 180, ruleset: 'quartz', faces, veinIndices: [1, 10], seed: 42 });
+        __game.act('setForcedBoard', { mode: 'rival', rivalId: 'vance', gridSize: 4, durationSec: 180, ruleset: 'quartz', faces, veinIndices: [1, 10], seed: 1 });
         __game.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true });
         __game.act('tracePath', { path: [8, 9, 10, 11], submit: true });
         __game.act('finishRound', { immediateAssay: true });
@@ -132,14 +132,14 @@ export const tests = [
       });
       t.equal(vanceSnap.pGross, 28, 'Vance player gross 28');
       t.equal(vanceSnap.pNet, 9, 'Vance player net 9');
-      t.equal(vanceSnap.rNet, 346, 'Vance rival net 346');
+      t.equal(vanceSnap.rNet, 341, 'Vance rival net 341');
       t.equal(JSON.stringify(vanceSnap.specs), JSON.stringify(['AR-GQ-01', 'AR-OF-01']), 'Both contested & clear Specimen cards kept');
       t.expect(/✦ Kept/.test(vanceSnap.qRow) && /19 gross/i.test(vanceSnap.qRow) && /✕ 0/.test(vanceSnap.qRow), `Contested QUARTZ row shows Kept + 19 gross + ✕ 0 ("${vanceSnap.qRow}")`);
       t.expect(/19 gross.*✕ 0/i.test(vanceSnap.qBadge), `Contested QUARTZ def badge shows 19 gross · ✕ 0 ("${vanceSnap.qBadge}")`);
-      t.equal(vanceSnap.sum, 346, `Vance clear rival rows sum (${vanceSnap.sum}) === 346`);
+      t.equal(vanceSnap.sum, 341, `Vance clear rival rows sum (${vanceSnap.sum}) === 341`);
       await t.shot(`w1-s4-04-vance-contested-${t.viewport}`, { wait: false });
 
-      // 5. Sole Specimen contested on single-Specimen tray -> no buried prompt; plus Boone 28 vs 142
+      // 5. Sole Specimen contested on single-Specimen tray -> no buried prompt; plus Boone 28 vs 167
       await t.page.evaluate((faces) => {
         __game.act('setForcedBoard', { mode: 'rival', rivalId: 'vance', gridSize: 4, durationSec: 180, ruleset: 'quartz', faces, veinIndices: [1, 10], seed: 42 });
         __game.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true });
@@ -175,8 +175,8 @@ export const tests = [
         return { pNet: st.rivalSettlement.playerNetScore, rNet: st.rivalSettlement.rivalNetScore, sum };
       });
       t.equal(booneSnap.pNet, 28, 'Boone player net 28');
-      t.equal(booneSnap.rNet, 142, 'Boone rival net 142');
-      t.equal(booneSnap.sum, 142, 'Boone clear rival rows sum === 142');
+      t.equal(booneSnap.rNet, 167, 'Boone rival net 167');
+      t.equal(booneSnap.sum, 167, 'Boone clear rival rows sum === 167');
     },
   },
 ];

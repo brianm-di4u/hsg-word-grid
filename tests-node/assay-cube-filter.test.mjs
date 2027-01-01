@@ -401,8 +401,8 @@ test('W1-S4-05 bench-pine-e-filter, w6s2-exact-e, qs-s3-filter-path & qs6qa-filt
     assert.ok(/Rival \+2\b/.test(sea4Badge) && !/Route \+/.test(sea4Badge), `On-path Rival SEA def badge shows Rival +2 ("${sea4Badge}")`);
     assert.deepEqual(ctrl.getState().rivalSettlement, booneSettle, 'Boone settlement strictly immutable');
 
-    // 3. Contested PINE against Holloway (seed 1): Holloway claims PINE! Claim PINE on [8,9,10,11] -> contested!
-    ctrl.act('setForcedBoard', { mode: 'rival', rivalId: 'holloway', gridSize: 4, durationSec: 180, ruleset: 'quartz', faces: TRIAL_FACES, veinIndices: [1, 10], seed: 1 });
+    // 3. Contested PINE against Holloway (seed 42): Holloway claims PINE! Claim PINE on [8,9,10,11] -> contested!
+    ctrl.act('setForcedBoard', { mode: 'rival', rivalId: 'holloway', gridSize: 4, durationSec: 180, ruleset: 'quartz', faces: TRIAL_FACES, veinIndices: [1, 10], seed: 42 });
     ctrl.act('tracePath', { path: [8, 9, 10, 11], submit: true }); // PINE ending on 11 (contested by Holloway!)
     ctrl.act('finishRound', { immediateAssay: true });
     const hSettle = { ...ctrl.getState().rivalSettlement };
