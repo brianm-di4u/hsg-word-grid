@@ -1587,3 +1587,73 @@ test('W1-S2-01: public scores match completed modes, exact dimensions and public
   assert.equal(finalScore(daily,{...receipt,persisted:false}),null);
   assert.equal(finalScore(daily,{...receipt,practiceUnranked:true}),null);
 });
+
+test('W6-S6-03: shared/tools/inline.mjs batches dead-declaration tree-shaking, skips pre-shaken three-lib.js, and builds cleanly under budget', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const os = await import('node:os');
+  const vm = await import('node:vm');
+
+  const inlinePath = path.join(root, 'shared', 'tools', 'inline.mjs');
+  const inlineSrc = fs.readFileSync(inlinePath, 'utf8');
+  assert.ok(inlineSrc.includes('tokenCounts'), 'inline.mjs treeShakeModule computes per-pass token frequency map');
+  assert.ok(inlineSrc.includes('spans.sort'), 'inline.mjs treeShakeModule batches dead spans and splices in reverse offset order');
+  assert.ok(inlineSrc.includes("three-lib.js"), 'inline.mjs skips treeShakeModule on pre-tree-shaken three-lib.js');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hsg-inline-w6-s6-03-'));
+  try {
+    // 1. Synthetic project proving batched transitive dead-function/const pruning + live preservation + $ identifiers
+    const synthDir = path.join(tmpRoot, 'synth');
+    const synthSrc = path.join(synthDir, 'src');
+    const synthJs = path.join(synthSrc, 'js');
+    fs.mkdirSync(synthJs, { recursive: true });
+    fs.writeFileSync(
+      path.join(synthSrc, 'index.html'),
+      '<!doctype html><html><body><script type="module" src="js/main.js"></script></body></html>\n',
+    );
+    fs.writeFileSync(
+      path.join(synthJs, 'lib.js'),
+      [
+        'const DEAD_CONST_A = Object.freeze({ x: 1 });',
+        'const DEAD_CONST_B = [1, 2, 3];',
+        'const LIVE_CONST = 40;',
+        'function deadLeaf() { return DEAD_CONST_A.x + DEAD_CONST_B[0]; }',
+        'function deadCaller() { return deadLeaf(); }',
+        'function dead$Dollar() { return 999; }',
+        'export function unusedExport() { return deadCaller() + dead$Dollar(); }',
+        'function liveHelper(n) { return LIVE_CONST + n; }',
+        'export function liveFn(n) { return liveHelper(n); }',
+      ].join('\n') + '\n',
+    );
+    fs.writeFileSync(
+      path.join(synthJs, 'main.js'),
+      'import { liveFn } from "./lib.js";\nglobalThis.__INLINE_TEST_RESULT__ = liveFn(2);\n',
+    );
+    const synthOut = path.join(tmpRoot, 'synth-out.html');
+    execFileSync(process.execPath, [inlinePath, synthDir, '--out', synthOut], { encoding: 'utf8' });
+    const synthHtml = fs.readFileSync(synthOut, 'utf8');
+    assert.equal(synthHtml.includes('DEAD_CONST_A'), false, 'transitive dead const A pruned');
+    assert.equal(synthHtml.includes('DEAD_CONST_B'), false, 'transitive dead const B pruned');
+    assert.equal(synthHtml.includes('deadLeaf'), false, 'transitive dead leaf function pruned');
+    assert.equal(synthHtml.includes('deadCaller'), false, 'transitive dead caller function pruned');
+    assert.equal(synthHtml.includes('dead$Dollar'), false, 'dead $-named function pruned');
+    assert.equal(synthHtml.includes('unusedExport'), false, 'unimported export pruned');
+    const scriptMatch = /<script>\n([\s\S]*?)\n<\/script>/.exec(synthHtml);
+    assert.ok(scriptMatch, 'synthetic bundle contains executable script');
+    const sandbox = { globalThis: {} };
+    vm.runInNewContext(scriptMatch[1], sandbox);
+    assert.equal(sandbox.globalThis.__INLINE_TEST_RESULT__, 42, 'bundled synthetic module computes exact runtime result');
+
+    // 2. Real project build to temp output completes fast (< 8000 ms safety margin; < 3000 ms nominal) and matches committed index.html byte-for-byte
+    const realOut = path.join(tmpRoot, 'real-index.html');
+    const t0 = performance.now();
+    execFileSync(process.execPath, [inlinePath, root, '--out', realOut], { encoding: 'utf8' });
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 8000, `inline.mjs full repo build completed in ${elapsedMs.toFixed(0)} ms (< 8000 ms)`);
+    const builtBytes = fs.readFileSync(realOut);
+    const committedBytes = fs.readFileSync(path.join(root, 'index.html'));
+    assert.equal(builtBytes.equals(committedBytes), true, 'inline.mjs build output matches committed index.html byte-for-byte');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+

@@ -76,18 +76,22 @@ function skipQuoted(code, i) {
 
 // The code with strings, templates and comments blanked (newlines kept), for keyword checks.
 function blankLiterals(code) {
-  let out = '';
+  const chunks = [];
+  let plainStart = 0;
   for (let i = 0; i < code.length;) {
     const c = code[i];
     let end = -1;
     if (c === '"' || c === "'" || c === '`') end = skipQuoted(code, i);
     else if (c === '/' && code[i + 1] === '/') { end = code.indexOf('\n', i); if (end < 0) end = code.length; }
     else if (c === '/' && code[i + 1] === '*') { end = code.indexOf('*/', i + 2); end = end < 0 ? code.length : end + 2; }
-    if (end < 0) { out += c; i++; continue; }
-    out += code.slice(i, end).replace(/[^\n]/g, ' ');
+    if (end < 0) { i++; continue; }
+    if (i > plainStart) chunks.push(code.slice(plainStart, i));
+    chunks.push(code.slice(i, end).replace(/[^\n]/g, ' '));
     i = end;
+    plainStart = end;
   }
-  return out;
+  if (plainStart < code.length) chunks.push(code.slice(plainStart));
+  return chunks.join('');
 }
 
 // Skip a /…/flags regex literal starting at code[i]; returns the index just past it.
@@ -118,7 +122,8 @@ const IDENT_CHAR = /[\w$]/;
 // Safe comment & horizontal-whitespace compactor for bundled JS modules.
 // Preserves strings, template literals, regex literals, and statement newlines (ASI-safe).
 function compactJs(code) {
-  let out = '';
+  const chunks = [];
+  let endsWithNl = false;
   let prevKind = 'punct'; // 'word' | 'num' | 'str' | 'regex' | 'punct' | 'closeParen' | 'closeCtrlParen' | 'closeBracket' | 'incdec'
   let prevVal = '';
   let hadNewline = false;
@@ -126,7 +131,7 @@ function compactJs(code) {
   let lastWasCtrlKw = false;
 
   function needSpace(nextKind, nextVal) {
-    if (!out || out.endsWith('\n')) return false;
+    if (chunks.length === 0 || endsWithNl) return false;
     if ((prevKind === 'word' || prevKind === 'num') && (nextKind === 'word' || nextKind === 'num')) return true;
     if (prevVal === '+' && nextVal.startsWith('+')) return true;
     if (prevVal === '-' && nextVal.startsWith('-')) return true;
@@ -147,27 +152,31 @@ const BLOCK_CONT_KEYWORDS = new Set(['else', 'catch', 'finally']);
   function emit(kind, val) {
     // Strip trailing comma before } and redundant semicolon before } (never touch sparse array commas before ])
     if ((prevVal === ',' || prevVal === ';') && val === '}') {
-      out = out.slice(0, -1);
+      chunks.pop();
+      endsWithNl = chunks.length > 0 && chunks[chunks.length - 1] === '\n';
     }
     let emittedNl = false;
-    if (hadNewline && out && !out.endsWith('\n')) {
+    if (hadNewline && chunks.length > 0 && !endsWithNl) {
       const skipNl = NO_ASI_AFTER.has(prevVal) || NO_ASI_BEFORE.has(val) || (prevVal === '}' && BLOCK_CONT_KEYWORDS.has(val));
       if (!skipNl) {
-        out += '\n';
+        chunks.push('\n');
+        endsWithNl = true;
         emittedNl = true;
       }
     }
     if (!emittedNl && needSpace(kind, val)) {
-      out += ' ';
+      chunks.push(' ');
+      endsWithNl = false;
     }
-    out += val;
+    chunks.push(val);
+    endsWithNl = false;
     prevKind = kind;
     prevVal = val;
     hadNewline = false;
   }
 
   function canStartRegex() {
-    if (!out) return true;
+    if (chunks.length === 0) return true;
     if (prevKind === 'word') return REGEX_PRECEDING_KEYWORDS.has(prevVal);
     if (prevKind === 'closeCtrlParen') return true;
     if (prevKind === 'punct') return true;
@@ -277,7 +286,7 @@ const BLOCK_CONT_KEYWORDS = new Set(['else', 'catch', 'finally']);
     }
     i++;
   }
-  return out;
+  return chunks.join('');
 }
 
 // Runtime-only JSON sanitizer for `@inline ... runtime` (Wave 1 Ruling 2 / OD-W1-01):
@@ -352,14 +361,31 @@ function declaredNames(code, i, where) {
   return names;
 }
 
-// Safe iterative dead top-level function elimination for non-entry bundled modules.
-// Only removes top-level functions that are neither exported (used by any importer)
-// nor referenced anywhere else in the raw source (zero false positives with templates/strings).
+// Safe iterative dead top-level function & const elimination for non-entry bundled modules.
+// Computes an identifier occurrence frequency map once per pass via a single global token scan,
+// collects all dead top-level (depth === 0) declaration spans in one pass, and splices them
+// in reverse offset order (zero false positives with templates/strings).
 function treeShakeModule(code, keptExports) {
   let out = code;
+  const identRe = /\w+/g;
   for (let pass = 0; pass < 64; pass++) {
-    let changed = false;
     const blanked = blankLiterals(out);
+    // Single-pass token frequency map across raw source (identical to \bNAME\b counts for \w+ names)
+    const tokenCounts = new Map();
+    identRe.lastIndex = 0;
+    let tm;
+    while ((tm = identRe.exec(out)) !== null) {
+      const tok = tm[0];
+      tokenCounts.set(tok, (tokenCounts.get(tok) || 0) + 1);
+    }
+    const isSoleRef = (name) => {
+      if (name.includes('$')) {
+        const refs = out.match(new RegExp(`\\b${name.replace(/\$/g, '\\$')}\\b`, 'g'));
+        return Boolean(refs && refs.length === 1);
+      }
+      return tokenCounts.get(name) === 1;
+    };
+
     // Compute brace depth at each line start to guarantee top-level (depth === 0) declarations only
     let depth = 0;
     const lineDepths = new Map();
@@ -369,14 +395,14 @@ function treeShakeModule(code, keptExports) {
       if (ch === '{') depth++;
       else if (ch === '}') depth--;
     }
+
+    const spans = [];
     const re = /^(?:async\s+)?function\s*\*?\s*([\w$]+)\s*\(/gm;
     let m;
     while ((m = re.exec(blanked)) !== null) {
       if (lineDepths.get(m.index) !== 0) continue;
       const name = m[1];
-      if (keptExports.has(name)) continue;
-      const refs = out.match(new RegExp(`\\b${name}\\b`, 'g'));
-      if (!refs || refs.length !== 1) continue;
+      if (keptExports.has(name) || !isSoleRef(name)) continue;
       // Skip parameter list (...) first so default params like `opts = {}` aren't mistaken for body `{`
       let pDepth = 1, pIdx = m.index + m[0].length;
       while (pIdx < blanked.length && pDepth > 0) {
@@ -394,21 +420,15 @@ function treeShakeModule(code, keptExports) {
           if (d === 0) { end = i + 1; break; }
         }
       }
-      if (end > m.index) {
-        out = out.slice(0, m.index) + out.slice(end);
-        changed = true;
-        break;
-      }
+      if (end > m.index) spans.push([m.index, end]);
     }
-    if (changed) continue;
+
     // Also prune side-effect-free top-level `const NAME = (Object.freeze|deepFreeze|new Set|[|{|literal)...;`
     const cRe = /^const\s+([\w$]+)\s*=\s*(?:Object\.freeze\(|deepFreeze\(|new Set\(|[\[{'"\d-])/gm;
     while ((m = cRe.exec(blanked)) !== null) {
       if (lineDepths.get(m.index) !== 0) continue;
       const name = m[1];
-      if (keptExports.has(name)) continue;
-      const refs = out.match(new RegExp(`\\b${name}\\b`, 'g'));
-      if (!refs || refs.length !== 1) continue;
+      if (keptExports.has(name) || !isSoleRef(name)) continue;
       let dP = 0, dB = 0, dK = 0, end = -1;
       for (let i = m.index; i < blanked.length; i++) {
         const ch = blanked[i];
@@ -417,13 +437,16 @@ function treeShakeModule(code, keptExports) {
         else if (ch === '[') dK++; else if (ch === ']') dK--;
         else if (ch === ';' && dP === 0 && dB === 0 && dK === 0) { end = i + 1; break; }
       }
-      if (end > m.index) {
-        out = out.slice(0, m.index) + out.slice(end);
-        changed = true;
-        break;
-      }
+      if (end > m.index) spans.push([m.index, end]);
     }
-    if (!changed) break;
+
+    if (spans.length === 0) break;
+    // Splice all collected non-overlapping spans in reverse offset order
+    spans.sort((a, b) => b[0] - a[0]);
+    for (let s = 0; s < spans.length; s++) {
+      const [start, end] = spans[s];
+      out = out.slice(0, start) + out.slice(end);
+    }
   }
   return out;
 }
@@ -526,7 +549,10 @@ function bundleModules(entryFile) {
     if (used instanceof Set) {
       keptExportEntries = exportsList.filter((e) => used.has(e.split(':')[0].trim()));
       const keptLocal = new Set(keptExportEntries.map((e) => (e.includes(':') ? e.split(':')[1] : e).trim()));
-      code = treeShakeModule(code, keptLocal);
+      const isPreTreeShaken = path.basename(file) === 'three-lib.js' && /^\/\/\s*GENERATED by tools\/build-three\.mjs\b/.test(code);
+      if (!isPreTreeShaken) {
+        code = treeShakeModule(code, keptLocal);
+      }
     }
     parts.push(`const ${id}=(()=>{\n${compactJs(code)}\nreturn{${keptExportEntries.join(',')}};\n})();`);
   }
