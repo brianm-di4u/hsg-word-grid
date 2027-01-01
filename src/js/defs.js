@@ -431,6 +431,9 @@ export function createDefsController(options = {}) {
   const doc = options.document || (typeof document !== 'undefined' ? document : null);
   const win = options.window || (typeof window !== 'undefined' ? window : null);
   const scriptPath = options.scriptPath || 'assets/defs-data.js';
+  const settleTimeoutMs = Number.isFinite(options.settleTimeoutMs)
+    ? Math.max(10, options.settleTimeoutMs)
+    : 3000;
 
   let defsMap = null;
   let decodeMs = null;
@@ -438,9 +441,27 @@ export function createDefsController(options = {}) {
   let loadError = null;
   let scriptRequested = false;
 
+  function removeScriptNode(node) {
+    if (!node) return;
+    try {
+      if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
+        node.parentNode.removeChild(node);
+      } else if (typeof node.remove === 'function') {
+        node.remove();
+      }
+    } catch {}
+  }
+
+  function readPayload() {
+    return win && typeof win.__HSG_DEFS_B64 === 'string' && win.__HSG_DEFS_B64.length > 0
+      ? win.__HSG_DEFS_B64
+      : '';
+  }
+
   function loadClassicScript() {
-    if (win && typeof win.__HSG_DEFS_B64 === 'string' && win.__HSG_DEFS_B64.length > 0) {
-      return Promise.resolve(win.__HSG_DEFS_B64);
+    const preloaded = readPayload();
+    if (preloaded) {
+      return Promise.resolve(preloaded);
     }
     if (!doc || !doc.createElement) {
       return Promise.reject(new Error('No document available to lazy-load assets/defs-data.js'));
@@ -448,26 +469,85 @@ export function createDefsController(options = {}) {
     scriptRequested = true;
     return new Promise((resolve, reject) => {
       const existing = doc.querySelector && doc.querySelector('script[data-hsg-defs="1"]');
+      const node = existing || doc.createElement('script');
       if (existing) {
-        if (win && typeof win.__HSG_DEFS_B64 === 'string' && win.__HSG_DEFS_B64.length > 0) {
-          resolve(win.__HSG_DEFS_B64);
+        const ready = readPayload();
+        if (ready) {
+          resolve(ready);
           return;
         }
-        existing.addEventListener('load', () => resolve(win?.__HSG_DEFS_B64 || ''), { once: true });
-        existing.addEventListener('error', () => reject(new Error('Failed to load assets/defs-data.js')), { once: true });
+      }
+
+      let settled = false;
+      let timerId = null;
+
+      const clearTimer = () => {
+        if (timerId !== null) {
+          try { globalThis.clearTimeout(timerId); } catch {}
+          timerId = null;
+        }
+      };
+
+      const cleanupListeners = () => {
+        if (existing) {
+          try { node.removeEventListener?.('load', onLoad); } catch {}
+          try { node.removeEventListener?.('error', onError); } catch {}
+        } else {
+          try { node.onload = null; node.onerror = null; } catch {}
+        }
+      };
+
+      const finishOk = (b64) => {
+        if (settled) return;
+        settled = true;
+        clearTimer();
+        cleanupListeners();
+        resolve(b64);
+      };
+
+      const finishErr = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimer();
+        cleanupListeners();
+        removeScriptNode(node);
+        reject(err);
+      };
+
+      const onLoad = () => {
+        const b64 = readPayload();
+        if (b64) finishOk(b64);
+        else finishErr(new Error('assets/defs-data.js loaded without window.__HSG_DEFS_B64'));
+      };
+
+      const onError = () => {
+        finishErr(new Error('Failed to load assets/defs-data.js'));
+      };
+
+      const onTimeout = () => {
+        timerId = null;
+        const b64 = readPayload();
+        if (b64) finishOk(b64);
+        else finishErr(new Error('Timed out loading assets/defs-data.js'));
+      };
+
+      if (typeof globalThis.setTimeout === 'function') {
+        timerId = globalThis.setTimeout(onTimeout, settleTimeoutMs);
+        if (timerId && typeof timerId.unref === 'function') timerId.unref();
+      }
+
+      if (existing) {
+        node.addEventListener?.('load', onLoad, { once: true });
+        node.addEventListener?.('error', onError, { once: true });
         return;
       }
-      const s = doc.createElement('script');
-      s.defer = true;
-      s.src = scriptPath;
-      s.setAttribute('data-hsg-defs', '1');
-      s.onload = () => {
-        const b64 = win && typeof win.__HSG_DEFS_B64 === 'string' ? win.__HSG_DEFS_B64 : '';
-        if (b64) resolve(b64);
-        else reject(new Error('assets/defs-data.js loaded without window.__HSG_DEFS_B64'));
-      };
-      s.onerror = () => reject(new Error('Failed to load assets/defs-data.js'));
-      (doc.head || doc.documentElement).appendChild(s);
+
+      node.defer = true;
+      node.src = scriptPath;
+      node.setAttribute?.('data-hsg-defs', '1');
+      node.onload = onLoad;
+      node.onerror = onError;
+      (doc.head || doc.documentElement).appendChild(node);
     });
   }
 

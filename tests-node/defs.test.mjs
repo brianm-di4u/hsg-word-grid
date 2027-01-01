@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { loadDict, has as dictHas } from '../src/js/dict.js';
 import { buildSpecimenWordMap } from '../src/js/board.js';
 import {
+  createDefsController,
   decodeDefsText,
   evaluateWordCheck,
   loadDefsFromB64,
@@ -140,3 +141,150 @@ test('decodeDefsText and parseSenses handle malformed inputs cleanly', () => {
   assert.equal(parseSenses(m.get('CAT')).length, 2);
   assert.equal(parseSenses(m.get('CAR'))[0].pos, 'noun');
 });
+
+function makeMockDefsEnv(onAppend) {
+  const headChildren = [];
+  const win = {};
+  const createScript = () => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      tagName: 'SCRIPT',
+      parentNode: null,
+      defer: false,
+      src: '',
+      onload: null,
+      onerror: null,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatch(type) {
+        if (type === 'load' && typeof el.onload === 'function') el.onload();
+        if (type === 'error' && typeof el.onerror === 'function') el.onerror();
+        for (const fn of [...(listeners.get(type) || [])]) {
+          listeners.get(type)?.delete(fn);
+          fn();
+        }
+      },
+    };
+    return el;
+  };
+  const head = {
+    children: headChildren,
+    appendChild(node) {
+      node.parentNode = head;
+      headChildren.push(node);
+      onAppend(node, win, headChildren);
+      return node;
+    },
+    removeChild(node) {
+      const idx = headChildren.indexOf(node);
+      if (idx >= 0) headChildren.splice(idx, 1);
+      node.parentNode = null;
+      return node;
+    },
+  };
+  const doc = {
+    head,
+    documentElement: head,
+    createElement: (tag) => {
+      assert.equal(tag, 'script');
+      return createScript();
+    },
+    querySelector(sel) {
+      if (sel === 'script[data-hsg-defs="1"]') {
+        return headChildren.find((n) => n.tagName === 'SCRIPT' && n.getAttribute('data-hsg-defs') === '1') || null;
+      }
+      return null;
+    },
+  };
+  return { doc, win, head };
+}
+
+function readRealDefsB64() {
+  const src = fs.readFileSync(defsJsPath, 'utf8');
+  const sandbox = { window: {} };
+  vm.runInNewContext(src, sandbox, { filename: 'assets/defs-data.js' });
+  return sandbox.window.__HSG_DEFS_B64;
+}
+
+test('W6-S6-04: defs loader removes failed script on onerror and recovers cleanly on retry', async () => {
+  const realB64 = readRealDefsB64();
+  const injected = [];
+  let attempt = 0;
+  const { doc, win, head } = makeMockDefsEnv((node, w) => {
+    attempt++;
+    injected.push(node);
+    if (attempt === 1) {
+      queueMicrotask(() => node.dispatch('error'));
+    } else {
+      queueMicrotask(() => {
+        w.__HSG_DEFS_B64 = realB64;
+        node.dispatch('load');
+      });
+    }
+  });
+
+  const defs = createDefsController({ document: doc, window: win });
+  await assert.rejects(() => defs.ensureLoaded(), /Failed to load assets\/defs-data\.js/);
+  assert.equal(defs.isReady(), false, 'not ready after failed load');
+  assert.equal(head.children.length, 0, 'failed <script data-hsg-defs="1"> removed from document.head');
+  assert.equal(doc.querySelector('script[data-hsg-defs="1"]'), null, 'no stale errored script left behind');
+
+  const res = await defs.ensureLoaded();
+  assert.ok(res.count >= 50000, `retry loaded full definitions (${res.count})`);
+  assert.equal(attempt, 2, 'retry injected a fresh script element');
+  assert.notStrictEqual(injected[0], injected[1], 'second attempt created a new script node');
+  assert.equal(head.children.length, 1, 'successful script node remains mounted');
+  assert.equal(defs.isReady(), true);
+  assert.equal(defs.getError(), null);
+
+  const quartz = defs.lookup('QUARTZ');
+  assert.ok(quartz && quartz.senses.length >= 1, 'lookup("QUARTZ") resolves after retry');
+  assert.ok(
+    quartz.senses.some((s) => /mineral|crystal|silica|silicon/i.test(s.gloss)),
+    `lookup("QUARTZ") returns its mineral gloss (got: ${quartz.senses.map((s) => s.gloss).join(' | ')})`,
+  );
+});
+
+test('W6-S6-04: defs loader removes payload-less onload and timed-out scripts and recovers cleanly on retry', async () => {
+  const realB64 = readRealDefsB64();
+  let attempt = 0;
+  const { doc, win, head } = makeMockDefsEnv((node, w) => {
+    attempt++;
+    if (attempt === 1) {
+      // Fires onload without populating window.__HSG_DEFS_B64
+      queueMicrotask(() => node.dispatch('load'));
+    } else if (attempt === 2) {
+      // Stalls indefinitely (never fires load or error) -> must reject via bounded settle timeout
+    } else {
+      queueMicrotask(() => {
+        w.__HSG_DEFS_B64 = realB64;
+        node.dispatch('load');
+      });
+    }
+  });
+
+  const defs = createDefsController({ document: doc, window: win, settleTimeoutMs: 35 });
+
+  // Attempt 1: payload-less onload
+  await assert.rejects(() => defs.ensureLoaded(), /loaded without window\.__HSG_DEFS_B64/);
+  assert.equal(head.children.length, 0, 'payload-less script node removed');
+
+  // Attempt 2: silent stall times out cleanly
+  await assert.rejects(() => defs.ensureLoaded(), /Timed out loading assets\/defs-data\.js/);
+  assert.equal(head.children.length, 0, 'timed-out script node removed');
+
+  // Attempt 3: succeeds cleanly
+  await defs.ensureLoaded();
+  assert.equal(attempt, 3);
+  assert.equal(defs.isReady(), true);
+  assert.ok(defs.lookup('QUARTZ')?.senses?.length >= 1);
+});
+
