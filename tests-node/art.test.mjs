@@ -605,16 +605,17 @@ test('W6-S6-04 / W6-S6-12: classic-script assets/art-data.js parity & file:// un
     injectedScripts.map((s) => ({ src: s.src, defer: s.defer })),
     [
       { src: ART_DATA_SCRIPT_SRC, defer: true },
-      { src: MESHES_DATA_SCRIPT_SRC, defer: true },
     ],
-    'file:// injects classic deferred assets/art-data.js & assets/meshes-data.js scripts',
+    'W6-S6-02 (CD-WF6-27): file:// art loader injects only assets/art-data.js and leaves assets/meshes-data.js demand-gated by main.js',
   );
   assert.ok(decodedSrcs.length >= 20, 'decoded boot backdrops + 18 PBR maps');
   assert.ok(decodedSrcs.every((s) => s.startsWith('data:image/webp;base64,')), 'every file:// WebGL/DOM decode uses untainted data:image/webp URI');
   assert.ok(tableCallbackImg && tableCallbackImg.getAttribute('src').startsWith('data:image/webp;base64,'), 'onTableArtLoaded fires on file:// with untainted data URI');
   assert.ok(pbrCallbackMap && Object.keys(pbrCallbackMap).length === EXPECTED_PBR_SPECS.length, 'onPbrTexturesLoaded fires on file:// with all 18 untainted PBR maps');
   assert.equal(art.getState().fileArtDataReady, true);
-  assert.equal(art.getState().fileMeshesDataReady, true);
+  assert.equal(art.getState().fileMeshesDataReady, false, 'fileMeshesDataReady stays false until main.js loads meshes on demand for WebGL 3D');
+  fileWin.__HSG_MESHES_DATA = { quartz_cube: { g: [] } };
+  assert.equal(art.getState().fileMeshesDataReady, true, 'fileMeshesDataReady reflects externally demand-loaded window.__HSG_MESHES_DATA');
   art.destroy();
 
   // Safety guard: if assets/art-data.js fails to load on file://, raw file paths are NEVER uploaded to WebGL (zero canvas taint)

@@ -883,6 +883,88 @@ export const tests = [
     },
   },
   {
+    name: 'perf: W6-S6-02 (CD-WF6-27) file:// ?gl=0 skips assets/meshes-data.js while hydrating art-data.js and demand-loading 3D meshes only on 3D switch',
+    viewports: ['desktop', 'mobile'],
+    fileUrl: true,
+    url: 'index.html?gl=0',
+    initScript: fileUrlAuditInitScript,
+    async run(t) {
+      await t.page.waitForFunction(
+        () => Boolean(
+          window.__game
+          && window.__game.getState().bootDecodeSettled
+          && window.__game.getState().rendererInitialized
+          && window.__game.isIdle(),
+        ),
+        null,
+        { timeout: WAIT_TIMEOUT },
+      );
+      await t.waitForStable(WAIT_TIMEOUT);
+
+      const boot25d = await t.page.evaluate(() => {
+        const bgTitle = document.getElementById('art-bg-title');
+        const bgTable = document.getElementById('art-bg-table');
+        return {
+          protocol: location.protocol,
+          search: location.search,
+          state: window.__game.getState(),
+          renderStats: window.__game.getRenderStats(),
+          meshesScriptTag: document.querySelector('script[data-hsg-meshes-data="1"]') !== null,
+          artScriptTag: document.querySelector('script[data-hsg-art-data="1"]') !== null,
+          meshesGlobalType: typeof window.__HSG_MESHES_DATA,
+          artGlobalActive: Boolean(window.__HSG_ART_DATA && typeof window.__HSG_ART_DATA === 'object'),
+          dataArt: document.documentElement.getAttribute('data-art'),
+          titleOk: !bgTitle.hasAttribute('hidden') && bgTitle.complete && bgTitle.naturalWidth === 1280,
+          tableOk: !bgTable.hasAttribute('hidden') && bgTable.complete && bgTable.naturalWidth === 1280,
+          fetchCalls: [...window.__FETCH_CALLS__],
+        };
+      });
+
+      t.equal(boot25d.protocol, 'file:', 'Running under true file:// protocol');
+      t.equal(boot25d.state.screen, 'S02_TITLE_BENCH', 'file:// ?gl=0 boots to S02_TITLE_BENCH');
+      t.equal(boot25d.renderStats.renderer, 'canvas25d', 'file:// ?gl=0 stays on Canvas 2.5D');
+      t.equal(boot25d.meshesScriptTag, false, 'CD-WF6-27: zero <script data-hsg-meshes-data="1"> injected on file:// ?gl=0 boot');
+      t.equal(boot25d.meshesGlobalType, 'undefined', 'CD-WF6-27: window.__HSG_MESHES_DATA remains undefined on file:// ?gl=0 boot');
+      t.equal(boot25d.artScriptTag, true, 'file:// ?gl=0 still hydrates painted art via assets/art-data.js');
+      t.equal(boot25d.artGlobalActive, true, 'window.__HSG_ART_DATA populated on file:// ?gl=0');
+      t.equal(boot25d.dataArt, 'painted', 'file:// ?gl=0 paints WebP backdrops');
+      t.equal(boot25d.titleOk && boot25d.tableOk, true, 'file:// ?gl=0 decodes both boot backdrops cleanly');
+      t.equal(boot25d.fetchCalls.length, 0, 'file:// ?gl=0 issues zero fetch() calls');
+
+      // Start Quick Dig 4x4 in 2.5D and confirm gameplay runs cleanly without ever loading meshes-data.js
+      await t.page.click('#btn-quick-dig');
+      await t.page.waitForFunction(() => window.__game?.getState()?.screen === 'S07_ACTIVE_PLAY', null, { timeout: WAIT_TIMEOUT });
+      await t.game('act', 'skipTumble');
+      await t.waitForStable(WAIT_TIMEOUT);
+
+      const active25d = await t.page.evaluate(() => ({
+        screen: window.__game.getState().screen,
+        renderer: window.__game.getRenderStats().renderer,
+        meshesScriptTag: document.querySelector('script[data-hsg-meshes-data="1"]') !== null,
+        meshesGlobalType: typeof window.__HSG_MESHES_DATA,
+      }));
+      t.equal(active25d.screen, 'S07_ACTIVE_PLAY', 'file:// ?gl=0 Quick Dig 4x4 enters S07_ACTIVE_PLAY');
+      t.equal(active25d.renderer, 'canvas25d', 'Quick Dig 4x4 remains on Canvas 2.5D');
+      t.equal(active25d.meshesScriptTag, false, 'CD-WF6-27: Quick Dig 4x4 2.5D never injects assets/meshes-data.js');
+      t.equal(active25d.meshesGlobalType, 'undefined', 'CD-WF6-27: window.__HSG_MESHES_DATA remains undefined during 2.5D play');
+
+      // Explicitly switch to WebGL 3D ('ultra') to confirm demand-gated loading still works cleanly on file://
+      await t.game('act', 'setGraphicsQuality', 'ultra');
+      await t.waitForStable(WAIT_TIMEOUT);
+      const after3d = await t.page.evaluate(() => ({
+        renderer: window.__game.getRenderStats().renderer,
+        blenderMeshesLoaded: window.__game.getRenderStats().blenderMeshesLoaded,
+        meshesScriptTag: document.querySelector('script[data-hsg-meshes-data="1"]') !== null,
+        meshesGlobalActive: Boolean(window.__HSG_MESHES_DATA && typeof window.__HSG_MESHES_DATA === 'object'),
+      }));
+      t.equal(after3d.meshesScriptTag, true, 'Explicit 3D switch demand-injects assets/meshes-data.js on file://');
+      t.equal(after3d.meshesGlobalActive, true, 'Explicit 3D switch hydrates window.__HSG_MESHES_DATA on file://');
+      t.equal(after3d.renderer, 'webgl3d', 'Explicit 3D switch upgrades cleanly to webgl3d on file://');
+      t.equal(after3d.blenderMeshesLoaded, true, 'Explicit 3D switch loads sculpted Blender meshes on file://');
+      t.log(`W6-S6-02 (${t.viewport}): file:// ?gl=0 meshesSkipped=true, artDataActive=true, demand3dUpgrade=${after3d.renderer}`);
+    },
+  },
+  {
     name: 'perf: Wave 6 Ultra 3D Blender frameCost <= 4.0ms/8.0ms, 0 Hz idle rAF, VRAM <= 2/8 MiB & 0 WebGL/D3D11 warnings (W6-BL-04)',
     viewports: ['desktop', 'mobile'],
     async run(t) {

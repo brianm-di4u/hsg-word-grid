@@ -193,7 +193,6 @@ export function createArtLoader(opts = {}) {
     }
   })();
   const artDataHref = typeof opts.artDataHref === 'string' && opts.artDataHref ? opts.artDataHref : ART_DATA_SCRIPT_SRC;
-  const meshesDataHref = typeof opts.meshesDataHref === 'string' && opts.meshesDataHref ? opts.meshesDataHref : MESHES_DATA_SCRIPT_SRC;
   let fontRequested = false;
   let fontLoaded = false;
   let fontSettled = false;
@@ -374,8 +373,9 @@ export function createArtLoader(opts = {}) {
     return fontPromise;
   }
 
-  // OD-W6-01 / W6-S6-04: On file://, dynamically inject classic <script defer src="assets/art-data.js">
-  // (and assets/meshes-data.js) so painted + Cycles PBR WebP data URIs hydrate untainted into WebGL with zero fetch().
+  // OD-W6-01 / W6-S6-04 / W6-S6-02 (CD-WF6-27): On file://, dynamically inject classic <script defer src="assets/art-data.js">
+  // so painted + Cycles PBR WebP data URIs hydrate untainted into WebGL with zero fetch().
+  // assets/meshes-data.js is strictly demand-gated by main.js:ensureMeshesDataLoaded() when WebGL 3D is active.
   function injectClassicScript(src, dataAttr, checkReady) {
     if (checkReady()) return Promise.resolve(true);
     if (destroyed || !doc || !doc.head || typeof doc.createElement !== 'function') {
@@ -419,20 +419,17 @@ export function createArtLoader(opts = {}) {
   }
 
   function ensureFileDataBundles() {
+    const meshesReadyCheck = () => Boolean(win?.__HSG_MESHES_DATA && typeof win.__HSG_MESHES_DATA === 'object');
     if (!isFileOrigin || artOff || destroyed) {
       fileArtDataReady = Boolean(win?.__HSG_ART_DATA && typeof win.__HSG_ART_DATA === 'object');
-      fileMeshesDataReady = Boolean(win?.__HSG_MESHES_DATA && typeof win.__HSG_MESHES_DATA === 'object');
+      fileMeshesDataReady = meshesReadyCheck();
       return Promise.resolve({ artDataReady: fileArtDataReady, meshesDataReady: fileMeshesDataReady });
     }
     if (fileDataPromise) return fileDataPromise;
     const artReadyCheck = () => Boolean(win?.__HSG_ART_DATA && typeof win.__HSG_ART_DATA === 'object');
-    const meshesReadyCheck = () => Boolean(win?.__HSG_MESHES_DATA && typeof win.__HSG_MESHES_DATA === 'object');
-    fileDataPromise = Promise.all([
-      injectClassicScript(artDataHref, 'data-hsg-art-data', artReadyCheck),
-      injectClassicScript(meshesDataHref, 'data-hsg-meshes-data', meshesReadyCheck),
-    ]).then(([artOk, meshesOk]) => {
+    fileDataPromise = injectClassicScript(artDataHref, 'data-hsg-art-data', artReadyCheck).then((artOk) => {
       fileArtDataReady = Boolean(artOk || artReadyCheck());
-      fileMeshesDataReady = Boolean(meshesOk || meshesReadyCheck());
+      fileMeshesDataReady = meshesReadyCheck();
       return { artDataReady: fileArtDataReady, meshesDataReady: fileMeshesDataReady };
     });
     return fileDataPromise;
@@ -977,7 +974,7 @@ export function createArtLoader(opts = {}) {
         pbrFailedIds: [...pbrFailedIds],
         isFileOrigin,
         fileArtDataReady,
-        fileMeshesDataReady,
+        fileMeshesDataReady: Boolean(fileMeshesDataReady || (win?.__HSG_MESHES_DATA && typeof win.__HSG_MESHES_DATA === 'object')),
         pendingDecodes,
         loadedIds: getLoadedIds(),
         failedIds: getFailedIds(),
