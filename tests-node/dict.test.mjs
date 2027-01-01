@@ -650,3 +650,49 @@ test('W6-S6-07: check-facts.mjs prefix-matches all 54 stem: blocklist entries, a
   assert.match(pkg.scripts.build, /check-pipeline\.mjs\s+--static/, 'package.json build script chains check-pipeline.mjs --static');
 });
 
+test('W6-S6-01 (CD-WF6-30): in-place dict.js DAWG optimization preserves bit-identical edges, handles growHash, and avoids Blob IPC stall', async () => {
+  const crypto = await import('node:crypto');
+  const d = await getDict();
+
+  // 1. Exact bit-for-bit DAWG Uint32Array SHA-256 parity with locked data/dict.b64.txt wire format
+  const sha = crypto
+    .createHash('sha256')
+    .update(Buffer.from(d.edges.buffer, d.edges.byteOffset, d.edges.byteLength))
+    .digest('hex');
+  assert.equal(sha, '5192ecce65b1a36ea144cd234d3295450f1a02988cfa946135258f822fb53cac', 'DAWG Uint32Array must remain bit-for-bit identical');
+  assert.equal(d.count, 169905);
+  assert.equal(d.edges.length, 144263);
+
+  // 2. Source structural guard: single packed stkEdge stack, leafCache, and Response(bytes).body inflate path
+  const src = fs.readFileSync(path.join(root, 'src/js/dict.js'), 'utf8');
+  assert.ok(src.includes('stkEdge'), 'dict.js uses single packed stkEdge Uint32Array (no triple edge repacking)');
+  assert.ok(src.includes('leafCache'), 'dict.js uses L1 leafCache for single-edge leaf nodes');
+  assert.ok(src.includes('new Response(bytes).body'), 'dict.js feeds inflate via Response(bytes).body instead of Blob IPC');
+
+  // 3. Exercise growHash() cleanly on a >2,500-word synthetic sorted corpus (exceeds initialHashBits=11 limit of 1,365 nodes)
+  const synthWords = [];
+  const synthTiers = [];
+  for (let a = 0; a < 26; a++) {
+    const ca = String.fromCharCode(65 + a);
+    for (let b = 0; b < 10; b++) {
+      const cb = String.fromCharCode(65 + b);
+      for (let c = 0; c < 12; c++) {
+        const cc = String.fromCharCode(65 + c);
+        synthWords.push(`${ca}${cb}${cc}${String.fromCharCode(65 + ((a + b + c) % 26))}`);
+        synthTiers.push((a + b + c) % 6);
+      }
+    }
+  }
+  const enc = encodeWordList(synthWords, synthTiers);
+  const fromEnc = buildDawgFromEncoded(enc);
+  const fromArr = buildDawg(synthWords, synthTiers);
+  assert.equal(fromEnc.count, synthWords.length);
+  assert.deepEqual(fromEnc.edges, fromArr, 'encoded stream and array builders produce identical DAWG across growHash');
+  const synthDict = makeDict(fromEnc.edges, fromEnc.count);
+  for (let i = 0; i < synthWords.length; i += 17) {
+    assert.equal(has(synthDict, synthWords[i]), true, `synth word ${synthWords[i]} present after growHash`);
+    assert.equal(getScowlCode(synthDict, synthWords[i]), synthTiers[i], `synth tier ${synthWords[i]} exact after growHash`);
+  }
+});
+
+

@@ -370,34 +370,49 @@ function expandCubePath(faces){if(!Array.isArray(faces))return'';let out='';for(
 return out}
 function expandedLetterLength(faces){if(!Array.isArray(faces))return 0;let total=0;for(let i=0;i<faces.length;i++){const f=faces[i];if(f==='Qu'||f==='QU'||f==='qu'||f==='qU')total+=2;else if(typeof f==='string')total+=f.trim().length}
 return total}
-function decodeBase64ToBytes(b64){if(typeof atob==='function'){const bin=atob(b64);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);return bytes}
+function decodeBase64ToBytes(b64){if(typeof Uint8Array.fromBase64==='function'){return Uint8Array.fromBase64(b64)}
+if(typeof atob==='function'){const bin=atob(b64);const n=bin.length;const bytes=new Uint8Array(n);let i=0;const n4=n&~3;for(;i<n4;i+=4){bytes[i]=bin.charCodeAt(i);bytes[i+1]=bin.charCodeAt(i+1);bytes[i+2]=bin.charCodeAt(i+2);bytes[i+3]=bin.charCodeAt(i+3)}
+for(;i<n;i++)bytes[i]=bin.charCodeAt(i);return bytes}
 if(typeof Buffer!=='undefined'){const buf=Buffer.from(b64,'base64');return new Uint8Array(buf.buffer,buf.byteOffset,buf.byteLength)}
 throw new Error('No base64 decoder available in this environment')}
-async function inflateB64(b64,opts={}){const bytes=decodeBase64ToBytes(b64);const forceNodeZlib=!!(opts&&opts.forceNodeZlib);if(!forceNodeZlib&&typeof DecompressionStream==='function'&&typeof Blob==='function'&&typeof Response==='function'){const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));return new Uint8Array(await new Response(stream).arrayBuffer())}
+async function inflateB64(b64,opts={}){const bytes=decodeBase64ToBytes(b64);const forceNodeZlib=!!(opts&&opts.forceNodeZlib);if(!forceNodeZlib&&typeof DecompressionStream==='function'&&typeof Response==='function'){const body=new Response(bytes).body||(typeof Blob==='function'?new Blob([bytes]).stream():null);if(body){const stream=body.pipeThrough(new DecompressionStream('deflate-raw'));return new Uint8Array(await new Response(stream).arrayBuffer())}}
 if(typeof process!=='undefined'&&process.versions&&process.versions.node){const zlibMod='node:'+'zlib';const zlib=await import(zlibMod);const out=zlib.inflateRawSync(bytes);return new Uint8Array(out.buffer,out.byteOffset,out.byteLength)}
 throw new Error('deflate-raw decompression unavailable (missing DecompressionStream and Node zlib)')}
-function createDawgAssembler(initialEdgeCap=200000,initialHashBits=18){const stkVal=new Uint32Array(MAX_STACK_DEPTH*26);const stkChild=new Uint32Array(MAX_STACK_DEPTH*26);const stkLen=new Uint8Array(MAX_STACK_DEPTH);let cap=initialEdgeCap;let edges=new Uint32Array(cap);let edgeLen=1;let hMask=(1<<initialHashBits)-1;let hTab=new Uint32Array(hMask+1);let hCount=0;let curDepth=0;let hasWords=false;function growEdges(need){while(edgeLen+need>cap){cap<<=1;const next=new Uint32Array(cap);next.set(edges);edges=next}}
-function growHash(){const old=hTab;hMask=((hMask+1)<<1)-1;hTab=new Uint32Array(hMask+1);for(let i=0;i<old.length;i++){const off=old[i];if(!off)continue;let h=2166136261;for(let j=off;;j++){const e=edges[j];h=Math.imul(h^e,16777619);if(e&LAST)break}
+function createDawgAssembler(initialEdgeCap=200000,initialHashBits=17){const stkEdge=new Uint32Array(MAX_STACK_DEPTH*26);const stkLen=new Uint8Array(MAX_STACK_DEPTH);const leafCache=new Uint32Array(1024);let cap=initialEdgeCap;let edges=new Uint32Array(cap);let edgeLen=1;let hMask=(1<<initialHashBits)-1;let hTab=new Uint32Array(hMask+1);let hLimit=(hMask+1)*2/3;let hCount=0;let curDepth=0;let hasWords=false;function growEdges(need){while(edgeLen+need>cap){cap<<=1;const next=new Uint32Array(cap);next.set(edges);edges=next}}
+function growHash(){const old=hTab;const newSize=(hMask+1)<<1;hMask=newSize-1;hLimit=(newSize*2)/3;hTab=new Uint32Array(newSize);for(let i=0;i<old.length;i++){const off=old[i];if(!off)continue;const first=edges[off];let h;if(first&LAST){h=Math.imul(first^(first>>>16),0x45d9f3b);h^=h>>>16}else{h=2166136261;for(let j=off;;j++){const e=edges[j];h=Math.imul(h^e,0x9e3779b1);h^=h>>>15;if(e&LAST)break}}
 let slot=h&hMask;while(hTab[slot])slot=(slot+1)&hMask;hTab[slot]=off}}
-function finalizeLevel(k){const len=stkLen[k];if(len===0)return 0;const base=k*26;let h=2166136261;for(let i=0;i<len;i++){const e=(stkVal[base+i]|(i===len-1?LAST:0)|(stkChild[base+i]<<CHILD_SHIFT))>>>0;h=Math.imul(h^e,16777619)}
-let slot=h&hMask;while(true){const off=hTab[slot];if(off===0)break;let match=true;for(let i=0;i<len;i++){const e=(stkVal[base+i]|(i===len-1?LAST:0)|(stkChild[base+i]<<CHILD_SHIFT))>>>0;if(edges[off+i]!==e){match=false;break}}
-if(match){stkLen[k]=0;return off}
+function finalizeLevel(k){const len=stkLen[k];if(len===0)return 0;const base=k*26;if(len===1){const e0=(stkEdge[base]|LAST)>>>0;if(e0<1024){const cached=leafCache[e0];if(cached!==0){stkLen[k]=0;return cached}
+if(edgeLen+1>=MAX_CHILD_EDGES){throw new Error('DAWG exceeds 22-bit child index capacity (4,194,304 edges)')}
+if(edgeLen+1>cap)growEdges(1);const off=edgeLen;edges[edgeLen++]=e0;leafCache[e0]=off;stkLen[k]=0;return off}
+let h=Math.imul(e0^(e0>>>16),0x45d9f3b);let slot=(h^(h>>>16))&hMask;let off;while((off=hTab[slot])!==0){if(edges[off]===e0){stkLen[k]=0;return off}
+slot=(slot+1)&hMask}
+if(edgeLen+1>=MAX_CHILD_EDGES){throw new Error('DAWG exceeds 22-bit child index capacity (4,194,304 edges)')}
+if(edgeLen+1>cap)growEdges(1);off=edgeLen;edges[edgeLen++]=e0;hTab[slot]=off;if(++hCount>hLimit)growHash();stkLen[k]=0;return off}
+if(len===2){const e0=stkEdge[base];const e1=(stkEdge[base+1]|LAST)>>>0;let h=Math.imul(2166136261^e0,0x9e3779b1);h^=h>>>15;h=Math.imul(h^e1,0x9e3779b1);let slot=(h^(h>>>15))&hMask;let off;while((off=hTab[slot])!==0){if(edges[off]===e0&&edges[off+1]===e1){stkLen[k]=0;return off}
+slot=(slot+1)&hMask}
+if(edgeLen+2>=MAX_CHILD_EDGES){throw new Error('DAWG exceeds 22-bit child index capacity (4,194,304 edges)')}
+if(edgeLen+2>cap)growEdges(2);off=edgeLen;edges[edgeLen++]=e0;edges[edgeLen++]=e1;hTab[slot]=off;if(++hCount>hLimit)growHash();stkLen[k]=0;return off}
+stkEdge[base+len-1]|=LAST;let h=2166136261;for(let i=0;i<len;i++){h=Math.imul(h^stkEdge[base+i],0x9e3779b1);h^=h>>>15}
+const e0=stkEdge[base];let slot=h&hMask;let off;while((off=hTab[slot])!==0){if(edges[off]===e0){let match=true;for(let i=1;i<len;i++){if(edges[off+i]!==stkEdge[base+i]){match=false;break}}
+if(match){stkLen[k]=0;return off}}
 slot=(slot+1)&hMask}
 if(edgeLen+len>=MAX_CHILD_EDGES){throw new Error('DAWG exceeds 22-bit child index capacity (4,194,304 edges)')}
-if(edgeLen+len>cap)growEdges(len);const off=edgeLen;for(let i=0;i<len;i++){edges[edgeLen++]=(stkVal[base+i]|(i===len-1?LAST:0)|(stkChild[base+i]<<CHILD_SHIFT))>>>0}
-hTab[slot]=off;hCount++;if(hCount*2>hMask)growHash();stkLen[k]=0;return off}
-function addWordLetters(letterBuf,p,len,tierCode){if(len<=p)return;if(hasWords){for(let k=curDepth;k>p;k--){const childOff=finalizeLevel(k);const pLen=stkLen[k-1];if(pLen>0)stkChild[(k-1)*26+(pLen-1)]=childOff}}
-const tierBits=(tierCode&SCOWL_MASK)<<SCOWL_SHIFT;for(let i=p;i<len;i++){const end=i===len-1;const base=i*26;const idx=stkLen[i]++;stkVal[base+idx]=letterBuf[i]|(end?(EOW|tierBits):0);stkChild[base+idx]=0}
-curDepth=len-1;hasWords=true}
+if(edgeLen+len>cap)growEdges(len);off=edgeLen;for(let i=0;i<len;i++){edges[edgeLen++]=stkEdge[base+i]}
+hTab[slot]=off;if(++hCount>hLimit)growHash();stkLen[k]=0;return off}
+function addWordLetters(letterBuf,p,len,tierCode){if(len<=p)return;if(hasWords){for(let k=curDepth;k>p;k--){const childOff=finalizeLevel(k);const pLen=stkLen[k-1];if(pLen>0)stkEdge[(k-1)*26+(pLen-1)]|=childOff<<CHILD_SHIFT}}
+const tierBits=(tierCode&SCOWL_MASK)<<SCOWL_SHIFT;const lastIdx=len-1;for(let i=p;i<lastIdx;i++){stkEdge[i*26+stkLen[i]++]=letterBuf[i]}
+stkEdge[lastIdx*26+stkLen[lastIdx]++]=letterBuf[lastIdx]|EOW|tierBits;curDepth=lastIdx;hasWords=true}
+function addEncodedStream(buf,sep){const tierBase=sep+1;let pos=0;let wIdx=0;while(pos<sep){const p=buf[pos++]-PREFIX_MARKER_BASE;const start=pos;while(buf[pos]>=65)pos++;const suffixLen=pos-start;const tierCode=buf[tierBase+wIdx++];if(suffixLen<=0)continue;if(hasWords){for(let k=curDepth;k>p;k--){const childOff=finalizeLevel(k);const pLen=stkLen[k-1];if(pLen>0)stkEdge[(k-1)*26+(pLen-1)]|=childOff<<CHILD_SHIFT}}
+const lastLevel=p+suffixLen-1;for(let i=p,s=start;i<lastLevel;i++,s++){stkEdge[i*26+stkLen[i]++]=buf[s]-65}
+stkEdge[lastLevel*26+stkLen[lastLevel]++]=(buf[start+suffixLen-1]-65)|EOW|((tierCode&SCOWL_MASK)<<SCOWL_SHIFT);curDepth=lastLevel;hasWords=true}
+return wIdx}
 function finish(){if(!hasWords){const empty=new Uint32Array(1);empty[0]=0;return empty}
-for(let k=curDepth;k>0;k--){const childOff=finalizeLevel(k);const pLen=stkLen[k-1];if(pLen>0)stkChild[(k-1)*26+(pLen-1)]=childOff}
+for(let k=curDepth;k>0;k--){const childOff=finalizeLevel(k);const pLen=stkLen[k-1];if(pLen>0)stkEdge[(k-1)*26+(pLen-1)]|=childOff<<CHILD_SHIFT}
 const rootOff=finalizeLevel(0);edges[0]=rootOff;return edges.slice(0,edgeLen)}
-return{addWordLetters,finish}}
-function buildDawgFromEncoded(bytes){const buf=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);const sep=buf.indexOf(0);if(sep<0)throw new Error('corrupt dictionary stream: missing tier separator');const expectedWords=buf.length-(sep+1);const initCap=expectedWords>20000?180000:Math.max(256,expectedWords*2);const initHashBits=expectedWords>20000?18:11;const asm=createDawgAssembler(initCap,initHashBits);const letterBuf=new Uint8Array(MAX_STACK_DEPTH);const tierBase=sep+1;let pos=0;let wIdx=0;while(pos<sep){const p=buf[pos++]-PREFIX_MARKER_BASE;let len=p;while(pos<sep&&buf[pos]>=65){letterBuf[len++]=buf[pos++]-65}
-const tierCode=buf[tierBase+wIdx++];asm.addWordLetters(letterBuf,p,len,tierCode)}
-if(wIdx!==expectedWords){throw new Error(`corrupt dictionary stream: decoded ${wIdx} words vs ${expectedWords} tier bytes`)}
+return{addWordLetters,addEncodedStream,finish}}
+function buildDawgFromEncoded(bytes){const buf=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);const sep=buf.indexOf(0);if(sep<0)throw new Error('corrupt dictionary stream: missing tier separator');const expectedWords=buf.length-(sep+1);const initCap=expectedWords>20000?180000:Math.max(256,expectedWords*2);const initHashBits=expectedWords>20000?17:11;const asm=createDawgAssembler(initCap,initHashBits);const wIdx=asm.addEncodedStream(buf,sep);if(wIdx!==expectedWords){throw new Error(`corrupt dictionary stream: decoded ${wIdx} words vs ${expectedWords} tier bytes`)}
 return{edges:asm.finish(),count:wIdx}}
-function buildDawg(words,tiers){const initCap=words.length>20000?180000:Math.max(256,words.length*2);const initHashBits=words.length>20000?18:11;const asm=createDawgAssembler(initCap,initHashBits);const letterBuf=new Uint8Array(MAX_STACK_DEPTH);let prev='';for(let w=0;w<words.length;w++){const word=words[w];if(w>0&&word<=prev){throw new Error(`buildDawg requires strictly sorted unique words (at ${w}: "${word}" after "${prev}")`)}
+function buildDawg(words,tiers){const initCap=words.length>20000?180000:Math.max(256,words.length*2);const initHashBits=words.length>20000?17:11;const asm=createDawgAssembler(initCap,initHashBits);const letterBuf=new Uint8Array(MAX_STACK_DEPTH);let prev='';for(let w=0;w<words.length;w++){const word=words[w];if(w>0&&word<=prev){throw new Error(`buildDawg requires strictly sorted unique words (at ${w}: "${word}" after "${prev}")`)}
 let p=0;const minL=word.length<prev.length?word.length:prev.length;while(p<minL&&word.charCodeAt(p)===prev.charCodeAt(p))p++;for(let i=p;i<word.length;i++){letterBuf[i]=word.charCodeAt(i)-65}
 const rawTier=tiers?tiers[w]:0;const tierCode=rawTier>=10?(SCOWL_TIER_TO_CODE[rawTier]||0):(rawTier||0);asm.addWordLetters(letterBuf,p,word.length,tierCode);prev=word}
 return asm.finish()}
