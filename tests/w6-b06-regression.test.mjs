@@ -119,4 +119,71 @@ export const tests = [
       await t.shot('w6-s4-03-title-320x568-visit2-android');
     },
   },
+  {
+    name: 'w6-b06: W6-S4-04 S06 pre-start onboarding strip renders styled dark-folio chips with 0 ASCII brackets and 0 overflow on desktop & mobile',
+    viewports: ['desktop', 'mobile'],
+    url: 'index.html?gl=0',
+    async run(t) {
+      await waitBootSettled(t);
+
+      // Fresh Visit-1 Daily Dig enters S06_PRE_START_VEILED in Glowing Quartz ruleset
+      await t.page.click('#btn-daily-dig');
+      await t.waitFrames(3);
+      t.equal((await t.state()).screen, 'S06_PRE_START_VEILED', `[${t.viewport}] Daily Dig enters S06_PRE_START_VEILED`);
+
+      const inspectStrip = async (label, expectedCount, expectedVeinCount) => {
+        const res = await t.page.evaluate(() => {
+          const strip = document.getElementById('s06-icon-strip');
+          const chips = [...strip.querySelectorAll('.veil-chip')];
+          const text = strip.textContent || '';
+          const chipData = chips.map((el) => {
+            const cs = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return {
+              text: el.textContent.trim(),
+              isVein: el.classList.contains('veil-chip--vein'),
+              isClassic: el.classList.contains('veil-chip--classic'),
+              borderWidth: parseFloat(cs.borderTopWidth) || 0,
+              bg: cs.backgroundColor,
+              w: +r.width.toFixed(1),
+              h: +r.height.toFixed(1),
+            };
+          });
+          return {
+            hidden: strip.hasAttribute('hidden'),
+            text,
+            hasBrackets: /[\[\]]/.test(text),
+            chips: chipData,
+            overflowY: +(document.documentElement.scrollHeight - window.innerHeight).toFixed(1),
+            overflowX: +(document.documentElement.scrollWidth - window.innerWidth).toFixed(1),
+          };
+        });
+        t.equal(res.hidden, false, `[${t.viewport} ${label}] #s06-icon-strip visible on Visit 1`);
+        t.equal(res.hasBrackets, false, `[${t.viewport} ${label}] zero literal '[' or ']' in #s06-icon-strip ("${res.text}")`);
+        t.equal(res.chips.length, expectedCount, `[${t.viewport} ${label}] renders ${expectedCount} styled .veil-chip spans`);
+        t.equal(
+          res.chips.filter((c) => c.isVein).length,
+          expectedVeinCount,
+          `[${t.viewport} ${label}] Thermal Teal .veil-chip--vein count === ${expectedVeinCount}`,
+        );
+        for (const ch of res.chips) {
+          t.expect(ch.borderWidth >= 1 && ch.w > 40 && ch.h >= 18, `[${t.viewport} ${label}] chip "${ch.text}" has visible dark-folio border & box (${ch.w}x${ch.h}, b=${ch.borderWidth})`);
+        }
+        t.expect(res.overflowY <= 1 && res.overflowX <= 1, `[${t.viewport} ${label}] 0 page overflow (y=${res.overflowY}, x=${res.overflowX})`);
+        return res;
+      };
+
+      const qRes = await inspectStrip('quartz', 3, 2);
+      t.expect(qRes.text.includes('Trace 3+ letters') && qRes.text.includes('2× Vein') && qRes.text.includes('3× Bridge'), `[${t.viewport} quartz] expected chip labels`);
+      await t.shot(`w6-s4-04-s06-quartz-${t.viewport}`);
+
+      // Toggle Pure Classic ON -> 2 chips (base + classic), zero Vein chips, zero brackets
+      await t.page.click('#btn-s06-classic');
+      await t.waitFrames(2);
+      const cRes = await inspectStrip('classic', 2, 0);
+      t.expect(cRes.text.includes('Trace 3+ letters') && cRes.text.includes('Clear Quartz Only'), `[${t.viewport} classic] expected Pure Classic chip labels`);
+      t.equal(cRes.chips.filter((c) => c.isClassic).length, 1, `[${t.viewport} classic] renders .veil-chip--classic chip`);
+      await t.shot(`w6-s4-04-s06-classic-${t.viewport}`);
+    },
+  },
 ];

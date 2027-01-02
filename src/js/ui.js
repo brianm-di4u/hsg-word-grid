@@ -282,11 +282,22 @@ export function formatS06PreStartModel(o = {}) {
   const dailyNotice = m === 'daily' && !res
     ? (o.isPracticeDaily ? `Practice (Unranked) · ${rLbl}` : `1 official shot today (Quartz or Classic) · ${rLbl}`)
     : '';
+  const iconStripChips = cls
+    ? Object.freeze([
+      Object.freeze({ text: `Trace ${minLen}+ letters`, tone: 'base' }),
+      Object.freeze({ text: 'Clear Quartz Only · 1× Classic', tone: 'classic' }),
+    ])
+    : Object.freeze([
+      Object.freeze({ text: `Trace ${minLen}+ letters`, tone: 'base' }),
+      Object.freeze({ text: '◇ 2× Vein', tone: 'vein' }),
+      Object.freeze({ text: '◇—◇ 3× Bridge', tone: 'vein' }),
+    ]);
   return Object.freeze({
     mode: m, gridSize: g, minLen, modeTag, dateStamp: String(o.dateStr || ''), isResumingDaily: res,
     resumeInfo, dailyNotice,
     showVisit1Strip: rd === 0,
-    iconStripText: cls ? `[Trace ${minLen}+ letters] · [Clear Quartz Only · 1× Classic]` : `[Trace ${minLen}+ letters] · [◇ 2x Vein] · [◇—◇ 3x Bridge]`,
+    iconStripChips,
+    iconStripText: iconStripChips.map((c) => c.text).join(' · '),
     latchLabel: res ? 'Resume Dig' : 'Shake & Open Sluice',
     showClassicToggle: true, classicToggleLocked: res, classicChecked: cls,
   });
@@ -1112,7 +1123,24 @@ export function createUiController(o = {}) {
     txt('s06-mode-tag', m.modeTag); txt('s06-date-stamp', m.dateStamp); hide('s06-date-stamp', !m.dateStamp);
     const info = m.resumeInfo || m.dailyNotice;
     txt('s06-resume-info', info); hide('s06-resume-info', !info);
-    txt('s06-icon-strip', m.iconStripText); hide('s06-icon-strip', !m.showVisit1Strip);
+    const strip = $('s06-icon-strip');
+    if (strip) {
+      if (typeof strip.appendChild === 'function' && doc?.createElement) {
+        if (strip.replaceChildren) strip.replaceChildren(); else strip.textContent = '';
+        for (const chip of m.iconStripChips) {
+          const sp = mk(
+            'span',
+            chip.tone === 'vein' ? 'veil-chip veil-chip--vein' : chip.tone === 'classic' ? 'veil-chip veil-chip--classic' : 'veil-chip',
+            chip.text,
+          );
+          sp.setAttribute('role', 'listitem');
+          strip.appendChild(sp);
+        }
+      } else {
+        strip.textContent = m.iconStripText;
+      }
+    }
+    hide('s06-icon-strip', !m.showVisit1Strip);
     txt('btn-s06-latch-label', m.latchLabel); hide('s06-classic-row', !m.showClassicToggle);
     const b = $('btn-s06-classic'); if (b) { b.setAttribute('aria-checked', m.classicChecked ? 'true' : 'false'); b.disabled = m.classicToggleLocked; }
     return m;

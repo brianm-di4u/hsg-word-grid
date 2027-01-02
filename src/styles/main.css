@@ -186,8 +186,14 @@ html[data-art="painted"] .tray-wrap{box-shadow:6px 12px 28px rgba(7,11,8,.68)}
 .veil-rail>*{flex:none}
 .veil-panel__head{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px}
 .mono-stamp{font-family:var(--f-mo);font-size:var(--t-meta);padding:2px 6px;border-radius:4px;background:var(--scrim);color:var(--ink2)}
-.veil-panel__resume,.veil-icon-strip,.veil-paused__tag{margin:0;padding:4px 8px;border-radius:4px;background:var(--scrim);font-size:var(--t-meta);font-weight:600}
-.veil-panel__resume{color:var(--och);font-size:var(--t-sm)}.veil-icon-strip,.veil-paused__tag{color:var(--ink)}.veil-paused__tag{padding:4px 10px;font-weight:700;letter-spacing:.06em;border:1.5px solid var(--br2);box-shadow:0 6px 16px rgba(7,11,8,.68);white-space:nowrap}
+.veil-panel__resume,.veil-paused__tag{margin:0;padding:4px 8px;border-radius:4px;background:var(--scrim);font-size:var(--t-meta);font-weight:600}
+.veil-panel__resume{color:var(--och);font-size:var(--t-sm)}.veil-paused__tag{color:var(--ink);padding:4px 10px;font-weight:700;letter-spacing:.06em;border:1.5px solid var(--br2);box-shadow:0 6px 16px rgba(7,11,8,.68);white-space:nowrap}
+.veil-icon-strip{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:5px;margin:0;padding:0}
+.veil-chip{display:inline-flex;align-items:center;padding:3px 8px;border-radius:4px;background:var(--scrim);border:1px solid var(--br2);color:var(--ink);font-size:var(--t-meta);font-weight:600;line-height:1.25;white-space:nowrap}
+.veil-chip--vein{background:var(--cta);border-color:var(--bd1);color:var(--ink0)}
+.veil-chip--classic{background:var(--folio);border-color:var(--br2);color:var(--ink0)}
+html[data-contrast="high"] .veil-chip{border-color:var(--bd)}
+html[data-contrast="high"] .veil-chip--vein{border-color:var(--bd1)}
 .veil-panel__latch,.veil-classic-row,.veil-panel__back{width:100%;max-width:none}.veil-panel__latch{min-height:52px}
 .expiry-banner{position:absolute;inset:0;z-index:6;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;background:rgba(20,33,23,.92);text-align:center}
 .expiry-banner__title{margin:0;font-family:var(--f-hd);font-size:1.25rem;font-weight:700;color:var(--ink0)}

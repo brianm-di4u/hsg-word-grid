@@ -520,10 +520,19 @@ test('W6-S2-01: Stateless S06 Pure Classic BELOW primary latch (CD-WF6-07), para
   assert.equal(s06res.latchLabel, 'Resume Dig');
   assert.equal(s06res.resumeInfo, 'Daily Dig in Progress · 1:02 Left · 2 Words Claimed');
 
-  // Parameterized strip uses 'letters' (NEVER 'cubes') and swaps Veins when Pure Classic is ON
-  assert.equal(s06v1.iconStripText, '[Trace 3+ letters] · [◇ 2x Vein] · [◇—◇ 3x Bridge]');
-  assert.equal(formatS06PreStartModel({ gridSize: 5, ruleset: 'quartz' }).iconStripText, '[Trace 4+ letters] · [◇ 2x Vein] · [◇—◇ 3x Bridge]');
-  assert.equal(s06v5.iconStripText, '[Trace 4+ letters] · [Clear Quartz Only · 1× Classic]');
+  // Parameterized strip uses 'letters' (NEVER 'cubes'), renders dark-folio chips with 0 ASCII brackets, and swaps Veins when Pure Classic is ON (W6-S4-04)
+  assert.equal(s06v1.iconStripText, 'Trace 3+ letters · ◇ 2× Vein · ◇—◇ 3× Bridge');
+  assert.equal(formatS06PreStartModel({ gridSize: 5, ruleset: 'quartz' }).iconStripText, 'Trace 4+ letters · ◇ 2× Vein · ◇—◇ 3× Bridge');
+  assert.equal(s06v5.iconStripText, 'Trace 4+ letters · Clear Quartz Only · 1× Classic');
+  assert.deepEqual(
+    s06v1.iconStripChips.map((c) => [c.text, c.tone]),
+    [['Trace 3+ letters', 'base'], ['◇ 2× Vein', 'vein'], ['◇—◇ 3× Bridge', 'vein']],
+  );
+  assert.deepEqual(
+    s06v5.iconStripChips.map((c) => [c.text, c.tone]),
+    [['Trace 4+ letters', 'base'], ['Clear Quartz Only · 1× Classic', 'classic']],
+  );
+  assert.equal(/[\[\]]/.test(s06v1.iconStripText) || /[\[\]]/.test(s06v5.iconStripText), false, 'W6-S4-04: zero literal square brackets in S06 strip');
   assert.equal(s06v1.iconStripText.toLowerCase().includes('cubes'), false);
 
   // S08 Pause confirmation rules (CD-WF5-03)
