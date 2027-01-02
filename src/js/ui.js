@@ -1466,12 +1466,14 @@ export function createUiController(o = {}) {
     const on = (e, t, fn) => { if (!e?.addEventListener) return; e.addEventListener(t, fn); unbinds.push(() => e.removeEventListener(t, fn)); };
     const onId = (id, fn) => on($(id), 'click', fn);
 
-    // The focus manager preserves scroll position. Reveal keyboard focus inside the drawer.
-    on($('sheet-modes'), 'focusin', ({ target }) => {
-      if (target.matches?.(':focus-visible') && target.closest('.sheet__body')) {
-        target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      }
-    });
+    // The focus manager preserves scroll position. Reveal keyboard focus inside scrollable sheets and the pause rail.
+    for (const id of ['sheet-modes', 'sheet-settings', 'sheet-specimens', 'sheet-about', 'sheet-wordcheck', 'pause-rail']) {
+      on($(id), 'focusin', ({ target }) => {
+        if (target?.matches?.(':focus-visible') && target.closest?.('.sheet__body, #pause-rail')) {
+          target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        }
+      });
+    }
     on($('assay-summary'), 'scroll', () => layoutHud.syncAssaySummaryScrollCue());
     for (const id of ['s03-mode-tabs', 's03-rival-list', 's03-grid-section', 's03-dur-section', 's03-orient-group', 'assay-tabs', 's04-tray-tabs', 's05-tabs', 'set-motion-group', 'set-scale-group', 'set-hand-group', 'set-orient-group', 'pause-orient-group', 'set-quality-group', 'pause-quality-group']) {
       const e = $(id); if (e) unbinds.push(bindRovingGroup(e, { onSelect: (t) => t?.click?.() }));

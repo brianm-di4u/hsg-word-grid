@@ -1504,3 +1504,66 @@ test('W6-S5-04: desktop Mode Drawer adds bottom breathing room on #sheet-modes .
   assert.match(CSS, /#sheet-modes \.sheet__body\{gap:6px;padding:4px 5px 10px\}/, 'Desktop #sheet-modes .sheet__body reserves 10px bottom breathing padding');
   assert.match(CSS, /#sheet-modes \.setup-block\{gap:3px\}/, 'Desktop #sheet-modes tightens setup-block gap cleanly');
 });
+
+test('W6-S5-03: focusin scroll-reveal covers all scrollable modal sheets and #pause-rail, and openInlineConfirm reveals container and focused control', () => {
+  const doc = makeFakeDom();
+  const scrollCalls = [];
+  const trackScroll = (node, label) => {
+    node.scrollIntoView = (opts) => scrollCalls.push({ label, opts });
+    return node;
+  };
+
+  for (const sheetId of ['sheet-modes', 'sheet-settings', 'sheet-specimens', 'sheet-about', 'sheet-wordcheck']) {
+    const sheet = doc.makeNode('section', sheetId);
+    const body = doc.makeNode('div', `${sheetId}-body`, 'sheet__body');
+    const btn = trackScroll(doc.makeNode('button', `${sheetId}-btn`), sheetId);
+    btn.matches = (sel) => sel === ':focus-visible';
+    btn.closest = (sel) => (sel.includes('.sheet__body') ? body : null);
+    body.appendChild(btn);
+    sheet.appendChild(body);
+  }
+  const rail = doc.makeNode('div', 'pause-rail');
+  const railBtn = trackScroll(doc.makeNode('button', 'pause-rail-btn'), 'pause-rail');
+  railBtn.matches = (sel) => sel === ':focus-visible';
+  railBtn.closest = (sel) => (sel.includes('#pause-rail') ? rail : null);
+  rail.appendChild(railBtn);
+
+  const ui = createUiController({ document: doc });
+  ui.bindDomControls();
+  for (const sheetId of ['sheet-modes', 'sheet-settings', 'sheet-specimens', 'sheet-about', 'sheet-wordcheck']) {
+    const btn = doc.getElementById(`${sheetId}-btn`);
+    doc.getElementById(sheetId).dispatch('focusin', { target: btn });
+  }
+  doc.getElementById('pause-rail').dispatch('focusin', { target: railBtn });
+
+  const revealed = scrollCalls.map((c) => c.label);
+  assert.deepEqual(
+    revealed,
+    ['sheet-modes', 'sheet-settings', 'sheet-specimens', 'sheet-about', 'sheet-wordcheck', 'pause-rail'],
+    'all 5 scrollable modal sheets and #pause-rail trigger scrollIntoView on keyboard focusin',
+  );
+  for (const c of scrollCalls) {
+    assert.deepEqual(c.opts, { block: 'nearest', inline: 'nearest' }, `${c.label} uses nearest scrollIntoView`);
+  }
+
+  // openInlineConfirm reveals both containerEl and initialFocusEl even without :focus-visible
+  scrollCalls.length = 0;
+  const cfmBox = trackScroll(doc.makeNode('div', 'reset-inline-confirm'), 'confirm-box');
+  const noBtn = trackScroll(doc.makeNode('button', 'btn-reset-confirm-no'), 'confirm-no');
+  cfmBox.appendChild(noBtn);
+  ui.focus.openInlineConfirm({
+    id: 'reset-confirm',
+    containerEl: cfmBox,
+    initialFocusEl: noBtn,
+  });
+  assert.deepEqual(
+    scrollCalls.map((c) => c.label),
+    ['confirm-box', 'confirm-no'],
+    'openInlineConfirm scrolls both containerEl and initialFocusEl into view',
+  );
+  for (const c of scrollCalls) {
+    assert.deepEqual(c.opts, { block: 'nearest', inline: 'nearest' });
+  }
+  ui.destroy();
+});
+

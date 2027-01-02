@@ -149,6 +149,10 @@ export function createFocusManager(o = {}) {
     }
     const init = s.initialFocusEl || getFocusableElements(cfm.containerEl)[0];
     if (init) safeFocus(init);
+    try { cfm.containerEl?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } catch {}
+    if (init && init !== cfm.containerEl) {
+      try { init.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } catch {}
+    }
     return cfm;
   }
 
