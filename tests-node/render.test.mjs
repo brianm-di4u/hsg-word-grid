@@ -1076,8 +1076,26 @@ test('W5-OD-01C: deterministic 2.5D pre-round tumble, sibling flips, skipTumble,
   renderer.destroy();
 });
 
-test('W6-S4-06: 2.5D fallback embeds valid Cycles alpha WebP prop sprites & composites them on wide desktop bench', () => {
-  // Verify all 3 Cycles alpha WebP data URIs decode to valid RIFF/WEBP binaries
+test('W6-S4-06 / W6-S4-05: 2.5D fallback embeds valid >=320px Cycles alpha WebP prop sprites & composites them on wide desktop bench', () => {
+  const readWebpDims = (buf) => {
+    const chunk = buf.subarray(12, 16).toString('ascii');
+    if (chunk === 'VP8X') {
+      const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+      const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+      return { w, h, chunk };
+    }
+    if (chunk === 'VP8 ') {
+      const w = buf.readUInt16LE(26) & 0x3fff;
+      const h = buf.readUInt16LE(28) & 0x3fff;
+      return { w, h, chunk };
+    }
+    if (chunk === 'VP8L') {
+      const bits = buf.readUInt32LE(21);
+      return { w: (bits & 0x3fff) + 1, h: ((bits >> 14) & 0x3fff) + 1, chunk };
+    }
+    return { w: 0, h: 0, chunk };
+  };
+  // Verify all 3 Cycles alpha WebP data URIs decode to valid >=320px RIFF/WEBP binaries
   for (const key of ['quartzCluster', 'brassLoupe', 'fieldJournal']) {
     const uri = PROP_SPRITES_25D[key];
     assert.ok(typeof uri === 'string' && uri.startsWith('data:image/webp;base64,'), `${key} has WebP data URI`);
@@ -1085,15 +1103,17 @@ test('W6-S4-06: 2.5D fallback embeds valid Cycles alpha WebP prop sprites & comp
     assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF', `${key} has RIFF header`);
     assert.equal(buf.subarray(8, 12).toString('ascii'), 'WEBP', `${key} has WEBP magic`);
     assert.ok(buf.length > 1000 && buf.length < 16384, `${key} WebP size (${buf.length} B) compact`);
+    const dims = readWebpDims(buf);
+    assert.ok(dims.w >= 320 && dims.h >= 320, `${key} WebP dimensions ${dims.w}x${dims.h} >= 320x320 (W6-S4-05)`);
   }
 
   // Verify 2.5D desktop renderer composites all 3 prop sprites via drawImage onto trayBaseCanvas
   const sharedLog = { shadowBlurWrites: 0, highSmoothingWrites: 0, drawImages: 0, compositeOps: new Set(), texts: [] };
   const { createCanvas, canvases } = makeMockCanvasFactory(sharedLog);
   const mockSprites = {
-    quartzCluster: { naturalWidth: 208, naturalHeight: 208, tag: 'quartz' },
-    brassLoupe: { naturalWidth: 208, naturalHeight: 208, tag: 'loupe' },
-    fieldJournal: { naturalWidth: 208, naturalHeight: 208, tag: 'journal' },
+    quartzCluster: { naturalWidth: 384, naturalHeight: 384, tag: 'quartz' },
+    brassLoupe: { naturalWidth: 384, naturalHeight: 384, tag: 'loupe' },
+    fieldJournal: { naturalWidth: 384, naturalHeight: 384, tag: 'journal' },
   };
   const mainCanvas = createCanvas(960, 800);
   const renderer = createTrayRenderer({

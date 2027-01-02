@@ -2537,7 +2537,7 @@ def _setup_cycles(samples=48, res_x=512, res_y=384):
     sc = bpy.context.scene
     sc.render.engine = 'CYCLES'
     sc.cycles.samples = samples
-    sc.cycles.use_denoising = True
+    sc.cycles.use_denoising = os.environ.get('HS_NO_DENOISE') != '1'
     sc.cycles.device = 'CPU'
     try:
         prefs = bpy.context.preferences.addons['cycles'].preferences
@@ -2757,7 +2757,7 @@ def render_previews(outdir, samples=48, only_set=None):
         print(f'stitched 2x5 contact sheet: {sheet_path} ({sheet_w}x{sheet_h})')
 
 
-def render_prop_sprites(outdir, samples=48, size_px=256):
+def render_prop_sprites(outdir, samples=48, size_px=384):
     """Render transparent-alpha 2.5D tabletop prop sprites matching the 58-deg bench camera (W6-S4-06)."""
     os.makedirs(outdir, exist_ok=True)
     sc = _setup_cycles(samples=samples, res_x=size_px, res_y=size_px)
@@ -2877,7 +2877,7 @@ def main():
     elif cmd == 'render-sprites':
         outdir = os.path.abspath(ARGS[1] if len(ARGS) > 1 else os.path.join(os.path.dirname(__file__), 'renders'))
         samples = 48
-        size_px = 256
+        size_px = 384
         if '--samples' in ARGS:
             samples = int(ARGS[ARGS.index('--samples') + 1])
         if '--size' in ARGS:

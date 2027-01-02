@@ -186,4 +186,41 @@ export const tests = [
       await t.shot(`w6-s4-04-s06-classic-${t.viewport}`);
     },
   },
+  {
+    name: 'w6-b06: W6-S4-05 Canvas 2.5D desktop desk prop sprites decode at >=320px (384x384) preserving CD-WF3-19 scale & subordinate contrast',
+    viewports: ['desktop'],
+    url: 'index.html?gl=0',
+    async run(t) {
+      await waitBootSettled(t);
+      await t.page.setViewportSize({ width: 1280, height: 800 });
+      await t.game('act', 'setMotion', 'reduced');
+      await t.game('act', 'setForcedBoard', {
+        faces: ['Qu', 'A', 'R', 'T', 'S', 'E', 'Z', 'O', 'P', 'I', 'N', 'E', 'C', 'L', 'A', 'S'],
+        veinIndices: [1, 10],
+        gridSize: 4,
+        mode: 'solo',
+        ruleset: 'quartz',
+        durationSec: 180,
+        seed: 42,
+      });
+      await t.page.waitForFunction(() => window.__game?.getRenderStats?.()?.propSpritesLoaded === true, { timeout: WAIT_TIMEOUT });
+      await t.waitFrames(3);
+
+      const rs = await t.game('getRenderStats');
+      t.equal(rs.renderer, 'canvas25d', 'Canvas 2.5D active');
+      t.equal(rs.propSpritesLoaded, true, 'PROP_SPRITES_25D loaded');
+      t.expect(rs.propSpriteSizes != null, 'propSpriteSizes exposed');
+      for (const key of ['quartzCluster', 'brassLoupe', 'fieldJournal']) {
+        const [w, h] = rs.propSpriteSizes[key] || [0, 0];
+        t.expect(w >= 320 && h >= 320, `[W6-S4-05] ${key} decoded ${w}x${h} >= 320x320`);
+      }
+      // Preserve CD-WF3-19 real-world mm prop scales
+      const pm = rs.propScaleMetrics;
+      t.expect(Math.abs(pm.quartz.realWorldMm.width - 56.0) <= 0.15, `quartz width 56mm (${pm.quartz.realWorldMm.width})`);
+      t.expect(Math.abs(pm.loupe.realWorldMm.lensDiameter - 20.0) <= 0.15, `loupe lens 20mm (${pm.loupe.realWorldMm.lensDiameter})`);
+      t.expect(Math.abs(pm.notebook.realWorldMm.coverWidth - 70.0) <= 0.15, `notebook width 70mm (${pm.notebook.realWorldMm.coverWidth})`);
+      t.equal(rs.shadowBlurCalls, 0, '0 shadowBlur calls');
+      await t.shot('w6-s4-05-25d-desktop-1280');
+    },
+  },
 ];

@@ -6562,6 +6562,13 @@ export function createTrayRenderer(options = {}) {
       topTaper: stageMetrics.topTaper,
       tableArtLoaded: Boolean(tableArtImage),
       propSpritesLoaded,
+      propSpriteSizes: propSpriteImages
+        ? {
+            quartzCluster: [propSpriteImages.quartzCluster?.naturalWidth || propSpriteImages.quartzCluster?.width || 0, propSpriteImages.quartzCluster?.naturalHeight || propSpriteImages.quartzCluster?.height || 0],
+            brassLoupe: [propSpriteImages.brassLoupe?.naturalWidth || propSpriteImages.brassLoupe?.width || 0, propSpriteImages.brassLoupe?.naturalHeight || propSpriteImages.brassLoupe?.height || 0],
+            fieldJournal: [propSpriteImages.fieldJournal?.naturalWidth || propSpriteImages.fieldJournal?.width || 0, propSpriteImages.fieldJournal?.naturalHeight || propSpriteImages.fieldJournal?.height || 0],
+          }
+        : null,
       propsVisible: propLayout.propsVisible,
       propScaleMetrics: propLayout,
       lastFrameOnQuartzColors: [...stats.lastFrameOnQuartzColors],
