@@ -623,6 +623,7 @@ export function createTrayRig(options = {}) {
 
   // Post-round Assay state (ERR-01, ERR-06, CD-WF5-10)
   const assay = {
+    trayDimmed: true,
     dimActive: false,
     dimElapsedMs: 0,
     dimDurationMs: KINEMATICS.ASSAY_DIM_TRANSITION_MS,
@@ -1259,9 +1260,23 @@ export function createTrayRig(options = {}) {
     return { rivalId: profile.id, durationMs: rivalPip.durationMs };
   }
 
+  function setAssayTrayDimmed(dimmed) {
+    assay.trayDimmed = Boolean(dimmed);
+    if (!assay.trayDimmed) {
+      assay.dimActive = false;
+      assay.dimProgress = 0;
+      assay.dimElapsedMs = 0;
+    } else if (motionProfile === 'reduced') {
+      assay.dimActive = false;
+      assay.dimProgress = 1;
+      assay.dimElapsedMs = assay.dimDurationMs;
+    }
+  }
+
   // Sequence 10 & 11: ASSAY_SHOWDOWN_AND_CARD_FLIP & ASSAY_PATH_CASCADE (ERR-01, ERR-06)
   function startAssayReview(opts = {}) {
     renderMode = RENDER_MODES.ASSAY_REVIEW;
+    assay.trayDimmed = opts.dimTray !== false;
     clearLastLight();
     retireAttemptMarks({ clearSettling: true });
     trace.path = [];
@@ -1981,6 +1996,7 @@ export function createTrayRig(options = {}) {
       rivalPip: rivalPip.active
         ? computeRivalPipPose(rivalPip.rivalId, rivalPip.elapsedMs, motionProfile)
         : computeRivalPipPose(rivalPip.rivalId, -1, motionProfile),
+      assayTrayDimmed: assay.trayDimmed,
       assayDimProgress: assay.dimProgress,
       assayShowdownActive: assay.showdownActive,
       assayShowdownStrideMs: assay.showdownStrideMs,
@@ -2019,6 +2035,7 @@ export function createTrayRig(options = {}) {
     triggerBrassGleam,
     triggerRivalPip,
     startAssayReview,
+    setAssayTrayDimmed,
     startAssayPathCascade,
     cancelAllCeremonies,
     setGhostTrace,

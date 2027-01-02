@@ -307,3 +307,66 @@ test('W2-S5-03: Tab switch and cube filter reconcile lit route to a visible matc
 
   ctrl.destroy();
 });
+
+test('W6-S2-01 (CD-WF6-28): Desktop S10 keeps tray un-traced and non-dimmed while preserving S11 preselection; S10<->S11 toggles and jump CTAs cascade routes immediately', async () => {
+  const dict = await getDict();
+  const doc = makeMockDom();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: 1797076800000 });
+  const ctrl = createGameController({
+    document: doc, window: makeMockWindow(1280, 800), clock: clk, dict,
+    cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // Claim QUARTZ + PINE + NEAR, leaving TONIC buried at [3,7,10,9,12]
+  ctrl.hooks.act('setForcedBoard', { faces: TRIAL_FACES, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180 });
+  ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true });
+  ctrl.hooks.act('tracePath', { path: [8, 9, 10, 11], submit: true });
+  ctrl.hooks.act('tracePath', { path: [10, 5, 1, 2], submit: true });
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+
+  // 1. Desktop S10 entry: visually un-traced & non-dimmed (no premature unnamed Buried Specimen trace!)
+  const stS10 = ctrl.hooks.getState();
+  const rsS10 = ctrl.renderer.getRenderStats();
+  assert.equal(stS10.screen, 'S10_ASSAY_BEAT1_2_SUMMARY');
+  assert.equal(stS10.assaySelectedWord, 'TONIC', 'Preselected S11 word preserved in model');
+  assert.deepEqual(stS10.assaySelectedPath, [], 'CD-WF6-28: S10 keeps assaySelectedPath empty');
+  assert.deepEqual(rsS10.assayPath, [], 'CD-WF6-28: S10 renderer assayPath is empty');
+  assert.equal(rsS10.isAssay, false, 'CD-WF6-28: S10 tray is non-dimmed');
+  const s10Steps = doc.getElementById('aria-grid-mount').querySelectorAll('[role="gridcell"]').filter((c) => /Step \d+ of/.test(c.getAttribute('aria-label') || ''));
+  assert.equal(s10Steps.length, 0, 'S10 ARIA grid leaks 0 Buried Specimen step labels');
+
+  // 2. Plain toggle S10 -> S11 (onAssayViewToggle) restores selected-word cascade immediately
+  doc.getElementById('btn-assay-toggle').click();
+  const stS11Toggle = ctrl.hooks.getState();
+  const rsS11Toggle = ctrl.renderer.getRenderStats();
+  assert.equal(stS11Toggle.screen, 'S11_ASSAY_BEAT3_FORENSICS');
+  assert.equal(stS11Toggle.assaySelectedWord, 'TONIC');
+  assert.deepEqual(stS11Toggle.assaySelectedPath, [3, 7, 10, 9, 12], 'onAssayViewToggle restores TONIC route immediately');
+  assert.deepEqual(rsS11Toggle.assayPath, [3, 7, 10, 9, 12], 'Renderer assayPath illuminated on S11 toggle');
+  assert.equal(rsS11Toggle.isAssay, true, 'S11 enters Assay dim/lit visual mode');
+
+  // 3. Toggle S11 -> S10 clears tray trace & dimming again, then #btn-s10-inspect cascades TONIC cleanly
+  doc.getElementById('btn-assay-toggle').click();
+  assert.equal(ctrl.hooks.getState().screen, 'S10_ASSAY_BEAT1_2_SUMMARY');
+  assert.deepEqual(ctrl.renderer.getRenderStats().assayPath, [], 'Returning to S10 clears renderer assayPath');
+  assert.equal(ctrl.renderer.getRenderStats().isAssay, false, 'Returning to S10 restores non-dimmed tray');
+
+  doc.getElementById('btn-s10-inspect').click();
+  assert.equal(ctrl.hooks.getState().screen, 'S11_ASSAY_BEAT3_FORENSICS');
+  assert.equal(ctrl.hooks.getState().assaySelectedWord, 'TONIC');
+  assert.deepEqual(ctrl.renderer.getRenderStats().assayPath, [3, 7, 10, 9, 12], '#btn-s10-inspect cascades TONIC on S11');
+  assert.equal(ctrl.renderer.getRenderStats().isAssay, true);
+
+  // 4. Return to S10 and activate #btn-assay-nearmiss -> cascades Near-Miss word immediately on S11
+  doc.getElementById('btn-assay-toggle').click();
+  assert.deepEqual(ctrl.renderer.getRenderStats().assayPath, []);
+  doc.getElementById('btn-assay-nearmiss').click();
+  assert.equal(ctrl.hooks.getState().screen, 'S11_ASSAY_BEAT3_FORENSICS');
+  assert.equal(ctrl.hooks.getState().assayTab, 'near');
+  assert.ok(ctrl.renderer.getRenderStats().assayPath.length >= 3, '#btn-assay-nearmiss cascades target path on S11');
+  assert.equal(ctrl.renderer.getRenderStats().isAssay, true);
+
+  ctrl.destroy();
+});
+

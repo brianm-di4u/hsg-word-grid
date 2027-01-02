@@ -4789,7 +4789,7 @@ export function createTrayRenderer(options = {}) {
   }
 
   function resolveCubeState(logicalIdx, frame, veinSet, traceSet, assaySet, activePathOverride = null, activeHeadOverride = -1) {
-    if (frame.renderMode === RENDER_MODES.ASSAY_REVIEW || viewState.isAssay) {
+    if ((frame.renderMode === RENDER_MODES.ASSAY_REVIEW && frame.assayTrayDimmed !== false) || viewState.isAssay) {
       return assaySet.has(logicalIdx) ? 'assay_path_lit' : 'assay_dim';
     }
     if (traceSet.has(logicalIdx)) {
@@ -5209,7 +5209,7 @@ export function createTrayRenderer(options = {}) {
     const trayRot = normalizeRotation(frame.rotation ?? board.rotation);
     const n = layout.gridSize;
     const cellCount = n * n;
-    const isAssay = frame.renderMode === RENDER_MODES.ASSAY_REVIEW || viewState.isAssay;
+    const isAssay = (frame.renderMode === RENDER_MODES.ASSAY_REVIEW && frame.assayTrayDimmed !== false) || viewState.isAssay;
     const rigOwnsTrace = Boolean(
       rig && ((frame.tracePath && frame.tracePath.length > 0) || frame.seamClaimFx || frame.seamRejectionFx),
     );
@@ -6426,6 +6426,9 @@ export function createTrayRenderer(options = {}) {
       veilRotation: stats.lastFrameVeilRotation,
       focusedVisualIndex: viewState.focusedVisualIndex,
       focusRingVisualIndex: stats.lastFrameFocusRingVisualIndex,
+      hoverLogicalIndex: viewState.hoverLogicalIndex,
+      isAssay: Boolean(viewState.isAssay),
+      assayPath: Array.isArray(viewState.assayPath) ? [...viewState.assayPath] : [],
       ghostTraceVisible: stats.ghostTraceVisible,
       lastFrameRouteOverlay: stats.lastFrameRouteOverlay
         ? {

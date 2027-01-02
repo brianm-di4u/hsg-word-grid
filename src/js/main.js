@@ -385,7 +385,7 @@ export function createGameController(opts = {}) {
       isHostDialogOpen: () => Boolean(scores?.isOpen?.()),
       onEscapeAction: (a) => (a === 'clear_chain' ? input.clearChain('escape') : a === 'pause' ? pauseRound('escape') : a === 'resume' && resumeRound('escape')),
       onOpenSettingsFromDrawer: (p) => openSet(p),
-      onAssayViewToggle: (nxt) => { if (nxt !== S.S10_ASSAY_BEAT1_2_SUMMARY) specimenUi?.resetDailyCopyUi?.(); input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncLayoutAll({ immediate: true }); syncAssayNextDig({ refreshStorage: true }); },
+      onAssayViewToggle: (nxt) => { if (nxt !== S.S10_ASSAY_BEAT1_2_SUMMARY) specimenUi?.resetDailyCopyUi?.(); input.setVeiled(!(nxt === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A')); syncSelectedAssayPath({ instant: false }); syncLayoutAll({ immediate: true }); syncAssayNextDig({ refreshStorage: true }); syncAria(); renderer.requestRender(); },
       onInspectClick: () => { if (R.buriedSpec?.word) openAssayTarget({ word: R.buriedSpec.word, tab: 'finds', focusRow: true }); else ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS); },
       onRestoreAssaySnapshot: (snap) => restoreAfterCase(snap),
       onBeat1BAudioTick: (ev) => audio.playCue('beat1b_strike_tick', ev),
@@ -1735,8 +1735,9 @@ export function createGameController(opts = {}) {
     if (!R.board) return;
     if (rig.isVeiled()) { ariaGrid.stripForVeil(); return; }
     const assay = inAssayScreen();
-    const sel = assay && R.assayWord ? R.assayEntries.find((e) => e.word === R.assayWord) : null;
-    const selPath = sel ? (R.assayPath.length ? R.assayPath : resolveAssayRoute(sel, { forSelection: true }).path) : [];
+    const showAssayRoute = assay && R.assayPath.length > 0;
+    const sel = showAssayRoute && R.assayWord ? R.assayEntries.find((e) => e.word === R.assayWord) : null;
+    const selPath = sel ? R.assayPath : [];
     const ins = assay ? null : input.getState();
     ariaGrid.syncState({
       layout: renderer.getLayout(), cellRects: renderer.projectCellRects(),
@@ -3264,8 +3265,6 @@ export function createGameController(opts = {}) {
     rig.openFromPause();
     renderer.openFromPause();
     rig.startAssayReview({ isRival: R.mode === 'rival', contestedCount: R.rivalSettlement?.contestedCount || 0 });
-    if (autoW) { rig.startAssayPathCascade(autoPath, { isSpecimen: autoW.isSpecimen }); renderer.setState({ assayPath: autoPath, assayPathIsSpecimen: autoW.isSpecimen, tracePath: [], isAssay: true, hoverLogicalIndex: -1 }); }
-    else renderer.setState({ assayPath: [], assayPathIsSpecimen: false, tracePath: [], isAssay: true, hoverLogicalIndex: -1 });
 
     const rLbl = R.ruleset === 'classic' ? 'Classic' : 'Quartz';
     const badge = R.mode === 'daily' ? `${R.dailyDate} · ${R.ruleset === 'classic' ? 'Pure Classic' : 'Quartz'}${R.isPracticeDaily ? ' · Practice' : ''}`
@@ -3284,6 +3283,7 @@ export function createGameController(opts = {}) {
       newerVersionBlocked: st.newerVersionBlocked, statelessReadOnly: !st.storageAvailable, expiryAtMs: expAt,
     });
     if (R.unlockedSpecs.length > 0) art.prefetchSpecimenVignettes();
+    syncSelectedAssayPath({ instant: false });
     const trayVis = res.initialScreen === S.S11_ASSAY_BEAT3_FORENSICS || ui.getLayout().vpClass !== 'A';
     input.setAssayMode(true); input.setVeiled(!trayVis);
 
@@ -3734,12 +3734,22 @@ export function createGameController(opts = {}) {
     const selView = resolveAssayRoute(target, { forSelection: true });
     const sameSel = R.assayWord === target.word && selView.path.length === R.assayPath.length && selView.path.every((v, i) => v === R.assayPath[i]);
     R.assayWord = target.word;
-    R.assayPath = [...selView.path];
-    if (!sameSel || resync) {
-      ui.setAssayForensicsMeta({ selectedWord: target.word, forensicsTab: R.assayTab, assayShowAll: R.assayShowAll });
-      rig.startAssayPathCascade(selView.path, { isSpecimen: target.isSpecimen });
-      renderer.setState({ assayPath: selView.path, assayPathIsSpecimen: target.isSpecimen });
-      syncAria(); renderAssayDefinition(target.word); renderer.requestRender();
+    const onS11 = ui.getScreen() === S.S11_ASSAY_BEAT3_FORENSICS;
+    if (onS11) {
+      R.assayPath = [...selView.path];
+      if (!sameSel || resync) {
+        ui.setAssayForensicsMeta({ selectedWord: target.word, forensicsTab: R.assayTab, assayShowAll: R.assayShowAll });
+        rig.setAssayTrayDimmed?.(true);
+        rig.startAssayPathCascade(selView.path, { isSpecimen: target.isSpecimen });
+        renderer.setState({ assayPath: selView.path, assayPathIsSpecimen: target.isSpecimen, isAssay: true });
+        syncAria(); renderAssayDefinition(target.word); renderer.requestRender();
+      }
+    } else {
+      R.assayPath = [];
+      if (!sameSel || resync) {
+        ui.setAssayForensicsMeta({ selectedWord: target.word, forensicsTab: R.assayTab, assayShowAll: R.assayShowAll });
+        renderAssayDefinition(target.word);
+      }
     }
     const shown = R.assayShowAll || items.length <= PAGE_LIMIT ? items : items.slice(0, PAGE_LIMIT);
     for (const it of shown) {
@@ -3831,8 +3841,9 @@ export function createGameController(opts = {}) {
     const view = resolveAssayRoute(entry, { forSelection: true });
     const path = view.path;
     R.assayPath = [...path];
+    rig.setAssayTrayDimmed?.(true);
     rig.startAssayPathCascade(path, { isSpecimen: entry.isSpecimen });
-    renderer.setState({ assayPath: path, assayPathIsSpecimen: entry.isSpecimen }); renderer.requestRender();
+    renderer.setState({ assayPath: path, assayPathIsSpecimen: entry.isSpecimen, isAssay: true }); renderer.requestRender();
     audio.playCue('assay_path_ripple', { word: entry.word, isSpecimen: entry.isSpecimen });
     syncAria();
     let activeRow = null;
@@ -3930,13 +3941,26 @@ export function createGameController(opts = {}) {
     return { applied: false, cleared: true };
   }
 
-  function syncSelectedAssayPath() {
+  function syncSelectedAssayPath({ instant = true } = {}) {
+    if (ui.getScreen() !== S.S11_ASSAY_BEAT3_FORENSICS) {
+      R.assayPath = [];
+      rig.setAssayTrayDimmed?.(false);
+      rig.startAssayPathCascade([], { instant: true });
+      renderer.setState({ assayPath: [], assayPathIsSpecimen: false, tracePath: [], isAssay: false, hoverLogicalIndex: -1 });
+      return;
+    }
+    rig.setAssayTrayDimmed?.(true);
     const e = R.assayWord ? R.assayEntries.find((x) => x.word === R.assayWord) : null;
-    if (!e) return;
+    if (!e) {
+      R.assayPath = [];
+      rig.startAssayPathCascade([], { instant: true });
+      renderer.setState({ assayPath: [], assayPathIsSpecimen: false, tracePath: [], isAssay: true, hoverLogicalIndex: -1 });
+      return;
+    }
     const v = resolveAssayRoute(e, { forSelection: true });
     R.assayPath = [...v.path];
-    rig.startAssayPathCascade(v.path, { isSpecimen: e.isSpecimen, instant: true });
-    renderer.setState({ assayPath: v.path, assayPathIsSpecimen: e.isSpecimen });
+    rig.startAssayPathCascade(v.path, { isSpecimen: e.isSpecimen, instant });
+    renderer.setState({ assayPath: v.path, assayPathIsSpecimen: e.isSpecimen, tracePath: [], isAssay: true, hoverLogicalIndex: -1 });
   }
 
   function restoreAfterCase(snap) {

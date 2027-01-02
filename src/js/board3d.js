@@ -6964,7 +6964,9 @@ export function createBoard3DRenderer(options = {}) {
     const spec = state.spec;
     const count = spec.gridSize * spec.gridSize;
     const frame = rig ? rig.getFrameState() : null;
-    const isAssay = frame ? frame.renderMode === RENDER_MODES.ASSAY_REVIEW : state.isAssay;
+    const isAssay = frame
+      ? ((frame.renderMode === RENDER_MODES.ASSAY_REVIEW && frame.assayTrayDimmed !== false) || state.isAssay)
+      : state.isAssay;
     const baseRot = frame ? frame.rotation : state.rotation;
     const trayAngleRad = currentTrayAngleRad();
 
@@ -8756,6 +8758,9 @@ export function createBoard3DRenderer(options = {}) {
       lastFrameVeiled: stats.lastFrameVeiled,
       focusedVisualIndex: state.focusedVisualIndex,
       focusRingVisualIndex: stats.lastFrameFocusRingVisualIndex,
+      hoverLogicalIndex: state.hoverLogicalIndex,
+      isAssay: Boolean(state.isAssay),
+      assayPath: Array.isArray(state.assayPath) ? [...state.assayPath] : [],
       ghostTraceVisible: stats.ghostTraceVisible,
       lastFrameRouteOverlay: stats.lastFrameRouteOverlay
         ? {

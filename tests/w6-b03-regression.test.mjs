@@ -194,4 +194,115 @@ export const tests = [
       t.equal(demotedCase.storedSpecKeys, 0, `[${t.viewport}] Demoted Daily leaves storage.specimens empty`);
     },
   },
+  {
+    name: 'W6-S2-01: Desktop S10 keeps tray un-traced & non-dimmed (no unnamed Buried Specimen) and #btn-s10-inspect / toggle cascades S11 route cleanly (CD-WF6-28)',
+    url: 'index.html?quality=25d&art=0',
+    viewports: ['desktop'],
+    async run(t) {
+      t.page.setDefaultTimeout(12000);
+      await t.page.waitForFunction(() => Boolean(window.__game?.getState().dictReady));
+      await t.page.evaluate(() => window.__game.act('freezeFx', true));
+
+      const FORCED_4X4 = ['Qu', 'A', 'R', 'T', 'B', 'E', 'Z', 'O', 'P', 'I', 'N', 'E', 'C', 'A', 'S', 'S'];
+      await t.page.evaluate((faces) => {
+        window.__game.act('setForcedBoard', {
+          faces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180, seed: 42,
+        });
+        // Claim QUARTZ (earned Specimen) + PINE, leaving TONIC [3,7,10,9,12] buried
+        window.__game.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true });
+        window.__game.act('tracePath', { path: [8, 9, 10, 11], submit: true });
+        window.__game.act('finishRound', { immediateAssay: true });
+        for (let i = 0; i < 4; i++) window.__game.step(200);
+      }, FORCED_4X4);
+      await t.waitFrames(3);
+
+      const s10Snap = await t.page.evaluate(() => {
+        const st = window.__game.getState();
+        const rs = window.__game.getRenderStats();
+        const stepLabels = [...document.querySelectorAll('#aria-grid-mount [role="gridcell"]')]
+          .map((el) => el.getAttribute('aria-label') || '')
+          .filter((lbl) => /Step \d+ of/.test(lbl));
+        const canvas = document.getElementById('sluice-canvas');
+        const ctx = canvas.getContext('2d');
+        const m = window.__game.getLayoutMetrics();
+        const dpr = m.trayLayout.dpr;
+        const r15 = m.cellRects[15];
+        const sx = Math.max(0, Math.min(canvas.width - 1, Math.round((r15.x + r15.width * 0.24) * dpr)));
+        const sy = Math.max(0, Math.min(canvas.height - 1, Math.round((r15.y + r15.height * 0.24) * dpr)));
+        const px = ctx ? ctx.getImageData(sx, sy, 1, 1).data : [0, 0, 0, 0];
+        const cell15Gray = 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
+        return {
+          screen: st.screen,
+          assaySelectedWord: st.assaySelectedWord,
+          assaySelectedPath: st.assaySelectedPath,
+          rendererAssayPath: rs.assayPath,
+          rendererIsAssay: rs.isAssay,
+          overlayPathLen: rs.lastFrameRouteOverlay?.path?.length || 0,
+          inspectLabel: document.getElementById('btn-s10-inspect-label')?.textContent || '',
+          stepLabelsCount: stepLabels.length,
+          cell15Gray,
+        };
+      });
+      await t.shot('w6-s2-01-desktop-s10-untraced');
+
+      t.equal(s10Snap.screen, 'S10_ASSAY_BEAT1_2_SUMMARY', 'Desktop settles into S10_ASSAY_BEAT1_2_SUMMARY');
+      t.equal(s10Snap.inspectLabel, 'Trace Buried Specimen ✦', 'S10 preserves non-spoiler Buried Specimen CTA');
+      t.equal(s10Snap.assaySelectedPath.length, 0, 'CD-WF6-28: S10 keeps assaySelectedPath empty');
+      t.equal(s10Snap.rendererAssayPath.length, 0, 'CD-WF6-28: S10 renderer assayPath is empty (no unnamed Buried Specimen trace)');
+      t.equal(s10Snap.rendererIsAssay, false, 'CD-WF6-28: S10 tray is non-dimmed');
+      t.expect(s10Snap.cell15Gray >= 210, `CD-WF6-28: S10 cube renders bright non-dimmed clear quartz (gray=${s10Snap.cell15Gray.toFixed(1)} >= 210, not assay_dim ~152)`);
+      t.equal(s10Snap.overlayPathLen, 0, 'S10 draws zero route overlay paths');
+      t.equal(s10Snap.stepLabelsCount, 0, 'S10 ARIA grid leaks zero Buried Specimen steps');
+
+      // 1. Plain #btn-assay-toggle (onAssayViewToggle) restores preselected route cascade immediately on S11
+      await t.page.click('#btn-assay-toggle');
+      await t.page.evaluate(() => { for (let i = 0; i < 4; i++) window.__game.step(200); });
+      await t.waitFrames(2);
+      const afterToggle = await t.page.evaluate(() => ({
+        screen: window.__game.getState().screen,
+        word: window.__game.getState().assaySelectedWord,
+        path: window.__game.getRenderStats().assayPath,
+        isAssay: window.__game.getRenderStats().isAssay,
+      }));
+      t.equal(afterToggle.screen, 'S11_ASSAY_BEAT3_FORENSICS', 'Toggle expands S11');
+      t.equal(afterToggle.word, 'TONIC', 'Toggle keeps preselected word TONIC');
+      t.equal(JSON.stringify(afterToggle.path), JSON.stringify([3, 7, 10, 9, 12]), 'CD-WF6-28: onAssayViewToggle restores TONIC path cascade');
+      t.equal(afterToggle.isAssay, true, 'S11 dims tray around active path');
+
+      // 2. Toggle back to S10 -> tray clears back to non-dimmed un-traced state
+      await t.page.click('#btn-assay-toggle');
+      await t.waitFrames(2);
+      const backS10 = await t.page.evaluate(() => ({
+        screen: window.__game.getState().screen,
+        path: window.__game.getRenderStats().assayPath,
+        isAssay: window.__game.getRenderStats().isAssay,
+      }));
+      t.equal(backS10.screen, 'S10_ASSAY_BEAT1_2_SUMMARY');
+      t.equal(backS10.path.length, 0, 'Returning to S10 clears assayPath');
+      t.equal(backS10.isAssay, false, 'Returning to S10 restores non-dimmed tray');
+
+      // 3. Click #btn-s10-inspect ('Trace Buried Specimen ✦') -> S11 selects TONIC, shows def card, cascades [3,7,10,9,12]
+      await t.page.click('#btn-s10-inspect');
+      await t.page.evaluate(() => { for (let i = 0; i < 4; i++) window.__game.step(200); });
+      await t.waitFrames(3);
+      const s11Inspect = await t.page.evaluate(() => ({
+        screen: window.__game.getState().screen,
+        word: window.__game.getState().assaySelectedWord,
+        path: window.__game.getRenderStats().assayPath,
+        isAssay: window.__game.getRenderStats().isAssay,
+        defVisible: !document.getElementById('assay-def-card')?.hasAttribute('hidden'),
+        defWord: document.getElementById('assay-def-word')?.textContent || '',
+        rowCurrent: document.getElementById('assay-row-TONIC')?.getAttribute('aria-current') || null,
+      }));
+      await t.shot('w6-s2-01-desktop-s11-inspect-tonic');
+
+      t.equal(s11Inspect.screen, 'S11_ASSAY_BEAT3_FORENSICS', '#btn-s10-inspect transitions to S11');
+      t.equal(s11Inspect.word, 'TONIC', '#btn-s10-inspect selects TONIC');
+      t.equal(s11Inspect.defVisible, true, 'S11 displays definition card');
+      t.equal(s11Inspect.defWord, 'TONIC', 'S11 definition card names TONIC');
+      t.equal(s11Inspect.rowCurrent, 'true', 'TONIC row marked aria-current=true');
+      t.equal(JSON.stringify(s11Inspect.path), JSON.stringify([3, 7, 10, 9, 12]), '#btn-s10-inspect cascades TONIC ordered step path');
+      t.equal(s11Inspect.isAssay, true, 'S11 activates Assay dimming around TONIC path');
+    },
+  },
 ];
