@@ -1562,6 +1562,7 @@ export function createGameController(opts = {}) {
     }
     const lowTimeOn = st.audio.lowTimeAlert !== false;
     for (const [id, on] of [
+      ['btn-set-mute', Boolean(st.audio.muted)], ['btn-pause-mute', Boolean(st.audio.muted)],
       ['btn-set-lowtime-alert', lowTimeOn], ['btn-pause-lowtime-alert', lowTimeOn],
       ['btn-set-contrast', st.contrast === 'high'], ['btn-pause-contrast', st.contrast === 'high'],
       ['btn-set-taponly', Boolean(st.tapOnly)], ['btn-pause-taponly', Boolean(st.tapOnly)],
@@ -1665,6 +1666,7 @@ export function createGameController(opts = {}) {
     storage.updateSettings({ audio: { muted: next } });
     syncSettingsUi();
     audio.setMuted(next);
+    ariaGrid.getAnnouncer().announcePolite(next ? 'Audio muted.' : 'Audio unmuted.', { immediate: true });
     return next;
   }
 
@@ -4421,8 +4423,12 @@ export function createGameController(opts = {}) {
         const v = Math.max(0, Math.min(1, Number(el.value) / 100));
         const audioPatch = ch === 'sfx' ? { sfxVolume: v } : ch === 'music' ? { musicVolume: v } : { ambienceVolume: v };
         storage.updateSettings({ audio: audioPatch });
-        syncSettingsUi();
         audio.setVolumes({ ...audioPatch, immediate: true });
+        if (storage.getState().settings.audio.muted && v > 0) {
+          toggleMute(false);
+        } else {
+          syncSettingsUi();
+        }
         const now = clk.now();
         if (audition || now - lastSliderAudMs >= 140) {
           lastSliderAudMs = now;
@@ -4449,6 +4455,7 @@ export function createGameController(opts = {}) {
         });
       }
     }
+    for (const id of ['btn-set-mute', 'btn-pause-mute']) click(id, () => { const next = toggleMute(); if (!next) audio.playCue('ui_click', { id }); });
     for (const id of ['btn-set-lowtime-alert', 'btn-pause-lowtime-alert']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ audio: { lowTimeAlert: storage.getState().settings.audio.lowTimeAlert === false } }); });
     for (const id of ['btn-set-contrast', 'btn-pause-contrast']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ contrast: storage.getState().settings.contrast === 'high' ? 'standard' : 'high' }); });
     for (const id of ['btn-set-taponly', 'btn-pause-taponly']) click(id, () => { audio.playCue('ui_click', { id }); applySettings({ tapOnly: !storage.getState().settings.tapOnly }); });

@@ -554,10 +554,10 @@ export const tests = [
       t.equal(finishLog.some((e) => e.cue === 'veil_resume_open'), false, 'Daily Finish Early does NOT play veil_resume_open');
       t.expect(Boolean(resolveEv && resolveEv.gain > 0 && !resolveEv.meta?.skipped), 'Daily Finish Early plays round_end_resolve (gain > 0)');
 
-      // 4. Mute + Custom Volumes -> Settings -> Reset Save restores live audio engine state
+      // 4. Custom Volumes + Mute -> Settings -> Reset Save restores live audio engine state
+      // (CD-WF6-32: adjusting a slider to v > 0 while muted auto-unmutes, so set custom volumes before muting)
       await t.page.click('#btn-assay-title');
       await t.page.waitForFunction(() => window.__game.getState().screen === 'S02_TITLE_BENCH', null, { timeout: 3000 });
-      await t.game('act', 'setMute', true);
       await t.page.click('#btn-nav-settings');
       await t.page.waitForFunction(() => window.__game.getState().screen === 'S05_RULES_AND_SETTINGS', null, { timeout: 3000 });
       await t.page.evaluate(() => {
@@ -568,6 +568,7 @@ export const tests = [
         mus.value = '20';
         mus.dispatchEvent(new Event('change', { bubbles: true }));
       });
+      await t.game('act', 'setMute', true);
       await t.waitFrames(1);
 
       const beforeReset = await t.state();

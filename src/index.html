@@ -213,6 +213,7 @@
 </div>
 </div>
 <div id="ppanel-options" class="tab-panel pause-panel" role="tabpanel" aria-labelledby="ptab-options" hidden>
+<button id="btn-pause-mute" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">Mute All Audio</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
 <div class="slider-field"><div class="slider-field__head"><label for="pause-sfx-range">Sound Effects</label><span id="pause-sfx-val" class="hud-num--mini">85%</span></div><input id="pause-sfx-range" class="cedar-range" type="range" min="0" max="100" step="5" value="85" style="--pct:85%" aria-valuetext="85%"></div>
 <div class="slider-field"><div class="slider-field__head"><label for="pause-music-range">Porch Music</label><span id="pause-music-val" class="hud-num--mini">55%</span></div><input id="pause-music-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" style="--pct:55%" aria-valuetext="55%"></div>
 <div class="slider-field"><div class="slider-field__head"><label for="pause-ambience-range">Ambience</label><span id="pause-ambience-val" class="hud-num--mini">55%</span></div><input id="pause-ambience-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" style="--pct:55%" aria-valuetext="55%"></div>
@@ -390,6 +391,7 @@
 </div>
 <div id="rpanel-settings" class="tab-panel" role="tabpanel" aria-labelledby="rtab-settings">
 <div id="s05-od1-badge" class="od1-footer-note" hidden><svg class="ico ico--xs" aria-hidden="true"><use href="#ico-warn"/></svg><span>Read-only session — newer save left untouched.</span></div>
+<button id="btn-set-mute" type="button" role="switch" aria-checked="false" class="switch-row"><span class="switch-row__label">Mute All Audio</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
 <div class="slider-field"><div class="slider-field__head"><label for="set-sfx-range">Sound Effects</label><span id="set-sfx-val" class="hud-num--mini">85%</span></div><input id="set-sfx-range" class="cedar-range" type="range" min="0" max="100" step="5" value="85" style="--pct:85%" aria-valuetext="85%"></div>
 <div class="slider-field"><div class="slider-field__head"><label for="set-music-range">Porch Music</label><span id="set-music-val" class="hud-num--mini">55%</span></div><input id="set-music-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" style="--pct:55%" aria-valuetext="55%"></div>
 <div class="slider-field"><div class="slider-field__head"><label for="set-ambience-range">Ambience</label><span id="set-ambience-val" class="hud-num--mini">55%</span></div><input id="set-ambience-range" class="cedar-range" type="range" min="0" max="100" step="5" value="55" style="--pct:55%" aria-valuetext="55%"></div>
