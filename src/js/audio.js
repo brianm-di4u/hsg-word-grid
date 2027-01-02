@@ -1248,7 +1248,7 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     return { bus: 'sfxGameplayBus', pitchRatio: pr, gain: 0.24, pan };
   }
 
-  // 2. trace_step_vein (base trace + resonant +7 semitone fifth + 2.35 kHz glassy overtone)
+  // 2. trace_step_vein (base trace + resonant +7 semitone fifth + 2.35 kHz glassy overtone + Qu +28ms tap)
   if (id === 'trace_step_vein') {
     const idx = Math.max(0, Math.min(TRACE_PENTATONIC_MIDI.length - 1, (Number(opts.step) || 2) - 1));
     const baseMidi = TRACE_PENTATONIC_MIDI[idx];
@@ -1256,6 +1256,9 @@ export function playCueOnGraph(ctx, graph, rawName, atTime, opts = {}, rngArg = 
     const pr = quartzPing(baseMidi, t, 2, 55, 45, 0.24, { bus: 'gameplay', wetSend: 0.16 });
     quartzPing(fifthMidi, t + 0.006, 4, 95, 80, 0.18, { bus: 'gameplay', wetSend: 0.18 });
     tone(2349.32 * jitter(rng, 4).f, t + 0.004, 4, 90, 80, 0.09, 'sine', { bus: 'gameplay', wetSend: 0.18 });
+    if (opts.isQu) {
+      quartzPing(TRACE_PENTATONIC_MIDI[Math.min(idx + 1, TRACE_PENTATONIC_MIDI.length - 1)], t + 0.028, 1.5, 24, 18, 0.12, { bus: 'gameplay', wetSend: 0.16 });
+    }
     return { bus: 'sfxGameplayBus', pitchRatio: pr, gain: 0.26, pan };
   }
 

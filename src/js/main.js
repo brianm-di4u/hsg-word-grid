@@ -1410,7 +1410,9 @@ export function createGameController(opts = {}) {
       },
       onClear: (ev) => {
         R.prevChainVeinHits = 0;
-        if (ev?.reason === 'escape') audio.playCue('trace_clear', { reason: ev.reason });
+        if (ev?.reason === 'escape' || ev?.reason === 'right_click' || ev?.reason === 'head_tap_under_minlen') {
+          audio.playCue('trace_clear', { reason: ev.reason });
+        }
       },
       onTypeMismatch: (ev) => {
         emitAttemptFeedback({ kind: 'mismatch', letter: ev?.letter, prefix: ev?.prefix, path: ev?.path });
@@ -1907,7 +1909,7 @@ export function createGameController(opts = {}) {
       matchedPathCount: ev.pathCount || 1,
       matchedPathIndex: ev.pathIndex || 0,
     });
-    if (ev.action === 'start' || ev.action === 'append' || ev.action === 'type' || ev.action === 'drag_start') {
+    if (ev.action === 'start' || ev.action === 'append' || ev.action === 'type' || ev.action === 'drag_start' || ev.action === 'reanchor') {
       const tip = p[p.length - 1];
       const coords = visualCoordsForLogical(tip);
       const isQu = R.board.faces[tip] === 'Qu';
@@ -3832,6 +3834,7 @@ export function createGameController(opts = {}) {
       go.appendChild(surf);
       go.addEventListener('focus', () => go.scrollIntoView?.({ block: 'nearest' }));
       go.addEventListener('click', () => {
+        audio.playCue('ui_click', { id: go.id });
         const focused = doc.activeElement === go;
         if (R.filterCube >= 0) {
           clearCubeFilter();

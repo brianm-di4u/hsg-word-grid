@@ -994,13 +994,14 @@ test('W6-S6-02 hotfix: Pause -> Quit/Restart/Daily exits clear audio pause and R
     const resolveEv = finishLog.find((e) => e.cue === 'round_end_resolve');
     assert.ok(resolveEv && resolveEv.gain > 0 && !resolveEv.meta?.skipped, 'Pause -> Daily Finish Early plays round_end_resolve with gain > 0');
 
-    // 4. Mute + custom volumes -> Settings Reset Save syncs live audio engine
+    // 4. Custom volumes + Mute -> Settings Reset Save syncs live audio engine
+    // (CD-WF6-32: adjusting a slider to v > 0 while muted auto-unmutes, so set custom volumes before muting)
     ctrl.hooks.act('returnToTitle');
-    ctrl.hooks.act('setMute', true);
     els.get('set-sfx-range').value = '30';
     els.get('set-sfx-range').dispatchEvent({ type: 'change' });
     els.get('set-music-range').value = '20';
     els.get('set-music-range').dispatchEvent({ type: 'change' });
+    ctrl.hooks.act('setMute', true);
     assert.equal(ctrl.audio.getDebugState().muted, true);
     assert.equal(ctrl.audio.getDebugState().sfxVolume, 0.3);
     assert.equal(ctrl.audio.getDebugState().musicVolume, 0.2);
@@ -1457,4 +1458,28 @@ test('W6-S5-04: setAmbience crossfades genuine bed switches, no-ops redundant sa
   engine.destroy();
 });
 
+test('W7-B02 (W6-S5-02): trace_step_vein with isQu:true synthesizes +28ms secondary 2-sharp quartz ping matching trace_step', () => {
+  const ctxNoQu = makeMockAudioContext();
+  const gNoQu = createAudioGraph(ctxNoQu, { sfxVolume: 1.0, musicVolume: 1.0, ambienceVolume: 1.0 });
+  playCueOnGraph(ctxNoQu, gNoQu, 'trace_step_vein', 1.0, { step: 2, isQu: false, pan: 0 });
 
+  const ctxQu = makeMockAudioContext();
+  const gQu = createAudioGraph(ctxQu, { sfxVolume: 1.0, musicVolume: 1.0, ambienceVolume: 1.0 });
+  playCueOnGraph(ctxQu, gQu, 'trace_step_vein', 1.0, { step: 2, isQu: true, pan: 0 });
+
+  const lateNoQu = ctxNoQu.created.oscillators.filter((o) => Math.abs((o.startedAt ?? -1) - 1.028) < 0.002);
+  const lateQu = ctxQu.created.oscillators.filter((o) => Math.abs((o.startedAt ?? -1) - 1.028) < 0.002);
+
+  assert.equal(lateNoQu.length, 0, 'trace_step_vein without isQu schedules zero oscillators at t + 28ms');
+  assert.ok(lateQu.length >= 2, `trace_step_vein with isQu:true schedules +28ms secondary modal ping (${lateQu.length} oscillators)`);
+  assert.ok(
+    ctxQu.created.oscillators.length > ctxNoQu.created.oscillators.length,
+    `isQu:true adds secondary ping voices (${ctxQu.created.oscillators.length} > ${ctxNoQu.created.oscillators.length})`,
+  );
+
+  // Verify the secondary ping fundamental frequency stays in strict 2-sharp D-Major lockstep (next pentatonic step)
+  const expectedBaseHz = midiToHz(TRACE_PENTATONIC_MIDI[2]); // idx=1 -> idx+1=2
+  const fundamental = lateQu[0];
+  const ratio = fundamental.frequency.value / expectedBaseHz;
+  assert.ok(ratio > 0.99 && ratio < 1.01, `secondary Qu ping frequency (${fundamental.frequency.value.toFixed(2)} Hz) matches step+1 pentatonic pitch (${expectedBaseHz.toFixed(2)} Hz)`);
+});
