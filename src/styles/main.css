@@ -447,6 +447,8 @@ html[data-contrast="high"] :is(.specimen-card__toggle,.assay-word-row,.accordion
 .wc-senses{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
 .wc-sense{display:flex;align-items:baseline;gap:8px;padding:6px 8px;border-radius:5px;background:var(--scrim);border:1px solid var(--ced2);font-size:var(--t-body);color:var(--ink)}
 .wc-sense__pos{flex:none;padding:1px 6px;border-radius:3px;background:var(--folio);color:var(--bd1);font-size:var(--t-cap);font-weight:700;text-transform:lowercase}
+#rpanel-settings:not([hidden]){display:flex;flex-direction:column;gap:12px;min-width:0}
+#rpanel-settings .setup-block{gap:4px}
 .reset-zone{padding-top:8px;border-top:1px solid var(--ced2);display:flex;flex-direction:column;gap:8px}
 .about-body{max-width:680px;margin:0 auto;width:100%}
 .about-seal-row{display:flex;align-items:flex-start;gap:12px;padding:12px;border-radius:6px;background:var(--folio);border:1px solid var(--br2)}
