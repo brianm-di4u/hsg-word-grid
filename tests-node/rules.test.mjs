@@ -1584,4 +1584,84 @@ test('W6-S3-02: novice skill=0.25 Boone->Holloway transition is <=60pp with Holl
   assert.ok(cliffMsgs.some((m) => /skill=0\.25 max adjacent tier drop/.test(m)), 'evaluateM4Gates catches skill=0.25 adjacent cliff > 60pp');
 });
 
+test('W7-B01 (W6-S3-02): 5x5 AI Rival fixed-skill bands stay <=60pp across Quartz & Classic and are gated by evaluateM4Gates', async () => {
+  const dict = await getDict();
+  const cubes = getCubes();
+  const specData = JSON.parse(fs.readFileSync(path.join(root, 'data/specimens.json'), 'utf8'));
+  const { calibrateRivalSkillBands, evaluateM4Gates, runCalibration } = await import('../tools/calibrate-cubes.mjs');
 
+  // 1. OD-W4-03 Auto cube orientation remains intact on 5x5 rivals
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'boone' }), 'aligned');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'holloway' }), 'random');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'vance' }), 'random');
+  assert.equal(resolveCubeOrientationMode('auto', { mode: 'rival', rivalId: 'mercer' }), 'random');
+
+  // 2. runCalibration populates rivalSkillBandsByGrid[4] and [5] (120-match audit window) and passes all rival/skill gates
+  const baseOut = await runCalibration({
+    dict,
+    cubes,
+    specData,
+    seedsPerGrid: 40,
+    rivalMatchesPerTier: 80,
+    classicMatchesPerTier: 80,
+    durationMatchesPerTier: 50,
+    skillBandMatches: 120,
+    dailyDays: 5,
+    samplingTrials: 20,
+    checkPerCardFloor: false,
+    checkNaturalEnvelope: false,
+    checkSkillBands: true,
+  });
+  assert.ok(baseOut.results.rivalSkillBandsByGrid?.[4], 'runCalibration populates 4x4 fixed-skill bands');
+  assert.ok(baseOut.results.rivalSkillBandsByGrid?.[5], 'runCalibration populates 5x5 fixed-skill bands');
+  const rivalFailures = baseOut.failures.filter((f) => /rival|skill|classic|boone|holloway/i.test(f));
+  assert.deepEqual(rivalFailures, [], `5x5/4x4 rival skill-band calibration failures: ${rivalFailures.join('; ')}`);
+
+  // 3. Verify both 120-match (from baseOut) and 150-match (M4 default) 5x5 fixed-skill bands across Quartz & Pure Classic
+  for (const ruleset of ['quartz', 'classic']) {
+    const windows = [
+      [120, baseOut.results.rivalSkillBandsByGrid[5][ruleset]],
+      [150, calibrateRivalSkillBands(dict, cubes, specData, 5, { ruleset, durationSec: 180, matchesPerBand: 150 })],
+    ];
+    for (const [matchesPerBand, sb] of windows) {
+      const b25 = sb.bands['0.25'];
+      assert.ok(
+        b25.winRates.boone >= 0.65 && b25.winRates.boone <= 0.9,
+        `5x5 ${ruleset} (${matchesPerBand}m) skill=0.25 vs boone ${(b25.winRates.boone * 100).toFixed(1)}% in [65%, 90%]`,
+      );
+      assert.ok(
+        b25.winRates.holloway >= 0.25,
+        `5x5 ${ruleset} (${matchesPerBand}m) skill=0.25 vs holloway ${(b25.winRates.holloway * 100).toFixed(1)}% >= 25%`,
+      );
+      for (const sKey of ['0.25', '0.50', '0.75']) {
+        const band = sb.bands[sKey];
+        assert.ok(
+          band.maxAdjacentDrop <= 0.6,
+          `5x5 ${ruleset} (${matchesPerBand}m) skill=${sKey} max adjacent drop ${(band.maxAdjacentDrop * 100).toFixed(1)}pp <= 60pp`,
+        );
+      }
+      for (const sKey of ['0.25', '0.50', '0.75', '0.90']) {
+        const wr = RIVAL_IDS.map((id) => sb.bands[sKey].winRates[id]);
+        for (let i = 0; i < wr.length - 1; i++) {
+          assert.ok(
+            wr[i] >= wr[i + 1],
+            `5x5 ${ruleset} (${matchesPerBand}m) skill=${sKey} non-increasing win rate across tiers`,
+          );
+        }
+      }
+    }
+  }
+
+  // 4. Break-guard assertions: evaluateM4Gates catches 5x5 cliffs, novice Boone bounds, and non-monotonicity
+  const cliff5x5 = structuredClone(baseOut.results);
+  cliff5x5.rivalSkillBandsByGrid[5].quartz.bands['0.50'].maxAdjacentDrop = 0.642;
+  cliff5x5.rivalSkillBandsByGrid[5].classic.bands['0.50'].maxAdjacentDrop = 0.65;
+  cliff5x5.rivalSkillBandsByGrid[5].quartz.bands['0.25'].winRates.boone = 0.94;
+  cliff5x5.rivalSkillBandsByGrid[5].classic.bands['0.75'].winRates.mercer =
+    cliff5x5.rivalSkillBandsByGrid[5].classic.bands['0.75'].winRates.vance + 0.05;
+  const msgs = evaluateM4Gates(cliff5x5, { checkPerCardFloor: false, checkNaturalEnvelope: false, checkSkillBands: true });
+  assert.ok(msgs.some((m) => /5x5 quartz skill=0\.50 max adjacent tier drop/.test(m)), 'evaluateM4Gates catches 5x5 quartz skill=0.50 cliff');
+  assert.ok(msgs.some((m) => /5x5 classic skill=0\.50 max adjacent tier drop/.test(m)), 'evaluateM4Gates catches 5x5 classic skill=0.50 cliff');
+  assert.ok(msgs.some((m) => /5x5 quartz skill=0\.25 vs boone/.test(m)), 'evaluateM4Gates catches 5x5 novice Boone >90%');
+  assert.ok(msgs.some((m) => /5x5 classic skill=0\.75 non-monotonic/.test(m)), 'evaluateM4Gates catches 5x5 non-monotonic skill band');
+});

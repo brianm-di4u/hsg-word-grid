@@ -628,34 +628,55 @@ export function evaluateM4Gates(results, opts = {}) {
     }
   }
 
-  // W6-S3-03: Fixed-skill ladder smoothness & novice Boone competitiveness (Quartz & Pure Classic)
+  // W6-S3-02 / W6-S3-03: Fixed-skill ladder smoothness & novice Boone/Holloway bounds on both 4x4 and 5x5 (Quartz & Pure Classic)
   const checkSkillBands = opts.checkSkillBands ?? true;
-  if (checkSkillBands && results.rivalSkillBands) {
-    for (const ruleset of ['quartz', 'classic']) {
-      const sb = results.rivalSkillBands[ruleset];
-      if (!sb || !sb.bands) continue;
-      const b25 = sb.bands['0.25'];
-      if (b25) {
-        const bw = b25.winRates?.boone;
-        if (typeof bw === 'number' && (bw < M4_THRESHOLDS.noviceBooneWinMin || bw > M4_THRESHOLDS.noviceBooneWinMax)) {
-          failures.push(
-            `4x4 ${ruleset} skill=0.25 vs boone win rate ${(bw * 100).toFixed(1)}% outside [65%, 90%]`,
-          );
+  if (checkSkillBands && (results.rivalSkillBands || results.rivalSkillBandsByGrid)) {
+    const byGrid = {
+      4: results.rivalSkillBands || results.rivalSkillBandsByGrid?.[4] || null,
+      5: results.rivalSkillBandsByGrid?.[5] || results.rivalSkillBands5 || null,
+    };
+    for (const gridKey of [4, 5]) {
+      const gridBands = byGrid[gridKey];
+      if (!gridBands) continue;
+      for (const ruleset of ['quartz', 'classic']) {
+        const sb = gridBands[ruleset];
+        if (!sb || !sb.bands) continue;
+        const b25 = sb.bands['0.25'];
+        if (b25) {
+          const bw = b25.winRates?.boone;
+          if (typeof bw === 'number' && (bw < M4_THRESHOLDS.noviceBooneWinMin || bw > M4_THRESHOLDS.noviceBooneWinMax)) {
+            failures.push(
+              `${gridKey}x${gridKey} ${ruleset} skill=0.25 vs boone win rate ${(bw * 100).toFixed(1)}% outside [65%, 90%]`,
+            );
+          }
+          const hw = b25.winRates?.holloway;
+          if (typeof hw === 'number' && hw < M4_THRESHOLDS.noviceHollowayWinMin) {
+            failures.push(
+              `${gridKey}x${gridKey} ${ruleset} skill=0.25 vs holloway win rate ${(hw * 100).toFixed(1)}% < ${(M4_THRESHOLDS.noviceHollowayWinMin * 100).toFixed(0)}%`,
+            );
+          }
         }
-        const hw = b25.winRates?.holloway;
-        if (typeof hw === 'number' && hw < M4_THRESHOLDS.noviceHollowayWinMin) {
-          failures.push(
-            `4x4 ${ruleset} skill=0.25 vs holloway win rate ${(hw * 100).toFixed(1)}% < ${(M4_THRESHOLDS.noviceHollowayWinMin * 100).toFixed(0)}%`,
-          );
+        for (const sKey of ['0.25', '0.50', '0.75']) {
+          const band = sb.bands[sKey];
+          if (!band) continue;
+          if (band.maxAdjacentDrop > M4_THRESHOLDS.maxAdjacentTierDrop) {
+            failures.push(
+              `${gridKey}x${gridKey} ${ruleset} skill=${sKey} max adjacent tier drop ${(band.maxAdjacentDrop * 100).toFixed(1)}pp > ${(M4_THRESHOLDS.maxAdjacentTierDrop * 100).toFixed(0)}pp`,
+            );
+          }
         }
-      }
-      for (const sKey of ['0.25', '0.50', '0.75']) {
-        const band = sb.bands[sKey];
-        if (!band) continue;
-        if (band.maxAdjacentDrop > M4_THRESHOLDS.maxAdjacentTierDrop) {
-          failures.push(
-            `4x4 ${ruleset} skill=${sKey} max adjacent tier drop ${(band.maxAdjacentDrop * 100).toFixed(1)}pp > ${(M4_THRESHOLDS.maxAdjacentTierDrop * 100).toFixed(0)}pp`,
-          );
+        for (const sKey of ['0.25', '0.50', '0.75', '0.90']) {
+          const band = sb.bands[sKey];
+          if (!band || !band.winRates) continue;
+          for (let i = 0; i < RIVAL_IDS.length - 1; i++) {
+            const a = RIVAL_IDS[i];
+            const b = RIVAL_IDS[i + 1];
+            if (band.winRates[a] < band.winRates[b]) {
+              failures.push(
+                `${gridKey}x${gridKey} ${ruleset} skill=${sKey} non-monotonic win rate: ${a}=${(band.winRates[a] * 100).toFixed(1)}% < ${b}=${(band.winRates[b] * 100).toFixed(1)}%`,
+              );
+            }
+          }
         }
       }
     }
@@ -704,6 +725,11 @@ export async function runCalibration(opts = {}) {
     quartz: calibrateRivalSkillBands(dict, cubes, specData, 4, { ruleset: 'quartz', durationSec: 180, matchesPerBand: skillBandMatches }),
     classic: calibrateRivalSkillBands(dict, cubes, specData, 4, { ruleset: 'classic', durationSec: 180, matchesPerBand: skillBandMatches }),
   };
+  const rivalSkillBands5 = {
+    quartz: calibrateRivalSkillBands(dict, cubes, specData, 5, { ruleset: 'quartz', durationSec: 180, matchesPerBand: skillBandMatches }),
+    classic: calibrateRivalSkillBands(dict, cubes, specData, 5, { ruleset: 'classic', durationSec: 180, matchesPerBand: skillBandMatches }),
+  };
+  const rivalSkillBandsByGrid = { 4: rivalSkillBands, 5: rivalSkillBands5 };
   const sampling = calibrateDailyAndSampling(dict, cubes, specData, { dailyDays, samplingTrials });
 
   const results = {
@@ -716,6 +742,7 @@ export async function runCalibration(opts = {}) {
     rivalsClassic: { 4: rivalsClassic4, 5: rivalsClassic5 },
     rivalDurations: { 4: rivalDurations4, 5: rivalDurations5 },
     rivalSkillBands,
+    rivalSkillBandsByGrid,
     sampling,
     elapsedMs: +(performance.now() - t0).toFixed(1),
   };
@@ -781,15 +808,20 @@ if (isMain) {
         console.log(`  [Rivals ${gKey}x${gKey} 180s classic] ${line}`);
       }
     }
-    if (results.rivalSkillBands) {
-      for (const ruleset of ['quartz', 'classic']) {
-        const sb = results.rivalSkillBands[ruleset];
-        if (!sb) continue;
-        for (const sKey of ['0.25', '0.50', '0.75', '0.90']) {
-          const b = sb.bands[sKey];
-          if (!b) continue;
-          const line = RIVAL_IDS.map((id) => `${id}=${pct(b.winRates[id])}`).join(' | ');
-          console.log(`  [Skill ${sKey} 4x4 180s ${ruleset}] ${line} | maxDrop=${(b.maxAdjacentDrop * 100).toFixed(1)}pp`);
+    const sbByGrid = results.rivalSkillBandsByGrid || (results.rivalSkillBands ? { 4: results.rivalSkillBands } : null);
+    if (sbByGrid) {
+      for (const gKey of [4, 5]) {
+        const gBands = sbByGrid[gKey];
+        if (!gBands) continue;
+        for (const ruleset of ['quartz', 'classic']) {
+          const sb = gBands[ruleset];
+          if (!sb) continue;
+          for (const sKey of ['0.25', '0.50', '0.75', '0.90']) {
+            const b = sb.bands[sKey];
+            if (!b) continue;
+            const line = RIVAL_IDS.map((id) => `${id}=${pct(b.winRates[id])}`).join(' | ');
+            console.log(`  [Skill ${sKey} ${gKey}x${gKey} 180s ${ruleset}] ${line} | maxDrop=${(b.maxAdjacentDrop * 100).toFixed(1)}pp`);
+          }
         }
       }
     }
