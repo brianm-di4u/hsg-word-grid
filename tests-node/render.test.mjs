@@ -1285,3 +1285,69 @@ test('W6-S4-04: 2.5D Vein badges stay format-uniform per tray across foreshorten
   }
 });
 
+test('W6-S4-01: Canvas 2.5D resize rebakes trayBaseCanvas synchronously before 100ms atlas debounce with 0 stretched blit and intact VRAM cap', () => {
+  const sharedLog = { shadowBlurWrites: 0, highSmoothingWrites: 0, drawImages: 0, compositeOps: new Set(), texts: [] };
+  const { createCanvas, canvases } = makeMockCanvasFactory(sharedLog);
+  const detClock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 0 });
+  const mainCanvas = createCanvas(960, 800);
+  const renderer = createTrayRenderer({
+    canvas: mainCanvas,
+    createCanvas,
+    clock: detClock,
+    width: 960,
+    height: 800,
+    outerPx: 520,
+    gridSize: 4,
+    dpr: 1,
+    faces: Array(16).fill('A'),
+    veinIndices: [1, 10],
+    seed: 42,
+  });
+
+  const before = renderer.getRenderStats();
+  assert.equal(before.trayBaseMatchesLayout, true, 'initial 960x800 trayBase matches layout');
+  assert.equal(before.trayBaseW, renderer.getAtlasPlan().trayBaseW);
+  assert.equal(before.trayBaseH, renderer.getAtlasPlan().trayBaseH);
+
+  // Clear ops on mainCanvas and resize desktop stage from 960x800 to 1232x800 (matching 1280->1600 viewport widen)
+  mainCanvas._ctx.ops.length = 0;
+  renderer.resize({ width: 1232, height: 800, outerPx: 520, dpr: 1 });
+
+  const duringDebounce = renderer.getRenderStats();
+  const planWide = renderer.getAtlasPlan();
+  assert.equal(duringDebounce.atlasRebuilds, before.atlasRebuilds, 'heavy glyph/cube atlases remain debounced for 100ms');
+  assert.equal(duringDebounce.trayBaseRebuilds, before.trayBaseRebuilds + 1, 'trayBaseCanvas rebaked synchronously on resize');
+  assert.equal(duringDebounce.trayBaseMatchesLayout, true, 'trayBaseCanvas matches layout immediately during resize debounce');
+  assert.equal(duringDebounce.trayBaseW, planWide.trayBaseW, 'trayBaseW equals widened plan.trayBaseW immediately');
+  assert.equal(duringDebounce.trayBaseH, planWide.trayBaseH, 'trayBaseH equals widened plan.trayBaseH immediately');
+  assert.ok(
+    Math.abs((duringDebounce.trayBaseW / duringDebounce.trayBaseH) - (1232 / 800)) < 0.005,
+    `trayBase aspect ratio matches 1232/800 without horizontal stretch (${duringDebounce.trayBaseW}x${duringDebounce.trayBaseH})`,
+  );
+  assert.ok(duringDebounce.totalCanvasVramBytes <= RENDER_BUDGETS.maxTotalCanvasVramBytes, 'VRAM stays within 8 MiB during debounce');
+
+  // Verify the trayBase blit has 0 horizontal aspect distortion (either 1:1 2-arg copy or uniform-aspect 8-arg blit)
+  const trayBase = canvases[1];
+  const trayBlits = mainCanvas._ctx.ops.filter((o) => o.op === 'drawImage' && o.img === trayBase);
+  assert.ok(trayBlits.length >= 1, 'mainCanvas blitted trayBaseCanvas on resize frame');
+  for (const blit of trayBlits) {
+    if (blit.a.length === 8) {
+      const [, , sw, sh, , , dw, dh] = blit.a;
+      assert.ok(
+        Math.abs((sw / sh) - (dw / dh)) < 0.005,
+        `trayBase blit must preserve aspect ratio (src=${sw}x${sh}, dst=${dw}x${dh})`,
+      );
+    } else {
+      assert.equal(blit.a.length, 2, `unexpected drawImage arity ${blit.a.length + 1}`);
+    }
+  }
+
+  // Step 100ms to verify debounced heavy atlas rebuild still completes cleanly
+  detClock.step(RENDER_BUDGETS.resizeAtlasDebounceMs);
+  const settled = renderer.getRenderStats();
+  assert.equal(settled.atlasRebuilds, before.atlasRebuilds + 1, 'heavy atlases rebuild once 100ms debounce settles');
+  assert.equal(settled.trayBaseMatchesLayout, true, 'trayBase remains aligned after settle');
+  assert.equal(sharedLog.shadowBlurWrites, 0);
+
+  renderer.destroy();
+});

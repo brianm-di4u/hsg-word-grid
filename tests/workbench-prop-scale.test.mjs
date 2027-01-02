@@ -127,12 +127,90 @@ export const tests = [
         const rsRot = await t.game('getRenderStats');
         t.equal(rsRot.propScaleMetrics.notebook.bodyW, rs960.propScaleMetrics.notebook.bodyW, `[2.5D ${gridSize}x${gridSize}] notebook bodyW invariant after turn`);
 
-        // Widen to 1600x800: physical mm extents invariant and visible crop widens cleanly
+        // Widen to 1600x800: physical mm extents invariant, trayBase rebakes synchronously (0 horizontal stretch before 100ms debounce!)
         await t.page.setViewportSize({ width: 1600, height: 800 });
-        await t.waitFrames(4);
-        const rsWide = await t.game('getRenderStats');
-        assertMetricProps(t, rsWide.propScaleMetrics, gridSize, `25D-${gridSize}x${gridSize}-1600`);
-        t.expect(rsWide.propScaleMetrics.notebook.visPxW > rs960.propScaleMetrics.notebook.visPxW, `[2.5D ${gridSize}x${gridSize}] widening reveals more of cropped notebook`);
+        await t.waitFrames(2);
+        const rsWideImmediate = await t.game('getRenderStats');
+        assertMetricProps(t, rsWideImmediate.propScaleMetrics, gridSize, `25D-${gridSize}x${gridSize}-1600-immediate`);
+        t.equal(rsWideImmediate.trayBaseMatchesLayout, true, `[2.5D ${gridSize}x${gridSize}] trayBase matches layout immediately after resize (before 100ms debounce)`);
+        t.expect(rsWideImmediate.propScaleMetrics.notebook.visPxW > rs960.propScaleMetrics.notebook.visPxW, `[2.5D ${gridSize}x${gridSize}] widening reveals more of cropped notebook`);
+
+        // Capture live canvas pixel strip & outer cube bounds immediately before 100ms debounce settles
+        const snapPre = await t.page.evaluate(() => {
+          const canvas = document.getElementById('sluice-canvas');
+          const ctx = canvas.getContext('2d');
+          const cRect = canvas.getBoundingClientRect();
+          const cells = [...document.querySelectorAll('[role="gridcell"]')].map((el) => el.getBoundingClientRect());
+          const minX = Math.min(...cells.map((r) => r.left - cRect.left));
+          const maxX = Math.max(...cells.map((r) => r.right - cRect.left));
+          const minY = Math.min(...cells.map((r) => r.top - cRect.top));
+          const maxY = Math.max(...cells.map((r) => r.bottom - cRect.top));
+          const scaleX = canvas.width / Math.max(1, cRect.width);
+          const scaleY = canvas.height / Math.max(1, cRect.height);
+          const midPy = Math.max(0, Math.min(canvas.height - 1, Math.round(((minY + maxY) * 0.5) * scaleY)));
+          const row = ctx.getImageData(0, midPy, canvas.width, 1).data;
+          // Downsample row every 4px so comparison is deterministic and fast
+          const sample = [];
+          for (let x = 0; x < canvas.width; x += 4) {
+            const o = x * 4;
+            sample.push(row[o], row[o + 1], row[o + 2]);
+          }
+          return {
+            w: canvas.width,
+            h: canvas.height,
+            cubeLeftPx: +minX.toFixed(2),
+            cubeRightPx: +maxX.toFixed(2),
+            stageCenterPx: +(cRect.width * 0.5).toFixed(2),
+            sample,
+          };
+        });
+        if (gridSize === 4) await t.shot('w4-b09-25d-4x4-1600-wide-pre-debounce');
+
+        // Wait for 100ms debounce to settle and verify pixel parity + tight symmetric wall clearance around outer cubes
+        await t.page.waitForFunction(
+          (prev) => window.__game?.getRenderStats?.()?.atlasRebuilds > prev,
+          rsRot.atlasRebuilds,
+          { timeout: WAIT_TIMEOUT },
+        );
+        await t.waitFrames(2);
+        const rsWideSettled = await t.game('getRenderStats');
+        t.equal(rsWideSettled.trayBaseMatchesLayout, true, `[2.5D ${gridSize}x${gridSize}] trayBase matches layout after 100ms settle`);
+        const snapSettled = await t.page.evaluate(() => {
+          const canvas = document.getElementById('sluice-canvas');
+          const ctx = canvas.getContext('2d');
+          const cRect = canvas.getBoundingClientRect();
+          const cells = [...document.querySelectorAll('[role="gridcell"]')].map((el) => el.getBoundingClientRect());
+          const minY = Math.min(...cells.map((r) => r.top - cRect.top));
+          const maxY = Math.max(...cells.map((r) => r.bottom - cRect.top));
+          const scaleY = canvas.height / Math.max(1, cRect.height);
+          const midPy = Math.max(0, Math.min(canvas.height - 1, Math.round(((minY + maxY) * 0.5) * scaleY)));
+          const row = ctx.getImageData(0, midPy, canvas.width, 1).data;
+          const sample = [];
+          for (let x = 0; x < canvas.width; x += 4) {
+            const o = x * 4;
+            sample.push(row[o], row[o + 1], row[o + 2]);
+          }
+          return { w: canvas.width, h: canvas.height, sample };
+        });
+        t.equal(snapPre.w, snapSettled.w, `[2.5D ${gridSize}x${gridSize}] canvas width stable across debounce`);
+        let diffPx = 0;
+        const nPx = Math.floor(Math.min(snapPre.sample.length, snapSettled.sample.length) / 3);
+        for (let i = 0; i < nPx; i++) {
+          const dr = Math.abs(snapPre.sample[i * 3] - snapSettled.sample[i * 3]);
+          const dg = Math.abs(snapPre.sample[i * 3 + 1] - snapSettled.sample[i * 3 + 1]);
+          const db = Math.abs(snapPre.sample[i * 3 + 2] - snapSettled.sample[i * 3 + 2]);
+          if (Math.max(dr, dg, db) > 12) diffPx++;
+        }
+        const diffFrac = diffPx / Math.max(1, nPx);
+        t.expect(
+          diffFrac <= 0.03,
+          `[2.5D ${gridSize}x${gridSize}] immediate 1600x800 frame matches settled trayBase with zero horizontal stretch (diffFrac=${(diffFrac * 100).toFixed(2)}% <= 3%)`,
+        );
+        const cubeMidX = (snapPre.cubeLeftPx + snapPre.cubeRightPx) * 0.5;
+        t.expect(
+          Math.abs(cubeMidX - snapPre.stageCenterPx) <= 2.5,
+          `[2.5D ${gridSize}x${gridSize}] cube lattice remains centered on widened 1600x800 tray (delta=${Math.abs(cubeMidX - snapPre.stageCenterPx).toFixed(2)}px)`,
+        );
         if (gridSize === 4) await t.shot('w4-b09-25d-4x4-1600-wide');
       }
     },

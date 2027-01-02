@@ -4554,6 +4554,8 @@ export function createTrayRenderer(options = {}) {
   let plan = computeAtlasPlan(layout);
   let bakedPlan = plan;
   let bakedLayout = layout;
+  let bakedTrayBasePlan = plan;
+  let bakedTrayBaseLayout = layout;
   const initRawDpr = Number(options.rawDpr ?? options.dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1));
   let currentRawDpr = Number.isFinite(initRawDpr) && initRawDpr > 0 ? initRawDpr : layout.dpr;
   let bakedRawDpr = currentRawDpr;
@@ -4658,6 +4660,7 @@ export function createTrayRenderer(options = {}) {
     rafTicks: 0,
     renderFrames: 0,
     atlasRebuilds: 0,
+    trayBaseRebuilds: 0,
     lastFrameCubeDraws: 0,
     lastFrameGlyphDraws: 0,
     lastFrameVeiled: false,
@@ -4728,6 +4731,37 @@ export function createTrayRenderer(options = {}) {
     }
   }
 
+  function rebuildTrayBase() {
+    if (destroyed) return;
+    frameCache.valid = false;
+    frameCache.prevDirty = null;
+    if (!trayBaseCanvas) {
+      trayBaseCanvas = createCanvas(plan.trayBaseW, plan.trayBaseH);
+    } else if (trayBaseCanvas.width !== plan.trayBaseW || trayBaseCanvas.height !== plan.trayBaseH) {
+      trayBaseCanvas.width = plan.trayBaseW;
+      trayBaseCanvas.height = plan.trayBaseH;
+    }
+    const tbCtx = trayBaseCanvas.getContext('2d', { alpha: false });
+    tbCtx.save();
+    tbCtx.setTransform(1, 0, 0, 1, 0, 0);
+    tbCtx.scale(plan.trayBaseDpr, plan.trayBaseDprY);
+    drawCedarTrayBase(tbCtx, layout, {
+      ruleset: board.ruleset,
+      seed: board.seed,
+      tableArtImage,
+      propSpriteImages,
+      wallStripCanvas,
+      wallStripPlan: bakedPlan,
+    });
+    tbCtx.restore();
+    bakedTrayBasePlan = plan;
+    bakedTrayBaseLayout = layout;
+    stats.mainVramBytes = plan.mainVramBytes;
+    stats.trayBaseVramBytes = plan.trayBaseVramBytes;
+    stats.totalCanvasVramBytes = plan.mainVramBytes + plan.trayBaseVramBytes + stats.atlasVramBytes;
+    stats.trayBaseRebuilds++;
+  }
+
   function rebuildAtlases() {
     if (destroyed) return;
     if (resizeTimerId !== null) {
@@ -4747,6 +4781,8 @@ export function createTrayRenderer(options = {}) {
     plan = computeAtlasPlan(layout);
     bakedPlan = plan;
     bakedLayout = layout;
+    bakedTrayBasePlan = plan;
+    bakedTrayBaseLayout = layout;
     bakedRawDpr = currentRawDpr;
     syncMainCanvasSize();
 
@@ -4786,6 +4822,7 @@ export function createTrayRenderer(options = {}) {
     stats.atlasVramBytes = plan.atlasVramBytes;
     stats.totalCanvasVramBytes = plan.totalCanvasVramBytes;
     stats.atlasRebuilds++;
+    stats.trayBaseRebuilds++;
   }
 
   function resolveCubeState(logicalIdx, frame, veinSet, traceSet, assaySet, activePathOverride = null, activeHeadOverride = -1) {
@@ -5151,9 +5188,34 @@ export function createTrayRenderer(options = {}) {
     ctx.save();
     const canFastCopyTrayBase = Boolean(
       trayBaseCanvas &&
-      bakedPlan.trayBaseW === plan.mainW &&
-      bakedPlan.trayBaseH === plan.mainH,
+      bakedTrayBasePlan &&
+      bakedTrayBasePlan.trayBaseW === plan.mainW &&
+      bakedTrayBasePlan.trayBaseH === plan.mainH &&
+      (!bakedTrayBaseLayout || (
+        bakedTrayBaseLayout.width === layout.width &&
+        bakedTrayBaseLayout.height === layout.height &&
+        bakedTrayBaseLayout.outerPx === layout.outerPx &&
+        bakedTrayBaseLayout.gridSize === layout.gridSize
+      )),
     );
+
+    const blitTrayBaseUnstretched = () => {
+      ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
+      ctx.fillStyle = '#221913';
+      ctx.fillRect(0, 0, layout.width, layout.height);
+      if (trayBaseCanvas && bakedTrayBasePlan) {
+        const srcW = bakedTrayBasePlan.trayBaseW;
+        const srcH = bakedTrayBasePlan.trayBaseH;
+        const srcLogicalW = bakedTrayBaseLayout ? bakedTrayBaseLayout.width : layout.width;
+        const srcLogicalH = bakedTrayBaseLayout ? bakedTrayBaseLayout.height : layout.height;
+        const uniformScale = Math.min(layout.width / Math.max(1, srcLogicalW), layout.height / Math.max(1, srcLogicalH));
+        const dw = srcLogicalW * uniformScale;
+        const dh = srcLogicalH * uniformScale;
+        const dx = (layout.width - dw) * 0.5;
+        const dy = (layout.height - dh) * 0.5;
+        ctx.drawImage(trayBaseCanvas, 0, 0, srcW, srcH, dx, dy, dw, dh);
+      }
+    };
 
     // Hard Zero-Leak Veil Render Gate (CD-WF1-13, T5, W3-S3-07): 0 cube pixels painted!
     // Reuses ONLY the clean cube-free trayBaseCanvas (desk + props + cedar frame, never a prior board frame!)
@@ -5165,15 +5227,7 @@ export function createTrayRenderer(options = {}) {
         ctx.drawImage(trayBaseCanvas, 0, 0);
         ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
       } else {
-        ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
-        ctx.clearRect(0, 0, layout.width, layout.height);
-        if (trayBaseCanvas) {
-          ctx.drawImage(
-            trayBaseCanvas,
-            0, 0, bakedPlan.trayBaseW, bakedPlan.trayBaseH,
-            0, 0, layout.width, layout.height,
-          );
-        }
+        blitTrayBaseUnstretched();
       }
       const veilRot = normalizeRotation(frame.rotation ?? board.rotation);
       drawVeilShutter(ctx, layout, {
@@ -5451,15 +5505,7 @@ export function createTrayRenderer(options = {}) {
       ctx.drawImage(trayBaseCanvas, 0, 0);
       ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
     } else {
-      ctx.setTransform(plan.mainScaleX, 0, 0, plan.mainScaleY, 0, 0);
-      ctx.clearRect(0, 0, layout.width, layout.height);
-      if (trayBaseCanvas) {
-        ctx.drawImage(
-          trayBaseCanvas,
-          0, 0, bakedPlan.trayBaseW, bakedPlan.trayBaseH,
-          0, 0, layout.width, layout.height,
-        );
-      }
+      blitTrayBaseUnstretched();
     }
 
     // Z-Layer 1: Pre-baked angled 2.5D cedar workbench & extruded cedar sluice tray base (already blitted above)
@@ -6324,6 +6370,16 @@ export function createTrayRenderer(options = {}) {
       layout.bezelPx !== bakedLayout.bezelPx ||
       layout.dividerPx !== bakedLayout.dividerPx;
 
+    const trayBaseChanged =
+      !bakedTrayBaseLayout ||
+      layout.gridSize !== bakedTrayBaseLayout.gridSize ||
+      layout.outerPx !== bakedTrayBaseLayout.outerPx ||
+      layout.width !== bakedTrayBaseLayout.width ||
+      layout.height !== bakedTrayBaseLayout.height ||
+      layout.dpr !== bakedTrayBaseLayout.dpr ||
+      layout.bezelPx !== bakedTrayBaseLayout.bezelPx ||
+      layout.dividerPx !== bakedTrayBaseLayout.dividerPx;
+
     if (next.immediate === true || layout.gridSize !== prevGrid) {
       if (resizeTimerId !== null) {
         clock.clearTimeout(resizeTimerId);
@@ -6331,11 +6387,16 @@ export function createTrayRenderer(options = {}) {
       }
       if (layoutChangedFromBaked) {
         rebuildAtlases();
+      } else if (trayBaseChanged) {
+        rebuildTrayBase();
       }
       renderFrame();
       return layout;
     }
 
+    if (trayBaseChanged) {
+      rebuildTrayBase();
+    }
     renderFrame();
     if (!layoutChangedFromBaked && !rawDprChanged) {
       return layout;
@@ -6460,6 +6521,20 @@ export function createTrayRenderer(options = {}) {
       rafArmed: rafId !== null,
       renderFrames: stats.renderFrames,
       atlasRebuilds: stats.atlasRebuilds,
+      trayBaseRebuilds: stats.trayBaseRebuilds,
+      trayBaseW: bakedTrayBasePlan ? bakedTrayBasePlan.trayBaseW : 0,
+      trayBaseH: bakedTrayBasePlan ? bakedTrayBasePlan.trayBaseH : 0,
+      trayBaseMatchesLayout: Boolean(
+        trayBaseCanvas &&
+        bakedTrayBasePlan &&
+        bakedTrayBaseLayout &&
+        bakedTrayBasePlan.trayBaseW === plan.trayBaseW &&
+        bakedTrayBasePlan.trayBaseH === plan.trayBaseH &&
+        bakedTrayBaseLayout.width === layout.width &&
+        bakedTrayBaseLayout.height === layout.height &&
+        bakedTrayBaseLayout.outerPx === layout.outerPx &&
+        bakedTrayBaseLayout.gridSize === layout.gridSize,
+      ),
       lastFrameCubeDraws: stats.lastFrameCubeDraws,
       lastFrameGlyphDraws: stats.lastFrameGlyphDraws,
       lastFrameVeiled: stats.lastFrameVeiled,
