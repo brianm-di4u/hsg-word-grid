@@ -426,7 +426,8 @@ html[data-contrast="high"] .veil-chip--vein{border-color:var(--bd1)}
 .assay-def-card__btn:hover{background:var(--ch-h)}
 .assay-def-card__body{margin:0;display:flex;flex-direction:column;gap:6px;font-size:var(--t-sub);line-height:1.32;color:var(--ink)}
 .assay-def-card__gloss{margin:0}
-.assay-def-card__actions{display:flex;align-items:stretch;gap:6px}
+.assay-def-card__actions{display:flex;flex-wrap:wrap;align-items:stretch;gap:6px}
+.assay-def-card__retry{flex:0 0 auto;min-width:88px}
 .assay-def-card__pos{display:inline-block;margin-right:5px;padding:0 4px;border-radius:3px;background:var(--folio);color:var(--bd1);font-size:var(--t-xs);font-weight:700}
 .assay-def-card__spec{display:inline-flex;align-items:center;justify-content:flex-start;gap:6px;min-height:44px;min-width:44px;padding:6px 10px;border-radius:5px;background:var(--spec);color:var(--ink0);font-size:var(--t-meta);font-weight:700;border:1.5px solid var(--bd);font-family:var(--f-ui);line-height:1.2;text-align:left}
 .assay-def-card__spec-btn{width:100%;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
@@ -452,6 +453,9 @@ html[data-contrast="high"] :is(.specimen-card__toggle,.assay-word-row,.accordion
 .wc-result__inflect{margin:0;font-size:var(--t-sub);font-style:italic;color:var(--ink2)}
 .wc-senses{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
 .wc-sense{display:flex;align-items:baseline;gap:8px;padding:6px 8px;border-radius:5px;background:var(--scrim);border:1px solid var(--ced2);font-size:var(--t-body);color:var(--ink)}
+.wc-sense--error{align-items:center;justify-content:space-between;flex-wrap:wrap}
+.wc-sense__err-text{flex:1 1 180px}
+.wc-sense__retry{flex:0 0 auto;min-width:88px}
 .wc-sense__pos{flex:none;padding:1px 6px;border-radius:3px;background:var(--folio);color:var(--bd1);font-size:var(--t-cap);font-weight:700;text-transform:lowercase}
 #rpanel-settings:not([hidden]){display:flex;flex-direction:column;gap:12px;min-width:0}
 #rpanel-settings .setup-block{gap:4px}

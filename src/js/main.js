@@ -345,7 +345,21 @@ export function createGameController(opts = {}) {
     return scheduler.settleIfDue();
   };
   const particles = createParticlePool({ clock: clk, seed: seedSeq });
-  const defs = createDefsController({ document: doc, window: win });
+  const defs = createDefsController({
+    document: doc,
+    window: win,
+    ...(Number.isFinite(opts.defsSettleTimeoutMs) ? { settleTimeoutMs: opts.defsSettleTimeoutMs } : {}),
+  });
+  defs.onReady(() => {
+    if (destroyed) return;
+    if (R.assayWord && (inAssayScreen() || ui.getScreen() === S.S13_WORD_CHECK || ui.getScreen() === S.S04_SPECIMEN_CASE)) {
+      renderAssayDefinition(R.assayWord);
+    }
+    if (ui.getScreen() === S.S13_WORD_CHECK) {
+      const curVal = $('wc-input') ? $('wc-input').value : '';
+      if (curVal) renderWordCheckResult(defs.checkWord(curVal, { dict, specimenMap: specMap }), false, false);
+    }
+  });
   const initSt = storage.getState().settings;
   let hooks = null;
   const audio = createAudioEngine({
@@ -3446,7 +3460,7 @@ export function createGameController(opts = {}) {
     }
   }
 
-  function renderAssayDefinition(word) {
+  function renderAssayDefinition(word, opt = {}) {
     const card = $('assay-def-card');
     const w = normalizeWord(word);
     const lookupLabel = w ? `Lookup ${w}` : 'Lookup word';
@@ -3480,6 +3494,7 @@ export function createGameController(opts = {}) {
     }
     if (!bodyEl) return;
     const hadNoteFocus = Boolean(doc?.activeElement?.id === 'btn-assay-def-note' && bodyEl.contains?.(doc.activeElement));
+    const hadRetryFocus = Boolean(doc?.activeElement?.id === 'btn-assay-defs-retry' && bodyEl.contains?.(doc.activeElement));
     const specCard = isSpec ? cardById.get(specMap.get(w)) : null;
     const specEarned = Boolean(specCard && (R.awardedSpec.has(specCard.id) || R.unlockedSpecs.some((s) => s.cardId === specCard.id)));
     const makeSpecFieldNoteBtn = () => {
@@ -3503,38 +3518,70 @@ export function createGameController(opts = {}) {
       });
       return btn;
     };
+    const makeDefsRetryBtn = () => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.id = 'btn-assay-defs-retry';
+      btn.className = 'btn btn--secondary btn--compact assay-def-card__retry';
+      btn.setAttribute('aria-label', 'Retry loading offline definitions');
+      const surf = doc.createElement('span');
+      surf.className = 'btn__surface';
+      surf.textContent = 'Retry';
+      btn.appendChild(surf);
+      btn.addEventListener('click', () => {
+        audio.playCue('ui_click', { id: 'btn-assay-defs-retry' });
+        renderAssayDefinition(w, { forceRetry: true });
+      });
+      return btn;
+    };
     const mkText = (s) => (typeof doc.createTextNode === 'function' ? doc.createTextNode(s) : Object.assign(doc.createElement('span'), { textContent: s }));
-    const renderBodyNodes = (buildGloss) => {
+    const renderBodyNodes = (buildGloss, { showRetry = false } = {}) => {
       if (bodyEl.replaceChildren) bodyEl.replaceChildren(); else bodyEl.textContent = '';
       const glossEl = doc.createElement('p');
       glossEl.className = 'assay-def-card__gloss';
       buildGloss(glossEl);
       bodyEl.appendChild(glossEl);
       let nb = null;
-      if (specEarned) {
+      let rb = null;
+      if (showRetry || specEarned) {
         const actions = doc.createElement('div');
         actions.className = 'assay-def-card__actions';
-        nb = makeSpecFieldNoteBtn();
-        actions.appendChild(nb);
+        if (showRetry) {
+          rb = makeDefsRetryBtn();
+          actions.appendChild(rb);
+        }
+        if (specEarned) {
+          nb = makeSpecFieldNoteBtn();
+          actions.appendChild(nb);
+        }
         bodyEl.appendChild(actions);
       }
       if (hadNoteFocus && nb) nb.focus?.({ preventScroll: true });
+      else if (hadRetryFocus && rb) rb.focus?.({ preventScroll: true });
+    };
+    const renderDefsLoadError = () => {
+      if (doc?.createElement) {
+        renderBodyNodes((g) => g.appendChild(mkText('Offline definitions could not be loaded.')), { showRetry: true });
+      } else {
+        bodyEl.textContent = 'Offline definitions could not be loaded — Retry.';
+      }
     };
     if (!defs.isReady()) {
+      const forceRetry = Boolean(opt?.forceRetry);
+      if (!forceRetry && defs.getError() && !defs.isLoading()) {
+        renderDefsLoadError();
+        return;
+      }
       if (doc?.createElement) {
         renderBodyNodes((g) => g.appendChild(mkText('Loading offline meaning…')));
       } else {
         bodyEl.textContent = 'Loading offline meaning…';
       }
-      defs.ensureLoaded().then(() => {
+      defs.ensureLoaded({ forceRetry }).then(() => {
         if (inAssayScreen() && R.assayWord === w) renderAssayDefinition(w);
       }).catch(() => {
-        if (inAssayScreen() && R.assayWord === w && bodyEl) {
-          if (doc?.createElement) {
-            renderBodyNodes((g) => g.appendChild(mkText('Valid word in Quartz Scramble.')));
-          } else {
-            bodyEl.textContent = 'Valid word in Quartz Scramble.';
-          }
+        if (inAssayScreen() && R.assayWord === w && bodyEl && !defs.isReady()) {
+          renderDefsLoadError();
         }
       });
       return;
@@ -3563,7 +3610,7 @@ export function createGameController(opts = {}) {
     }
   }
 
-  function renderWordCheckResult(res, loadingDefs = false) {
+  function renderWordCheckResult(res, loadingDefs = false, defsError = false) {
     if ($('wc-result-word')) $('wc-result-word').textContent = res.word || 'Ready';
     const badge = $('wc-result-badge');
     if (badge) {
@@ -3603,6 +3650,36 @@ export function createGameController(opts = {}) {
       ul.removeAttribute('hidden');
       return;
     }
+    if (!defs.isReady() && (!res.senses || !res.senses.length)) {
+      if (doc?.createElement) {
+        const li = doc.createElement('li');
+        li.className = 'wc-sense wc-sense--error';
+        const msg = doc.createElement('span');
+        msg.className = 'wc-sense__err-text';
+        msg.textContent = defsError || defs.getError()
+          ? 'Offline definitions could not be loaded.'
+          : 'Offline definitions are not loaded yet.';
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.id = 'btn-wc-defs-retry';
+        btn.className = 'btn btn--secondary btn--compact wc-sense__retry';
+        btn.setAttribute('aria-label', 'Retry loading offline definitions');
+        const surf = doc.createElement('span');
+        surf.className = 'btn__surface';
+        surf.textContent = 'Retry';
+        btn.appendChild(surf);
+        btn.addEventListener('click', () => {
+          audio.playCue('ui_click', { id: 'btn-wc-defs-retry' });
+          const curVal = $('wc-input') ? $('wc-input').value : (res.word || '');
+          runWordCheck(curVal, { forceRetry: true });
+        });
+        li.appendChild(msg);
+        li.appendChild(btn);
+        ul.appendChild(li);
+      }
+      ul.removeAttribute('hidden');
+      return;
+    }
     if (res.senses && res.senses.length > 0 && doc?.createElement) {
       for (const s of res.senses) {
         const li = doc.createElement('li');
@@ -3626,19 +3703,25 @@ export function createGameController(opts = {}) {
     }
   }
 
-  function runWordCheck(rawQuery) {
+  function runWordCheck(rawQuery, opt = {}) {
     const res = defs.checkWord(rawQuery, { dict, specimenMap: specMap });
+    const forceRetry = Boolean(opt?.forceRetry);
     const needDefs = res.viable && !defs.isReady();
-    renderWordCheckResult(res, needDefs);
+    if (needDefs && !forceRetry && defs.getError() && !defs.isLoading()) {
+      renderWordCheckResult(res, false, true);
+      return res;
+    }
+    renderWordCheckResult(res, needDefs, false);
     if (needDefs) {
-      defs.ensureLoaded().then(() => {
+      defs.ensureLoaded({ forceRetry }).then(() => {
         if (ui.getScreen() === S.S13_WORD_CHECK) {
           const curVal = $('wc-input') ? $('wc-input').value : rawQuery;
-          renderWordCheckResult(defs.checkWord(curVal, { dict, specimenMap: specMap }), false);
+          renderWordCheckResult(defs.checkWord(curVal, { dict, specimenMap: specMap }), false, false);
         }
       }).catch(() => {
-        if (ui.getScreen() === S.S13_WORD_CHECK) {
-          renderWordCheckResult(defs.checkWord(rawQuery, { dict, specimenMap: specMap }), false);
+        if (ui.getScreen() === S.S13_WORD_CHECK && !defs.isReady()) {
+          const curVal = $('wc-input') ? $('wc-input').value : rawQuery;
+          renderWordCheckResult(defs.checkWord(curVal, { dict, specimenMap: specMap }), false, true);
         }
       });
     }
@@ -3651,7 +3734,9 @@ export function createGameController(opts = {}) {
       return { opened: false, reason: 'locked_during_timed_round' };
     }
     ui.openWordCheck({ ...opt, rotation: R.rotation });
-    defs.ensureLoaded().catch(() => {});
+    if (!defs.isReady() && !defs.getError()) {
+      defs.ensureLoaded().catch(() => {});
+    }
     const inp = $('wc-input');
     const initial = normalizeWord(prefillWord);
     if (inp) inp.value = initial;

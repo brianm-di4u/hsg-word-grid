@@ -253,7 +253,7 @@ test('W6-S6-04: defs loader removes failed script on onerror and recovers cleanl
   );
 });
 
-test('W6-S6-04: defs loader removes payload-less onload and timed-out scripts and recovers cleanly on retry', async () => {
+test('W6-S6-04 / CD-WF6-31: defs loader removes payload-less onload, preserves timed-out script for late hydration, and recovers on forceRetry', async () => {
   const realB64 = readRealDefsB64();
   let attempt = 0;
   const { doc, win, head } = makeMockDefsEnv((node, w) => {
@@ -273,18 +273,70 @@ test('W6-S6-04: defs loader removes payload-less onload and timed-out scripts an
 
   const defs = createDefsController({ document: doc, window: win, settleTimeoutMs: 35 });
 
-  // Attempt 1: payload-less onload
+  // Attempt 1: payload-less onload removes bad script node and recovers cleanly
   await assert.rejects(() => defs.ensureLoaded(), /loaded without window\.__HSG_DEFS_B64/);
   assert.equal(head.children.length, 0, 'payload-less script node removed');
 
-  // Attempt 2: silent stall times out cleanly
+  // Attempt 2: silent stall times out cleanly WITHOUT removing the in-flight script node (CD-WF6-31)
   await assert.rejects(() => defs.ensureLoaded(), /Timed out loading assets\/defs-data\.js/);
-  assert.equal(head.children.length, 0, 'timed-out script node removed');
+  assert.equal(head.children.length, 1, 'timed-out script node remains mounted so late arrival can hydrate');
 
-  // Attempt 3: succeeds cleanly
-  await defs.ensureLoaded();
+  // Attempt 3: explicit forceRetry replaces the stalled script node and succeeds cleanly
+  await defs.ensureLoaded({ forceRetry: true });
   assert.equal(attempt, 3);
   assert.equal(defs.isReady(), true);
   assert.ok(defs.lookup('QUARTZ')?.senses?.length >= 1);
 });
+
+test('W7-B02 (W6-P-N01 / CD-WF6-31): default timeout >= 12000ms and late-arriving defs-data.js hydrates automatically via live onload + onReady', async () => {
+  const realB64 = readRealDefsB64();
+  const { doc: defaultDoc, win: defaultWin } = makeMockDefsEnv(() => {});
+  const defaultDefs = createDefsController({ document: defaultDoc, window: defaultWin });
+  assert.ok(
+    defaultDefs.getTimeoutMs() >= 12000,
+    `Default settleTimeoutMs must be >= 12000 ms for 1.86 MB defs-data.js (got ${defaultDefs.getTimeoutMs()})`,
+  );
+
+  let injectedNode = null;
+  let injectedWin = null;
+  const { doc, win, head } = makeMockDefsEnv((node, w) => {
+    injectedNode = node;
+    injectedWin = w;
+    // Deliberately stall past settleTimeoutMs, then arrive late after timeout
+  });
+
+  const defs = createDefsController({ document: doc, window: win, settleTimeoutMs: 30 });
+  let readyCalls = 0;
+  let readyCount = 0;
+  const unsub = defs.onReady((res) => {
+    readyCalls++;
+    readyCount = res.count;
+  });
+
+  await assert.rejects(() => defs.ensureLoaded(), /Timed out loading assets\/defs-data\.js/);
+  assert.equal(defs.isReady(), false, 'not ready immediately after timeout');
+  assert.ok(defs.getError(), 'timeout error recorded until late hydration arrives');
+  assert.equal(head.children.length, 1, 'CD-WF6-31: script node must NOT be removed on timeout');
+  assert.equal(typeof injectedNode.onload, 'function', 'CD-WF6-31: script onload must remain live after timeout');
+
+  // Simulate assets/defs-data.js finishing moments after timeout
+  const hydrated = new Promise((resolve) => {
+    defs.onReady((res) => resolve(res));
+  });
+  injectedWin.__HSG_DEFS_B64 = realB64;
+  injectedNode.dispatch('load');
+  const res = await hydrated;
+
+  unsub();
+  assert.equal(readyCalls, 1, 'onReady listener fired once upon late hydration');
+  assert.ok(readyCount >= 50000 && res.count >= 50000, `late hydration decoded full definitions (${res.count})`);
+  assert.equal(defs.isReady(), true, 'defs.isReady() flips true after late hydration');
+  assert.equal(defs.getError(), null, 'loadError cleared after late hydration');
+  const quartz = defs.lookup('QUARTZ');
+  assert.ok(
+    quartz && quartz.senses.some((s) => /mineral|crystal|silica|silicon/i.test(s.gloss)),
+    `late hydration resolves QUARTZ mineral gloss (got: ${quartz?.senses?.map((s) => s.gloss).join(' | ')})`,
+  );
+});
+
 

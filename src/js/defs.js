@@ -427,19 +427,26 @@ export function evaluateWordCheck(rawInput, { dict, defsMap, specimenMap } = {})
   };
 }
 
+export const DEFAULT_DEFS_SETTLE_TIMEOUT_MS = 15000;
+
 export function createDefsController(options = {}) {
   const doc = options.document || (typeof document !== 'undefined' ? document : null);
   const win = options.window || (typeof window !== 'undefined' ? window : null);
   const scriptPath = options.scriptPath || 'assets/defs-data.js';
   const settleTimeoutMs = Number.isFinite(options.settleTimeoutMs)
     ? Math.max(10, options.settleTimeoutMs)
-    : 3000;
+    : DEFAULT_DEFS_SETTLE_TIMEOUT_MS;
 
   let defsMap = null;
   let decodeMs = null;
+  let decodePromise = null;
   let loadPromise = null;
   let loadError = null;
   let scriptRequested = false;
+  let activeScriptNode = null;
+  let activeScriptCleanup = null;
+  let pendingWaiters = [];
+  const readyListeners = new Set();
 
   function removeScriptNode(node) {
     if (!node) return;
@@ -458,7 +465,57 @@ export function createDefsController(options = {}) {
       : '';
   }
 
-  function loadClassicScript() {
+  function notifyReady(res) {
+    for (const fn of [...readyListeners]) {
+      try { fn(res); } catch {}
+    }
+  }
+
+  function hydrateFromB64(b64) {
+    if (defsMap) return Promise.resolve({ map: defsMap, count: defsMap.size, decodeMs });
+    if (decodePromise) return decodePromise;
+    decodePromise = loadDefsFromB64(b64)
+      .then((res) => {
+        defsMap = res.map;
+        decodeMs = res.decodeMs;
+        loadError = null;
+        loadPromise = null;
+        decodePromise = null;
+        notifyReady(res);
+        return res;
+      })
+      .catch((err) => {
+        loadError = err;
+        loadPromise = null;
+        decodePromise = null;
+        throw err;
+      });
+    return decodePromise;
+  }
+
+  function detachActiveScript({ removeNode = false } = {}) {
+    const node = activeScriptNode;
+    const cleanup = activeScriptCleanup;
+    activeScriptNode = null;
+    activeScriptCleanup = null;
+    if (typeof cleanup === 'function') {
+      try { cleanup(); } catch {}
+    }
+    if (removeNode && node) removeScriptNode(node);
+  }
+
+  function settleWaiters(ok, val) {
+    const waiters = pendingWaiters;
+    pendingWaiters = [];
+    for (const w of waiters) {
+      w.clearTimer();
+      if (ok) w.resolve(val);
+      else w.reject(val);
+    }
+    return waiters.length;
+  }
+
+  function loadClassicScript({ forceRetry = false } = {}) {
     const preloaded = readPayload();
     if (preloaded) {
       return Promise.resolve(preloaded);
@@ -466,108 +523,134 @@ export function createDefsController(options = {}) {
     if (!doc || !doc.createElement) {
       return Promise.reject(new Error('No document available to lazy-load assets/defs-data.js'));
     }
+
+    if (forceRetry) {
+      const existingOnRetry = activeScriptNode || (doc.querySelector && doc.querySelector('script[data-hsg-defs="1"]'));
+      detachActiveScript({ removeNode: true });
+      if (existingOnRetry) removeScriptNode(existingOnRetry);
+    }
+
     scriptRequested = true;
     return new Promise((resolve, reject) => {
-      const existing = doc.querySelector && doc.querySelector('script[data-hsg-defs="1"]');
-      const node = existing || doc.createElement('script');
-      if (existing) {
-        const ready = readPayload();
-        if (ready) {
-          resolve(ready);
-          return;
+      if (!activeScriptNode) {
+        const existing = doc.querySelector && doc.querySelector('script[data-hsg-defs="1"]');
+        const node = existing || doc.createElement('script');
+        if (existing) {
+          const ready = readPayload();
+          if (ready) {
+            resolve(ready);
+            return;
+          }
+        }
+
+        const onLoad = () => {
+          detachActiveScript({ removeNode: false });
+          const b64 = readPayload();
+          if (b64) {
+            const count = settleWaiters(true, b64);
+            if (count === 0) {
+              // Late arrival after a caller timeout: hydrate silently and refresh active UI listeners (CD-WF6-31).
+              hydrateFromB64(b64).catch(() => {});
+            }
+          } else {
+            removeScriptNode(node);
+            const err = new Error('assets/defs-data.js loaded without window.__HSG_DEFS_B64');
+            loadError = err;
+            settleWaiters(false, err);
+          }
+        };
+
+        const onError = () => {
+          detachActiveScript({ removeNode: true });
+          const err = new Error('Failed to load assets/defs-data.js');
+          loadError = err;
+          settleWaiters(false, err);
+        };
+
+        activeScriptNode = node;
+        activeScriptCleanup = () => {
+          if (existing) {
+            try { node.removeEventListener?.('load', onLoad); } catch {}
+            try { node.removeEventListener?.('error', onError); } catch {}
+          } else {
+            try { node.onload = null; node.onerror = null; } catch {}
+          }
+        };
+
+        if (existing) {
+          node.addEventListener?.('load', onLoad, { once: true });
+          node.addEventListener?.('error', onError, { once: true });
+        } else {
+          node.defer = true;
+          node.src = scriptPath;
+          node.setAttribute?.('data-hsg-defs', '1');
+          node.onload = onLoad;
+          node.onerror = onError;
+          (doc.head || doc.documentElement).appendChild(node);
         }
       }
 
-      let settled = false;
       let timerId = null;
-
-      const clearTimer = () => {
-        if (timerId !== null) {
-          try { globalThis.clearTimeout(timerId); } catch {}
-          timerId = null;
-        }
+      const waiter = {
+        resolve,
+        reject,
+        clearTimer() {
+          if (timerId !== null) {
+            try { globalThis.clearTimeout(timerId); } catch {}
+            timerId = null;
+          }
+        },
       };
-
-      const cleanupListeners = () => {
-        if (existing) {
-          try { node.removeEventListener?.('load', onLoad); } catch {}
-          try { node.removeEventListener?.('error', onError); } catch {}
-        } else {
-          try { node.onload = null; node.onerror = null; } catch {}
-        }
-      };
-
-      const finishOk = (b64) => {
-        if (settled) return;
-        settled = true;
-        clearTimer();
-        cleanupListeners();
-        resolve(b64);
-      };
-
-      const finishErr = (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimer();
-        cleanupListeners();
-        removeScriptNode(node);
-        reject(err);
-      };
-
-      const onLoad = () => {
-        const b64 = readPayload();
-        if (b64) finishOk(b64);
-        else finishErr(new Error('assets/defs-data.js loaded without window.__HSG_DEFS_B64'));
-      };
-
-      const onError = () => {
-        finishErr(new Error('Failed to load assets/defs-data.js'));
-      };
+      pendingWaiters.push(waiter);
 
       const onTimeout = () => {
         timerId = null;
+        const idx = pendingWaiters.indexOf(waiter);
+        if (idx < 0) return;
+        pendingWaiters.splice(idx, 1);
         const b64 = readPayload();
-        if (b64) finishOk(b64);
-        else finishErr(new Error('Timed out loading assets/defs-data.js'));
+        if (b64) {
+          detachActiveScript({ removeNode: false });
+          resolve(b64);
+          return;
+        }
+        // Leave the in-flight <script> and onLoad intact so late hydration still succeeds (CD-WF6-31).
+        reject(new Error('Timed out loading assets/defs-data.js'));
       };
 
       if (typeof globalThis.setTimeout === 'function') {
         timerId = globalThis.setTimeout(onTimeout, settleTimeoutMs);
         if (timerId && typeof timerId.unref === 'function') timerId.unref();
       }
-
-      if (existing) {
-        node.addEventListener?.('load', onLoad, { once: true });
-        node.addEventListener?.('error', onError, { once: true });
-        return;
-      }
-
-      node.defer = true;
-      node.src = scriptPath;
-      node.setAttribute?.('data-hsg-defs', '1');
-      node.onload = onLoad;
-      node.onerror = onError;
-      (doc.head || doc.documentElement).appendChild(node);
     });
   }
 
-  function ensureLoaded() {
+  function ensureLoaded(opts = {}) {
     if (defsMap) return Promise.resolve({ map: defsMap, count: defsMap.size, decodeMs });
-    if (loadPromise) return loadPromise;
-    loadPromise = loadClassicScript()
-      .then((b64) => loadDefsFromB64(b64))
-      .then((res) => {
-        defsMap = res.map;
-        decodeMs = res.decodeMs;
-        loadError = null;
-        return res;
-      })
+    if (decodePromise) return decodePromise;
+    const preloaded = readPayload();
+    if (preloaded) return hydrateFromB64(preloaded);
+    const forceRetry = Boolean(opts && opts.forceRetry);
+    if (loadPromise && !forceRetry) return loadPromise;
+    if (forceRetry) {
+      loadError = null;
+      loadPromise = null;
+    }
+    const p = loadClassicScript({ forceRetry })
+      .then((b64) => hydrateFromB64(b64))
       .catch((err) => {
         loadError = err;
-        loadPromise = null;
+        if (loadPromise === p) loadPromise = null;
         throw err;
       });
-    return loadPromise;
+    loadPromise = p;
+    return p;
+  }
+
+  function onReady(listener) {
+    if (typeof listener !== 'function') return () => {};
+    readyListeners.add(listener);
+    return () => { readyListeners.delete(listener); };
   }
 
   function lookup(word) {
@@ -585,8 +668,11 @@ export function createDefsController(options = {}) {
 
   return {
     ensureLoaded,
+    onReady,
     isReady: () => Boolean(defsMap),
+    isLoading: () => Boolean(loadPromise || decodePromise),
     isRequested: () => scriptRequested || Boolean(defsMap),
+    getTimeoutMs: () => settleTimeoutMs,
     getCount: () => (defsMap ? defsMap.size : 0),
     getDecodeMs: () => decodeMs,
     getError: () => loadError,
