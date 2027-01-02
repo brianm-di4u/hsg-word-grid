@@ -1471,9 +1471,33 @@ export function createGameController(opts = {}) {
   let turnSettledInStep = false;
 
   const unsavedSpecs = new Set();
+  function getSessionSpecimenPreviews() {
+    if (!R.unlockedSpecs.length) return null;
+    const savedSpecs = storage.getState().specimens || {};
+    let previews = null;
+    for (const u of R.unlockedSpecs) {
+      if (!u?.cardId || !u.sessionOnly) continue;
+      const perm = savedSpecs[u.cardId];
+      if (perm && (Number(perm.count) || 0) > 0) continue;
+      const matchedRoots = [];
+      for (const c of R.claims) {
+        if (c.specimenCardId === u.cardId && c.word && !matchedRoots.includes(c.word)) matchedRoots.push(c.word);
+      }
+      if (!matchedRoots.length && u.word) matchedRoots.push(u.word);
+      if (!previews) previews = Object.create(null);
+      previews[u.cardId] = {
+        count: Math.max(1, matchedRoots.length),
+        roots: matchedRoots,
+        seal: 'session_only',
+        sessionOnly: true,
+      };
+    }
+    return previews;
+  }
   specimenUi = createSpecimenCaseController({
     document: doc, clock: clk, specimensData: specData, getSaveState: () => storage.getState(),
     getSessionOnlyCards: () => unsavedSpecs,
+    getSessionPreviews: () => getSessionSpecimenPreviews(),
     onVignetteSlot: (imgEl, trayId, file) => art.mountVignetteImg(imgEl, trayId || file),
     onUiClick: (id) => audio.playCue('ui_click', { id }),
   });
@@ -3950,7 +3974,7 @@ export function createGameController(opts = {}) {
     storage.leaveDaily();
     disarmBackGuard(); hideBackNote();
     ui.focus.dismissInlineConfirm('owner_changed');
-    cancelAll(); scheduler.stop(); R.active = false; R.prevChainVeinHits = 0; hideRelaxedConfirm(); clrFoc(); supFoc = false; pauseReturnFocus = null;
+    cancelAll(); scheduler.stop(); R.active = false; R.unlockedSpecs = []; R.prevChainVeinHits = 0; hideRelaxedConfirm(); clrFoc(); supFoc = false; pauseReturnFocus = null;
     input.resetForNewRound({ reason: 'return_title', veiled: true });
     rig.setTraceChain([]); rig.clearLeadStub();
     rig.snapVeilClosed();
@@ -4064,6 +4088,7 @@ export function createGameController(opts = {}) {
       seenLayoutHashes.clear();
       seenLetterSetHashes.clear();
       unsavedSpecs.clear();
+      R.unlockedSpecs = [];
       zeroSpecStreak = 0;
       const st = storage.getState().settings;
       ui.applyPreferences(st);

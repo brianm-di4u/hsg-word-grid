@@ -17,6 +17,7 @@ import { CLOCK_MODES, createVirtualClock } from '../src/js/clock.js';
 import { loadDict } from '../src/js/dict.js';
 import { loadDefsFromB64 } from '../src/js/defs.js';
 import { createGameController } from '../src/js/main.js';
+import { buildSpecimenCardViewModel, computeSpecimenCounts } from '../src/js/specimen-ui.js';
 import { SCREENS } from '../src/js/ui.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -354,5 +355,137 @@ test('W2-S5-01: Blocked storage marks session notes temporary (0 Field-Assayed, 
   assert.equal(/Field-Assayed/i.test(cardEl.textContent), false, 'Unsaved card never claims Field-Assayed seal');
   assert.equal(blocked.writes, 0, 'Zero writes attempted against blocked storage');
 
+  ctrl.destroy();
+});
+
+test('W6-P-N01: buildSpecimenCardViewModel renders ephemeral sessionPreview as Session Only without mutating permanent counts (CD-WF6-24/29)', () => {
+  const card = SPECIMENS_JSON.cards.find((c) => c.id === 'AR-GQ-01');
+  assert.ok(card);
+  const lockedVm = buildSpecimenCardViewModel(card, null, {});
+  assert.equal(lockedVm.unlocked, false);
+  assert.equal(lockedVm.sealLabel, 'Locked');
+
+  const previewVm = buildSpecimenCardViewModel(card, null, {
+    sessionOnly: true,
+    sessionPreview: { count: 1, roots: ['QUARTZ'], seal: 'session_only' },
+  });
+  assert.equal(previewVm.unlocked, true, 'Session preview unlocks view model cleanly');
+  assert.equal(previewVm.seal, 'session_only');
+  assert.equal(previewVm.sealLabel, 'Session Only');
+  assert.deepEqual(previewVm.roots, ['QUARTZ']);
+  assert.match(previewVm.upgradeHint, /not permanently saved/i);
+  assert.equal(computeSpecimenCounts({}, 28).collected, 0, 'Permanent collected count stays 0');
+  assert.equal(computeSpecimenCounts({}, 28).fieldAssayed, 0, 'Permanent fieldAssayed count stays 0');
+
+  // Permanent Field-Assayed record is never downgraded by a Practice session preview
+  const permVm = buildSpecimenCardViewModel(
+    card,
+    { count: 2, roots: ['QUARTZ'], seal: 'field_assayed' },
+    { sessionOnly: false, sessionPreview: { count: 1, roots: ['QUARTZ'], seal: 'session_only' } },
+  );
+  assert.equal(permVm.sealLabel, 'Field-Assayed', 'Existing permanent Field-Assayed seal preserved');
+});
+
+test('W6-P-N01: Practice Daily and demoted Official Daily Specimen links open expanded Session Only Case cards with valid spec-toggle focus and 0 permanent storage writes', async () => {
+  const { dict, defsB64 } = await getDictAndDefsB64();
+  const doc = makeMockDom();
+  const win = makeMockWindow(defsB64);
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: 1797076800000 });
+  const mem = makeMemoryStorage();
+  const ctrl = createGameController({
+    document: doc, window: win, clock: clk, dict,
+    cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: mem, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+
+  // 1. Official Daily completed with 0 words -> Specimen Case remains empty (0/28)
+  ctrl.hooks.act('startDaily', { ruleset: 'quartz', dateStr: '2027-01-01', openSluice: true, skipVeil: true });
+  const dailyDate = ctrl.hooks.getState().dailyDate;
+  const specWord = ctrl.hooks.getState().traySpecimens[0];
+  assert.ok(specWord, 'Daily tray has a Specimen word');
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  clk.advance(500);
+  assert.equal(ctrl.hooks.getState().specimensCollected, 0);
+
+  // 2. Replay into Practice Daily -> claim Specimen word -> settle -> click Case deep-link
+  ctrl.hooks.act('replay');
+  assert.equal(ctrl.hooks.getState().isPracticeDaily, true);
+  ctrl.hooks.act('typeWord', { word: specWord, submit: true });
+  assert.ok(ctrl.hooks.getState().foundWords.includes(specWord), `Practice Daily claimed ${specWord}`);
+  ctrl.hooks.act('finishRound', { immediateAssay: true });
+  clk.advance(500);
+  const stPractice = ctrl.hooks.getState();
+  const cardId = stPractice.unlockedSpecimens[0];
+  assert.ok(cardId, 'Practice Daily recorded session-only unlocked cardId');
+  assert.equal(stPractice.specimensCollected, 0, 'Practice Daily writes 0 permanent collected');
+  assert.equal(stPractice.specimensFieldAssayed, 0, 'Practice Daily writes 0 permanent Field-Assayed');
+  const saveAfterPractice = JSON.parse(mem.getItem('hsg_word_grid_save_v1') || '{}');
+  assert.equal(Object.keys(saveAfterPractice.specimens || {}).length, 0, 'CD-WF6-24: storage.specimens stays empty');
+
+  // Activate S10 #btn-spec-note-<cardId> -> opens expanded Session Only toggle with valid focus
+  const noteBtn = doc.getElementById(`btn-spec-note-${cardId}`);
+  assert.ok(noteBtn, `S10 renders #btn-spec-note-${cardId}`);
+  noteBtn.click();
+  const tog = doc.getElementById(`spec-toggle-${cardId}`);
+  assert.ok(tog, `CD-WF6-29: Practice Daily Case link mounts #spec-toggle-${cardId} (not Locked card)`);
+  assert.equal(tog.getAttribute('aria-expanded'), 'true', 'Session Only card is expanded');
+  assert.equal(doc.activeElement, tog, `Keyboard focus lands cleanly on #spec-toggle-${cardId}`);
+  assert.match(tog.textContent, /Session Only/i);
+  assert.match(doc.getElementById('s04-telemetry').textContent, /0\/28 Collected · 0 Field-Assayed/);
+  doc.getElementById('btn-s04-back').click();
+
+  // Activate S11 #btn-assay-def-note -> also opens Session Only toggle with valid focus
+  ctrl.hooks.act('toggleAssayView', SCREENS.S11_ASSAY_BEAT3_FORENSICS);
+  ctrl.hooks.act('selectAssayWord', specWord);
+  const defNoteBtn = doc.getElementById('btn-assay-def-note');
+  assert.ok(defNoteBtn, 'S11 renders #btn-assay-def-note for Practice Specimen');
+  defNoteBtn.click();
+  assert.equal(doc.activeElement, doc.getElementById(`spec-toggle-${cardId}`), 'S11 Field Note focuses Session Only toggle');
+  doc.getElementById('btn-s04-back').click();
+
+  // Return to Title -> ephemeral Practice preview clears
+  ctrl.hooks.act('returnToTitle');
+  ctrl.hooks.act('openSpecimenCase', { trayId: SPECIMENS_JSON.cards.find((c) => c.id === cardId)?.trayId || 'geology' });
+  const liveBodyText = doc.getElementById('specimen-case-body').textContent;
+  assert.equal(/Session Only/i.test(liveBodyText), false, 'After returnToTitle, ephemeral Practice preview is cleared');
+  assert.match(liveBodyText, /Undiscovered Specimen/, 'After returnToTitle, uncollected card renders Locked again');
+  doc.getElementById('btn-s04-back').click();
+
+  // 3. Concurrent-tab Official Daily demotion -> Practice (Unranked) settlement
+  mem.clear();
+  const ctrl2 = createGameController({
+    document: doc, window: win, clock: clk, dict,
+    cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: mem, canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  ctrl2.hooks.act('startDaily', { ruleset: 'quartz', dateStr: dailyDate, openSluice: true, skipVeil: true });
+  ctrl2.hooks.act('typeWord', { word: specWord, submit: true });
+  assert.ok(ctrl2.hooks.getState().foundWords.includes(specWord), `Official Daily claimed ${specWord}`);
+  // Concurrent tab completes today's official Daily before this tab settles
+  const external = JSON.parse(mem.getItem('hsg_word_grid_save_v1') || '{}');
+  external.daily_official = external.daily_official || {};
+  external.daily_official[dailyDate] = {
+    score: 40, rank: 'pebble', words: 5, gridSize: 4, durationSec: 180,
+    ruleset: 'quartz', completedAtEpochMs: clk.epochNow(), specimensFound: 0,
+  };
+  external.dailyInProgress = null;
+  mem.setItem('hsg_word_grid_save_v1', JSON.stringify(external));
+
+  ctrl2.hooks.act('finishRound', { immediateAssay: true });
+  clk.advance(500);
+  const stDemoted = ctrl2.hooks.getState();
+  assert.equal(stDemoted.isPracticeDaily, true, 'Demoted to Practice (Unranked)');
+  assert.equal(stDemoted.specimensCollected, 0, 'Demoted Daily writes 0 permanent specimens');
+  assert.equal(Object.keys((JSON.parse(mem.getItem('hsg_word_grid_save_v1') || '{}')).specimens || {}).length, 0);
+  const demBtn = doc.getElementById(`btn-spec-note-${cardId}`);
+  assert.ok(demBtn);
+  demBtn.click();
+  const demTog = doc.getElementById(`spec-toggle-${cardId}`);
+  assert.ok(demTog && demTog.getAttribute('aria-expanded') === 'true', 'Demoted Daily link opens expanded Session Only card');
+  assert.equal(doc.activeElement, demTog, 'Demoted Daily focus lands on spec-toggle');
+  assert.match(demTog.textContent, /Session Only/i);
+  assert.match(doc.getElementById('s04-telemetry').textContent, /0\/28 Collected · 0 Field-Assayed/);
+
+  ctrl2.destroy();
   ctrl.destroy();
 });
