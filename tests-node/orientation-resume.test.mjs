@@ -420,3 +420,132 @@ test('W6-S3-07 (paused Daily & damaged legacy recovery): Daily quarter 1 + face 
     }
   }
 });
+
+test('W7-B03 (W6-P-N02 / CD-WF6-33): Continue, Daily resume, Mute, Pause->Resume & external_merge keep controller/renderer orientationMode in strict parity', async () => {
+  const dict = await getDict();
+
+  // 1. Solo 4x4 under Auto (random) -> Save & Exit -> Title sets Aligned -> Continue -> Mute -> Pause/Resume -> external_merge
+  const backend = makeMemoryBackend();
+  const c1 = makeCtrl(dict, backend, DEC12_NOON);
+  try {
+    c1.ctrl.hooks.act('startSolo', { seed: 42, gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+    assert.equal(c1.ctrl.getState().cubeOrientationMode, 'random', 'initial Solo 4x4 under Auto is random');
+    assert.equal(c1.ctrl.getRenderStats().orientationMode, 'random', 'initial renderer orientationMode is random');
+    assert.ok(c1.ctrl.getState().cubeAngles.some((deg) => deg !== 0), 'initial Random tray has non-zero cubeAngles');
+
+    c1.ctrl.hooks.act('pause');
+    c1.env.byId.get('btn-pause-save-exit').click();
+    assert.equal(c1.ctrl.getState().screen, 'S02_TITLE_BENCH', 'returned to Title after Save & Exit');
+
+    // Change explicit Cube Letter Orientation preference to Aligned on Title, then Continue Game
+    c1.ctrl.hooks.act('setCubeOrientation', 'aligned');
+    c1.ctrl.hooks.act('continueGame');
+
+    const assertParity = (expected, stepLabel) => {
+      const st = c1.ctrl.getState();
+      const rs = c1.ctrl.getRenderStats();
+      assert.equal(st.cubeOrientationMode, expected, `${stepLabel}: controller cubeOrientationMode === ${expected}`);
+      assert.equal(rs.orientationMode, expected, `${stepLabel}: renderer orientationMode === ${expected}`);
+      assert.equal(st.cubeOrientationMode, rs.orientationMode, `${stepLabel}: controller/renderer strict parity`);
+      if (expected === 'aligned') {
+        assert.ok(st.cubeAngles.every((deg) => deg === 0), `${stepLabel}: aligned cubeAngles are all 0 deg`);
+        assert.ok(st.cubeOrientationUnderlines.every((u) => u === false), `${stepLabel}: aligned underlines are all false`);
+      } else {
+        assert.ok(st.cubeAngles.some((deg) => deg !== 0), `${stepLabel}: random cubeAngles include non-zero angles`);
+      }
+    };
+
+    assertParity('aligned', 'immediately after Continue Game with explicit Aligned');
+
+    // Toggle Mute on/off (triggers syncSettingsUi) -> zero split-brain divergence
+    c1.ctrl.hooks.act('setMute', true);
+    assertParity('aligned', 'after Mute ON');
+    c1.ctrl.hooks.act('setMute', false);
+    assertParity('aligned', 'after Mute OFF');
+
+    // Pause -> Resume (triggers syncSettingsUi) -> zero split-brain divergence
+    c1.ctrl.hooks.act('pause');
+    assertParity('aligned', 'while Paused');
+    c1.ctrl.hooks.act('resume');
+    assertParity('aligned', 'after Pause -> Resume');
+
+    // Two-tab external_merge changing cubeOrientation -> random -> aligned -> auto
+    const dispatchRemoteOrient = (nextPref) => {
+      const snap = backend.readJson() || c1.ctrl.storage.getState();
+      const remote = JSON.parse(JSON.stringify(snap));
+      remote.settings = { ...(remote.settings || {}), cubeOrientation: nextPref };
+      backend.writeJson(remote);
+      c1.env.win.dispatchEvent({ type: 'storage', key: SAVE_STORAGE_KEY, newValue: JSON.stringify(remote) });
+    };
+
+    dispatchRemoteOrient('random');
+    assertParity('random', 'after two-tab external_merge -> random');
+
+    dispatchRemoteOrient('aligned');
+    assertParity('aligned', 'after two-tab external_merge -> aligned');
+
+    dispatchRemoteOrient('auto');
+    assertParity('random', 'after two-tab external_merge -> auto (Solo 4x4 resolves random)');
+  } finally {
+    c1.ctrl.destroy();
+  }
+
+  // 2. Under Auto, resuming a saved run with ar.orientationMode='aligned' preserves 'aligned' across Continue, Mute & Pause->Resume
+  //    (proves syncSettingsUi() is pure DOM-sync and never mutates R.orientationMode).
+  const gen42 = boardApi.generateBoard(dict, CUBES_JSON, {
+    seed: 42, gridSize: 4, ruleset: 'quartz', specimens: SPECIMENS_JSON, requireSpecimen: true,
+  });
+  const autoSavedBackend = makeMemoryBackend({
+    schemaVersion: 1,
+    settings: { cubeOrientation: 'auto' },
+    activeRun: {
+      mode: 'solo', ruleset: 'quartz', gridSize: 4, durationSec: 180,
+      boardSeed: gen42.baseSeed, orientationMode: 'aligned', orientationUnit: 'deg',
+      faces: gen42.faces, cubeOrientations: gen42.cubeOrientations, veinIndices: gen42.veinIndices,
+      rotation: 0, remainingMs: 150000, elapsedMs: 30000, paused: true, lastSavedEpochMs: DEC12_NOON,
+    },
+  });
+  const c2 = makeCtrl(dict, autoSavedBackend, DEC12_NOON + 5000);
+  try {
+    c2.ctrl.hooks.act('continueGame');
+    assert.equal(c2.ctrl.getState().cubeOrientationMode, 'aligned', 'Auto preserves saved ar.orientationMode=aligned on Continue');
+    assert.equal(c2.ctrl.getRenderStats().orientationMode, 'aligned', 'renderer matches saved ar.orientationMode=aligned on Continue');
+
+    c2.ctrl.hooks.act('setMute', true);
+    assert.equal(c2.ctrl.getState().cubeOrientationMode, 'aligned', 'Mute ON does not mutate R.orientationMode via syncSettingsUi()');
+    assert.equal(c2.ctrl.getRenderStats().orientationMode, 'aligned', 'renderer stays aligned after Mute ON');
+
+    c2.ctrl.hooks.act('pause');
+    c2.ctrl.hooks.act('resume');
+    assert.equal(c2.ctrl.getState().cubeOrientationMode, 'aligned', 'Pause->Resume keeps saved ar.orientationMode=aligned');
+    assert.equal(c2.ctrl.getRenderStats().orientationMode, 'aligned', 'renderer stays aligned after Pause->Resume');
+  } finally {
+    c2.ctrl.destroy();
+  }
+
+  // 3. Daily Dig resume honors explicit Aligned preference over saved dailyInProgress.orientationMode='random'
+  const dailyBackend = makeMemoryBackend();
+  const d1 = makeCtrl(dict, dailyBackend, DEC12_NOON);
+  try {
+    d1.ctrl.hooks.act('startDaily', { dateStr: DEC12, ruleset: 'quartz', openSluice: true, skipVeil: true });
+    assert.equal(d1.ctrl.getState().cubeOrientationMode, 'random');
+    d1.ctrl.hooks.act('pause');
+    d1.env.byId.get('btn-pause-daily-save').click();
+    assert.equal(dailyBackend.readJson().dailyInProgress.orientationMode, 'random');
+  } finally {
+    d1.ctrl.destroy();
+  }
+
+  const d2 = makeCtrl(dict, dailyBackend, DEC12_NOON + 10000);
+  try {
+    d2.ctrl.hooks.act('setCubeOrientation', 'aligned');
+    d2.ctrl.hooks.act('continueGame');
+    assert.equal(d2.ctrl.getState().screen, 'S06_PRE_START_VEILED');
+    d2.ctrl.hooks.act('openSluice', { skipVeil: true });
+    assert.equal(d2.ctrl.getState().cubeOrientationMode, 'aligned', 'Daily resume honors explicit Aligned preference');
+    assert.equal(d2.ctrl.getRenderStats().orientationMode, 'aligned', 'Daily resume renderer matches explicit Aligned preference');
+  } finally {
+    d2.ctrl.destroy();
+  }
+});
+

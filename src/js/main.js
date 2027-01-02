@@ -1552,7 +1552,6 @@ export function createGameController(opts = {}) {
     if (mb) { mb.setAttribute('aria-pressed', st.audio.muted ? 'true' : 'false'); mb.setAttribute('aria-label', st.audio.muted ? 'Unmute audio' : 'Mute audio'); }
     $('ico-mute-use')?.querySelector?.('use')?.setAttribute('href', st.audio.muted ? '#ico-sound-off' : '#ico-sound-on');
     const orientPref = st.cubeOrientation || CUBE_ORIENTATION.defaultMode;
-    R.orientationMode = resolveCubeOrientationMode(orientPref, { mode: R.mode, rivalId: R.rivalId });
     ui.setCubeOrientationSetting(orientPref, { mode: R.mode, rivalId: R.rivalId });
     syncQualityStatusUi();
     for (const [gid, attr, val] of [['set-motion-group', 'data-motion-val', st.motion], ['set-scale-group', 'data-scale-val', st.uiScale], ['set-hand-group', 'data-hand-val', st.handedness], ['set-orient-group', 'data-orient-val', orientPref], ['pause-orient-group', 'data-orient-val', orientPref]]) {
@@ -1579,6 +1578,38 @@ export function createGameController(opts = {}) {
       if (stStatus.newerVersionBlocked) od1Badge.removeAttribute('hidden');
       else od1Badge.setAttribute('hidden', '');
     }
+  }
+
+  let appliedOrientPref = storage.getState().settings.cubeOrientation || CUBE_ORIENTATION.defaultMode;
+
+  function resolveActiveOrientationMode(savedMode = null, { mode = R.mode, rivalId = R.rivalId, preferSaved = true } = {}) {
+    const orientPref = storage.getState().settings.cubeOrientation || CUBE_ORIENTATION.defaultMode;
+    if (orientPref === 'aligned' || orientPref === 'random') return orientPref;
+    if (preferSaved && (savedMode === 'aligned' || savedMode === 'random')) return savedMode;
+    return resolveCubeOrientationMode(orientPref, { mode, rivalId });
+  }
+
+  function syncOrientationMode(nextMode = null, { renderNow = true, syncBoard = false, syncAriaNow = true } = {}) {
+    const resolved = nextMode === 'aligned' || nextMode === 'random'
+      ? nextMode
+      : resolveActiveOrientationMode(R.orientationMode);
+    R.orientationMode = resolved;
+    appliedOrientPref = storage.getState().settings.cubeOrientation || CUBE_ORIENTATION.defaultMode;
+    if (syncBoard && lastBoardSpec) {
+      renderer.setBoard({
+        ...lastBoardSpec,
+        rotation: R.rotation,
+        orientationMode: resolved,
+        cubeOrientations: R.board?.cubeOrientations || lastBoardSpec.cubeOrientations,
+      });
+    }
+    renderer.setState({ orientationMode: resolved });
+    if (renderNow && rendererInitialized) renderer.renderFrame();
+    if (syncAriaNow) {
+      if (rig.isVeiled()) ariaGrid.stripForVeil();
+      else if (R.board) syncAria();
+    }
+    return resolved;
   }
 
   function applyMotionProfile(nextMotion = getMotion(), { renderNow = true } = {}) {
@@ -1648,7 +1679,9 @@ export function createGameController(opts = {}) {
     }
     input.setTapOnly(Boolean(st.tapOnly));
     if (partial && 'tapOnly' in partial && R.active && !input.getState().chain.length) showEmptyPreview();
-    R.orientationMode = resolveCubeOrientationMode(st.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: R.mode, rivalId: R.rivalId });
+    const orientChanged = Boolean(partial && 'cubeOrientation' in partial);
+    const nextOrientMode = resolveActiveOrientationMode(R.orientationMode, { preferSaved: !orientChanged });
+    syncOrientationMode(nextOrientMode, { renderNow: false, syncAriaNow: false });
     if (partial && partial.graphicsQuality !== undefined) {
       applyGraphicsQualityLive({ fromUser: true });
     }
@@ -2320,7 +2353,7 @@ export function createGameController(opts = {}) {
       isLastLight: false, midwayFired: false, autoBanked: 0, unlockedSpecs: [], buriedSpec: null, nearMiss: null,
       assayEntries: [], assayTab: 'finds', assayWord: null, assayPath: [], filterCube: -1, filterLetter: null, filterCount: 0, nextDig: null,
       prevChainVeinHits: 0, lastEscapementSec: -1, manualPaused: false,
-      orientationMode: resolveCubeOrientationMode(storage.getState().settings.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: prep.mode, rivalId: opt.rivalId || R.rivalId || 'boone' }),
+      orientationMode: resolveActiveOrientationMode(null, { mode: prep.mode, rivalId: opt.rivalId || R.rivalId || 'boone', preferSaved: false }),
     });
     R.rankInfo = evaluateAssayRank(0, R.cCommon, R.gridSize, R.durationSec || SCORING.defaultDurationSec, R.ruleset);
     if (R.mode === 'rival') {
@@ -2367,6 +2400,7 @@ export function createGameController(opts = {}) {
       dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed, rotation: 0,
       cubeOrientations: R.board.cubeOrientations, cubeFaces: R.board.cubeFaces, orientationMode: R.orientationMode,
     });
+    syncOrientationMode(R.orientationMode, { renderNow: false, syncAriaNow: false });
     renderer.setState({ tracePath: [], assayPath: [], glintCellIndex: -1, focusedVisualIndex: -1, hoverLogicalIndex: -1, isAssay: false, motionProfile: getMotion() });
     rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: 0 });
     rig.setTraceChain([]); rig.clearLeadStub();
@@ -2430,12 +2464,11 @@ export function createGameController(opts = {}) {
         if (cp?.checkpoint) {
           opt.remainingMs = cp.checkpoint.remainingMs;
           R.rotation = normalizeRotation(cp.checkpoint.rotation);
-          R.orientationMode = cp.checkpoint.orientationMode || R.orientationMode;
+          const nextOrientMode = resolveActiveOrientationMode(cp.checkpoint.orientationMode, { mode: R.mode, rivalId: R.rivalId });
           if (R.synthetic && isValidCubeOrientations(cp.checkpoint.cubeOrientations, R.gridSize)) {
             R.board.cubeOrientations = normalizeCubeOrientations(cp.checkpoint.cubeOrientations, R.gridSize);
           }
-          renderer.setBoard({ ...lastBoardSpec, rotation: R.rotation, orientationMode: R.orientationMode, cubeOrientations: R.board.cubeOrientations });
-          renderer.setState({ orientationMode: R.orientationMode });
+          syncOrientationMode(nextOrientMode, { renderNow: false, syncBoard: true, syncAriaNow: false });
           rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: R.rotation });
           input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: R.rotation, roundId: run.id });
         }
@@ -2665,7 +2698,7 @@ export function createGameController(opts = {}) {
       },
     );
     R.rotation = normalizeRotation(ar.rotation);
-    R.orientationMode = ar.orientationMode || R.orientationMode;
+    const nextOrientMode = resolveActiveOrientationMode(ar.orientationMode, { mode: R.mode, rivalId: R.rivalId });
     R.glintsLeft = ar.glintsLeft;
     R.glintCube = ar.glintCube;
     R.glintLen = ar.glintLen;
@@ -2677,8 +2710,9 @@ export function createGameController(opts = {}) {
     renderer.setBoard({
       faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset,
       dailyDateStr: R.dailyDate || '', seed: R.board.baseSeed, rotation: R.rotation,
-      cubeOrientations: R.board.cubeOrientations, cubeFaces: R.board.cubeFaces, orientationMode: R.orientationMode,
+      cubeOrientations: R.board.cubeOrientations, cubeFaces: R.board.cubeFaces, orientationMode: nextOrientMode,
     });
+    syncOrientationMode(nextOrientMode, { renderNow: false, syncAriaNow: false });
     renderer.setState({ glintCellIndex: rel ? R.glintCube : -1, orientationMode: R.orientationMode });
     rig.configure({ gridSize: R.gridSize, cubeSize: renderer.getLayout().cubeSize, ruleset: R.ruleset, veinIndices: R.board.veinIndices, rotation: R.rotation });
     input.setBoardState({ faces: R.board.faces, veinIndices: R.board.veinIndices, gridSize: R.gridSize, ruleset: R.ruleset, rotation: R.rotation, roundId: R.run.id });
@@ -4250,7 +4284,7 @@ export function createGameController(opts = {}) {
       });
       if (audio.getDebugState().muted !== Boolean(st.audio.muted)) audio.setMuted(Boolean(st.audio.muted));
       input.setTapOnly(Boolean(st.tapOnly));
-      R.orientationMode = resolveCubeOrientationMode(st.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: R.mode, rivalId: R.rivalId });
+      syncOrientationMode(resolveActiveOrientationMode(null, { preferSaved: false }), { renderNow: false, syncAriaNow: false });
       applyGraphicsQualityLive({ fromUser: false });
       renderer.setState({ highContrast: st.contrast === 'high', orientationMode: R.orientationMode, motionProfile: nextMotion });
       if (rendererInitialized) renderer.renderFrame();
@@ -4576,8 +4610,14 @@ export function createGameController(opts = {}) {
         }
         if (ev.type === 'external_merge') {
           syncSeenBoardsFromStorage();
-          ui.applyPreferences(storage.getState().settings);
-          applyMotionProfile(getMotion());
+          const mergedSt = storage.getState().settings;
+          ui.applyPreferences(mergedSt);
+          applyMotionProfile(getMotion(), { renderNow: false });
+          const nextOrientPref = mergedSt.cubeOrientation || CUBE_ORIENTATION.defaultMode;
+          const nextOrientMode = resolveActiveOrientationMode(R.orientationMode, {
+            preferSaved: nextOrientPref === appliedOrientPref,
+          });
+          syncOrientationMode(nextOrientMode, { renderNow: true, syncAriaNow: true });
           applyGraphicsQualityLive({ fromUser: false });
         }
         syncPauseSaveUi();
@@ -4883,7 +4923,7 @@ export function createGameController(opts = {}) {
   api.hooks = hooks;
 
   // Immediate S02_TITLE_BENCH first paint (OQ-WF6-06, CD-WF6-08), then post-paint heading font & boot WebP load (CD-WF3-11, W6-S6-03, W6-S6-05)
-  bindAll(); ui.setScreen(S.S02_TITLE_BENCH); syncSettingsUi(); refreshTitle(); if (rendererInitialized) renderer.renderFrame();
+  bindAll(); ui.setScreen(S.S02_TITLE_BENCH); syncOrientationMode(resolveActiveOrientationMode(null, { preferSaved: false }), { renderNow: false, syncAriaNow: false }); syncSettingsUi(); refreshTitle(); if (rendererInitialized) renderer.renderFrame();
   art.loadHeadingFont();
   art.loadBootArt();
   const bootNeedsExplicit3D = resolveBootPreProbePlan().rendererType === 'webgl3d';
