@@ -417,14 +417,21 @@ export function computeCCommon(solvedOrBoard, opts = {}) {
   };
 }
 
-export function getAssayRankScaleK(gridSize = 4, durationSec = SCORING.defaultDurationSec) {
-  const gridMap = ASSAY_RANK_SCALE_K[gridSize] || ASSAY_RANK_SCALE_K[4];
-  return gridMap[durationSec] ?? gridMap[SCORING.defaultDurationSec] ?? 1.0;
+export function getAssayRankScaleK(gridSize = 4, durationSec = SCORING.defaultDurationSec, ruleset = 'quartz') {
+  const g = gridSize === 5 ? 5 : 4;
+  const gridMap = ASSAY_RANK_SCALE_K[g] || ASSAY_RANK_SCALE_K[4];
+  const baseK = gridMap[durationSec] ?? gridMap[SCORING.defaultDurationSec] ?? 1.0;
+  if (ruleset === 'classic') {
+    const mult = ASSAY_RANK_SCALE_K.classicMultiplier?.[g] ?? 1.0;
+    return +(baseK * mult).toFixed(6);
+  }
+  return baseK;
 }
 
-export function computeAssayRankThresholds(cCommon, gridSize = 4, durationSec = SCORING.defaultDurationSec) {
+export function computeAssayRankThresholds(cCommon, gridSize = 4, durationSec = SCORING.defaultDurationSec, ruleset = 'quartz') {
+  const effectiveRuleset = ruleset === 'classic' ? 'classic' : 'quartz';
   const ceiling = Math.max(0, Number(cCommon) || 0);
-  const k = getAssayRankScaleK(gridSize, durationSec);
+  const k = getAssayRankScaleK(gridSize, durationSec, effectiveRuleset);
   const maxRatio = ASSAY_RANK_SCALE_K.maxCeilingRatio;
   const topRatio = ASSAY_RANKS.length > 0 ? ASSAY_RANKS[ASSAY_RANKS.length - 1].ratio : 0;
   const clampedTop = topRatio > 0 && topRatio * k > maxRatio;
@@ -455,6 +462,7 @@ export function computeAssayRankThresholds(cCommon, gridSize = 4, durationSec = 
     cCommon: ceiling,
     gridSize,
     durationSec,
+    ruleset: effectiveRuleset,
     k,
     effectiveK,
     maxCeilingRatio: maxRatio,
@@ -462,9 +470,10 @@ export function computeAssayRankThresholds(cCommon, gridSize = 4, durationSec = 
   };
 }
 
-export function evaluateAssayRank(score, cCommon, gridSize = 4, durationSec = SCORING.defaultDurationSec) {
+export function evaluateAssayRank(score, cCommon, gridSize = 4, durationSec = SCORING.defaultDurationSec, ruleset = 'quartz') {
+  const effectiveRuleset = ruleset === 'classic' ? 'classic' : 'quartz';
   const numericScore = Math.max(0, Math.floor(Number(score) || 0));
-  const table = computeAssayRankThresholds(cCommon, gridSize, durationSec);
+  const table = computeAssayRankThresholds(cCommon, gridSize, durationSec, effectiveRuleset);
   const { thresholds, k, cCommon: ceiling } = table;
 
   let rankIndex = -1;
@@ -503,6 +512,7 @@ export function evaluateAssayRank(score, cCommon, gridSize = 4, durationSec = SC
     cCommon: ceiling,
     gridSize,
     durationSec,
+    ruleset: effectiveRuleset,
     k,
     thresholds,
     rankIndex,

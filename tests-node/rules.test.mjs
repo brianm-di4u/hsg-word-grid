@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { DAILY_DIG_CONFIG, GRID_CONFIGS, RIVAL_IDS, RIVALS, SCORING } from '../src/js/config.js';
+import { ASSAY_RANK_SCALE_K, DAILY_DIG_CONFIG, GRID_CONFIGS, RIVAL_IDS, RIVALS, SCORING } from '../src/js/config.js';
 import { loadDict } from '../src/js/dict.js';
 import {
   fnv1a32,
@@ -1665,3 +1665,109 @@ test('W7-B01 (W6-S3-02): 5x5 AI Rival fixed-skill bands stay <=60pp across Quart
   assert.ok(msgs.some((m) => /5x5 quartz skill=0\.25 vs boone/.test(m)), 'evaluateM4Gates catches 5x5 novice Boone >90%');
   assert.ok(msgs.some((m) => /5x5 classic skill=0\.75 non-monotonic/.test(m)), 'evaluateM4Gates catches 5x5 non-monotonic skill band');
 });
+
+test('W7-B01 (W6-S3-03): Pure Classic Assay Rank scaling restores 4x4 & 5x5 expert Crown parity without altering Glowing Quartz', async () => {
+  const dict = await getDict();
+  const cubes = getCubes();
+  const specData = JSON.parse(fs.readFileSync(path.join(root, 'data/specimens.json'), 'utf8'));
+  const specMap = buildSpecimenWordMap(specData);
+  const { simulateHumanClaims } = await import('../tools/calibrate-cubes.mjs');
+
+  // 1. Glowing Quartz thresholds remain 100% identical whether ruleset is omitted or 'quartz'
+  for (const gridSize of [4, 5]) {
+    for (const durationSec of [120, 180, 300]) {
+      const kDef = getAssayRankScaleK(gridSize, durationSec);
+      const kQ = getAssayRankScaleK(gridSize, durationSec, 'quartz');
+      const kC = getAssayRankScaleK(gridSize, durationSec, 'classic');
+      assert.equal(kDef, kQ, `${gridSize}x${gridSize} ${durationSec}s default k equals quartz k`);
+      assert.equal(kQ, ASSAY_RANK_SCALE_K[gridSize][durationSec], `${gridSize}x${gridSize} ${durationSec}s quartz k unchanged`);
+      const expectedClassicK = +(kQ * ASSAY_RANK_SCALE_K.classicMultiplier[gridSize]).toFixed(6);
+      assert.equal(kC, expectedClassicK, `${gridSize}x${gridSize} ${durationSec}s classic k uses classicMultiplier`);
+      assert.ok(kC < kQ, `${gridSize}x${gridSize} ${durationSec}s classic k < quartz k`);
+
+      const tDef = computeAssayRankThresholds(300, gridSize, durationSec);
+      const tQ = computeAssayRankThresholds(300, gridSize, durationSec, 'quartz');
+      const tC = computeAssayRankThresholds(300, gridSize, durationSec, 'classic');
+      assert.deepEqual(tDef.thresholds, tQ.thresholds, `${gridSize}x${gridSize} ${durationSec}s quartz thresholds unchanged`);
+      assert.equal(tQ.ruleset, 'quartz');
+      assert.equal(tC.ruleset, 'classic');
+      assert.ok(
+        tC.thresholds[5].points <= tQ.thresholds[5].points,
+        `${gridSize}x${gridSize} ${durationSec}s classic Crown <= quartz Crown on same C_common`,
+      );
+      for (let i = 0; i < tC.thresholds.length - 1; i++) {
+        assert.ok(
+          tC.thresholds[i].effectiveRatio < tC.thresholds[i + 1].effectiveRatio,
+          `${gridSize}x${gridSize} ${durationSec}s classic thresholds strictly ascending`,
+        );
+      }
+      assert.ok(tC.thresholds[5].effectiveRatio <= ASSAY_RANK_SCALE_K.maxCeilingRatio);
+    }
+  }
+
+  // 2. settleRivalMatch forwards Pure Classic ruleset into playerAssayRank
+  const rBoard = generateBoard(dict, cubes, { gridSize: 5, seed: 'w6-s3-03-rival-classic', ruleset: 'classic', specimens: specMap });
+  const rPlan = precommitRivalPlan(rBoard, 'boone', { durationSec: 180, ruleset: 'classic', specimenMap: specMap });
+  const rClaims = simulateHumanClaims(rBoard, specMap, 1, 180, { ruleset: 'classic', fixedSkill: 0.9 });
+  const settled = settleRivalMatch(rClaims, rPlan, {
+    board: rBoard,
+    gridSize: 5,
+    durationSec: 180,
+    ruleset: 'classic',
+    specimenMap: specMap,
+  });
+  assert.equal(settled.playerAssayRank.ruleset, 'classic', 'settleRivalMatch passes ruleset="classic" into playerAssayRank');
+  assert.equal(
+    settled.playerAssayRank.k,
+    getAssayRankScaleK(5, 180, 'classic'),
+    'settleRivalMatch playerAssayRank uses 5x5 Pure Classic scale k',
+  );
+
+  // 3. 100-board Pure Classic 180s benchmark across 4x4 & 5x5 for skill=0.25, 0.50, and 0.90
+  for (const gridSize of [4, 5]) {
+    let s25High = 0;
+    let s50CathPlus = 0;
+    let s90Crown = 0;
+    const BOARDS = 100;
+    for (let i = 1; i <= BOARDS; i++) {
+      const board = generateBoard(dict, cubes, {
+        gridSize,
+        seed: `w6-s3-03-classic-${gridSize}x${gridSize}-${i}`,
+        ruleset: 'classic',
+        specimens: specMap,
+      });
+      const cc = computeCCommon(board, { gridSize, ruleset: 'classic' }).cCommon;
+
+      const c25 = simulateHumanClaims(board, specMap, i, 180, { ruleset: 'classic', fixedSkill: 0.25 });
+      const sc25 = scoreClaimedWords(c25, board, { gridSize, ruleset: 'classic', specimenMap: specMap });
+      const rk25 = evaluateAssayRank(sc25.totalPoints, cc, gridSize, 180, 'classic');
+      if (rk25.rankIndex >= 4) s25High++;
+
+      const c50 = simulateHumanClaims(board, specMap, i, 180, { ruleset: 'classic', fixedSkill: 0.5 });
+      const sc50 = scoreClaimedWords(c50, board, { gridSize, ruleset: 'classic', specimenMap: specMap });
+      const rk50 = evaluateAssayRank(sc50.totalPoints, cc, gridSize, 180, 'classic');
+      if (rk50.rankIndex >= 3) s50CathPlus++;
+
+      const c90 = simulateHumanClaims(board, specMap, i, 180, { ruleset: 'classic', fixedSkill: 0.9 });
+      const sc90 = scoreClaimedWords(c90, board, { gridSize, ruleset: 'classic', specimenMap: specMap });
+      const rk90 = evaluateAssayRank(sc90.totalPoints, cc, gridSize, 180, 'classic');
+      if (rk90.isCrown) s90Crown++;
+    }
+    const crownRate = s90Crown / BOARDS;
+    const noviceHighRate = s25High / BOARDS;
+    const midCathRate = s50CathPlus / BOARDS;
+    assert.ok(
+      crownRate >= 0.35 && crownRate <= 0.8,
+      `${gridSize}x${gridSize} Pure Classic 180s skill=0.90 Crown rate ${(crownRate * 100).toFixed(1)}% in [35%, 80%]`,
+    );
+    assert.ok(
+      noviceHighRate <= 0.05,
+      `${gridSize}x${gridSize} Pure Classic 180s skill=0.25 Motherlode/Crown rate ${(noviceHighRate * 100).toFixed(1)}% <= 5%`,
+    );
+    assert.ok(
+      midCathRate >= 0.3,
+      `${gridSize}x${gridSize} Pure Classic 180s skill=0.50 Cathedral+ rate ${(midCathRate * 100).toFixed(1)}% >= 30%`,
+    );
+  }
+});
+

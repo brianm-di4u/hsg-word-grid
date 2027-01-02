@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { CLOCK_MODES, createVirtualClock } from '../src/js/clock.js';
 import { loadDict } from '../src/js/dict.js';
 import { createGameController } from '../src/js/main.js';
+import { computeAssayRankThresholds } from '../src/js/scoring.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DICT_B64 = fs.readFileSync(path.join(ROOT, 'data/dict.b64.txt'), 'utf8').trim();
@@ -300,7 +301,7 @@ test('W1-S3-03: Sufficient single-word closer distinguishes closing the gap; Cla
   ctrl.hooks.act('setForcedBoard', { faces: BATH_FACES, veinIndices: [1, 10], mode: 'solo', ruleset: 'classic', durationSec: 180 });
   // Compute Pebble threshold & claim enough words to be within 6 pts of Pebble
   const cC = ctrl.hooks.getState().cCommon;
-  const pebble = Math.max(1, Math.round(cC * 0.1));
+  const pebble = computeAssayRankThresholds(cC, 4, 180, 'classic').thresholds[0].points;
   const claimable = ['BATH', 'BARE', 'BEAR', 'BATE', 'BATHS', 'EARN', 'EARS', 'ERAS', 'HARE', 'HATE', 'HEAR', 'HEAT', 'NEAR', 'NEAT', 'PARE', 'PART', 'PEAR', 'PEAT', 'RAPE', 'RATE', 'REAP', 'TAPE', 'TARE', 'TEAR', 'TRAP'];
   for (const w of claimable) {
     if (pebble - ctrl.hooks.getState().score <= 4) break;

@@ -30,7 +30,7 @@ async function waitReady(page) {
 
 export const tests = [
   {
-    name: 'W1-S3-02 daily-rule-latch: S06 draft toggle commits Classic atomically on 2026-12-12 with Pebble=20, reload lock & zero leaks',
+    name: 'W1-S3-02 daily-rule-latch: S06 draft toggle commits Classic atomically on 2026-12-12 with Pebble=18, reload lock & zero leaks',
     url: 'index.html?quality=25d',
     viewports: ['desktop', 'mobile'],
     async run(t) {
@@ -73,7 +73,7 @@ export const tests = [
       t.expect(/Pure Classic/i.test(afterToggle.noticeText), `Notice updates to Pure Classic ("${afterToggle.noticeText}")`);
       t.equal(afterToggle.saved, null, 'Toggling S06 does not consume Daily date');
 
-      // 3. Click Shake & Open Sluice -> commits Classic atomically (cCommon=204, Pebble=20)
+      // 3. Click Shake & Open Sluice -> commits Classic atomically (cCommon=204, W6-S3-03 Classic 0.88x Pebble=18)
       await t.page.click('#btn-s06-latch');
       await t.page.waitForFunction(() => __game.getState().screen === 'S07_ACTIVE_PLAY');
       await t.page.evaluate(() => { for (let i = 0; i < 6; i++) __game.step(200); });
@@ -86,7 +86,7 @@ export const tests = [
       }));
       t.equal(active.state.ruleset, 'classic', 'Committed ruleset is classic');
       t.equal(active.state.cCommon, 204, 'Committed Classic cCommon is 204');
-      t.equal(active.rankDelta, '+20 to Pebble', 'Classic Pebble threshold is 20');
+      t.equal(active.rankDelta, '+18 to Pebble', 'Classic Pebble threshold is 18 (round(204*0.10*0.88))');
       t.equal(active.veinAria, 0, 'Classic ARIA cells expose zero vein badges');
 
       // 4. Submit PHAROSES (16) and ARISEN (7 -> 23, Pebble)
@@ -98,7 +98,7 @@ export const tests = [
         rankDelta: document.getElementById('hud-rank-delta').textContent.trim(),
       }));
       t.equal(afterPh.score, 16, 'PHAROSES scores 16 in Classic');
-      t.equal(afterPh.rankDelta, '+4 to Pebble', '16 leaves 4 to Pebble');
+      t.equal(afterPh.rankDelta, '+2 to Pebble', '16 leaves 2 to Pebble');
 
       await t.page.evaluate(() => {
         __game.act('typeWord', { word: 'ARISEN', submit: true });

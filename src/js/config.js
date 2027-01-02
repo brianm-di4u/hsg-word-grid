@@ -497,6 +497,7 @@ export const ASSAY_RANKS = deepFreeze([
 export const ASSAY_RANK_SCALE_K = deepFreeze({
   4: { 120: 0.72, 180: 1.0, 300: 1.3 },
   5: { 120: 0.52, 180: 0.72, 300: 0.94 },
+  classicMultiplier: { 4: 0.88, 5: 0.86 }, // W6-S3-03: Pure Classic 1x linear-scoring parity
   maxCeilingRatio: 0.95, // clamped <= 0.95 * C_common (ERR-09)
 });
 

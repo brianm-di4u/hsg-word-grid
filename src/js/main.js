@@ -2216,7 +2216,7 @@ export function createGameController(opts = {}) {
     if (R.mode === 'relaxed' && shouldClearRelaxedGlint(R.glintCube, path)) {
       R.glintCube = -1; R.glintLen = 0; renderer.setState({ glintCellIndex: -1 });
     }
-    R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, R.durationSec || SCORING.defaultDurationSec);
+    R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, R.durationSec || SCORING.defaultDurationSec, R.ruleset);
     const nextRankIdx = Number.isInteger(R.rankInfo?.rankIndex) ? R.rankInfo.rankIndex : -1;
     if (R.mode === 'relaxed') R.harvestInfo = computeRelaxedHarvest(R.claims, R.board.solved);
     if (!isRes && R.mode === 'daily' && !R.isPracticeDaily) {
@@ -2304,7 +2304,7 @@ export function createGameController(opts = {}) {
       prevChainVeinHits: 0, lastEscapementSec: -1, manualPaused: false,
       orientationMode: resolveCubeOrientationMode(storage.getState().settings.cubeOrientation || CUBE_ORIENTATION.defaultMode, { mode: prep.mode, rivalId: opt.rivalId || R.rivalId || 'boone' }),
     });
-    R.rankInfo = evaluateAssayRank(0, R.cCommon, R.gridSize, R.durationSec || SCORING.defaultDurationSec);
+    R.rankInfo = evaluateAssayRank(0, R.cCommon, R.gridSize, R.durationSec || SCORING.defaultDurationSec, R.ruleset);
     if (R.mode === 'rival') {
       R.rivalPlan = precommitRivalPlan(R.board, R.rivalId, {
         gridSize: R.gridSize, durationSec: R.durationSec, ruleset: R.ruleset, boardSeed: R.board.baseSeed, specimenMap: specMap,
@@ -3092,7 +3092,7 @@ export function createGameController(opts = {}) {
       dict,
       specimenMap: specMap,
     });
-    const rk = evaluateAssayRank(rec.totalPoints, computeCCommon(sb.solved, { gridSize: sb.gridSize, ruleset: targetCp.ruleset }).cCommon, sb.gridSize, DAILY_DIG_CONFIG.durationSec);
+    const rk = evaluateAssayRank(rec.totalPoints, computeCCommon(sb.solved, { gridSize: sb.gridSize, ruleset: targetCp.ruleset }).cCommon, sb.gridSize, DAILY_DIG_CONFIG.durationSec, targetCp.ruleset);
     const receipt = storage.completeDailyRun({
       stale: targetCp,
       startDate: targetCp.startDate,
@@ -3143,7 +3143,7 @@ export function createGameController(opts = {}) {
       R.rankInfo = R.rivalSettlement.playerAssayRank;
       storage.recordRivalMatch({ rivalId: R.rivalId, outcome: R.rivalSettlement.outcome, margin: R.rivalSettlement.netMargin });
     } else if (R.mode === 'daily') {
-      R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, DAILY_DIG_CONFIG.durationSec);
+      R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, DAILY_DIG_CONFIG.durationSec, R.ruleset);
       const res = R.isPracticeDaily
         ? { savedAsOfficial: false, practiceUnranked: true, bucket: null, streak: storage.getState().dailyStreak, persisted: false }
         : storage.completeDailyRun({ startDate: R.dailyDate, ruleset: R.ruleset, score: R.score, rank: R.rankInfo.currentRank?.id || null, words: R.claims.length, specimensFound: R.awardedSpec.size, isPractice: false, verificationUncertain: Boolean(R.verificationUncertain) });
@@ -3188,11 +3188,11 @@ export function createGameController(opts = {}) {
       };
     } else if (R.mode === 'relaxed') {
       R.harvestInfo = computeRelaxedHarvest(R.claims, R.board.solved);
-      R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, SCORING.defaultDurationSec);
+      R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, SCORING.defaultDurationSec, R.ruleset);
       storage.recordRelaxedTray({ harvestPct: R.harvestInfo.pct });
       if (st.canPersist) bestNote = `Relaxed Study · ${R.harvestInfo.pct}% Everyday Harvest`;
     } else {
-      R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, R.durationSec);
+      R.rankInfo = evaluateAssayRank(R.score, R.cCommon, R.gridSize, R.durationSec, R.ruleset);
       const run = R.run;
       const params = { gridSize: R.gridSize, durationSec: R.durationSec, ruleset: R.ruleset, score: R.score, rank: R.rankInfo.currentRank?.id || null, wordCount: R.claims.length };
       const note = `New Personal Best for ${R.gridSize}×${R.gridSize} · ${Math.round(R.durationSec / 60)}m!`;

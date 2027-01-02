@@ -242,13 +242,13 @@ test('W1-S3-02: S06 keeps draft rule isolated until latch, surfaces shared-shot 
   ctrl.ui.toggleS06Classic();
   assert.equal(ctrl.ui.getS06State().ruleset, 'classic');
 
-  // Open sluice -> commits Classic atomically (cCommon=204, Pebble=20, PHAROSES+ARISEN=23 -> Pebble)
+  // Open sluice -> commits Classic atomically (cCommon=204, W6-S3-03 Classic 0.88x Pebble=18, PHAROSES+ARISEN=23 -> Pebble)
   ctrl.hooks.act('openSluice', { skipVeil: true });
   const active = ctrl.hooks.getState();
   assert.equal(active.screen, 'S07_ACTIVE_PLAY');
   assert.equal(active.ruleset, 'classic');
   assert.equal(active.cCommon, 204, '2026-12-12 Classic cCommon === 204');
-  assert.equal(doc.getElementById('hud-rank-delta').textContent, '+20 to Pebble', 'Classic Pebble threshold is 20');
+  assert.equal(doc.getElementById('hud-rank-delta').textContent, '+18 to Pebble', 'Classic Pebble threshold is 18 (round(204*0.10*0.88))');
   const ariaCells = doc.getElementById('aria-grid-mount').querySelectorAll('[role="gridcell"]');
   assert.equal(ariaCells.length, 16);
   assert.equal(ariaCells.some((c) => /vein|2x|3x/i.test(c.getAttribute('aria-label') || '')), false, 'Classic ARIA cells have zero vein badges');
@@ -256,7 +256,7 @@ test('W1-S3-02: S06 keeps draft rule isolated until latch, surfaces shared-shot 
   const ph = ctrl.hooks.act('typeWord', { word: 'PHAROSES', submit: true });
   assert.equal(ph.word, 'PHAROSES');
   assert.equal(ctrl.hooks.getState().score, 16, 'PHAROSES scores 16 in Classic');
-  assert.equal(doc.getElementById('hud-rank-delta').textContent, '+4 to Pebble', '16 leaves 4 to Pebble');
+  assert.equal(doc.getElementById('hud-rank-delta').textContent, '+2 to Pebble', '16 leaves 2 to Pebble');
 
   const ar = ctrl.hooks.act('typeWord', { word: 'ARISEN', submit: true });
   assert.equal(ar.word, 'ARISEN');

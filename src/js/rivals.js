@@ -635,7 +635,7 @@ export function settleRivalMatch(playerClaims, rivalPlan, opts = {}) {
       : solved
         ? computeCCommon(solved, { gridSize, ruleset }).cCommon
         : rivalPlan.cCommon ?? 0;
-  const playerAssayRank = evaluateAssayRank(playerGrossScore, cCommonVal, gridSize, durationSec);
+  const playerAssayRank = evaluateAssayRank(playerGrossScore, cCommonVal, gridSize, durationSec, ruleset);
 
   // ERR-01: Dynamic Beat 1B strike-through stride <= 800ms
   const beat1BStrideMs = computeBeat1BStrideMs(contestedWords.length);
