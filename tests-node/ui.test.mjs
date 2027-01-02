@@ -38,6 +38,7 @@ import {
   formatTracePreviewModel,
   requiresPauseConfirm,
   resolveInitialAssayScreen,
+  syncOverflowScrollCue,
 } from '../src/js/ui.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1576,4 +1577,41 @@ test('W6-S5-03: focusin scroll-reveal covers all scrollable modal sheets and #pa
   }
   ui.destroy();
 });
+
+test('W7-B03 (W6-S2-04 / CD-WF6-33): #assay-summary-scroll-cue sits outside #assay-summary in dedicated non-overlapping .scroll-cue-strip with reusable syncOverflowScrollCue()', () => {
+  const sumStart = HTML.indexOf('<div id="assay-summary"');
+  const cueIdx = HTML.indexOf('<div id="assay-summary-scroll-cue"');
+  const actStart = HTML.indexOf('<div id="assay-s10-actions"');
+  assert.ok(sumStart > 0 && cueIdx > sumStart && actStart > cueIdx, '#assay-summary-scroll-cue sits between #assay-summary and #assay-s10-actions');
+  const betweenSumAndCue = HTML.slice(sumStart, cueIdx);
+  const openDivs = (betweenSumAndCue.match(/<div\b/g) || []).length;
+  const closeDivs = (betweenSumAndCue.match(/<\/div>/g) || []).length;
+  assert.equal(openDivs, closeDivs, '#assay-summary is closed before #assay-summary-scroll-cue (zero child overlap)');
+  assert.equal(/\.assay-summary__scroll-cue\{[^}]*margin:\s*-/.test(CSS), false, 'no negative margin on .assay-summary__scroll-cue');
+  assert.equal(/\.scroll-cue-strip\{[^}]*position:\s*sticky/.test(CSS), false, 'no position:sticky on .scroll-cue-strip');
+  assert.match(CSS, /\.scroll-cue-strip\{[^}]*min-height:24px/, 'dedicated slim 24px .scroll-cue-strip');
+
+  const doc = makeFakeDom();
+  const box = doc.makeNode('div', 'test-scroll-box');
+  const cue = doc.makeNode('div', 'test-scroll-cue');
+  cue.setAttribute('hidden', '');
+  box.clientHeight = 300;
+  box.scrollHeight = 520;
+  box.scrollTop = 0;
+
+  assert.equal(syncOverflowScrollCue(box, cue, { active: true }), true);
+  assert.equal(cue.hasAttribute('hidden'), false, 'cue visible when overflowing');
+  assert.equal(box.getAttribute('data-scroll-more'), 'true');
+
+  box.scrollTop = 218;
+  assert.equal(syncOverflowScrollCue(box, cue, { active: true }), false);
+  assert.equal(cue.hasAttribute('hidden'), true, 'cue hides at scroll bottom');
+  assert.equal(box.getAttribute('data-scroll-more'), 'false');
+
+  box.scrollTop = 0;
+  assert.equal(syncOverflowScrollCue(box, cue, { active: false }), false);
+  assert.equal(cue.hasAttribute('hidden'), true, 'cue hides when panel is inactive');
+  assert.equal(box.getAttribute('data-scroll-more'), null, 'data-scroll-more cleared when inactive');
+});
+
 

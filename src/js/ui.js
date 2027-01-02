@@ -342,6 +342,23 @@ function makeDom(doc) {
   return { $, hide, txt, atr, cls, mk };
 }
 
+export function syncOverflowScrollCue(scrollEl, cueEl, { active = true, thresholdPx = 4 } = {}) {
+  if (!scrollEl || !cueEl) return false;
+  const hiddenByDom = Boolean(scrollEl.hasAttribute?.('hidden') || scrollEl.closest?.('[hidden]'));
+  if (!active || hiddenByDom) {
+    cueEl.setAttribute('hidden', '');
+    scrollEl.removeAttribute?.('data-scroll-more');
+    return false;
+  }
+  const overflow = (scrollEl.scrollHeight || 0) - (scrollEl.clientHeight || 0);
+  const remaining = overflow - (scrollEl.scrollTop || 0);
+  const hasMore = overflow > thresholdPx && remaining > thresholdPx;
+  if (hasMore) cueEl.removeAttribute('hidden');
+  else cueEl.setAttribute('hidden', '');
+  scrollEl.setAttribute?.('data-scroll-more', hasMore ? 'true' : 'false');
+  return hasMore;
+}
+
 export function createLayoutHudController(o = {}) {
   const doc = o.document || (typeof document !== 'undefined' ? document : null);
   const win = o.window || (typeof window !== 'undefined' ? window : null);
@@ -521,20 +538,9 @@ export function createLayoutHudController(o = {}) {
   }
 
   function syncAssaySummaryScrollCue() {
-    const sm = $('assay-summary');
-    const cue = $('assay-summary-scroll-cue');
-    if (!sm || !cue) return false;
-    if (sm.hasAttribute('hidden')) {
-      hide('assay-summary-scroll-cue', true);
-      sm.removeAttribute('data-scroll-more');
-      return false;
-    }
-    const overflow = (sm.scrollHeight || 0) - (sm.clientHeight || 0);
-    const remaining = overflow - (sm.scrollTop || 0);
-    const hasMore = overflow > 4 && remaining > 4;
-    hide('assay-summary-scroll-cue', !hasMore);
-    sm.setAttribute('data-scroll-more', hasMore ? 'true' : 'false');
-    return hasMore;
+    return syncOverflowScrollCue($('assay-summary'), $('assay-summary-scroll-cue'), {
+      active: cur === S.S10_ASSAY_BEAT1_2_SUMMARY,
+    });
   }
 
   function setScreen(n) {
