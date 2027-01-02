@@ -119,8 +119,8 @@ export const tests = [
       await page.evaluate(() => __game.act('skipTumble'));
       await t.waitFrames(2);
       const c1 = await measureCue(page);
-      t.expect(t.viewport === 'desktop' ? /Drag 3\+ letters and lift/i.test(c1.text) : /Swipe 3\+ letters and lift/i.test(c1.text),
-        `[${t.viewport}] First cue names method, min & finish ("${c1.text}")`);
+      t.expect(t.viewport === 'desktop' ? /Drag or type 3\+ letters/i.test(c1.text) : /Swipe 3\+ letters and lift/i.test(c1.text),
+        `[${t.viewport}] First cue names modality & min length ("${c1.text}")`);
       t.equal(c1.clippedX, false, `[${t.viewport}] First cue zero horizontal clip`);
       t.equal(c1.clippedY, false, `[${t.viewport}] First cue zero vertical clip`);
       t.expect(c1.btnH >= 44, `[${t.viewport}] Trace preview target >= 44px (${c1.btnH})`);

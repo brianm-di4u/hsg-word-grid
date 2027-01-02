@@ -141,7 +141,7 @@ export function formatAdaptiveOnboardingCue(g = 4, inp = 'hybrid', tapOnly = fal
   if (inp === 'keyboard') return `Type ${m}+ letters, press Enter`;
   if (tapOnly) return `Tap ${m}+ letters, tap last again`;
   if (inp === 'touch') return `Swipe ${m}+ letters and lift`;
-  return `Drag ${m}+ letters and lift`;
+  return `Drag or type ${m}+ letters`;
 }
 
 export function formatRejectionCopy(r, g = 4, letter = '') {

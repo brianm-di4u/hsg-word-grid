@@ -191,10 +191,10 @@ test('W1-S5-11: formatAdaptiveOnboardingCue gives concise modality-specific meth
   const kb4 = formatAdaptiveOnboardingCue(4, 'keyboard', false);
   const kb5 = formatAdaptiveOnboardingCue(5, 'keyboard', true);
 
-  // Every cue specifies minimum letters AND finish action, staying compact <= 34 chars
-  for (const [label, cue, minRe, finishRe] of [
-    ['drag4', drag4, /3\+/, /lift/i],
-    ['drag5', drag5, /4\+/, /lift/i],
+  // Every cue specifies minimum letters AND modality action, staying compact <= 34 chars (W6-S2-04 hybrid adds typing)
+  for (const [label, cue, minRe, actionRe] of [
+    ['drag4', drag4, /3\+/, /\bdrag\b.*\btype\b/i],
+    ['drag5', drag5, /4\+/, /\bdrag\b.*\btype\b/i],
     ['touch4', touch4, /3\+/, /lift/i],
     ['touch5', touch5, /4\+/, /lift/i],
     ['tap4', tap4, /3\+/, /tap.*last|again|preview/i],
@@ -203,9 +203,11 @@ test('W1-S5-11: formatAdaptiveOnboardingCue gives concise modality-specific meth
     ['kb5', kb5, /4\+/, /Enter/i],
   ]) {
     assert.match(cue, minRe, `${label} names min length ("${cue}")`);
-    assert.match(cue, finishRe, `${label} names finish action ("${cue}")`);
+    assert.match(cue, actionRe, `${label} names modality action ("${cue}")`);
     assert.ok(cue.length <= 34, `${label} stays compact for 320px/130% ("${cue}", len=${cue.length})`);
   }
+  assert.equal(drag4, 'Drag or type 3+ letters', '4x4 hybrid cue names drag and typing');
+  assert.equal(drag5, 'Drag or type 4+ letters', '5x5 hybrid cue scales to 4+ letters');
 
   // Touch uses swipe; Tap-Only omits drag/swipe; Keyboard omits drag/swipe
   assert.match(touch4, /swipe/i, `touch cue uses swipe ("${touch4}")`);
@@ -290,7 +292,7 @@ test('W1-S5-11: launch modality propagates to first preview, Tap-Only adapts liv
     env.doc.dispatchEvent({ type: 'pointerdown', pointerType: 'mouse' });
     env.byId.get('btn-quick-dig').click({ pointerType: 'mouse' });
     const dragCue = env.byId.get('trace-text').textContent;
-    assert.match(dragCue, /Drag 3\+ letters and lift/i, `Mouse launch shows Drag 3+ lift cue (got "${dragCue}")`);
+    assert.match(dragCue, /Drag or type 3\+ letters/i, `Mouse launch shows Drag or type 3+ letters cue (got "${dragCue}")`);
     // Advance 1s, press ArrowRight on grid, advance past 4s idle window -> ghost must NOT activate
     ctrl.hooks.step(1000);
     env.doc.dispatchEvent({ type: 'keydown', key: 'ArrowRight' });

@@ -192,7 +192,7 @@ export const tests = [
             overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
           };
         });
-        t.expect(/Drag 3\+ letters and lift|Swipe 3\+ letters and lift/i.test(cue.text), `${label}: fresh Quick Dig teaches finish before commitment ("${cue.text}")`);
+        t.expect(/Drag or type 3\+ letters|Swipe 3\+ letters and lift/i.test(cue.text), `${label}: fresh Quick Dig teaches modality before commitment ("${cue.text}")`);
         t.equal([cue.clippedX, cue.clippedY, cue.overflowX], [false, false, false], `${label}: onboarding cue unclipped with 0px page overflow`);
       }
 

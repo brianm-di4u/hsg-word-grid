@@ -49,13 +49,15 @@ export const tests = [
       t.page.setDefaultTimeout(8000);
       await waitReady(t.page);
 
-      // 1. Real mouse launch on desktop -> Drag 3+ letters and lift; real touch launch -> Swipe 3+ letters and lift
+      // 1. Real mouse launch on desktop -> Drag or type 3+ letters (W6-S2-04); real touch launch -> Swipe 3+ letters and lift
       if (t.viewport === 'desktop') {
         await t.page.click('#btn-quick-dig');
         await t.page.waitForFunction(() => __game.getState().screen === 'S07_ACTIVE_PLAY');
         await t.page.evaluate(() => { for (let i = 0; i < 6; i++) __game.step(200); });
         const mouseFit = await measurePreviewFit(t.page);
-        t.expect(/Drag 3\+ letters and lift/i.test(mouseFit.text), `[${t.viewport}] mouse launch cue ("${mouseFit.text}")`);
+        t.expect(/Drag or type 3\+ letters/i.test(mouseFit.text), `[${t.viewport}] mouse launch cue ("${mouseFit.text}")`);
+        t.equal(mouseFit.clippedX, false, `[${t.viewport}] mouse launch cue zero horizontal clip`);
+        t.equal(mouseFit.clippedY, false, `[${t.viewport}] mouse launch cue zero vertical clip`);
         await t.page.evaluate(() => __game.act('returnToTitle'));
         await t.page.waitForFunction(() => __game.getState().screen === 'S02_TITLE_BENCH');
         await t.page.evaluate(() => {
