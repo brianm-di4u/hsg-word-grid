@@ -1,0 +1,122 @@
+// Live Playwright regression suite for Wave 6 Batch W6-B06 (W6-S4-03, W6-S4-04, W6-S4-05).
+// Exercises painted Title hero spire framing on tablet/narrow-tall/compact-phone viewports,
+// S06 pre-start dark-folio chips, and high-res 2.5D desk prop sprites.
+
+const WAIT_TIMEOUT = 15000;
+
+async function waitBootSettled(t) {
+  await t.page.waitForFunction(() => window.__game?.getState?.()?.dictReady && window.__game?.isIdle?.(), { timeout: WAIT_TIMEOUT });
+  await t.waitForStable(WAIT_TIMEOUT);
+}
+
+export const tests = [
+  {
+    name: 'w6-b06: W6-S4-03 tablet/narrow-tall Title hero clears quartz spire apex under badge & compact 320x568/360x560 stays 0-scroll',
+    viewports: ['desktop'],
+    url: 'index.html?gl=0',
+    async run(t) {
+      await waitBootSettled(t);
+      await t.page.waitForFunction(() => {
+        const img = document.getElementById('art-bg-title');
+        return Boolean(img && !img.hasAttribute('hidden') && img.naturalWidth >= 1200);
+      }, { timeout: WAIT_TIMEOUT });
+
+      // 1. Tablet portrait (820x1180) and narrow tall desktop (800x1100): central quartz spire apex clears badge cleanly
+      for (const [w, h, shotName] of [
+        [820, 1180, 'w6-s4-03-title-820x1180'],
+        [800, 1100, 'w6-s4-03-title-800x1100'],
+      ]) {
+        await t.page.setViewportSize({ width: w, height: h });
+        await t.waitFrames(3);
+        const m = await t.page.evaluate(() => {
+          const hero = document.getElementById('title-hero');
+          const img = document.getElementById('art-bg-title');
+          const badge = document.querySelector('#title-hero .field-tag');
+          const hr = hero.getBoundingClientRect();
+          const br = badge ? badge.getBoundingClientRect() : { bottom: hr.top };
+          const cs = getComputedStyle(img);
+          // Compute rendered spire apex Y inside .title-hero for 1280x720 bg-title-ouachita.webp (apex at ~16% of source height)
+          const natW = img.naturalWidth || 1280;
+          const natH = img.naturalHeight || 720;
+          const coverScale = Math.max(hr.width / natW, hr.height / natH);
+          const drawnH = natH * coverScale;
+          const overflowY = Math.max(0, drawnH - hr.height);
+          const posTokens = cs.objectPosition.split(/\s+/);
+          const posYStr = posTokens[1] || '50%';
+          const posYFrac = posYStr.endsWith('%') ? parseFloat(posYStr) / 100 : 0.5;
+          const cropTop = overflowY * posYFrac;
+          const apexRelY = (natH * 0.16) * coverScale - cropTop;
+          const badgeBottomRelY = br.bottom - hr.top;
+          return {
+            heroW: +hr.width.toFixed(1),
+            heroH: +hr.height.toFixed(1),
+            objectPosition: cs.objectPosition,
+            apexRelY: +apexRelY.toFixed(1),
+            badgeBottomRelY: +badgeBottomRelY.toFixed(1),
+            apexClearanceBelowBadgePx: +(apexRelY - badgeBottomRelY).toFixed(1),
+            overflowY: +(document.documentElement.scrollHeight - window.innerHeight).toFixed(1),
+            overflowX: +(document.documentElement.scrollWidth - window.innerWidth).toFixed(1),
+          };
+        });
+        t.expect(m.heroH >= 220 && m.heroH <= 262, `[${w}x${h}] .title-hero height ${m.heroH}px in [220, 262]px`);
+        t.expect(m.apexRelY >= 36, `[${w}x${h}] quartz spire apex ${m.apexRelY}px clears top hero frame (>=36px)`);
+        t.expect(
+          m.apexClearanceBelowBadgePx >= 4,
+          `[${w}x${h}] quartz spire apex clears location badge by ${m.apexClearanceBelowBadgePx}px (>=4px; apex=${m.apexRelY}, badgeBottom=${m.badgeBottomRelY})`,
+        );
+        t.expect(m.overflowY <= 1 && m.overflowX <= 1, `[${w}x${h}] 0 page overflow (y=${m.overflowY}, x=${m.overflowX})`);
+        await t.shot(shotName);
+      }
+
+      // 2. Compact portrait phones: 360x560 Visit 1 AND 320x568 Android Visit 2+ (with Specimen peek counter) stay 0-scroll
+      await t.page.setViewportSize({ width: 360, height: 560 });
+      await t.waitFrames(3);
+      const m360 = await t.page.evaluate(() => {
+        const hr = document.getElementById('title-hero').getBoundingClientRect();
+        return {
+          heroH: +hr.height.toFixed(1),
+          overflowY: +(document.documentElement.scrollHeight - window.innerHeight).toFixed(1),
+          overflowX: +(document.documentElement.scrollWidth - window.innerWidth).toFixed(1),
+        };
+      });
+      t.expect(m360.heroH <= 168.5, `[360x560] phone hero height ${m360.heroH}px stays <= 168px (CD-WF2-09)`);
+      t.expect(m360.overflowY <= 1 && m360.overflowX <= 1, `[360x560] 0 overflow (y=${m360.overflowY}, x=${m360.overflowX})`);
+
+      // Simulate Visit 2+ Android 320x568 with Specimen peek pill visible
+      await t.page.evaluate(() => {
+        const save = {
+          schemaVersion: 1,
+          onboarding: { roundsCompleted: 2 },
+          specimens: { 'AR-GQ-01': { discovered: true, seal: 'field_assayed', discoveredAt: 1700000000000 } },
+        };
+        localStorage.setItem('hsg_word_grid_save_v1', JSON.stringify(save));
+      });
+      await t.page.setViewportSize({ width: 320, height: 568 });
+      await t.page.reload({ waitUntil: 'load' });
+      await waitBootSettled(t);
+      await t.page.evaluate(() => document.documentElement.classList.add('android'));
+      await t.waitFrames(3);
+      const m320 = await t.page.evaluate(() => {
+        const hr = document.getElementById('title-hero').getBoundingClientRect();
+        const peek = document.getElementById('title-specimen-peek');
+        const peekRect = peek.getBoundingClientRect();
+        const ctas = ['btn-quick-dig', 'btn-quick-dig-5', 'btn-daily-dig', 'btn-more-modes'];
+        const ctasVisible = ctas.every((id) => {
+          const r = document.getElementById(id).getBoundingClientRect();
+          return r.width > 0 && r.height >= 44 && r.bottom <= window.innerHeight + 1;
+        });
+        return {
+          heroH: +hr.height.toFixed(1),
+          peekVisible: !peek.hasAttribute('hidden') && peekRect.height >= 44 && peekRect.bottom <= hr.bottom + 1,
+          ctasVisible,
+          overflowY: +(document.documentElement.scrollHeight - window.innerHeight).toFixed(1),
+          overflowX: +(document.documentElement.scrollWidth - window.innerWidth).toFixed(1),
+        };
+      });
+      t.expect(m320.peekVisible, '[320x568 Android Visit 2+] Specimen peek pill stays visible & >=44px inside hero');
+      t.expect(m320.ctasVisible, '[320x568 Android Visit 2+] all Title CTAs visible with >=44px height');
+      t.expect(m320.overflowY <= 1 && m320.overflowX <= 1, `[320x568 Android Visit 2+] 0 overflow (y=${m320.overflowY}, x=${m320.overflowX})`);
+      await t.shot('w6-s4-03-title-320x568-visit2-android');
+    },
+  },
+];

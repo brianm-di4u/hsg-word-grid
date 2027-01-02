@@ -276,4 +276,5 @@ test('W2-S3-04: CSS guards measured wrapping .title-footer, reject wrapping, tra
   assert.match(CSS, /\.assay-word-list\{[^}]*scroll-padding:/, 'Assay word list defines scroll-padding for focus-ring visibility');
   assert.match(CSS, /@media\s*\(max-width:\s*359px\)\{[^}]*\.title-footer\{display:grid;/, 'W6-S2-05: narrow <360px Title footer uses balanced two-row 3+2 grid');
   assert.match(CSS, /@media\s*\(max-width:\s*359px\)\{[\s\S]*?#btn-nav-about\{grid-column:1\s*\/\s*3\}[\s\S]*?#btn-nav-howto\{grid-column:3\s*\/\s*4\}/, 'W6-S2-05: About and ? share row 2 so ? is never orphaned on 320px');
+  assert.match(CSS, /@media\s*\(min-width:\s*600px\)\s*and\s*\(max-width:\s*959px\)\s*and\s*\(min-height:\s*501px\)\{[\s\S]*?\.title-hero\{flex:0 1 256px;max-height:min\(32dvh,256px\)\}[\s\S]*?\.title-hero__img\{object-position:50% 10%\}/, 'W6-S4-03: tablet-portrait 600-959px breakpoint raises .title-hero and shifts object-position so quartz spire apex clears location badge');
 });
