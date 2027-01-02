@@ -3479,12 +3479,14 @@ export function createGameController(opts = {}) {
     if (!hint) return;
     const w = normalizeWord(wordOverride);
     const canFilter = canAssayCubeFilterNow();
+    hint.setAttribute('data-can-filter', canFilter ? '1' : '0');
     if (R.filterCube >= 0) {
       hint.setAttribute('hidden', '');
       return;
     }
     if (canFilter) {
-      hint.textContent = w
+      const compactCue = Boolean(win && (win.innerHeight <= 600 || (win.innerWidth <= 430 && win.innerHeight <= 760)));
+      hint.textContent = (w || compactCue)
         ? 'Tap any tray cube to filter words'
         : 'Tap any word to trace · Tap any tray cube to filter words';
       hint.removeAttribute('hidden');
@@ -3497,6 +3499,8 @@ export function createGameController(opts = {}) {
       hint.setAttribute('hidden', '');
     }
   }
+
+  let wcSpecCard = null;
 
   function renderAssayDefinition(word, opt = {}) {
     const card = $('assay-def-card');
@@ -3669,6 +3673,30 @@ export function createGameController(opts = {}) {
       } else {
         infEl.textContent = '';
         infEl.setAttribute('hidden', '');
+      }
+    }
+    const actWrap = $('wc-result-actions');
+    const noteBtn = $('btn-wc-spec-note');
+    const noteLbl = $('btn-wc-spec-note-label');
+    const specCardId = res.isSpecimen && res.word ? specMap?.get(res.word) : null;
+    const specCard = specCardId ? cardById.get(specCardId) : null;
+    const svSpec = storage.getState().specimens || {};
+    const sessionPreviews = getSessionSpecimenPreviews();
+    const specAccessible = Boolean(res.viable && specCard && (svSpec[specCard.id] || sessionPreviews?.[specCard.id]));
+    wcSpecCard = specAccessible ? specCard : null;
+    if (actWrap && noteBtn) {
+      if (specAccessible) {
+        noteBtn.setAttribute('data-card-id', specCard.id);
+        noteBtn.setAttribute('data-tray-id', specCard.trayId);
+        noteBtn.setAttribute('aria-label', `Open ${specCard.title} (${specCard.id}) Field Note in Specimen Case`);
+        const lblText = `Open Field Note in Case · ${specCard.title}`;
+        if (noteLbl) noteLbl.textContent = lblText;
+        else noteBtn.textContent = lblText;
+        actWrap.removeAttribute('hidden');
+      } else {
+        noteBtn.removeAttribute('data-card-id');
+        noteBtn.removeAttribute('data-tray-id');
+        actWrap.setAttribute('hidden', '');
       }
     }
     const ul = $('wc-result-senses');
@@ -4363,6 +4391,17 @@ export function createGameController(opts = {}) {
     navClick('btn-nav-about', () => ui.openAbout({}));
     on($('wc-form'), 'submit', (ev) => { ev.preventDefault?.(); uiClick('btn-wc-submit'); runWordCheck($('wc-input')?.value || ''); });
     on($('wc-input'), 'input', () => { const v = $('wc-input')?.value || ''; if (!v.trim()) runWordCheck(''); });
+    on($('btn-wc-spec-note'), 'click', () => {
+      if (!wcSpecCard) return;
+      uiClick('btn-wc-spec-note');
+      specimenUi.render({ trayId: wcSpecCard.trayId, expandCardId: wcSpecCard.id });
+      art.prefetchSpecimenVignettes();
+      ui.openSpecimenCase({
+        returnFocusId: 'btn-wc-spec-note',
+        initialFocusId: `spec-toggle-${wcSpecCard.id}`,
+        rotation: R.rotation,
+      });
+    });
     click('btn-s06-latch', (ev) => { noteMod(ev); openSluiceFromS06(); });
     navClick('btn-s06-back', () => returnToTitle());
     if ($('btn-trace-preview')) {

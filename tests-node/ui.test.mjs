@@ -1662,5 +1662,42 @@ test('W7-B03 (W6-S2-03 / CD-WF6-33): Mode Drawer, Settings & Pause Rail bind ded
   ui.destroy();
 });
 
+test('W7-B03 (W6-S2-01): Compact S11 keeps data-can-filter="1" cue visible and S13 Word Check exposes #btn-wc-spec-note with clean S04->S13->S11 return focus', () => {
+  assert.ok(HTML.includes('id="wc-result-actions"') && HTML.includes('id="btn-wc-spec-note"'), 'S13 Word Check mounts #wc-result-actions and #btn-wc-spec-note');
+  assert.match(CSS, /\.assay-hint-line:not\(\[data-can-filter="1"\]\)\{display:none\}/, 'compact CSS hides only non-filterable S11 hint');
+  assert.match(CSS, /\.assay-hint-line\[data-can-filter="1"\]\{[^}]*white-space:nowrap/, 'compact CSS keeps filterable S11 hint single-line');
+
+  const doc = makeFakeDom();
+  for (const id of [
+    'app', 'screen-title', 'screen-workbench', 'sheet-backdrop',
+    'assay-summary', 'assay-forensics', 'assay-s11-bar', 'assay-replay-bar', 'assay-word-list',
+    'btn-assay-wordcheck-mini', 'ftab-finds', 'assay-heading',
+    'sheet-wordcheck', 'wc-input', 'btn-wc-spec-note', 'btn-s13-close',
+    'sheet-specimens', 'btn-s04-back', 'btn-s04-back-label', 'spec-toggle-AR-GQ-01',
+  ]) doc.makeNode(id.startsWith('btn-') || id.startsWith('spec-toggle-') || id.startsWith('ftab-') ? 'button' : 'div', id);
+
+  const ui = createUiController({ document: doc });
+  ui.layoutHud.setScreen(SCREENS.S11_ASSAY_BEAT3_FORENSICS);
+  ui.openWordCheck({ returnFocusId: 'btn-assay-wordcheck-mini' });
+  assert.equal(ui.getScreen(), SCREENS.S13_WORD_CHECK);
+
+  ui.openSpecimenCase({ returnFocusId: 'btn-wc-spec-note', initialFocusId: 'spec-toggle-AR-GQ-01' });
+  assert.equal(ui.getScreen(), SCREENS.S04_SPECIMEN_CASE);
+  assert.equal(doc.getElementById('btn-s04-back-label').textContent, 'Back to Word Check');
+  assert.equal(doc.activeElement?.id, 'spec-toggle-AR-GQ-01');
+
+  // Closing S04 returns cleanly to S13 with focus on #btn-wc-spec-note
+  ui.focus.closeLayer('button');
+  assert.equal(ui.getScreen(), SCREENS.S13_WORD_CHECK);
+  assert.equal(doc.activeElement?.id, 'btn-wc-spec-note');
+
+  // Closing S13 returns cleanly to S11 with focus on #btn-assay-wordcheck-mini
+  ui.focus.closeLayer('button');
+  assert.equal(ui.getScreen(), SCREENS.S11_ASSAY_BEAT3_FORENSICS);
+  assert.equal(doc.activeElement?.id, 'btn-assay-wordcheck-mini');
+  ui.destroy();
+});
+
+
 
 

@@ -1388,19 +1388,34 @@ export function createUiController(o = {}) {
   }
 
   function openSpecimenCase(p = {}) {
-    const prev = layoutHud.getScreen(), fromA = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS, ls = $('assay-word-list'), sm = $('assay-summary');
+    const prev = layoutHud.getScreen();
+    const fromA = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS;
+    const fromWC = prev === S.S13_WORD_CHECK;
+    const ls = $('assay-word-list'), sm = $('assay-summary');
     if (fromA) ceremony.finishPresentation();
     const rot = Number.isInteger(p.rotation) ? p.rotation : snap.rotation;
-    spRet = fromA ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, assayShowAll: Boolean(snap.assayShowAll), scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, summaryScrollTop: sm ? sm.scrollTop || 0 : 0, rotation: rot } : { returnScreen: S.S02_TITLE_BENCH };
-    txt('btn-s04-back-label', fromA ? 'Back to Assay' : 'Back');
-    atr('btn-s04-back', 'aria-label', fromA ? 'Back to Assay — Close Specimen Case' : 'Back — Close Specimen Case');
+    spRet = fromA
+      ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, assayShowAll: Boolean(snap.assayShowAll), scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, summaryScrollTop: sm ? sm.scrollTop || 0 : 0, rotation: rot }
+      : fromWC
+        ? { returnScreen: S.S13_WORD_CHECK, wcRet: wcRet ? { ...wcRet } : { returnScreen: S.S02_TITLE_BENCH }, returnFocusId: p.returnFocusId || 'btn-wc-spec-note' }
+        : { returnScreen: S.S02_TITLE_BENCH };
+    txt('btn-s04-back-label', fromWC ? 'Back to Word Check' : fromA ? 'Back to Assay' : 'Back');
+    atr('btn-s04-back', 'aria-label', fromWC ? 'Back to Word Check — Close Specimen Case' : fromA ? 'Back to Assay — Close Specimen Case' : 'Back — Close Specimen Case');
     const activeId = doc?.activeElement?.id || null;
-    const retId = p.returnFocusId || (fromA ? (activeId || 'btn-assay-open-case') : 'btn-nav-specimens');
-    const fallbacks = fromA ? ['btn-assay-open-case', snap.selectedWord ? `assay-row-${snap.selectedWord}` : null, `ftab-${snap.forensicsTab}`, 'assay-heading'].filter(Boolean) : null;
+    const retId = p.returnFocusId || (fromWC ? 'btn-wc-spec-note' : fromA ? (activeId || 'btn-assay-open-case') : 'btn-nav-specimens');
+    const fallbacks = fromWC
+      ? ['btn-wc-spec-note', 'wc-input', 'btn-s13-close']
+      : fromA
+        ? ['btn-assay-open-case', snap.selectedWord ? `assay-row-${snap.selectedWord}` : null, `ftab-${snap.forensicsTab}`, 'assay-heading'].filter(Boolean)
+        : null;
     const initEl = (p.initialFocusId && $(p.initialFocusId)) || p.initialFocusEl || $('btn-s04-back');
-    openSheet(S.S04_SPECIMEN_CASE, 'sheet-specimens', p.returnFocusEl, retId, initEl, (r) => {
+    openSheet(S.S04_SPECIMEN_CASE, 'sheet-specimens', fromWC ? null : p.returnFocusEl, retId, initEl, (r) => {
       if (r === 'replaced') return;
       const s = spRet; spRet = null;
+      if (s?.returnScreen === S.S13_WORD_CHECK) {
+        openWordCheck({ restoreRet: s.wcRet, initialFocusId: s.returnFocusId || 'btn-wc-spec-note' });
+        return;
+      }
       if (s?.returnScreen) {
         layoutHud.setScreen(s.returnScreen);
         if (fromA) {
@@ -1444,30 +1459,37 @@ export function createUiController(o = {}) {
 
   function openWordCheck(p = {}) {
     const prev = layoutHud.getScreen();
-    const fromAssay = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS;
-    const fromPause = prev === S.S08_PAUSED_VEILED;
-    const fromPlay = prev === S.S07_ACTIVE_PLAY;
     const ls = $('assay-word-list'), sm = $('assay-summary');
-    const rot = Number.isInteger(p.rotation) ? p.rotation : snap.rotation;
-    wcRet = fromAssay
-      ? { returnScreen: prev, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, assayShowAll: Boolean(snap.assayShowAll), scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, summaryScrollTop: sm ? sm.scrollTop || 0 : 0, rotation: rot }
-      : fromPause
-        ? { returnScreen: S.S08_PAUSED_VEILED }
-        : fromPlay
-          ? { returnScreen: S.S07_ACTIVE_PLAY }
-          : { returnScreen: S.S02_TITLE_BENCH };
-    if (fromAssay) ceremony.finishPresentation();
-    const activeId = doc?.activeElement?.id || null;
-    const retId = p.returnFocusId || (fromAssay ? (activeId || 'btn-assay-wordcheck') : fromPause ? 'btn-pause-wordcheck' : fromPlay ? (activeId || 'btn-pause') : 'btn-nav-wordcheck');
+    let fromAssay = prev === S.S10_ASSAY_BEAT1_2_SUMMARY || prev === S.S11_ASSAY_BEAT3_FORENSICS;
+    if (p.restoreRet) {
+      wcRet = { ...p.restoreRet };
+      fromAssay = wcRet.returnScreen === S.S10_ASSAY_BEAT1_2_SUMMARY || wcRet.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS;
+    } else {
+      const fromPause = prev === S.S08_PAUSED_VEILED;
+      const fromPlay = prev === S.S07_ACTIVE_PLAY;
+      const rot = Number.isInteger(p.rotation) ? p.rotation : snap.rotation;
+      const activeId = doc?.activeElement?.id || null;
+      const retId = p.returnFocusId || (fromAssay ? (activeId || 'btn-assay-wordcheck') : fromPause ? 'btn-pause-wordcheck' : fromPlay ? (activeId || 'btn-pause') : 'btn-nav-wordcheck');
+      wcRet = fromAssay
+        ? { returnScreen: prev, returnFocusId: retId, forensicsTab: snap.forensicsTab, selectedWord: snap.selectedWord, assayShowAll: Boolean(snap.assayShowAll), scrollTop: ls ? ls.scrollTop || 0 : snap.scrollTop, summaryScrollTop: sm ? sm.scrollTop || 0 : 0, rotation: rot }
+        : fromPause
+          ? { returnScreen: S.S08_PAUSED_VEILED, returnFocusId: retId }
+          : fromPlay
+            ? { returnScreen: S.S07_ACTIVE_PLAY, returnFocusId: retId }
+            : { returnScreen: S.S02_TITLE_BENCH, returnFocusId: retId };
+      if (fromAssay) ceremony.finishPresentation();
+    }
+    const retId = wcRet.returnFocusId || (fromAssay ? 'btn-assay-wordcheck' : 'btn-nav-wordcheck');
     const fallbacks = fromAssay
       ? ['btn-assay-wordcheck', 'btn-assay-wordcheck-mini', snap.selectedWord ? `assay-row-${snap.selectedWord}` : null, `ftab-${snap.forensicsTab}`].filter(Boolean)
       : null;
-    openSheet(S.S13_WORD_CHECK, 'sheet-wordcheck', p.returnFocusEl, retId, $('wc-input') || $('btn-s13-close'), (r) => {
+    const initEl = (p.initialFocusId && $(p.initialFocusId)) || p.initialFocusEl || $('wc-input') || $('btn-s13-close');
+    openSheet(S.S13_WORD_CHECK, 'sheet-wordcheck', p.restoreRet ? null : p.returnFocusEl, retId, initEl, (r) => {
       if (r === 'replaced') return;
       const s = wcRet; wcRet = null;
       if (s?.returnScreen) {
         layoutHud.setScreen(s.returnScreen);
-        if (fromAssay) {
+        if (s.returnScreen === S.S10_ASSAY_BEAT1_2_SUMMARY || s.returnScreen === S.S11_ASSAY_BEAT3_FORENSICS) {
           if (Number.isInteger(s.rotation)) snap.rotation = s.rotation;
           cb.onRestoreAssaySnapshot?.(s);
         }
