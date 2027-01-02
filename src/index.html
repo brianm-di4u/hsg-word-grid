@@ -227,6 +227,7 @@
 <ul class="rules-list"><li id="prule-trace">Trace 3+ connected letters in all 8 directions (Qu counts as 2 letters).</li><li id="prule-score">Glowing Quartz Veins double a word (◇ 2x); bridging both triples it (◇—◇ 3x).</li><li>Hot Springs Specimens add +5 flat points once per card and unlock permanently.</li><li>Rotate anytime with [ / ] or Alt+Arrows without breaking tap or typed chains.</li><li id="prule-orient">On rotated trays, engraved base-lines mark the bottom of ambiguous letters like M, W, N, and Z — switch to Aligned anytime in Options.</li></ul>
 </div>
 </div>
+<div id="pause-rail-scroll-cue" class="scroll-cue-strip" aria-hidden="true" hidden><span>↓ Scroll for more</span></div>
 <div id="assay-summary" class="assay-summary" data-view="S10_ASSAY_BEAT1_2_SUMMARY" hidden>
 <div class="assay-summary__head"><h2 id="assay-heading" class="assay-heading" tabindex="-1">Assay Summary</h2><span id="assay-mode-badge" class="ledger-badge">4×4 · 3m · Quartz</span></div>
 <div class="assay-score-card">
@@ -307,7 +308,7 @@
 <button id="mtab-relaxed" type="button" role="tab" aria-selected="false" data-mode-tab="relaxed" class="tab-btn" tabindex="-1">Relaxed</button>
 <button id="mtab-daily" type="button" role="tab" aria-selected="false" data-mode-tab="daily" class="tab-btn" tabindex="-1">Daily</button>
 </div>
-<div class="sheet__body">
+<div id="sheet-modes-body" class="sheet__body">
 <button id="btn-drawer-scores" type="button" class="btn btn--secondary btn--compact" aria-haspopup="dialog" hidden><span class="btn__surface">High Scores</span></button>
 <div id="s03-rival-section" class="setup-block">
 <div id="s03-rival-list" class="rival-grid" role="radiogroup" aria-label="Choose Ouachita AI Rival"></div>
@@ -345,6 +346,7 @@
 <p id="s03-orient-hint" class="setup-hint">Auto: Aligned (upright letters) vs Caleb</p>
 </div>
 </div>
+<div id="sheet-modes-scroll-cue" class="scroll-cue-strip" aria-hidden="true" hidden><span>↓ Scroll for more</span></div>
 <footer class="sheet__foot"><button id="btn-s03-launch" type="button" class="btn btn--primary btn--hero"><span class="btn__surface"><span id="btn-s03-launch-label">Shake &amp; Open Sluice</span></span></button></footer>
 </section>
 <section id="sheet-specimens" class="sheet sheet--cabinet" data-view="S04_SPECIMEN_CASE" role="dialog" aria-modal="true" aria-labelledby="s04-title" hidden>
@@ -377,7 +379,7 @@
 <button id="rtab-howto" type="button" role="tab" aria-selected="false" aria-controls="rpanel-howto" data-stab="howto" class="tab-btn" tabindex="-1">How to Play</button>
 <button id="rtab-settings" type="button" role="tab" aria-selected="true" aria-controls="rpanel-settings" data-stab="settings" class="tab-btn">Settings &amp; Comfort</button>
 </div>
-<div class="sheet__body">
+<div id="sheet-settings-body" class="sheet__body">
 <div id="rpanel-howto" class="tab-panel" role="tabpanel" aria-labelledby="rtab-howto" hidden>
 <div class="howto-grid">
 <div class="howto-card"><h3>Pan &amp; Trace</h3><p>Swipe, tap cube-by-cube, or type connected letters in any of 8 directions. On rotated trays, engraved base-lines mark the bottom of letters like M, W, N, and Z. Step back to peel, tap the head or Trace Preview to claim, and rotate anytime without losing tap or typed chains. In Assay Forensics, tap any tray cube to filter words using that letter.</p></div>
@@ -415,6 +417,7 @@
 </div>
 </div>
 </div>
+<div id="sheet-settings-scroll-cue" class="scroll-cue-strip" aria-hidden="true" hidden><span>↓ Scroll for more</span></div>
 </section>
 <section id="sheet-about" class="sheet sheet--folio" data-view="S12_ABOUT_PROVENANCE" role="dialog" aria-modal="true" aria-labelledby="s12-title" hidden>
 <header class="sheet__head">

@@ -533,7 +533,7 @@ export function createLayoutHudController(o = {}) {
     if (a) { a.setAttribute('data-vp-class', lay.vpClass); a.style?.setProperty?.('--tray-size', `${lay.activeTrayPx}px`); a.style?.setProperty?.('--assay-tray-size', `${lay.assayTrayPx}px`); a.style?.setProperty?.('--pause-tray-size', `${lay.pauseTrayPx}px`); }
     if (a) a.setAttribute('data-compact-slot', String(lay.compactSlot4));
     if (previous !== lay.vpClass && WORKBENCH_SCREENS.includes(cur)) setScreen(cur);
-    else { syncNextDigDom(); syncAssaySummaryScrollCue(); }
+    else { syncNextDigDom(); syncAllOverflowScrollCues(); }
     return lay;
   }
 
@@ -541,6 +541,22 @@ export function createLayoutHudController(o = {}) {
     return syncOverflowScrollCue($('assay-summary'), $('assay-summary-scroll-cue'), {
       active: cur === S.S10_ASSAY_BEAT1_2_SUMMARY,
     });
+  }
+
+  function syncAllOverflowScrollCues() {
+    const assay = syncAssaySummaryScrollCue();
+    const modesBody = $('sheet-modes-body') || $('sheet-modes')?.querySelector?.('.sheet__body');
+    const modes = syncOverflowScrollCue(modesBody, $('sheet-modes-scroll-cue'), {
+      active: cur === S.S03_MODE_RIVAL_DRAWER,
+    });
+    const settingsBody = $('sheet-settings-body') || $('sheet-settings')?.querySelector?.('.sheet__body');
+    const settings = syncOverflowScrollCue(settingsBody, $('sheet-settings-scroll-cue'), {
+      active: cur === S.S05_RULES_AND_SETTINGS,
+    });
+    const pause = syncOverflowScrollCue($('pause-rail'), $('pause-rail-scroll-cue'), {
+      active: cur === S.S08_PAUSED_VEILED,
+    });
+    return { assay, modes, settings, pause };
   }
 
   function setScreen(n) {
@@ -577,7 +593,7 @@ export function createLayoutHudController(o = {}) {
     }
     if (!sh && n !== S.S10_ASSAY_BEAT1_2_SUMMARY && n !== S.S11_ASSAY_BEAT3_FORENSICS) nextDig = null;
     syncNextDigDom();
-    syncAssaySummaryScrollCue();
+    syncAllOverflowScrollCues();
     return cur;
   }
 
@@ -778,7 +794,7 @@ export function createLayoutHudController(o = {}) {
     getScreen: () => cur, getLayout: () => lay, getActiveDomAnims: () => anims,
     applyRootPreferences, applyViewportLayout, setScreen, updateTracePreview,
     updateHudSlots, pulseDuplicateWordFeedback, clearDuplicateEcho, pulseRankPromotion, pulseRivalPip, applyRivalPipPose,
-    settleMotionForReduction, updateAssayS11Bar, renderNextDig, syncAssaySummaryScrollCue, clearHudTimers, cancelPendingTraceBonus,
+    settleMotionForReduction, updateAssayS11Bar, renderNextDig, syncAssaySummaryScrollCue, syncAllOverflowScrollCues, clearHudTimers, cancelPendingTraceBonus,
   };
 }
 
@@ -996,8 +1012,8 @@ export function createUiController(o = {}) {
   const isRed = () => resolveEffectiveMotion(moPref, win) === 'reduced';
   const layoutHud = createLayoutHudController({ document: doc, window: win, clock: clk, isReducedMotion: isRed });
   const scheduleScrollCue = () => {
-    layoutHud.syncAssaySummaryScrollCue();
-    win?.requestAnimationFrame?.(() => layoutHud.syncAssaySummaryScrollCue());
+    layoutHud.syncAllOverflowScrollCues();
+    win?.requestAnimationFrame?.(() => layoutHud.syncAllOverflowScrollCues());
   };
   const focus = createFocusManager({ document: doc, clock: clk });
   const ceremony = createAssayCeremonyController({
@@ -1022,6 +1038,7 @@ export function createUiController(o = {}) {
       returnFocusEl: retEl || $(retId), returnFocusId: retId, fallbackIds, initialFocusEl: initEl,
       onClose: onClose || ((r) => { if (r !== 'replaced') layoutHud.setScreen(S.S02_TITLE_BENCH); }),
     });
+    scheduleScrollCue();
   };
   const syncS11 = (exp) => layoutHud.updateAssayS11Bar({ rank: snap.rank, score: snap.score, isPracticeDaily:snap.isPracticeDaily, summaryExpanded: exp, filterLetter: snap.filterLetter, filterCount: snap.filterCount, newerVersionBlocked: snap.newerVersionBlocked, statelessReadOnly: snap.statelessReadOnly });
 
@@ -1073,6 +1090,7 @@ export function createUiController(o = {}) {
     txt('s03-orient-hint', formatCubeOrientationHint(setup.cubeOrientation, { mode: t, rivalId: setup.rivalId }));
     txt('btn-s03-launch-label', t === 'rival' ? `Challenge ${formatRivalShortName(setup.rivalId)} · Open Sluice` : 'Shake & Open Sluice');
     if (t === 'rival') renderRivalTag(setup.rivalId, recs);
+    scheduleScrollCue();
   }
 
   function setCubeOrientationSetting(val, activeCtx = null) {
@@ -1206,6 +1224,7 @@ export function createUiController(o = {}) {
     }
     hide('pause-save-status', !statusMsg);
     txt('pause-save-status-text', statusMsg);
+    scheduleScrollCue();
     return statusMsg;
   }
 
@@ -1280,8 +1299,9 @@ export function createUiController(o = {}) {
       returnFocusEl: $(returnFocusId),
       returnFocusId,
       initialFocusEl: $('btn-pause-confirm-no'),
-      onDismiss: () => { hide('pause-inline-confirm', true); pendP = null; },
+      onDismiss: () => { hide('pause-inline-confirm', true); pendP = null; scheduleScrollCue(); },
     });
+    scheduleScrollCue();
     return { confirmed: false, prompted: true };
   }
 
@@ -1399,6 +1419,7 @@ export function createUiController(o = {}) {
     const k = t === 'howto' ? 'howto' : 'settings';
     focus.retireInlineConfirm({ tabId: `rtab-${k}` });
     setGrp('s05-tabs', 'data-stab', k); hide('rpanel-howto', k !== 'howto'); hide('rpanel-settings', k !== 'settings');
+    scheduleScrollCue();
   };
   function openSettings(p = {}) {
     const fromPlay = layoutHud.getScreen() === S.S07_ACTIVE_PLAY;
@@ -1509,6 +1530,9 @@ export function createUiController(o = {}) {
       });
     }
     on($('assay-summary'), 'scroll', () => layoutHud.syncAssaySummaryScrollCue());
+    on($('sheet-modes-body') || $('sheet-modes')?.querySelector?.('.sheet__body'), 'scroll', () => layoutHud.syncAllOverflowScrollCues());
+    on($('sheet-settings-body') || $('sheet-settings')?.querySelector?.('.sheet__body'), 'scroll', () => layoutHud.syncAllOverflowScrollCues());
+    on($('pause-rail'), 'scroll', () => layoutHud.syncAllOverflowScrollCues());
     for (const id of ['s03-mode-tabs', 's03-rival-list', 's03-grid-section', 's03-dur-section', 's03-orient-group', 'assay-tabs', 's04-tray-tabs', 's05-tabs', 'set-motion-group', 'set-scale-group', 'set-hand-group', 'set-orient-group', 'pause-orient-group', 'set-quality-group', 'pause-quality-group']) {
       const e = $(id); if (e) unbinds.push(bindRovingGroup(e, { onSelect: (t) => t?.click?.() }));
     }
@@ -1556,8 +1580,10 @@ export function createUiController(o = {}) {
         onDismiss: () => {
           pendingReset = null;
           hide('reset-inline-confirm', true);
+          scheduleScrollCue();
         },
       });
+      scheduleScrollCue();
     });
     onId('btn-reset-confirm-yes', async () => {
       const rc = $('reset-inline-confirm');
@@ -1597,6 +1623,7 @@ export function createUiController(o = {}) {
       focus.retireInlineConfirm({ tabId: tid });
       cb.onUiClick?.(tid);
       for (const [t2, p2] of pPairs) { const on = t2 === tid; atr(t2, 'aria-selected', on ? 'true' : 'false'); atr(t2, 'tabindex', on ? '0' : '-1'); hide(p2, !on); }
+      scheduleScrollCue();
     });
 
     for (const b of $('s03-mode-tabs')?.querySelectorAll?.('[data-mode-tab]') || []) on(b, 'click', () => { cb.onUiClick?.(b.id || 's03-mode-tab'); setup.mode = b.getAttribute('data-mode-tab'); syncDrawer(); });

@@ -1614,4 +1614,53 @@ test('W7-B03 (W6-S2-04 / CD-WF6-33): #assay-summary-scroll-cue sits outside #ass
   assert.equal(box.getAttribute('data-scroll-more'), null, 'data-scroll-more cleared when inactive');
 });
 
+test('W7-B03 (W6-S2-03 / CD-WF6-33): Mode Drawer, Settings & Pause Rail bind dedicated non-overlapping scroll-cue strips updated on open, tab switch & scroll', () => {
+  for (const id of ['sheet-modes-scroll-cue', 'sheet-settings-scroll-cue', 'pause-rail-scroll-cue']) {
+    assert.ok(HTML.includes(`id="${id}"`), `${id} mounted in src/index.html`);
+  }
+  const modesCueIdx = HTML.indexOf('id="sheet-modes-scroll-cue"');
+  const modesFootIdx = HTML.indexOf('<footer class="sheet__foot">');
+  assert.ok(modesCueIdx > HTML.indexOf('id="sheet-modes-body"') && modesCueIdx < modesFootIdx, '#sheet-modes-scroll-cue sits between #sheet-modes-body and .sheet__foot');
+
+  const doc = makeFakeDom();
+  for (const id of [
+    'app', 'screen-title', 'screen-workbench', 'sheet-backdrop',
+    'sheet-modes', 'sheet-modes-body', 'sheet-modes-scroll-cue', 's03-mode-tabs', 's03-rival-list', 's03-rival-tag', 's03-rival-boast',
+    's03-rival-section', 's03-daily-section', 's03-relaxed-section', 's03-grid-section', 's03-dur-section', 's03-orient-group', 's03-orient-hint', 'btn-s03-classic', 'btn-s03-launch-label', 'mtab-rival',
+    'sheet-settings', 'sheet-settings-body', 'sheet-settings-scroll-cue', 's05-tabs', 'rtab-howto', 'rtab-settings', 'rpanel-howto', 'rpanel-settings', 's05-od1-badge', 'btn-reset-save', 'reset-inline-confirm',
+    'pause-rail', 'pause-rail-scroll-cue', 'btn-pause-resume-rail', 'ptab-controls', 'ptab-options', 'ptab-rules', 'ppanel-controls', 'ppanel-options', 'ppanel-rules',
+    'btn-pause-daily-save', 'btn-pause-daily-finish', 'btn-pause-save-exit', 'btn-pause-restart', 'btn-pause-quit', 'btn-pause-wordcheck', 'btn-pause-wordcheck-label', 'pause-save-status', 'pause-save-status-text', 'pause-inline-confirm', 'prule-trace', 'prule-score',
+  ]) doc.makeNode(id.startsWith('btn-') || id.includes('tab-') ? 'button' : 'div', id);
+
+  const modesBody = doc.getElementById('sheet-modes-body');
+  const setBody = doc.getElementById('sheet-settings-body');
+  const pauseRail = doc.getElementById('pause-rail');
+  modesBody.clientHeight = 420; modesBody.scrollHeight = 640; modesBody.scrollTop = 0;
+  setBody.clientHeight = 520; setBody.scrollHeight = 820; setBody.scrollTop = 0;
+  pauseRail.clientHeight = 360; pauseRail.scrollHeight = 680; pauseRail.scrollTop = 0;
+
+  const ui = createUiController({ document: doc });
+  ui.bindDomControls();
+
+  ui.openModeDrawer({ defaultTab: 'rival' });
+  assert.equal(doc.getElementById('sheet-modes-scroll-cue').hasAttribute('hidden'), false, 'Mode Drawer scroll cue visible when overflowing');
+  modesBody.scrollTop = 220;
+  modesBody.dispatch('scroll', {});
+  assert.equal(doc.getElementById('sheet-modes-scroll-cue').hasAttribute('hidden'), true, 'Mode Drawer scroll cue hides at scroll bottom');
+
+  ui.openSettings({ tab: 'settings' });
+  assert.equal(doc.getElementById('sheet-settings-scroll-cue').hasAttribute('hidden'), false, 'Settings scroll cue visible when overflowing');
+  setBody.scrollTop = 300;
+  setBody.dispatch('scroll', {});
+  assert.equal(doc.getElementById('sheet-settings-scroll-cue').hasAttribute('hidden'), true, 'Settings scroll cue hides at scroll bottom');
+
+  ui.openPauseVeil({ mode: 'solo', gridSize: 4, ruleset: 'quartz' });
+  assert.equal(doc.getElementById('pause-rail-scroll-cue').hasAttribute('hidden'), false, 'Pause Rail scroll cue visible when overflowing');
+  pauseRail.scrollTop = 320;
+  pauseRail.dispatch('scroll', {});
+  assert.equal(doc.getElementById('pause-rail-scroll-cue').hasAttribute('hidden'), true, 'Pause Rail scroll cue hides at scroll bottom');
+  ui.destroy();
+});
+
+
 

@@ -133,4 +133,131 @@ export const tests = [
       t.expect(Boolean(bottomBtn && bottomBtn.inside && bottomBtn.h >= 44), `${t.viewport}: bottom Specimen button unobstructed & >=44px (${JSON.stringify(bottomBtn)})`);
     },
   },
+  {
+    name: 'W6-S2-03: Mode Drawer, Rules & Settings, and Pause Options show non-overlapping scroll cues when overflowing and hide cleanly at scroll bottom',
+    url: 'index.html?quality=25d&art=0',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      t.page.setDefaultTimeout(12000);
+      await waitReady(t);
+      const isDesktop = t.viewport === 'desktop';
+      if (isDesktop) await t.page.setViewportSize({ width: 1280, height: 800 });
+      else await t.page.setViewportSize({ width: 390, height: 844 });
+      await t.waitFrames(2);
+
+      const inspectPanel = (scrollSel, cueId, targetBtnId) => t.page.evaluate(({ scrollSel: s, cueId: c, targetBtnId: b }) => {
+        const sc = document.querySelector(s);
+        const cue = document.getElementById(c);
+        const btn = b ? document.getElementById(b) : null;
+        const scR = sc.getBoundingClientRect();
+        const cueVisible = Boolean(cue && !cue.hidden && getComputedStyle(cue).display !== 'none');
+        const cueR = cueVisible ? cue.getBoundingClientRect() : null;
+        const btnR = btn ? btn.getBoundingClientRect() : null;
+        const cueStyle = cue ? getComputedStyle(cue) : null;
+        const overlapWithScroll = cueR ? Math.max(0, Math.min(cueR.bottom, scR.bottom) - Math.max(cueR.top, scR.top)) : 0;
+        return {
+          overflowY: sc.scrollHeight - sc.clientHeight,
+          cueOutsideScroll: Boolean(cue && sc && !sc.contains(cue)),
+          cueVisible,
+          cuePosition: cueStyle?.position || '',
+          cueMarginTop: cueStyle ? parseFloat(cueStyle.marginTop) : 0,
+          cueHeight: cueR ? +cueR.height.toFixed(1) : 0,
+          overlapWithScroll: +overlapWithScroll.toFixed(1),
+          btnH: btnR ? +btnR.height.toFixed(1) : 0,
+          btnW: btnR ? +btnR.width.toFixed(1) : 0,
+          btnInView: Boolean(btnR && btnR.top >= scR.top - 1 && btnR.bottom <= scR.bottom + 1),
+          docOverflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+        };
+      }, { scrollSel, cueId, targetBtnId });
+
+      // 1. Mobile Mode Drawer (AI Rivals tab overflows below fold)
+      if (!isDesktop) {
+        await t.page.click('#btn-more-modes');
+        await t.waitFrames(3);
+        const modeBefore = await inspectPanel('#sheet-modes-body', 'sheet-modes-scroll-cue', 'opt-orient-auto');
+        t.equal(modeBefore.cueOutsideScroll, true, 'mobile Mode Drawer: scroll cue outside #sheet-modes-body');
+        t.expect(modeBefore.overflowY > 4, `mobile Mode Drawer: AI Rivals tab overflows vertically (${modeBefore.overflowY}px)`);
+        t.equal(modeBefore.cueVisible, true, 'mobile Mode Drawer: non-blocking scroll cue visible before scrolling');
+        t.expect(modeBefore.cuePosition !== 'sticky' && modeBefore.cueMarginTop >= 0, 'mobile Mode Drawer: non-sticky zero negative margin');
+        t.expect(modeBefore.overlapWithScroll <= 0.5, `mobile Mode Drawer: 0px overlap with #sheet-modes-body (${modeBefore.overlapWithScroll}px)`);
+        t.equal(modeBefore.docOverflowX, false, 'mobile Mode Drawer: zero horizontal overflow');
+        await t.shot('w7-b03-modes-cue-mobile');
+
+        await t.page.evaluate(() => {
+          const sc = document.getElementById('sheet-modes-body');
+          sc.scrollTop = sc.scrollHeight;
+          sc.dispatchEvent(new Event('scroll'));
+        });
+        await t.waitFrames(2);
+        const modeAfter = await inspectPanel('#sheet-modes-body', 'sheet-modes-scroll-cue', 'opt-orient-auto');
+        t.equal(modeAfter.cueVisible, false, 'mobile Mode Drawer: scroll cue hides at scroll bottom');
+        t.expect(modeAfter.btnInView && modeAfter.btnH >= 44, `mobile Mode Drawer: lower Orientation control reachable & >=44px (${modeAfter.btnH}px)`);
+
+        // Switching to Daily tab (fits without overflow) hides scroll cue
+        await t.page.evaluate(() => { document.getElementById('sheet-modes-body').scrollTop = 0; });
+        await t.page.click('#mtab-daily');
+        await t.waitFrames(2);
+        const modeDaily = await inspectPanel('#sheet-modes-body', 'sheet-modes-scroll-cue', 'btn-s03-classic');
+        if (modeDaily.overflowY <= 4) {
+          t.equal(modeDaily.cueVisible, false, 'mobile Mode Drawer: non-overflowing Daily tab hides scroll cue');
+        }
+        await t.page.click('#btn-s03-close');
+        await t.waitFrames(2);
+      }
+
+      // 2. Rules & Settings (#sheet-settings overflows on both desktop 1280x800 and mobile 390x844)
+      await t.page.click('#btn-nav-settings');
+      await t.waitFrames(3);
+      const setBefore = await inspectPanel('#sheet-settings-body', 'sheet-settings-scroll-cue', 'btn-reset-save');
+      t.equal(setBefore.cueOutsideScroll, true, `${t.viewport} Settings: scroll cue outside #sheet-settings-body`);
+      t.expect(setBefore.overflowY > 4, `${t.viewport} Settings: overflows vertically (${setBefore.overflowY}px)`);
+      t.equal(setBefore.cueVisible, true, `${t.viewport} Settings: scroll cue visible before scrolling`);
+      t.expect(setBefore.overlapWithScroll <= 0.5, `${t.viewport} Settings: 0px overlap with #sheet-settings-body (${setBefore.overlapWithScroll}px)`);
+      t.equal(setBefore.docOverflowX, false, `${t.viewport} Settings: zero horizontal overflow`);
+      await t.shot(`w7-b03-settings-cue-${t.viewport}`);
+
+      await t.page.evaluate(() => {
+        const sc = document.getElementById('sheet-settings-body');
+        sc.scrollTop = sc.scrollHeight;
+        sc.dispatchEvent(new Event('scroll'));
+      });
+      await t.waitFrames(2);
+      const setAfter = await inspectPanel('#sheet-settings-body', 'sheet-settings-scroll-cue', 'btn-reset-save');
+      t.equal(setAfter.cueVisible, false, `${t.viewport} Settings: scroll cue hides at scroll bottom`);
+      t.expect(setAfter.btnInView && setAfter.btnH >= 44, `${t.viewport} Settings: Reset Local Save reachable & >=44px (${setAfter.btnH}px)`);
+      await t.page.click('#btn-s05-close');
+      await t.waitFrames(2);
+
+      // 3. Pause Options (#pause-rail -> #ppanel-options overflows on mobile 390x844 and desktop 1280x800)
+      await t.page.evaluate(() => {
+        __game.act('startSolo', { seed: 42, gridSize: 4, durationSec: 180, ruleset: 'quartz', skipVeil: true });
+        __game.act('pause');
+      });
+      await t.waitFrames(2);
+      await t.page.click('#ptab-options');
+      await t.waitFrames(3);
+
+      const pauseBefore = await inspectPanel('#pause-rail', 'pause-rail-scroll-cue', 'pause-quality-auto');
+      t.equal(pauseBefore.cueOutsideScroll, true, `${t.viewport} Pause Options: scroll cue outside #pause-rail`);
+      if (pauseBefore.overflowY > 4) {
+        t.equal(pauseBefore.cueVisible, true, `${t.viewport} Pause Options: scroll cue visible when overflowing (${pauseBefore.overflowY}px)`);
+        t.expect(pauseBefore.overlapWithScroll <= 0.5, `${t.viewport} Pause Options: 0px overlap with #pause-rail (${pauseBefore.overlapWithScroll}px)`);
+        if (!isDesktop) await t.shot('w7-b03-pause-cue-mobile');
+
+        await t.page.evaluate(() => {
+          const sc = document.getElementById('pause-rail');
+          sc.scrollTop = sc.scrollHeight;
+          sc.dispatchEvent(new Event('scroll'));
+        });
+        await t.waitFrames(2);
+        const pauseAfter = await inspectPanel('#pause-rail', 'pause-rail-scroll-cue', 'pause-quality-auto');
+        t.equal(pauseAfter.cueVisible, false, `${t.viewport} Pause Options: scroll cue hides at scroll bottom`);
+        t.expect(pauseAfter.btnInView && pauseAfter.btnH >= 44, `${t.viewport} Pause Options: lower Visual Quality control reachable & >=44px (${pauseAfter.btnH}px)`);
+      } else {
+        t.equal(pauseBefore.cueVisible, false, `${t.viewport} Pause Options: cue hidden when no overflow`);
+      }
+      t.equal(pauseBefore.docOverflowX, false, `${t.viewport} Pause Options: zero horizontal overflow`);
+    },
+  },
 ];
+
