@@ -3472,7 +3472,7 @@ export function createGameController(opts = {}) {
       if (entry) {
         const view = resolveAssayRoute(entry, { forSelection: true });
         const rLbl = view.exploratory ? `Route +${view.grossPoints} · Rival +${entry.rivalPoints ?? view.grossPoints}` : `Rival +${entry.rivalPoints ?? view.grossPoints}`;
-        const stLbl = entry.status === 'claimed' ? `Claimed +${entry.points}` : entry.status === 'contested' ? `Contested · ${entry.grossPoints} gross · ✕ 0` : entry.status === 'rival' ? rLbl : `Missed · +${view.grossPoints}`;
+        const stLbl = entry.status === 'claimed' ? `Claimed +${entry.points}` : entry.status === 'contested' ? `Contested ✕ 0 (${entry.grossPoints} gross)` : entry.status === 'rival' ? rLbl : `Missed · +${view.grossPoints}`;
         badgeEl.textContent = entry.spentSpecimen ? `✦ Card Banked · +${view.grossPoints}` : isSpec ? `✦ Specimen · ${stLbl}` : stLbl;
       } else {
         badgeEl.textContent = isSpec ? '✦ Specimen' : w.length >= 4 ? 'Valid · 4×4 & 5×5' : 'Valid · 4×4 only';

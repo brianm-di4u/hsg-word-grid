@@ -135,7 +135,7 @@ export const tests = [
       t.equal(vanceSnap.rNet, 341, 'Vance rival net 341');
       t.equal(JSON.stringify(vanceSnap.specs), JSON.stringify(['AR-GQ-01', 'AR-OF-01']), 'Both contested & clear Specimen cards kept');
       t.expect(/✦ Kept/.test(vanceSnap.qRow) && /19 gross/i.test(vanceSnap.qRow) && /✕ 0/.test(vanceSnap.qRow), `Contested QUARTZ row shows Kept + 19 gross + ✕ 0 ("${vanceSnap.qRow}")`);
-      t.expect(/19 gross.*✕ 0/i.test(vanceSnap.qBadge), `Contested QUARTZ def badge shows 19 gross · ✕ 0 ("${vanceSnap.qBadge}")`);
+      t.expect(/Contested\s+✕ 0.*19 gross/i.test(vanceSnap.qBadge), `Contested QUARTZ def badge shows Contested ✕ 0 (19 gross) ("${vanceSnap.qBadge}")`);
       t.equal(vanceSnap.sum, 341, `Vance clear rival rows sum (${vanceSnap.sum}) === 341`);
       await t.shot(`w1-s4-04-vance-contested-${t.viewport}`, { wait: false });
 

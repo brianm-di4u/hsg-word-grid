@@ -415,3 +415,36 @@ test('W1-S4-04 qs-s3-rival-price: Mercer seed 79 shows MOSS +9 & POOL +4 summing
     ctrlBo.destroy();
   }
 });
+
+test('W6-S2-03: Contested Specimen S11 definition badge orders net-zero ✕ 0 before gross and CSS allows clean wrapping without ellipsis', () => {
+  const env = makeFakeDom();
+  const ctrl = createGameController({
+    document: env.doc, window: env.win, clock: createVirtualClock(0, 1734000000000),
+    dict, cubesData: CUBES, specimensData: SPECS, storageBackend: makeBackend(), createCanvas: env.createCanvas,
+  });
+  try {
+    ctrl.act('setForcedBoard', {
+      mode: 'rival', rivalId: 'vance', gridSize: 4, durationSec: 180, ruleset: 'quartz',
+      faces: INTAKE_FACES, veinIndices: [1, 10], seed: 1,
+    });
+    ctrl.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true }); // QUARTZ = 19 (contested with Vance)
+    ctrl.act('finishRound', { immediateAssay: true });
+    ctrl.act('toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
+    ctrl.act('selectAssayTab', 'finds');
+    ctrl.act('selectAssayWord', 'QUARTZ');
+
+    const badgeTxt = env.byId.get('assay-def-badge').textContent;
+    assert.equal(badgeTxt, '✦ Specimen · Contested ✕ 0 (19 gross)', `Net-first contested Specimen badge ("${badgeTxt}")`);
+    assert.ok(badgeTxt.indexOf('✕ 0') < badgeTxt.indexOf('19 gross'), 'Net-zero cancellation precedes gross points');
+
+    const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'main.css'), 'utf8');
+    const rule = cssSrc.match(/\.assay-def-card__badge\{[^}]+\}/)?.[0] || '';
+    assert.ok(rule, '.assay-def-card__badge CSS rule found');
+    assert.match(rule, /white-space:\s*normal/i, '.assay-def-card__badge allows normal wrapping');
+    assert.equal(/text-overflow:\s*ellipsis/i.test(rule), false, '.assay-def-card__badge does not ellipsize');
+    assert.equal(/white-space:\s*nowrap/i.test(rule), false, '.assay-def-card__badge does not nowrap');
+  } finally {
+    ctrl.destroy();
+  }
+});
+

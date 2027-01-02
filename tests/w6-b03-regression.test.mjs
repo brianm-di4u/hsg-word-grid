@@ -400,4 +400,87 @@ export const tests = [
       t.expect(/Tap any tray cube to filter words/i.test(cleared.hintText), `[${t.viewport}] Restored cue text matches`);
     },
   },
+  {
+    name: 'W6-S2-03: S11 Contested Specimen definition badge renders untruncated (scrollWidth <= clientWidth) with net-first ✕ 0 at 100%, 115% & 130% scale across desktop and mobile',
+    url: 'index.html?quality=25d&art=0',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      t.page.setDefaultTimeout(12000);
+      await t.page.waitForFunction(() => Boolean(window.__game?.getState().dictReady));
+      await t.page.evaluate(() => window.__game.act('freezeFx', true));
+
+      const FORCED_4X4 = ['Qu', 'A', 'R', 'T', 'B', 'E', 'Z', 'O', 'P', 'I', 'N', 'E', 'C', 'A', 'S', 'S'];
+      await t.page.evaluate((faces) => {
+        window.__game.act('setForcedBoard', {
+          faces, veinIndices: [1, 10], mode: 'rival', rivalId: 'vance', ruleset: 'quartz', durationSec: 180, seed: 1,
+        });
+        // Claim QUARTZ (19 gross, contested with Vance) + PINE (9 clear)
+        window.__game.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true });
+        window.__game.act('tracePath', { path: [8, 9, 10, 11], submit: true });
+        window.__game.act('finishRound', { immediateAssay: true });
+        for (let i = 0; i < 6; i++) window.__game.step(200);
+        window.__game.act('toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
+        window.__game.act('selectAssayTab', 'finds');
+        window.__game.act('selectAssayWord', 'QUARTZ');
+        for (let i = 0; i < 4; i++) window.__game.step(200);
+      }, FORCED_4X4);
+      await t.waitFrames(3);
+
+      const cases = t.viewport === 'desktop'
+        ? [
+            { label: '1280x800@100', width: 1280, height: 800, scale: 1.0, shot: 'w6-s2-03-desktop-s11-contested-100' },
+            { label: '1280x800@115', width: 1280, height: 800, scale: 1.15, shot: null },
+            { label: '1280x800@130', width: 1280, height: 800, scale: 1.3, shot: 'w6-s2-03-desktop-s11-contested-130' },
+            { label: '1024x720@130', width: 1024, height: 720, scale: 1.3, shot: null },
+          ]
+        : [
+            { label: '390x844@100', width: 390, height: 844, scale: 1.0, shot: 'w6-s2-03-mobile-s11-contested-100' },
+            { label: '390x844@130', width: 390, height: 844, scale: 1.3, shot: null },
+            { label: '320x780@100', width: 320, height: 780, scale: 1.0, shot: null },
+          ];
+
+      for (const c of cases) {
+        await t.page.setViewportSize({ width: c.width, height: c.height });
+        await t.page.evaluate((sc) => {
+          window.__game.act('setUiScale', sc);
+          window.dispatchEvent(new Event('resize'));
+        }, c.scale);
+        await t.waitFrames(3);
+
+        const m = await t.page.evaluate(() => {
+          const badge = document.getElementById('assay-def-badge');
+          const btn = document.getElementById('btn-assay-wordcheck');
+          const card = document.getElementById('assay-def-card');
+          const bRect = badge.getBoundingClientRect();
+          const btnRect = btn.getBoundingClientRect();
+          const cs = getComputedStyle(badge);
+          const overlapX = Math.max(0, Math.min(bRect.right, btnRect.right) - Math.max(bRect.left, btnRect.left));
+          const overlapY = Math.max(0, Math.min(bRect.bottom, btnRect.bottom) - Math.max(bRect.top, btnRect.top));
+          return {
+            cardDisplay: getComputedStyle(card).display,
+            text: badge.textContent || '',
+            scrollWidth: badge.scrollWidth,
+            clientWidth: badge.clientWidth,
+            whiteSpace: cs.whiteSpace,
+            textOverflow: cs.textOverflow,
+            badgeW: bRect.width,
+            badgeH: bRect.height,
+            btnW: btnRect.width,
+            btnH: btnRect.height,
+            overlapArea: overlapX * overlapY,
+          };
+        });
+
+        if (c.shot) await t.shot(c.shot);
+
+        t.equal(m.cardDisplay !== 'none', true, `[${c.label}] #assay-def-card is visible`);
+        t.equal(m.text, '✦ Specimen · Contested ✕ 0 (19 gross)', `[${c.label}] Badge renders complete net-first Contested Specimen text`);
+        t.expect(m.scrollWidth <= m.clientWidth + 1, `[${c.label}] Zero horizontal truncation (scrollWidth=${m.scrollWidth} <= clientWidth=${m.clientWidth})`);
+        t.equal(m.whiteSpace, 'normal', `[${c.label}] Badge wraps cleanly (white-space: normal)`);
+        t.equal(m.textOverflow !== 'ellipsis', true, `[${c.label}] Badge never ellipsizes (text-overflow=${m.textOverflow})`);
+        t.expect(m.btnW >= 44 && m.btnH >= 44, `[${c.label}] #btn-assay-wordcheck stays >=44x44px (${m.btnW.toFixed(1)}x${m.btnH.toFixed(1)})`);
+        t.equal(m.overlapArea, 0, `[${c.label}] Zero overlap between #assay-def-badge and #btn-assay-wordcheck`);
+      }
+    },
+  },
 ];
