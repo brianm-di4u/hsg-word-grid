@@ -7,6 +7,7 @@ import { gameClock } from './clock.js';
 import { logicalToVisualIndex, normalizeFace, normalizeRotation, visualToLogicalIndex } from './board.js';
 import { resolveVeinBridgeMarker } from './materials.js';
 import { getCellRects } from './render.js';
+import { L3_INPUT_STATES } from './input.js';
 
 export const ARIA_GRID_STYLES = Object.freeze({
   pointerEvents: 'auto', // permanent pointer-events: auto (CD-WF6-03, supersedes WF-5 §5B)
@@ -154,9 +155,9 @@ export function formatTrayRouteDescription(opts = {}) {
   const minLen = n === 5 ? 4 : 3;
   const expLen = Math.max(0, Math.floor(Number(opts.expandedLength) || word.length));
   const fsm = String(opts.traceFsmState || '');
-  const isKb = fsm === 'KEYBOARD_TYPE_ACTIVE';
-  const isTap = fsm === 'TAP_CHAIN_ACTIVE' || fsm === 'KEYBOARD_CURSOR_ACTIVE';
-  const isDrag = fsm === 'POINTER_DRAG_ACTIVE';
+  const isKb = fsm === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE;
+  const isTap = fsm === L3_INPUT_STATES.TAP_CHAIN_ACTIVE || fsm === L3_INPUT_STATES.KEYBOARD_CURSOR_ACTIVE;
+  const isDrag = fsm === L3_INPUT_STATES.DRAG_TRACE_ACTIVE;
   const showClaim = isTap && expLen >= minLen;
   parts.push(showClaim ? `Submit ${word}` : `Active route ${word}`);
   if (veinPart) parts.push(veinPart);

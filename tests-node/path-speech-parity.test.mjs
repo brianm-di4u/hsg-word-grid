@@ -20,7 +20,9 @@ import { fileURLToPath } from 'node:url';
 import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
 import { loadDict } from '../src/js/dict.js';
 import { logicalToVisualIndex, normalizeFace } from '../src/js/board.js';
-import { formatCellAriaLabel, formatTracePreviewAriaLabel } from '../src/js/aria-grid.js';
+import { formatCellAriaLabel, formatTracePreviewAriaLabel, formatTrayRouteDescription } from '../src/js/aria-grid.js';
+import { L3_INPUT_STATES } from '../src/js/input.js';
+import { getCellRects } from '../src/js/render.js';
 import { createGameController } from '../src/js/main.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -501,3 +503,166 @@ test('W5-S5-03 (qs-path-speech): Live controller unifies preview, grid route des
     ctrl.destroy();
   }
 });
+
+test('W6-S5-01: DRAG_TRACE_ACTIVE emits lift-to-submit and need-N+-letters ARIA cues across preview and tray route, switching cleanly on tap and keyboard', async () => {
+  const dict = await getDict();
+
+  // 1. Unit check on formatTrayRouteDescription for 4x4 and 5x5 DRAG_TRACE_ACTIVE
+  const faces4 = [
+    'P', 'I', 'N', 'E',
+    'S', 'A', 'R', 'T',
+    'Q', 'U', 'L', 'O',
+    'C', 'D', 'M', 'G',
+  ];
+  const d4Short = formatTrayRouteDescription({
+    path: [0, 1], faces: faces4, gridSize: 4, rotation: 0, ruleset: 'quartz',
+    expandedLength: 2, traceFsmState: L3_INPUT_STATES.DRAG_TRACE_ACTIVE,
+  });
+  assert.match(d4Short, /need 3\+ letters/i, `4x4 2L drag route includes need 3+ letters ("${d4Short}")`);
+  assert.doesNotMatch(d4Short, /lift to submit|Enter to submit|press Enter or Submit to claim/i);
+
+  const d4Ready = formatTrayRouteDescription({
+    path: [0, 1, 2], faces: faces4, gridSize: 4, rotation: 0, ruleset: 'quartz',
+    expandedLength: 3, traceFsmState: L3_INPUT_STATES.DRAG_TRACE_ACTIVE,
+  });
+  assert.match(d4Ready, /lift to submit/i, `4x4 3L drag route includes lift to submit ("${d4Ready}")`);
+  assert.doesNotMatch(d4Ready, /need 3\+ letters|Enter to submit|press Enter or Submit to claim/i);
+
+  const faces5 = Array.from({ length: 25 }, (_, i) => 'PINESARTQLOCDMGBHFWKVYUXZ'[i % 25]);
+  const d5Short = formatTrayRouteDescription({
+    path: [0, 1, 2], faces: faces5, gridSize: 5, rotation: 0, ruleset: 'quartz',
+    expandedLength: 3, traceFsmState: L3_INPUT_STATES.DRAG_TRACE_ACTIVE,
+  });
+  assert.match(d5Short, /need 4\+ letters/i, `5x5 3L drag route includes need 4+ letters ("${d5Short}")`);
+  assert.doesNotMatch(d5Short, /lift to submit|Enter to submit/i);
+
+  const d5Ready = formatTrayRouteDescription({
+    path: [0, 1, 2, 3], faces: faces5, gridSize: 5, rotation: 0, ruleset: 'quartz',
+    expandedLength: 4, traceFsmState: L3_INPUT_STATES.DRAG_TRACE_ACTIVE,
+  });
+  assert.match(d5Ready, /lift to submit/i, `5x5 4L drag route includes lift to submit ("${d5Ready}")`);
+
+  // 2. Full controller integration: live pointerdown + pointermove drag on 4x4 (and 5x5) without release
+  const clock = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 1000 });
+  const env = makeFakeDom();
+  const ctrl = createGameController({
+    document: env.doc, window: env.win, clock,
+    storageBackend: makeMemoryStorage(),
+    canvas: makeMockCanvas(336, 336), createCanvas: makeMockCanvas,
+    dict, cubesData: CUBES_DATA, specimensData: SPEC_DATA,
+  });
+  try {
+    ctrl.act('setForcedBoard', {
+      mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz',
+      faces: [...faces4], veinIndices: [1, 10], seed: 11, startActive: true,
+    });
+    const grid = env.byId.get('aria-grid-mount')?.querySelector('[role="grid"]') || env.doc.getElementById('aria-grid-mount')?.children?.[0];
+    const preview = env.byId.get('btn-trace-preview');
+    const routeEl = env.byId.get('sr-tray-route');
+    assert.ok(grid && preview && routeEl, 'ARIA grid, trace preview, and #sr-tray-route mounted');
+
+    const cellCenter = (lIdx) => {
+      const rects = ctrl.renderer.projectCellRects ? ctrl.renderer.projectCellRects() : getCellRects(ctrl.renderer.getLayout());
+      return rects[lIdx];
+    };
+    const sendPointer = (type, lIdx, pointerId = 9) => {
+      const pt = cellCenter(lIdx);
+      grid.dispatchEvent({
+        type, pointerId, pointerType: 'touch', button: 0, buttons: type === 'pointerup' ? 0 : 1,
+        clientX: pt.cx, clientY: pt.cy, localX: pt.cx, localY: pt.cy, timeStamp: clock.now(),
+      });
+    };
+
+    // First claim PINE so a claim feedback timer is active; when it expires during the held drag,
+    // showEmptyPreview() -> syncActiveTracePreview() runs while fsmState === DRAG_TRACE_ACTIVE.
+    ctrl.act('tracePath', { path: [0, 1, 2, 3], submit: true });
+    assert.ok(ctrl.getState().foundWords.includes('PINE'), 'pre-drag claim PINE succeeds');
+
+    // Start drag on cell 0 ('P') -> move to cell 1 ('I') -> 2-letter active drag chain
+    sendPointer('pointerdown', 0);
+    clock.advance(16);
+    sendPointer('pointermove', 1);
+    assert.equal(ctrl.input.getState().fsmState, L3_INPUT_STATES.DRAG_TRACE_ACTIVE, '2L drag is in DRAG_TRACE_ACTIVE');
+
+    const p2Lbl = preview.getAttribute('aria-label') || '';
+    const r2Txt = routeEl.textContent || '';
+    const g2Desc = grid.getAttribute('aria-description') || '';
+    assert.match(p2Lbl, /need 3\+ letters/i, `2L drag preview emits need 3+ letters ("${p2Lbl}")`);
+    assert.doesNotMatch(p2Lbl, /lift to submit|Enter to submit|press Enter or Submit to claim/i);
+    assert.match(r2Txt, /need 3\+ letters/i, `2L drag #sr-tray-route emits need 3+ letters ("${r2Txt}")`);
+    assert.equal(g2Desc, r2Txt, 'grid aria-description matches #sr-tray-route on 2L drag');
+
+    // Extend drag to cell 2 ('N') -> 3-letter active drag chain without releasing pointer
+    clock.advance(16);
+    sendPointer('pointermove', 2);
+    assert.equal(ctrl.input.getState().fsmState, L3_INPUT_STATES.DRAG_TRACE_ACTIVE, '3L drag stays in DRAG_TRACE_ACTIVE');
+
+    const p3Lbl = preview.getAttribute('aria-label') || '';
+    const r3Txt = routeEl.textContent || '';
+    const g3Desc = grid.getAttribute('aria-description') || '';
+    assert.match(p3Lbl, /lift to submit/i, `3L drag preview emits lift to submit ("${p3Lbl}")`);
+    assert.doesNotMatch(p3Lbl, /need 3\+ letters|Enter to submit|press Enter or Submit to claim|Submit PIN/i);
+    assert.match(r3Txt, /lift to submit/i, `3L drag #sr-tray-route emits lift to submit ("${r3Txt}")`);
+    assert.doesNotMatch(r3Txt, /Enter to submit|press Enter or Submit to claim/i);
+    assert.equal(g3Desc, r3Txt, 'grid aria-description matches #sr-tray-route on 3L drag');
+
+    // Advance clock past feedback banner expiry so showEmptyPreview() -> syncActiveTracePreview() fires during held drag
+    clock.advance(2500);
+    const p3AfterSync = preview.getAttribute('aria-label') || '';
+    assert.match(p3AfterSync, /lift to submit/i, `syncActiveTracePreview preserves lift to submit ("${p3AfterSync}")`);
+
+    // Release pointer to submit PIN
+    clock.advance(16);
+    sendPointer('pointerup', 2);
+    assert.ok(ctrl.getState().foundWords.includes('PIN'), 'releasing 3L drag claims PIN');
+
+    // Tap-chain switches back to tap phrasing (never 'lift to submit')
+    ctrl.act('tracePath', { path: [4, 5], submit: false });
+    const tap2Lbl = preview.getAttribute('aria-label') || '';
+    const tap2Route = routeEl.textContent || '';
+    assert.match(tap2Lbl, /need 3\+ letters/i, `2L tap preview emits need 3+ letters ("${tap2Lbl}")`);
+    assert.doesNotMatch(tap2Lbl, /lift to submit/i);
+    assert.match(tap2Route, /need 3\+ letters/i, `2L tap route emits need 3+ letters ("${tap2Route}")`);
+    assert.doesNotMatch(tap2Route, /lift to submit/i);
+
+    ctrl.act('tracePath', { path: [4, 5, 6], submit: false });
+    const tap3Lbl = preview.getAttribute('aria-label') || '';
+    const tap3Route = routeEl.textContent || '';
+    assert.match(tap3Lbl, /^Submit SAR/i, `3L tap preview uses Submit phrasing ("${tap3Lbl}")`);
+    assert.doesNotMatch(tap3Lbl, /lift to submit/i);
+    assert.match(tap3Route, /^Submit SAR/i, `3L tap route uses Submit phrasing ("${tap3Route}")`);
+    assert.doesNotMatch(tap3Route, /lift to submit/i);
+
+    // Keyboard typing switches to 'Enter to submit' (never 'lift to submit')
+    env.doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    for (const k of ['p', 'i', 'n', 'e']) env.doc.dispatchEvent({ type: 'keydown', key: k });
+    const kbLbl = preview.getAttribute('aria-label') || '';
+    const kbRoute = routeEl.textContent || '';
+    assert.match(kbLbl, /Enter to submit/i, `keyboard preview emits Enter to submit ("${kbLbl}")`);
+    assert.doesNotMatch(kbLbl, /lift to submit/i);
+    assert.match(kbRoute, /Enter to submit/i, `keyboard route emits Enter to submit ("${kbRoute}")`);
+    assert.doesNotMatch(kbRoute, /lift to submit/i);
+
+    // 5x5 live drag: 3L emits 'need 4+ letters', 4L emits 'lift to submit'
+    ctrl.act('setForcedBoard', {
+      mode: 'solo', gridSize: 5, durationSec: 180, ruleset: 'quartz',
+      faces: [...faces5], veinIndices: [1, 13], seed: 12, startActive: true,
+    });
+    sendPointer('pointerdown', 0, 10);
+    clock.advance(16);
+    sendPointer('pointermove', 1, 10);
+    clock.advance(16);
+    sendPointer('pointermove', 2, 10);
+    assert.equal(ctrl.input.getState().fsmState, L3_INPUT_STATES.DRAG_TRACE_ACTIVE);
+    assert.match(preview.getAttribute('aria-label') || '', /need 4\+ letters/i, '5x5 3L drag preview emits need 4+ letters');
+    assert.match(routeEl.textContent || '', /need 4\+ letters/i, '5x5 3L drag route emits need 4+ letters');
+    clock.advance(16);
+    sendPointer('pointermove', 3, 10);
+    assert.match(preview.getAttribute('aria-label') || '', /lift to submit/i, '5x5 4L drag preview emits lift to submit');
+    assert.match(routeEl.textContent || '', /lift to submit/i, '5x5 4L drag route emits lift to submit');
+    sendPointer('pointerup', 3, 10);
+  } finally {
+    ctrl.destroy();
+  }
+});
+

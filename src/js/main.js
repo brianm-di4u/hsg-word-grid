@@ -28,7 +28,7 @@ import { RENDER_MODES, createTrayRig } from './rig.js';
 import { createTrayRenderer, getCellRects } from './render.js';
 import { createBoard3DRenderer, probe as probeWebGL3D } from './board3d.js';
 import { createAriaGridOverlay } from './aria-grid.js';
-import { bindTouchDedupButton, createInputController } from './input.js';
+import { L3_INPUT_STATES, bindTouchDedupButton, createInputController } from './input.js';
 import { SCREENS, SHEET_SCREENS, createUiController, formatRivalShortName, resolveEffectiveMotion } from './ui.js';
 import { computeSpecimenCounts, createSpecimenCaseController } from './specimen-ui.js';
 import { createAudioEngine, resolveActivePlayMusicState } from './audio.js';
@@ -1848,9 +1848,9 @@ export function createGameController(opts = {}) {
       path: p,
       faces: R.board.faces,
       rotation: R.rotation,
-      isKeyboardTyping: ins.fsmState === 'KEYBOARD_TYPE_ACTIVE',
-      isTapChain: ins.fsmState === 'TAP_CHAIN_ACTIVE' || ins.fsmState === 'KEYBOARD_CURSOR_ACTIVE',
-      isDragChain: ins.fsmState === 'POINTER_DRAG_ACTIVE',
+      isKeyboardTyping: ins.fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE,
+      isTapChain: ins.fsmState === L3_INPUT_STATES.TAP_CHAIN_ACTIVE || ins.fsmState === L3_INPUT_STATES.KEYBOARD_CURSOR_ACTIVE,
+      isDragChain: ins.fsmState === L3_INPUT_STATES.DRAG_TRACE_ACTIVE,
       matchedPathCount: ins.pathCount || 1,
       matchedPathIndex: ins.pathIndex || 0,
       mismatchLetter: opt.mismatchLetter || null,
@@ -1885,9 +1885,9 @@ export function createGameController(opts = {}) {
     ui.updateTracePreview({
       phase: 'tracing', word: ev.word, expandedLength: ev.expandedLength, gridSize: R.gridSize, ruleset: R.ruleset,
       veinHits: vh, path: p, faces: R.board.faces, rotation: R.rotation,
-      isKeyboardTyping: ev.fsmState === 'KEYBOARD_TYPE_ACTIVE',
-      isTapChain: ev.fsmState === 'TAP_CHAIN_ACTIVE' || ev.fsmState === 'KEYBOARD_CURSOR_ACTIVE',
-      isDragChain: ev.fsmState === 'POINTER_DRAG_ACTIVE',
+      isKeyboardTyping: ev.fsmState === L3_INPUT_STATES.KEYBOARD_TYPE_ACTIVE,
+      isTapChain: ev.fsmState === L3_INPUT_STATES.TAP_CHAIN_ACTIVE || ev.fsmState === L3_INPUT_STATES.KEYBOARD_CURSOR_ACTIVE,
+      isDragChain: ev.fsmState === L3_INPUT_STATES.DRAG_TRACE_ACTIVE,
       matchedPathCount: ev.pathCount || 1,
       matchedPathIndex: ev.pathIndex || 0,
     });
