@@ -722,7 +722,10 @@ export function createLayoutHudController(o = {}) {
         (dupBadge && dupBadge.isConnected === false)) {
       clearDuplicateEcho();
     }
-    txt('hud-specimen-count', String(Math.max(0, Math.floor(Number(st.specimenCount) || 0))));
+    const sc = Math.max(0, Math.floor(Number(st.specimenCount) || 0));
+    txt('hud-specimen-count', String(sc));
+    atr('hud-specimen-pip', 'data-count', String(sc));
+    cls('hud-specimen-pip', 'has-specimens', sc > 0);
     const ratio = rel ? Math.max(0, Math.min(1, (Number(st.harvestPct) || 0) / 100)) : Math.max(0, Math.min(1, Number(st.rankProgressRatio) || 0));
     $('hud-rank-fill')?.style?.setProperty?.('--rank-ratio', ratio.toFixed(4));
     txt('hud-rank-delta', formatRankDeltaLabel(st.rankInfo, { useShortLabels: lay.useShortLabels, mode: m, harvestPct: st.harvestPct }));

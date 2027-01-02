@@ -1698,6 +1698,45 @@ test('W7-B03 (W6-S2-01): Compact S11 keeps data-can-filter="1" cue visible and S
   ui.destroy();
 });
 
+test('W7-B04 (W6-S2-05): #hud-specimen-pip exposes explanatory title tooltip, calm zero-state folio chrome, and Specimen Rose illumination on >=1 Specimen', () => {
+  assert.match(HTML, /id="hud-specimen-pip"[^>]*data-count="0"[^>]*title="Hot Springs Specimens \(\+5 bonus each\)"/, '#hud-specimen-pip has data-count="0" and explanatory title tooltip');
+  assert.match(CSS, /\.hud-specimen-pip\{[^}]*background:var\(--folio\);color:var\(--ink2\)/, 'Zero-state .hud-specimen-pip renders in calm folio chrome without opacity dimming');
+  assert.doesNotMatch(CSS, /\.hud-specimen-pip\{[^}]*opacity:/, 'Zero-state .hud-specimen-pip never uses opacity < 1.0 dimming (CD-WF5-05)');
+  assert.match(CSS, /\.hud-specimen-pip\.has-specimens\{[^}]*background:var\(--spec\);border-color:var\(--spec\);color:var\(--ink0\)/, '.hud-specimen-pip.has-specimens illuminates in Specimen Rose');
+
+  const doc = makeFakeDom();
+  for (const id of [
+    'app', 'hud-timer-box', 'hud-timer-val', 'hud-lastlight-ico', 'btn-finish-assay', 'btn-finish-assay-label',
+    'slot-1', 'hud-hourglass-card', 'hud-hourglass-compact', 'hud-hourglass-desktop',
+    'hud-hourglass-time', 'hud-hourglass-label', 'hud-hourglass-pct',
+    'hud-score-val', 'hud-words-badge', 'hud-specimen-pip', 'hud-specimen-count',
+    'hud-rank-fill', 'hud-rank-delta', 'btn-rival-pip', 'rival-pip-count',
+    'btn-glint', 'glint-count', 'nk06-classic-plate', 'desktop-ledger-list',
+  ]) doc.makeNode(id.startsWith('btn-') ? 'button' : 'span', id);
+
+  const ui = createUiController({ document: doc });
+  const pip = doc.getElementById('hud-specimen-pip');
+  const cnt = doc.getElementById('hud-specimen-count');
+
+  ui.updateHudSlots({ mode: 'solo', ruleset: 'quartz', wordCount: 0, score: 0, specimenCount: 0, remainingMs: 180000 });
+  assert.equal(cnt.textContent, '0');
+  assert.equal(pip.getAttribute('data-count'), '0');
+  assert.equal(pip.classList.contains('has-specimens'), false, '0 Specimens keeps calm zero-state (no .has-specimens)');
+
+  ui.updateHudSlots({ mode: 'solo', ruleset: 'quartz', wordCount: 1, score: 19, specimenCount: 1, remainingMs: 175000 });
+  assert.equal(cnt.textContent, '1');
+  assert.equal(pip.getAttribute('data-count'), '1');
+  assert.equal(pip.classList.contains('has-specimens'), true, '1 Specimen illuminates .has-specimens');
+
+  ui.updateHudSlots({ mode: 'solo', ruleset: 'quartz', wordCount: 0, score: 0, specimenCount: 0, remainingMs: 180000 });
+  assert.equal(cnt.textContent, '0');
+  assert.equal(pip.getAttribute('data-count'), '0');
+  assert.equal(pip.classList.contains('has-specimens'), false, 'Resetting to 0 Specimens returns cleanly to calm zero-state');
+
+  ui.destroy();
+});
+
+
 
 
 
