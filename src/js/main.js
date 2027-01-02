@@ -100,6 +100,27 @@ function buildAssayEntries(r, specMap) {
   return out;
 }
 
+export function filterFindsAssayEntries(entries) {
+  const playerGroup = [];
+  const rivalOnly = [];
+  for (const e of entries || []) {
+    if (e.status === 'claimed' || e.status === 'contested' || e.unearnedSpecimen) {
+      playerGroup.push(e);
+    } else if (e.status === 'rival') {
+      rivalOnly.push(e);
+    }
+  }
+  const byGross = (a, b) => (b.grossPoints - a.grossPoints) || (b.length - a.length) || (a.word < b.word ? -1 : a.word > b.word ? 1 : 0);
+  const byRival = (a, b) => {
+    const ap = a.rivalPoints ?? a.grossPoints;
+    const bp = b.rivalPoints ?? b.grossPoints;
+    return (bp - ap) || byGross(a, b);
+  };
+  playerGroup.sort(byGross);
+  rivalOnly.sort(byRival);
+  return [...playerGroup, ...rivalOnly];
+}
+
 function pickCuriosityWord(entries, rankInfo) {
   if (!entries.length) return null;
   const spec = entries.find((e) => e.unearnedSpecimen);
@@ -3844,7 +3865,7 @@ export function createGameController(opts = {}) {
     const fc = R.filterCube >= 0;
     if (fc) { const bit = 1 << R.filterCube; ls = ls.filter((e) => (e.unionMask & bit) !== 0 && resolveAssayRoute(e).path.length > 0); }
     const vOf = (e) => (fc ? resolveAssayRoute(e) : e);
-    if (tab === 'finds') return ls.filter((e) => e.status !== 'missed' || e.unearnedSpecimen);
+    if (tab === 'finds') return filterFindsAssayEntries(ls);
     if (tab === 'near') {
       const roots = new Set(R.claims.map((c) => rootStem(c.word)));
       const need = R.rankInfo && !R.rankInfo.isCrown ? R.rankInfo.pointsToNext : 0;

@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import { CLOCK_MODES, createVirtualClock } from '../src/js/clock.js';
 import { loadDict } from '../src/js/dict.js';
-import { createGameController } from '../src/js/main.js';
+import { createGameController, filterFindsAssayEntries } from '../src/js/main.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DICT_B64 = fs.readFileSync(path.join(ROOT, 'data/dict.b64.txt'), 'utf8').trim();
@@ -369,4 +369,84 @@ test('W6-S2-01 (CD-WF6-28): Desktop S10 keeps tray un-traced and non-dimmed whil
 
   ctrl.destroy();
 });
+
+test('W6-S2-02 (W7-B04): filterFindsAssayEntries and Rival S11 Finds group player claimed, contested & unearned Specimens ahead of rival-only words', async () => {
+  // 1. Pure unit test on filterFindsAssayEntries ordering & grouping
+  const synth = [
+    { word: 'RIVALTOP', length: 8, grossPoints: 36, rivalPoints: 28, status: 'rival', unearnedSpecimen: false },
+    { word: 'RIVALMID', length: 6, grossPoints: 24, rivalPoints: 24, status: 'rival', unearnedSpecimen: false },
+    { word: 'MISSEDHI', length: 7, grossPoints: 30, rivalPoints: null, status: 'missed', unearnedSpecimen: false },
+    { word: 'CONTEND', length: 7, grossPoints: 19, rivalPoints: null, status: 'contested', unearnedSpecimen: false },
+    { word: 'BURIEDRIV', length: 6, grossPoints: 14, rivalPoints: 14, status: 'rival', unearnedSpecimen: true },
+    { word: 'BURIEDMISS', length: 5, grossPoints: 12, rivalPoints: null, status: 'missed', unearnedSpecimen: true },
+    { word: 'PLAYERLOW', length: 3, grossPoints: 2, rivalPoints: null, status: 'claimed', unearnedSpecimen: false },
+    { word: 'RIVALHIGHER', length: 7, grossPoints: 20, rivalPoints: 32, status: 'rival', unearnedSpecimen: false },
+  ];
+  const ordered = filterFindsAssayEntries(synth);
+  assert.deepEqual(
+    ordered.map((e) => e.word),
+    ['CONTEND', 'BURIEDRIV', 'BURIEDMISS', 'PLAYERLOW', 'RIVALHIGHER', 'RIVALTOP', 'RIVALMID'],
+    'Player claimed, contested, and unearned Specimens sort by grossPoints desc ahead of rival-only words sorted by rivalPoints/grossPoints desc (plain missed excluded)',
+  );
+
+  // 2. End-to-end Rival match (Tier 3 Vance, seed 1) with contested QUARTZ, claimed PINE + ARE, unearned TONIC, and >=15 higher-scoring rival-only words
+  const dict = await getDict();
+  const doc = makeMockDom();
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialEpochMs: 1797076800000 });
+  const ctrl = createGameController({
+    document: doc, window: makeMockWindow(1280, 800), clock: clk, dict,
+    cubesData: CUBES_JSON, specimensData: SPECIMENS_JSON,
+    storageBackend: makeMemoryStorage(), canvas: makeMockCanvas(), createCanvas: makeMockCanvas,
+  });
+  try {
+    ctrl.hooks.act('setForcedBoard', {
+      faces: TRIAL_FACES, veinIndices: [1, 10], mode: 'rival', rivalId: 'vance',
+      ruleset: 'quartz', durationSec: 180, seed: 1,
+    });
+    ctrl.hooks.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true }); // QUARTZ (19, contested with Vance)
+    ctrl.hooks.act('tracePath', { path: [8, 9, 10, 11], submit: true });  // PINE (9, claimed clear)
+    ctrl.hooks.act('tracePath', { path: [1, 2, 5], submit: true });       // ARE (low-score 3L claimed clear)
+    ctrl.hooks.act('finishRound', { immediateAssay: true });
+    ctrl.hooks.act('toggleAssayView');
+    ctrl.hooks.act('selectAssayTab', 'finds');
+
+    const rows = doc.getElementById('assay-word-list').querySelectorAll('.assay-word-row');
+    const rowData = rows.map((r) => ({
+      word: r.getAttribute('data-word'),
+      status: r.getAttribute('data-status'),
+      buried: r.classList.contains('assay-word-row--specimen-buried'),
+      text: r.textContent,
+    }));
+
+    const isPlayerGroup = (r) => r.status === 'claimed' || r.status === 'contested' || r.buried;
+    const firstRivalOnlyIdx = rowData.findIndex((r) => !isPlayerGroup(r));
+    const rivalOnlyRows = rowData.filter((r) => !isPlayerGroup(r));
+    const playerRows = rowData.filter(isPlayerGroup);
+
+    assert.ok(firstRivalOnlyIdx >= 4, `Expected >=4 player/buried rows ahead of rival-only words (firstRivalOnlyIdx=${firstRivalOnlyIdx})`);
+    assert.ok(rivalOnlyRows.length >= 15, `Expected >=15 rival-only words listed below (got ${rivalOnlyRows.length})`);
+    for (let i = 0; i < firstRivalOnlyIdx; i++) {
+      assert.equal(isPlayerGroup(rowData[i]), true, `Row ${i} (${rowData[i].word}) belongs to player/buried section`);
+    }
+    for (let i = firstRivalOnlyIdx; i < rowData.length; i++) {
+      assert.equal(rowData[i].status, 'rival', `Row ${i} (${rowData[i].word}) below divider is rival-only`);
+      assert.equal(rowData[i].buried, false, `Row ${i} (${rowData[i].word}) below divider is not an unearned buried Specimen`);
+    }
+
+    const playerWords = playerRows.map((r) => r.word);
+    assert.ok(playerWords.includes('QUARTZ'), 'Contested QUARTZ appears in top player section');
+    assert.ok(playerWords.includes('PINE'), 'Claimed PINE appears in top player section');
+    assert.ok(playerWords.includes('ARE'), 'Low-scoring claimed ARE still appears ahead of higher-scoring rival-only words');
+    assert.ok(playerWords.includes('TONIC'), 'Unearned buried Specimen TONIC appears in top player section');
+
+    // Verify rival-only rows remain sorted descending by Rival +N
+    const rivalPts = rivalOnlyRows.map((r) => Number(r.text.match(/Rival \+(\d+)/)?.[1] ?? -1));
+    for (let i = 1; i < rivalPts.length; i++) {
+      assert.ok(rivalPts[i - 1] >= rivalPts[i], `Rival-only rows sorted descending by rivalPoints (${rivalPts[i - 1]} >= ${rivalPts[i]})`);
+    }
+  } finally {
+    ctrl.destroy();
+  }
+});
+
 
