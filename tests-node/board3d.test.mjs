@@ -28,6 +28,7 @@ import {
   buildSettledQuartzSideCanvas,
   buildVeilCoverTex,
   compute3DTopCrownLayout,
+  computeAssayChevronPlacement,
   computeAssayStepBadgeMetrics,
   computeAssayStepDirection,
   computeConduitSegmentSpan,
@@ -48,6 +49,7 @@ import {
   evaluatePropCrop3D,
   evaluateTumbleCube,
   evaluateVeilLift,
+  fitTrayCamera,
   mergeBakedGeometries,
   paintQuartzFaceSlot,
   probe,
@@ -1337,3 +1339,105 @@ test('Vein text uses the upright space inside the fitted crown badge', () => {
     assert.ok(size >= Math.floor(veinPill.h * .9), `${veinLabel} only ${size}px on a ${veinPill.h}px plate`);
   }
 });
+
+test('W6-S4-02: compact 5x5 mobile Assay chevrons scale cleanly, suppress redundant SW chevron, and keep >=2px step-badge separation', () => {
+  const spec5 = computeTray3DGridSpec(5);
+  const chevGeo = createAssayChevronGeometry();
+  const chevPos = chevGeo.attributes.position;
+  // Project all 8 directions from center cell 12 (r2, c2) on compact mobile S11 trays (256x256 for 390x844, 216x216 for 320x568)
+  const neighbors = [
+    { to: 7,  dir: 'N' },
+    { to: 8,  dir: 'NE' },
+    { to: 13, dir: 'E' },
+    { to: 18, dir: 'SE' },
+    { to: 17, dir: 'S' },
+    { to: 16, dir: 'SW' },
+    { to: 11, dir: 'W' },
+    { to: 6,  dir: 'NW' },
+  ];
+
+  const boxGapPx = (a, b) => {
+    const dx = Math.max(0, a.minX - b.maxX, b.minX - a.maxX);
+    const dy = Math.max(0, a.minY - b.maxY, b.minY - a.maxY);
+    return Math.hypot(dx, dy);
+  };
+
+  for (const trayPx of [256, 216]) {
+    const cam = new THREE.PerspectiveCamera(CAMERA_CONFIG.fovPortrait, 1, CAMERA_CONFIG.near, CAMERA_CONFIG.far);
+    fitTrayCamera(cam, trayPx, trayPx, spec5, false);
+    cam.updateMatrixWorld();
+    const estCubePx = (trayPx / 5) * 0.72;
+    const crownHalf = spec5.cubeSpan * 0.415; // CUBE_CROWN_HALF
+
+    const projectWorld = (wx, wy, wz) => {
+      const v = new THREE.Vector3(wx, wy, wz).project(cam);
+      return { x: (v.x * 0.5 + 0.5) * trayPx, y: (-v.y * 0.5 + 0.5) * trayPx };
+    };
+
+    const projectBadgeBox = (cellIdx, stepLabel, isEnd) => {
+      const c = spec5.cells[cellIdx];
+      const bm = computeAssayStepBadgeMetrics(100, stepLabel, isEnd, true, { stepNum: Number(stepLabel) });
+      // Map top-crown UV coords [-50..+50] -> world XZ [-crownHalf..+crownHalf] around (c.x, c.z)
+      const corners = [
+        [bm.sx, bm.sy],
+        [bm.sx + bm.sw, bm.sy],
+        [bm.sx + bm.sw, bm.sy + bm.sh],
+        [bm.sx, bm.sy + bm.sh],
+      ];
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const [ux, uy] of corners) {
+        const p = projectWorld(c.x + (ux / 50) * crownHalf, spec5.cubeTopY, c.z + (uy / 50) * crownHalf);
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      return { minX, maxX, minY, maxY };
+    };
+
+    for (const { to, dir } of neighbors) {
+      const cp = computeAssayChevronPlacement(spec5, 12, to, { estCubePx, baseRot: 0 });
+      assert.ok(cp, `${trayPx}px ${dir}: placement returned`);
+      if (dir === 'SW') {
+        assert.equal(cp.visible, false, `${trayPx}px SW chevron suppressed because source step pill draws external SW caret`);
+        assert.equal(cp.suppressedReason, 'sw_badge_caret');
+        // Confirm source step pill DOES produce external caret toward SW
+        const stepOutDir = computeAssayStepDirection(12, to, 5, 0);
+        const bm = computeAssayStepBadgeMetrics(60, '4', false, true, { stepNum: 4, stepOutDir });
+        assert.equal(bm.caret?.mode, 'external', 'SW step badge renders external SW directional caret');
+      } else {
+        assert.equal(cp.visible, true, `${trayPx}px ${dir}: chevron visible`);
+        assert.ok(cp.scale <= 0.60, `${trayPx}px ${dir}: compact 5x5 chevScale scaled down (${cp.scale} <= 0.60)`);
+        // Project chevron outline into screen pixels and check >= 2.0 px separation from BOTH source & destination SW badges
+        const cosA = Math.cos(cp.angle);
+        const sinA = Math.sin(cp.angle);
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (let vi = 0; vi < chevPos.count; vi++) {
+          const lx = chevPos.getX(vi) * cp.scale;
+          const ly = chevPos.getY(vi);
+          const lz = chevPos.getZ(vi) * cp.scale;
+          const wx = cp.x + lx * cosA + lz * sinA;
+          const wz = cp.z - lx * sinA + lz * cosA;
+          const p = projectWorld(wx, spec5.cubeTopY + CONDUIT_3D_METRICS.chevronTopOffset + ly, wz);
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+        const chevBox = { minX, maxX, minY, maxY };
+        const srcBadge = projectBadgeBox(12, '4', false);
+        const dstBadge = projectBadgeBox(to, '5', true);
+        const gapSrc = boxGapPx(chevBox, srcBadge);
+        const gapDst = boxGapPx(chevBox, dstBadge);
+        assert.ok(gapSrc >= 2.0, `${trayPx}px ${dir}: chevron clears source badge by >= 2px (got ${gapSrc.toFixed(2)}px)`);
+        assert.ok(gapDst >= 2.0, `${trayPx}px ${dir}: chevron clears destination badge by >= 2px (got ${gapDst.toFixed(2)}px)`);
+      }
+    }
+  }
+
+  // Rotation awareness: rotating the tray by 90 deg CW moves logical SE (12->18) into screen SW
+  const rotSw = computeAssayChevronPlacement(spec5, 12, 18, { estCubePx: 36, baseRot: 1 });
+  assert.equal(rotSw.isSwDiag, true, 'baseRot=1 maps logical SE to screen SW');
+  assert.equal(rotSw.visible, false, 'screen-SW chevron is suppressed after 90-deg tray rotation');
+});
+

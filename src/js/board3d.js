@@ -238,6 +238,63 @@ export function computeConduitSegmentSpan(spec, idxA, idxB) {
   };
 }
 
+// W6-S4-02: Scale 3D Assay chevrons cleanly on compact projected cells and suppress the redundant
+// mid-seam SW diagonal chevron when paintQuartzBadgeSlot() already draws an external SW caret on
+// the source step pill (preventing step badge overlap on 320-390px 5x5 trays).
+export function computeAssayChevronPlacement(spec, idxA, idxB, opts = {}) {
+  const seg = opts.seg || computeConduitSegmentSpan(spec, idxA, idxB);
+  if (!seg) return null;
+  const gridSize = spec?.gridSize === 5 ? 5 : 4;
+  const baseRot = Number.isInteger(opts.baseRot) ? (((opts.baseRot % 4) + 4) % 4) : 0;
+  const estCubePx = Number.isFinite(opts.estCubePx) && opts.estCubePx > 0 ? opts.estCubePx : 88;
+  const stepOutDir = computeAssayStepDirection(idxA, idxB, gridSize, baseRot);
+  const isSwDiag = Boolean(stepOutDir && stepOutDir.dx === -1 && stepOutDir.dy === 1);
+  const isNeDiag = Boolean(stepOutDir && stepOutDir.dx === 1 && stepOutDir.dy === -1);
+  const isCompact = gridSize === 5 ? estCubePx < 74 : estCubePx < 60;
+
+  // Compact SW diagonal crosses the exact SW chamfer occupied by the source step badge + external SW caret
+  if (isSwDiag && isCompact) {
+    return {
+      visible: false,
+      suppressedReason: 'sw_badge_caret',
+      x: seg.midX,
+      z: seg.midZ,
+      scale: 0,
+      angle: seg.angle,
+      isSwDiag: true,
+      isNeDiag: false,
+      isDiag: seg.isDiag,
+    };
+  }
+
+  const chevScale = gridSize === 5
+    ? clamp(0.46 + ((estCubePx - 32) / 56) * 0.34, 0.46, 0.80)
+    : clamp(0.60 + ((estCubePx - 40) / 56) * 0.36, 0.60, 0.96);
+
+  // On compact NE diagonals, bias chevron slightly toward source cube (idxA) to clear destination's SW step badge
+  let x = seg.midX;
+  let z = seg.midZ;
+  if (isNeDiag && isCompact && seg.len > 1e-4) {
+    const ux = (seg.endX - seg.startX) / seg.len;
+    const uz = (seg.endZ - seg.startZ) / seg.len;
+    const shift = Math.min(0.085, seg.len * 0.22);
+    x -= ux * shift;
+    z -= uz * shift;
+  }
+
+  return {
+    visible: true,
+    suppressedReason: null,
+    x,
+    z,
+    scale: +chevScale.toFixed(4),
+    angle: seg.angle,
+    isSwDiag,
+    isNeDiag,
+    isDiag: seg.isDiag,
+  };
+}
+
 export const WATCHDOG_CONFIG = Object.freeze({
   submitMs: 34,
   frameMs: 28,
@@ -6641,11 +6698,18 @@ export function createBoard3DRenderer(options = {}) {
   pocketEchoInst.frustumCulled = false;
   pocketEchoGroup.add(pocketEchoInst);
 
+  let lastAssayChevronPlacements = [];
+
   function syncConduits(path, opts = {}) {
-    const key = `${state.gridSize}:${opts.kind || 'none'}:${opts.isBridge ? 1 : 0}:${opts.isSpecimen ? 1 : 0}:${path.join(',')}`;
+    const spec = state.spec;
+    const isAssay = opts.kind === 'assay';
+    const rotQ = Number.isInteger(opts.baseRot) ? (((opts.baseRot % 4) + 4) % 4) : 0;
+    const estCubePx = (Math.min(viewW, viewH) / Math.max(4, spec.gridSize)) * 0.72;
+    const key = `${state.gridSize}:${opts.kind || 'none'}:${opts.isBridge ? 1 : 0}:${opts.isSpecimen ? 1 : 0}:${isAssay ? rotQ : 0}:${isAssay ? Math.round(estCubePx) : 0}:${path.join(',')}`;
     if (key === lastConduitKey) return;
     lastConduitKey = key;
     if (!Array.isArray(path) || path.length < 2) {
+      lastAssayChevronPlacements = [];
       conduitSheathInst.count = 0;
       conduitCoreInst.count = 0;
       conduitChevronInst.count = 0;
@@ -6657,8 +6721,6 @@ export function createBoard3DRenderer(options = {}) {
       return;
     }
 
-    const spec = state.spec;
-    const isAssay = opts.kind === 'assay';
     const isGhost = opts.kind === 'ghost';
     const isShale = opts.kind === 'reject_not_in_dict';
     const isBridge = Boolean(opts.isBridge);
@@ -6678,9 +6740,10 @@ export function createBoard3DRenderer(options = {}) {
 
     const sheathR = isBridge ? CONDUIT_3D_METRICS.bridgeSheathRadius : CONDUIT_3D_METRICS.sheathRadius;
     const coreR = isBridge ? CONDUIT_3D_METRICS.bridgeCoreRadius : CONDUIT_3D_METRICS.coreRadius;
-    const chevScale = spec.gridSize === 5 ? 0.84 : 0.96;
 
     let segN = 0;
+    let chevN = 0;
+    const chevMeta = isAssay ? [] : null;
     for (let i = 0; i < path.length - 1 && segN < MAX_CONDUIT_SEGS; i++) {
       const seg = computeConduitSegmentSpan(spec, path[i], path[i + 1]);
       if (!seg) continue;
@@ -6699,14 +6762,26 @@ export function createBoard3DRenderer(options = {}) {
       conduitCoreInst.setMatrixAt(segN, _instMat4);
 
       if (isAssay) {
-        _instPos.set(seg.midX, chevronY, seg.midZ);
-        _instQuat.setFromAxisAngle(UP_AXIS, seg.angle);
-        _instScale.set(chevScale, 1, chevScale);
-        _instMat4.compose(_instPos, _instQuat, _instScale);
-        conduitChevronInst.setMatrixAt(segN, _instMat4);
+        const cp = computeAssayChevronPlacement(spec, path[i], path[i + 1], {
+          estCubePx,
+          baseRot: rotQ,
+          seg,
+        });
+        if (cp) {
+          chevMeta.push({ fromIdx: path[i], toIdx: path[i + 1], ...cp });
+          if (cp.visible && chevN < MAX_CONDUIT_SEGS) {
+            _instPos.set(cp.x, chevronY, cp.z);
+            _instQuat.setFromAxisAngle(UP_AXIS, cp.angle);
+            _instScale.set(cp.scale, 1, cp.scale);
+            _instMat4.compose(_instPos, _instQuat, _instScale);
+            conduitChevronInst.setMatrixAt(chevN, _instMat4);
+            chevN++;
+          }
+        }
       }
       segN++;
     }
+    lastAssayChevronPlacements = chevMeta || [];
 
     let padN = 0;
     _instQuat.identity();
@@ -6724,14 +6799,16 @@ export function createBoard3DRenderer(options = {}) {
     conduitSheathInst.visible = segN > 0;
     conduitCoreInst.count = segN;
     conduitCoreInst.visible = segN > 0;
-    conduitChevronInst.count = isAssay ? segN : 0;
-    conduitChevronInst.visible = isAssay && segN > 0;
+    conduitChevronInst.count = isAssay ? chevN : 0;
+    conduitChevronInst.visible = isAssay && chevN > 0;
     conduitPadInst.count = padN;
     conduitPadInst.visible = padN > 0;
     if (segN > 0) {
       conduitSheathInst.instanceMatrix.needsUpdate = true;
       conduitCoreInst.instanceMatrix.needsUpdate = true;
-      if (isAssay) conduitChevronInst.instanceMatrix.needsUpdate = true;
+    }
+    if (isAssay && chevN > 0) {
+      conduitChevronInst.instanceMatrix.needsUpdate = true;
     }
     if (padN > 0) {
       conduitPadInst.instanceMatrix.needsUpdate = true;
@@ -7090,6 +7167,7 @@ export function createBoard3DRenderer(options = {}) {
         kind: routeOverlay.kind === 'assay' ? 'assay' : 'none',
         isBridge: routeOverlay.isBridge,
         isSpecimen: routeOverlay.isSpecimen,
+        baseRot,
       });
       ghostBeadMesh.visible = false;
       syncFocusRing(state.focusedVisualIndex, acceptedRot);
@@ -7138,6 +7216,8 @@ export function createBoard3DRenderer(options = {}) {
     stats.lastFrameRouteOverlay = {
       ...routeOverlay,
       conduitSegCount: conduitSheathInst.count,
+      chevronCount: conduitChevronInst.count,
+      assayChevrons: lastAssayChevronPlacements.map((c) => ({ ...c })),
     };
 
     // 3. Update each 6-sided 3D Quartz Cube (rigid crown base + separated masked ink + upright badges; W3-S1-01)
