@@ -274,4 +274,6 @@ test('W2-S3-04: CSS guards measured wrapping .title-footer, reject wrapping, tra
   assert.match(CSS, /\.trace-pill\[data-phase="tracing"\] \.trace-pill__text\{[^}]*text-overflow:clip/, 'Long trace text clips instead of ellipsis so scrollLeft exposes ending');
   assert.match(CSS, /\.trace-pill\[data-phase="reject"\] \.trace-pill__text[^}]*white-space:normal/, 'Rejection text wraps cleanly at narrow/130% viewports');
   assert.match(CSS, /\.assay-word-list\{[^}]*scroll-padding:/, 'Assay word list defines scroll-padding for focus-ring visibility');
+  assert.match(CSS, /@media\s*\(max-width:\s*359px\)\{[^}]*\.title-footer\{display:grid;/, 'W6-S2-05: narrow <360px Title footer uses balanced two-row 3+2 grid');
+  assert.match(CSS, /@media\s*\(max-width:\s*359px\)\{[\s\S]*?#btn-nav-about\{grid-column:1\s*\/\s*3\}[\s\S]*?#btn-nav-howto\{grid-column:3\s*\/\s*4\}/, 'W6-S2-05: About and ? share row 2 so ? is never orphaned on 320px');
 });
