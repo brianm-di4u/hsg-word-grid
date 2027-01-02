@@ -2757,24 +2757,227 @@ def render_previews(outdir, samples=48, only_set=None):
         print(f'stitched 2x5 contact sheet: {sheet_path} ({sheet_w}x{sheet_h})')
 
 
-def render_prop_sprites(outdir, samples=48, size_px=384):
-    """Render transparent-alpha 2.5D tabletop prop sprites matching the 58-deg bench camera (W6-S4-06)."""
+def _bind_prop_sprite_pbr_maps(pbr_dir=None):
+    """Bind Cycles-baked assets/pbr/ WebP maps onto matching prop materials for 2.5D sprite parity (W6-S4-01)."""
+    if pbr_dir is None:
+        pbr_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'assets', 'pbr'))
+    if not os.path.isdir(pbr_dir):
+        print(f'warning: PBR directory not found at {pbr_dir}; rendering untextured base materials')
+        return
+
+    img_cache = {}
+
+    def load_img(fname, colorspace):
+        key = (fname, colorspace)
+        if key in img_cache:
+            return img_cache[key]
+        fpath = os.path.join(pbr_dir, fname)
+        if not os.path.isfile(fpath):
+            return None
+        img = bpy.data.images.load(fpath, check_existing=True)
+        try:
+            img.colorspace_settings.name = colorspace
+        except Exception:
+            pass
+        img_cache[key] = img
+        return img
+
+    def bind_mat(mat_name, *, albedo=None, albedo_repeat=(1.0, 1.0), albedo_clamp=False,
+                 normal=None, orm=None, detail_repeat=(2.0, 2.0), normal_strength=0.75,
+                 ao_intensity=0.55, rough_mult=1.0, metal_mult=None, albedo_gain=1.0):
+        mat = bpy.data.materials.get(mat_name)
+        if mat is None:
+            return
+        if mat.node_tree is None:
+            mat.use_nodes = True
+        nt = mat.node_tree
+        nodes = nt.nodes
+        links = nt.links
+        bsdf = nodes.get('Principled BSDF')
+        if bsdf is None:
+            return
+
+        tc = nodes.new('ShaderNodeTexCoord')
+        tc.location = (-900, 0)
+
+        def make_uv(rep):
+            mp = nodes.new('ShaderNodeMapping')
+            mp.inputs['Scale'].default_value = (rep[0], rep[1], 1.0)
+            links.new(tc.outputs['UV'], mp.inputs['Vector'])
+            return mp.outputs['Vector']
+
+        uv_albedo = make_uv(albedo_repeat)
+        uv_detail = uv_albedo if (detail_repeat == albedo_repeat) else make_uv(detail_repeat)
+
+        orm_sep = None
+        if orm:
+            orm_img = load_img(orm, 'Non-Color')
+            if orm_img is not None:
+                tex_orm = nodes.new('ShaderNodeTexImage')
+                tex_orm.image = orm_img
+                tex_orm.extension = 'REPEAT'
+                links.new(uv_detail, tex_orm.inputs['Vector'])
+                orm_sep = nodes.new('ShaderNodeSeparateColor')
+                links.new(tex_orm.outputs['Color'], orm_sep.inputs['Color'])
+
+                # Roughness <- Green channel * rough_mult
+                if rough_mult != 1.0:
+                    m_r = nodes.new('ShaderNodeMath')
+                    m_r.operation = 'MULTIPLY'
+                    m_r.use_clamp = True
+                    m_r.inputs[1].default_value = rough_mult
+                    links.new(orm_sep.outputs['Green'], m_r.inputs[0])
+                    links.new(m_r.outputs['Value'], bsdf.inputs['Roughness'])
+                else:
+                    links.new(orm_sep.outputs['Green'], bsdf.inputs['Roughness'])
+
+                # Metallic <- Blue channel * metal_mult (when requested for metallic materials)
+                if metal_mult is not None:
+                    m_m = nodes.new('ShaderNodeMath')
+                    m_m.operation = 'MULTIPLY'
+                    m_m.use_clamp = True
+                    m_m.inputs[1].default_value = metal_mult
+                    links.new(orm_sep.outputs['Blue'], m_m.inputs[0])
+                    links.new(m_m.outputs['Value'], bsdf.inputs['Metallic'])
+
+        if albedo:
+            alb_img = load_img(albedo, 'sRGB')
+            if alb_img is not None:
+                tex_alb = nodes.new('ShaderNodeTexImage')
+                tex_alb.image = alb_img
+                tex_alb.extension = 'EXTEND' if albedo_clamp else 'REPEAT'
+                links.new(uv_albedo, tex_alb.inputs['Vector'])
+                col_out = tex_alb.outputs['Color']
+
+                if albedo_gain != 1.0:
+                    hsv = nodes.new('ShaderNodeHueSaturation')
+                    hsv.inputs['Value'].default_value = albedo_gain
+                    links.new(col_out, hsv.inputs['Color'])
+                    col_out = hsv.outputs['Color']
+
+                if orm_sep is not None and ao_intensity > 0.0:
+                    ao_mix = nodes.new('ShaderNodeMix')
+                    ao_mix.data_type = 'RGBA'
+                    ao_mix.blend_type = 'MULTIPLY'
+                    ao_mix.clamp_result = True
+                    ao_mix.inputs['Factor'].default_value = ao_intensity
+                    links.new(col_out, ao_mix.inputs['A'])
+                    links.new(orm_sep.outputs['Red'], ao_mix.inputs['B'])
+                    col_out = ao_mix.outputs['Result']
+
+                links.new(col_out, bsdf.inputs['Base Color'])
+
+        if normal:
+            nrm_img = load_img(normal, 'Non-Color')
+            if nrm_img is not None:
+                tex_nrm = nodes.new('ShaderNodeTexImage')
+                tex_nrm.image = nrm_img
+                tex_nrm.extension = 'REPEAT'
+                links.new(uv_detail, tex_nrm.inputs['Vector'])
+                nrm_node = nodes.new('ShaderNodeNormalMap')
+                nrm_node.inputs['Strength'].default_value = normal_strength
+                links.new(tex_nrm.outputs['Color'], nrm_node.inputs['Color'])
+                links.new(nrm_node.outputs['Normal'], bsdf.inputs['Normal'])
+
+    # Match board3d.js runtime PBR bindings across all 3 workbench prop pieces
+    bind_mat(
+        'leather_top',
+        albedo='journal-cover-albedo.webp', albedo_repeat=(1.0, 1.0), albedo_clamp=True,
+        normal='leather-normal.webp', orm='leather-orm.webp', detail_repeat=(2.0, 2.0),
+        normal_strength=0.75, ao_intensity=0.45, rough_mult=0.92, albedo_gain=1.18,
+    )
+    bind_mat(
+        'leather_cover',
+        albedo='leather-albedo.webp', albedo_repeat=(2.0, 2.0),
+        normal='leather-normal.webp', orm='leather-orm.webp', detail_repeat=(2.0, 2.0),
+        normal_strength=0.75, ao_intensity=0.55, rough_mult=0.95, albedo_gain=1.12,
+    )
+    bind_mat(
+        'brass_antique',
+        albedo='brass-albedo.webp', albedo_repeat=(2.0, 2.0),
+        normal='brass-normal.webp', orm='brass-orm.webp', detail_repeat=(2.0, 2.0),
+        normal_strength=0.65, ao_intensity=0.45, rough_mult=0.68, metal_mult=0.86,
+    )
+    bind_mat(
+        'loupe_brass',
+        albedo='brass-albedo.webp', albedo_repeat=(2.0, 2.0),
+        normal='brass-normal.webp', orm='brass-orm.webp', detail_repeat=(2.0, 2.0),
+        normal_strength=0.60, ao_intensity=0.40, rough_mult=0.52, metal_mult=0.92,
+    )
+    bind_mat(
+        'shale_matrix',
+        albedo='shale-albedo.webp', albedo_repeat=(2.0, 2.0),
+        normal='shale-normal.webp', orm='shale-orm.webp', detail_repeat=(2.0, 2.0),
+        normal_strength=1.15, ao_intensity=0.55, rough_mult=0.95, albedo_gain=1.55,
+    )
+    bind_mat(
+        'quartz_crystal',
+        normal='quartz-normal.webp', detail_repeat=(1.0, 2.0),
+        normal_strength=0.28,
+    )
+    # Tune clear Mount Ida quartz & optical loupe glass for clean transparent-film Cycles sprites (0% amethyst, zero caustic noise)
+    q_mat = bpy.data.materials.get('quartz_crystal')
+    if q_mat and q_mat.node_tree:
+        bsdf = q_mat.node_tree.nodes.get('Principled BSDF')
+        if bsdf:
+            bsdf.inputs['Base Color'].default_value = (*srgb_to_linear('#F5FAF9'), 1.0)
+            bsdf.inputs['Roughness'].default_value = 0.06
+            if 'Transmission Weight' in bsdf.inputs:
+                bsdf.inputs['Transmission Weight'].default_value = 0.36
+            if 'Coat Weight' in bsdf.inputs:
+                bsdf.inputs['Coat Weight'].default_value = 1.0
+                bsdf.inputs['Coat Roughness'].default_value = 0.02
+            if 'Specular IOR Level' in bsdf.inputs:
+                bsdf.inputs['Specular IOR Level'].default_value = 0.85
+    m_mat = bpy.data.materials.get('quartz_milky_base')
+    if m_mat and m_mat.node_tree:
+        bsdf = m_mat.node_tree.nodes.get('Principled BSDF')
+        if bsdf:
+            bsdf.inputs['Base Color'].default_value = (*srgb_to_linear('#F2F7F6'), 1.0)
+            bsdf.inputs['Roughness'].default_value = 0.28
+            if 'Transmission Weight' in bsdf.inputs:
+                bsdf.inputs['Transmission Weight'].default_value = 0.0
+            if 'Emission Color' in bsdf.inputs:
+                bsdf.inputs['Emission Color'].default_value = (*srgb_to_linear('#EAF3F1'), 1.0)
+                bsdf.inputs['Emission Strength'].default_value = 0.22
+    g_mat = bpy.data.materials.get('loupe_glass')
+    if g_mat and g_mat.node_tree:
+        bsdf = g_mat.node_tree.nodes.get('Principled BSDF')
+        if bsdf:
+            bsdf.inputs['Base Color'].default_value = (*srgb_to_linear('#EAF5F3'), 1.0)
+            bsdf.inputs['Roughness'].default_value = 0.04
+            if 'Transmission Weight' in bsdf.inputs:
+                bsdf.inputs['Transmission Weight'].default_value = 0.14
+            if 'Alpha' in bsdf.inputs:
+                bsdf.inputs['Alpha'].default_value = 0.30
+
+
+def render_prop_sprites(outdir, samples=96, size_px=384):
+    """Render transparent-alpha 2.5D tabletop prop sprites matching the 58-deg bench camera (W6-S4-06 / W6-S4-01)."""
     os.makedirs(outdir, exist_ok=True)
     sc = _setup_cycles(samples=samples, res_x=size_px, res_y=size_px)
     sc.render.film_transparent = True
     sc.render.image_settings.color_mode = 'RGBA'
+    # Suppress refractive caustic fireflies so transparent shadow-catcher & crystal facets stay crisp
+    sc.cycles.caustics_reflective = False
+    sc.cycles.caustics_refractive = False
+    sc.cycles.sample_clamp_direct = 8.0
+    sc.cycles.sample_clamp_indirect = 2.5
+    sc.cycles.use_adaptive_sampling = True
+    sc.cycles.adaptive_threshold = 0.015
 
     prop_specs = [
-        # (piece_name, az_rad, el_rad, margin, key_mult)
-        ('quartz_cluster', -0.28, math.radians(52.0), 0.14, 1.45),
-        ('brass_loupe',    -0.38, math.radians(58.0), 0.14, 1.15),
-        ('field_journal',  -0.16, math.radians(58.0), 0.13, 1.10),
+        # (piece_name, az_rad, el_rad, margin, key_mult) — tightened 0.06-0.07 margins for crisp desktop texel density
+        ('quartz_cluster', -0.28, math.radians(52.0), 0.07, 1.55),
+        ('brass_loupe',    -0.38, math.radians(58.0), 0.07, 1.22),
+        ('field_journal',  -0.16, math.radians(58.0), 0.06, 1.28),
     ]
     piece_map = dict(PIECES)
 
     for name, az, el, margin, key_mult in prop_specs:
         clear_scene()
         piece_map[name]()
+        _bind_prop_sprite_pbr_maps()
         objs = [o for o in bpy.data.objects if o.type == 'MESH']
         pts = [o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
         lo = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
@@ -2797,14 +3000,23 @@ def render_prop_sprites(outdir, samples=48, size_px=384):
         ped_obj.is_shadow_catcher = True
 
         _setup_studio_world(sc)
+        if name == 'quartz_cluster' and sc.world and sc.world.node_tree:
+            bg = sc.world.node_tree.nodes.get('Background')
+            if bg:
+                bg.inputs['Strength'].default_value = 1.28
+        # Tighter area light size on quartz_cluster yields crisp hexagonal crystal facet contrast
+        key_sz = radius * (0.72 if name == 'quartz_cluster' else 1.25)
+        rim_sz = radius * (0.58 if name == 'quartz_cluster' else 0.95)
+        rim_mult = 42.0 if name == 'quartz_cluster' else 26.0
+        fill_mult = 20.0 if name == 'quartz_cluster' else 20.0
         for lname, pos_off, energy, sz, col in (
-            ('_key', Vector((-1.9, 1.6, 2.9)) * radius, 44.0 * key_mult * (radius ** 2), radius * 1.4, (1.0, 0.94, 0.85)),
-            ('_fill', Vector((2.2, -1.8, 1.8)) * radius, 18.0 * key_mult * (radius ** 2), radius * 2.4, (0.84, 0.93, 1.0)),
-            ('_rim', Vector((1.5, 2.2, 1.6)) * radius, 26.0 * key_mult * (radius ** 2), radius * 1.1, (1.0, 0.92, 0.78)),
+            ('_key', Vector((-1.9, 1.6, 2.9)) * radius, 44.0 * key_mult * (radius ** 2), key_sz, (1.0, 0.95, 0.87)),
+            ('_fill', Vector((2.2, -1.8, 1.8)) * radius, fill_mult * key_mult * (radius ** 2), radius * 2.2, (0.86, 0.94, 1.0)),
+            ('_rim', Vector((1.5, 2.2, 1.6)) * radius, rim_mult * key_mult * (radius ** 2), rim_sz, (1.0, 0.95, 0.86)),
         ):
             ld = bpy.data.lights.new(lname, 'AREA')
             ld.energy = max(0.8, energy)
-            ld.size = max(0.2, sz)
+            ld.size = max(0.18, sz)
             ld.color = col
             lo_obj = link_obj(bpy.data.objects.new(lname, ld))
             lo_obj.location = ctr + pos_off
@@ -2822,6 +3034,7 @@ def render_prop_sprites(outdir, samples=48, size_px=384):
         sc.render.filepath = out_png
         bpy.ops.render.render(write_still=True)
         print(f'rendered transparent sprite {out_png} ({size_px}x{size_px})')
+
 
 
 # ================================================================== CLI ENTRY

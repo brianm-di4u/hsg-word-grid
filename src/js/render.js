@@ -2334,8 +2334,8 @@ export function compute25DPropLayout(layout, metrics = null) {
     qBodyH,
     rQ.pxPerMm,
     qDrawSz,
-    101 / 208,
-    117 / 208,
+    pm.quartz.spriteCenterXFrac,
+    pm.quartz.spriteCenterYFrac,
     { width: pm.quartz.widthMm, depth: pm.quartz.depthMm, height: pm.quartz.heightMm },
   );
 
@@ -2354,8 +2354,8 @@ export function compute25DPropLayout(layout, metrics = null) {
     lBodyH,
     rL.pxPerMm,
     lDrawSz,
-    105.5 / 208,
-    101 / 208,
+    pm.loupe.spriteCenterXFrac,
+    pm.loupe.spriteCenterYFrac,
     { lensDiameter: pm.loupe.lensDiameterMm, width: pm.loupe.widthMm, depth: pm.loupe.depthMm, height: pm.loupe.heightMm },
   );
 
@@ -2376,8 +2376,8 @@ export function compute25DPropLayout(layout, metrics = null) {
     jBodyH,
     rJ.pxPerMm,
     jDrawSz,
-    104 / 208,
-    110.5 / 208,
+    pm.notebook.spriteCenterXFrac,
+    pm.notebook.spriteCenterYFrac,
     {
       coverWidth: pm.notebook.coverWidthMm,
       coverLength: pm.notebook.coverLengthMm,
@@ -2601,8 +2601,8 @@ function draw25DAmbientBrassLoupe(ctx, propSpec, spriteImg = null) {
     ctx.save();
     ctx.translate(propSpec.cx, propSpec.cy);
     ctx.scale(-1, 1);
-    const ox = Math.round(-((105.5 / 208) * propSpec.drawSz));
-    const oy = Math.round(-((101 / 208) * propSpec.drawSz));
+    const ox = Math.round(-(WORKBENCH_PROP_METRICS_MM.loupe.spriteCenterXFrac * propSpec.drawSz));
+    const oy = Math.round(-(WORKBENCH_PROP_METRICS_MM.loupe.spriteCenterYFrac * propSpec.drawSz));
     ctx.drawImage(spriteImg, ox, oy, propSpec.drawSz, propSpec.drawSz);
     ctx.restore();
     return;

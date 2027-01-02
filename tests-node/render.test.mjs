@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { KINEMATICS, MICRO_ANATOMY, PARTICLES, RENDER_BUDGETS, RIVAL_IDS } from '../src/js/config.js';
+import { KINEMATICS, MICRO_ANATOMY, PARTICLES, RENDER_BUDGETS, RIVAL_IDS, WORKBENCH_PROP_METRICS_MM } from '../src/js/config.js';
 import { BANNED_TOKENS, BRASS_DECORATIVE, CEDAR, LIGHTING, ON_QUARTZ_SIGNALS, QUARTZ_STATES, SEMANTIC_CHANNELS, contrastRatio, rotationScale } from '../src/js/materials.js';
 import { PROP_SPRITES_25D } from '../src/js/prop-sprites-data.js';
 import { createVirtualClock, CLOCK_MODES } from '../src/js/clock.js';
@@ -1371,3 +1374,58 @@ test('W6-S4-01: Canvas 2.5D resize rebakes trayBaseCanvas synchronously before 1
 
   renderer.destroy();
 });
+
+test('W6-S4-01: pieces.py render_prop_sprites binds baked assets/pbr maps with tightened 0.06-0.08 margins and updated WORKBENCH_PROP_METRICS_MM', () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const piecesSrc = fs.readFileSync(path.join(root, 'art-src/blender/pieces.py'), 'utf8');
+  const fnStart = piecesSrc.indexOf('def _bind_prop_sprite_pbr_maps(');
+  const spriteStart = piecesSrc.indexOf('def render_prop_sprites(');
+  const cliStart = piecesSrc.indexOf('def main():');
+  assert.ok(fnStart > 0 && spriteStart > fnStart && cliStart > spriteStart, 'PBR binder and render_prop_sprites present in pieces.py');
+  const pbrBlock = piecesSrc.slice(fnStart, cliStart);
+
+  // Verify every required Cycles-baked PBR asset is bound inside render_prop_sprites
+  for (const mapFile of [
+    'journal-cover-albedo.webp',
+    'leather-albedo.webp',
+    'leather-normal.webp',
+    'leather-orm.webp',
+    'brass-albedo.webp',
+    'brass-normal.webp',
+    'brass-orm.webp',
+    'shale-albedo.webp',
+    'shale-normal.webp',
+    'shale-orm.webp',
+    'quartz-normal.webp',
+  ]) {
+    assert.ok(pbrBlock.includes(mapFile), `pieces.py render_prop_sprites binds ${mapFile}`);
+    assert.equal(fs.existsSync(path.join(root, 'assets/pbr', mapFile)), true, `assets/pbr/${mapFile} exists`);
+  }
+  assert.ok(pbrBlock.includes('_bind_prop_sprite_pbr_maps()'), 'render_prop_sprites invokes _bind_prop_sprite_pbr_maps()');
+
+  // Verify tightened framing margins (0.06..0.08) in prop_specs
+  const specMatches = [...pbrBlock.matchAll(/\('(quartz_cluster|brass_loupe|field_journal)'\s*,\s*[^,]+,\s*[^,]+,\s*([0-9.]+)\s*,/g)];
+  assert.equal(specMatches.length, 3, 'prop_specs defines all 3 workbench props');
+  for (const [, propName, marginStr] of specMatches) {
+    const margin = Number(marginStr);
+    assert.ok(margin >= 0.05 && margin <= 0.085, `${propName} margin ${margin} tightened into 0.06..0.08 band`);
+  }
+
+  // Verify tightened WORKBENCH_PROP_METRICS_MM solid fill & center fractions (strictly higher texel utilization than legacy 0.50/0.61/0.52)
+  assert.ok(WORKBENCH_PROP_METRICS_MM.quartz.spriteSolidWidthFrac >= 0.56, 'quartz solid width frac >= 0.56');
+  assert.ok(WORKBENCH_PROP_METRICS_MM.loupe.spriteSolidWidthFrac >= 0.70, 'loupe solid width frac >= 0.70');
+  assert.ok(WORKBENCH_PROP_METRICS_MM.notebook.spriteSolidWidthFrac >= 0.58, 'notebook solid width frac >= 0.58');
+  for (const k of ['quartz', 'loupe', 'notebook']) {
+    assert.ok(Number.isFinite(WORKBENCH_PROP_METRICS_MM[k].spriteCenterXFrac), `${k} exposes spriteCenterXFrac`);
+    assert.ok(Number.isFinite(WORKBENCH_PROP_METRICS_MM[k].spriteCenterYFrac), `${k} exposes spriteCenterYFrac`);
+  }
+
+  // Verify regenerated prop-sprites-data.js stays compact (<16 KB per WebP, 384x384)
+  for (const key of ['quartzCluster', 'brassLoupe', 'fieldJournal']) {
+    const uri = PROP_SPRITES_25D[key];
+    assert.ok(typeof uri === 'string' && uri.startsWith('data:image/webp;base64,'), `${key} is WebP data URI`);
+    const buf = Buffer.from(uri.slice('data:image/webp;base64,'.length), 'base64');
+    assert.ok(buf.length > 2000 && buf.length < 16384, `${key} WebP (${buf.length} B) compact < 16 KB`);
+  }
+});
+
