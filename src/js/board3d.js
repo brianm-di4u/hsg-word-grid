@@ -561,8 +561,8 @@ export function computeTrayRotationScale(angleRad = 0, opts = {}) {
   return baseS * (1 - rotFrac * (1 - extraFit));
 }
 
-// Fit once per resize. One camera serves drawing, touch rays and the ARIA grid.
-export function fitTrayCamera(camera, viewW, viewH, spec, playTray = false) {
+// Fit once per resize (or veil toggle). One camera serves drawing, touch rays and the ARIA grid.
+export function fitTrayCamera(camera, viewW, viewH, spec, playTray = false, veiled = false) {
   function applyCameraPose(dist, pitchDeg, tz) {
     const tiltRad = ((90 - pitchDeg) * Math.PI) / 180;
     camera.position.set(0, Math.cos(tiltRad) * dist, tz + Math.sin(tiltRad) * dist);
@@ -570,9 +570,9 @@ export function fitTrayCamera(camera, viewW, viewH, spec, playTray = false) {
     camera.updateMatrixWorld(true);
   }
 
-  function fitCameraDistance(pitchDeg, margin, tz, pad = 0.08, fitHalfOverride = null, topYOverride = null) {
+  function fitCameraDistance(pitchDeg, margin, tz, pad = 0.08, fitHalfOverride = null, topYOverride = null, minYOverride = null) {
     const half = fitHalfOverride !== null ? fitHalfOverride : TRAY_3D_METRICS.outerSpan * 0.5 + pad;
-    const minY = tight ? spec.cubeTopY : fitHalfOverride !== null ? TRAY_3D_METRICS.floorY : 0;
+    const minY = minYOverride !== null ? minYOverride : (tight ? spec.cubeTopY : fitHalfOverride !== null ? TRAY_3D_METRICS.floorY : 0);
     const topY = topYOverride !== null ? topYOverride : TRAY_3D_METRICS.wallHeight + Math.min(0.14, pad + 0.04);
     const corners = [
       [-half, minY, -half], [half, minY, -half], [-half, minY, half], [half, minY, half],
@@ -601,9 +601,11 @@ export function fitTrayCamera(camera, viewW, viewH, spec, playTray = false) {
   const framing = computeDesktopPropLayout(viewW, viewH, spec.gridSize);
   const { aspect, isPortrait, isCompactSquare, isCompactLandscape, margin } = framing;
   const side = Math.min(viewW, viewH);
+  const veiledCompact = Boolean(veiled) && isCompactSquare;
   // A longer lens and steeper view reduce foreshortening while retaining
-  // perspective. Fit the working surface instead of the lower walls.
-  const tight = isCompactSquare && playTray && spec.gridSize === 5 ? clamp01((304 - side) / 48) : 0;
+  // perspective. Fit the working surface instead of the lower walls during active play,
+  // but expand to the full cedar frame + lid height when veiled (W6-S4-03).
+  const tight = !veiledCompact && isCompactSquare && playTray && spec.gridSize === 5 ? clamp01((304 - side) / 48) : 0;
   let camDist;
 
   camera.aspect = aspect;
@@ -617,10 +619,25 @@ export function fitTrayCamera(camera, viewW, viewH, spec, playTray = false) {
       : isCompactLandscape
         ? CAMERA_CONFIG.pitchLandscapeCompactDeg
         : CAMERA_CONFIG.pitchDesktopDeg;
-  const camTargetZ = isPortrait || isCompactSquare ? 0.01 - 0.05 * tight : 0.14;
+  // Shift veiled compact square target slightly south so the closed cedar lid + North compass bezel
+  // sit cleanly unclipped in the upper/middle frame with clear separation above bottom .veil-paused__tag.
+  const camTargetZ = veiledCompact
+    ? 0.24
+    : (isPortrait || isCompactSquare ? 0.01 - 0.05 * tight : 0.14);
 
   let activeFitHalf = TRAY_3D_METRICS.outerSpan * 0.5 + 0.08;
-  if (isCompactSquare) {
+  if (veiledCompact) {
+    const veiledMargin = Math.max(margin, 0.045);
+    camDist = fitCameraDistance(
+      camPitchDeg,
+      veiledMargin,
+      camTargetZ,
+      0.08,
+      activeFitHalf,
+      TRAY_3D_METRICS.veilBaseY + 0.14,
+      0,
+    );
+  } else if (isCompactSquare) {
     const lay2d = computeTrayLayout({
       outerPx: Math.min(viewW, viewH),
       width: viewW,
@@ -635,7 +652,68 @@ export function fitTrayCamera(camera, viewW, viewH, spec, playTray = false) {
     camDist = fitCameraDistance(camPitchDeg, margin, camTargetZ, 0.08);
   }
   applyCameraPose(camDist, camPitchDeg, camTargetZ);
-  return { framing, camPitchDeg, camDist, fitHalf: activeFitHalf };
+  return { framing, camPitchDeg, camDist, fitHalf: activeFitHalf, veiled: Boolean(veiled) };
+}
+
+// W6-S4-03: Project the closed cedar sluice lid envelope (4 brass corners, North compass bezel,
+// and South brass pull-handle plate) into viewport pixels for deterministic unclipped/unobstructed checks.
+export function projectVeiledLidBounds(camera, viewW, viewH, trayAngleRad = 0, trayScale = 1) {
+  if (!camera || !Number.isFinite(viewW) || !Number.isFinite(viewH) || viewW <= 0 || viewH <= 0) return null;
+  camera.updateMatrixWorld(true);
+  const cosA = Math.cos(trayAngleRad);
+  const sinA = Math.sin(trayAngleRad);
+  const v = new THREE.Vector3();
+  const proj = (lx, ly, lz) => {
+    const sx = lx * trayScale;
+    const sz = lz * trayScale;
+    // Tray rotates by -trayAngleRad around Y (matches trayGroup.rotation.y = -trayAngleRad)
+    const wx = sx * cosA - sz * sinA;
+    const wz = sx * sinA + sz * cosA;
+    v.set(wx, ly, wz).project(camera);
+    return {
+      x: +(((v.x * 0.5 + 0.5) * viewW)).toFixed(2),
+      y: +(((-v.y * 0.5 + 0.5) * viewH)).toFixed(2),
+    };
+  };
+  const northBezel = proj(0, 0.626, -2.398);
+  const corners = [
+    proj(-2.386, 0.626, -2.398),
+    proj(2.386, 0.626, -2.398),
+    proj(-2.386, 0.626, 2.398),
+    proj(2.386, 0.626, 2.398),
+  ];
+  const baseCorners = [
+    proj(-2.386, 0.048, -2.398),
+    proj(2.386, 0.048, -2.398),
+    proj(-2.386, 0.048, 2.398),
+    proj(2.386, 0.048, 2.398),
+  ];
+  // South brass pull-handle plate (Blender y=-1.62 +/- 0.14 -> Three.js z=+1.48..+1.76, x=+/-0.58)
+  const handlePts = [
+    proj(-0.58, TRAY_3D_METRICS.veilBaseY + 0.091, 1.76),
+    proj(0.58, TRAY_3D_METRICS.veilBaseY + 0.091, 1.76),
+    proj(0, TRAY_3D_METRICS.veilBaseY + 0.091, 1.76),
+    proj(-0.58, TRAY_3D_METRICS.veilBaseY + 0.117, 1.48),
+    proj(0.58, TRAY_3D_METRICS.veilBaseY + 0.117, 1.48),
+  ];
+  const allPts = [northBezel, ...corners, ...baseCorners];
+  const minX = Math.min(...allPts.map((p) => p.x));
+  const maxX = Math.max(...allPts.map((p) => p.x));
+  const minY = Math.min(...allPts.map((p) => p.y));
+  const maxY = Math.max(...allPts.map((p) => p.y));
+  const handleMinY = Math.min(...handlePts.map((p) => p.y));
+  const handleMaxY = Math.max(...handlePts.map((p) => p.y));
+  return {
+    northBezel,
+    corners,
+    minX: +minX.toFixed(2),
+    maxX: +maxX.toFixed(2),
+    minY: +minY.toFixed(2),
+    maxY: +maxY.toFixed(2),
+    handleMinY: +handleMinY.toFixed(2),
+    handleMaxY: +handleMaxY.toFixed(2),
+    allInsideViewport: minX >= 0 && maxX <= viewW && minY >= 0 && maxY <= viewH,
+  };
 }
 
 export const TRAY_3D_METRICS = Object.freeze({
@@ -6505,9 +6583,13 @@ export function createBoard3DRenderer(options = {}) {
     }
   }
 
+  let lastFramedVeiled = null;
+
   // ── Camera Framing & Responsive Viewport Fit ───────────────────────────────
-  function updateCameraFraming() {
-    const fit = fitTrayCamera(camera, viewW, viewH, state.spec, playTray);
+  function updateCameraFraming(veiledOverride) {
+    const veiled = typeof veiledOverride === 'boolean' ? veiledOverride : isCurrentlyVeiled();
+    lastFramedVeiled = veiled;
+    const fit = fitTrayCamera(camera, viewW, viewH, state.spec, playTray, veiled);
     if (cubeSubGeos) {
       const side = playTray && fit.framing.isCompactSquare ? Math.min(viewW,viewH) : Infinity;
       // The mineral ring and studs share the same sculpt. Leaving them at
@@ -6522,7 +6604,7 @@ export function createBoard3DRenderer(options = {}) {
     const { isCompactSquare, isPortrait, allowProps, props, gridSize, physicalCubeMm, mmPerUnit, trayOuterMm } = fit.framing;
     camPitchDeg = fit.camPitchDeg;
     camDist = fit.camDist;
-    lastFraming = { isCompactSquare, isPortrait, fitHalf: fit.fitHalf };
+    lastFraming = { isCompactSquare, isPortrait, fitHalf: fit.fitHalf, veiled };
     const usePortraitFeather = isCompactSquare || isPortrait;
     if (usePortraitFeather) {
       if (!portraitFeatherTex) {
@@ -7041,6 +7123,10 @@ export function createBoard3DRenderer(options = {}) {
     const spec = state.spec;
     const count = spec.gridSize * spec.gridSize;
     const frame = rig ? rig.getFrameState() : null;
+    const veiledNow = isCurrentlyVeiled();
+    if (veiledNow !== lastFramedVeiled) {
+      updateCameraFraming(veiledNow);
+    }
     const isAssay = frame
       ? ((frame.renderMode === RENDER_MODES.ASSAY_REVIEW && frame.assayTrayDimmed !== false) || state.isAssay)
       : state.isAssay;
@@ -7929,6 +8015,7 @@ export function createBoard3DRenderer(options = {}) {
 
   function startTumble(opts = {}) {
     state.veiled = false;
+    if (lastFramedVeiled !== false) updateCameraFraming(false);
     const plan = createTumblePlan({
       gridSize: state.gridSize,
       seed: opts.seed !== undefined ? opts.seed : state.seed,
@@ -8013,6 +8100,7 @@ export function createBoard3DRenderer(options = {}) {
     tumble.completeFired = true;
     rotAnim.active = false;
     state.veiled = true;
+    if (lastFramedVeiled !== true) updateCameraFraming(true);
     if (!opts?.deferRender) renderFrame();
     stopIdleRaf();
   }
@@ -8020,6 +8108,7 @@ export function createBoard3DRenderer(options = {}) {
   function openFromPause(opts = {}) {
     tumble.active = false;
     state.veiled = false;
+    if (lastFramedVeiled !== false) updateCameraFraming(false);
     if (!opts?.deferRender) renderFrame();
   }
 
@@ -8219,7 +8308,11 @@ export function createBoard3DRenderer(options = {}) {
     if (Number.isInteger(next.hoverLogicalIndex)) state.hoverLogicalIndex = next.hoverLogicalIndex;
     if (typeof next.highContrast === 'boolean') state.highContrast = next.highContrast;
     if (typeof next.isAssay === 'boolean') state.isAssay = next.isAssay;
-    if (typeof next.veiled === 'boolean') state.veiled = next.veiled;
+    if (typeof next.veiled === 'boolean') {
+      state.veiled = next.veiled;
+      const veiledNow = isCurrentlyVeiled();
+      if (veiledNow !== lastFramedVeiled) updateCameraFraming(veiledNow);
+    }
     if (next.motionProfile === 'reduced' || next.motionProfile === 'full') {
       state.motionProfile = next.motionProfile;
       if (state.motionProfile === 'reduced') {
@@ -8837,6 +8930,9 @@ export function createBoard3DRenderer(options = {}) {
       lastFrameOnQuartzColors: [...stats.lastFrameOnQuartzColors],
       lastSubmitMs: stats.lastSubmitMs,
       lastFrameVeiled: stats.lastFrameVeiled,
+      veiledLidBounds: stats.lastFrameVeiled
+        ? projectVeiledLidBounds(camera, viewW, viewH, currentTrayAngleRad(), lastTrayRotScale)
+        : null,
       focusedVisualIndex: state.focusedVisualIndex,
       focusRingVisualIndex: stats.lastFrameFocusRingVisualIndex,
       hoverLogicalIndex: state.hoverLogicalIndex,

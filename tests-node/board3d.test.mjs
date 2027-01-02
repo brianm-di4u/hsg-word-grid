@@ -53,6 +53,7 @@ import {
   mergeBakedGeometries,
   paintQuartzFaceSlot,
   probe,
+  projectVeiledLidBounds,
   resolve3DCubeState,
   selectSideWallMode,
   shouldShowVeinCollar,
@@ -1440,4 +1441,37 @@ test('W6-S4-02: compact 5x5 mobile Assay chevrons scale cleanly, suppress redund
   assert.equal(rotSw.isSwDiag, true, 'baseRot=1 maps logical SE to screen SW');
   assert.equal(rotSw.visible, false, 'screen-SW chevron is suppressed after 90-deg tray rotation');
 });
+
+test('W6-S4-03: veiled compact square camera frames full outer cedar lid, North compass bezel, 4 brass corners & clears bottom PAUSED chip', () => {
+  for (const gridSize of [4, 5]) {
+    const spec = computeTray3DGridSpec(gridSize);
+    for (const px of [256, 220, 196]) {
+      const camVeiled = new THREE.PerspectiveCamera(18, 1, CAMERA_CONFIG.near, CAMERA_CONFIG.far);
+      const fitVeiled = fitTrayCamera(camVeiled, px, px, spec, false, true);
+      assert.equal(fitVeiled.veiled, true);
+      assert.ok(fitVeiled.fitHalf >= TRAY_3D_METRICS.outerSpan * 0.5 + 0.07, `${gridSize}x${gridSize} ${px}px veiled fitHalf frames full outerSpan`);
+
+      const b = projectVeiledLidBounds(camVeiled, px, px, 0, 1);
+      assert.ok(b, 'veiled bounds projected');
+      assert.equal(b.allInsideViewport, true, `${gridSize}x${gridSize} ${px}px entire cedar lid & hardware inside viewport (minX=${b.minX}, maxX=${b.maxX}, minY=${b.minY}, maxY=${b.maxY})`);
+      assert.ok(b.northBezel.y >= 6.0, `${gridSize}x${gridSize} ${px}px North compass bezel unclipped (${b.northBezel.y} >= 6px)`);
+      for (let ci = 0; ci < b.corners.length; ci++) {
+        const c = b.corners[ci];
+        assert.ok(c.x >= 5 && c.x <= px - 5 && c.y >= 5 && c.y <= px - 5, `${gridSize}x${gridSize} ${px}px brass corner[${ci}] unclipped (${c.x},${c.y})`);
+      }
+      // Bottom-anchored PAUSED chip sits at bottom: 4px (~22-24px tall -> top at px - 28px); handle must clear it comfortably
+      const chipTopEst = px - 28;
+      assert.ok(
+        b.handleMaxY <= chipTopEst - 12,
+        `${gridSize}x${gridSize} ${px}px South brass pull-handle (maxY=${b.handleMaxY}) clears PAUSED chip top (${chipTopEst}) by >=12px`,
+      );
+
+      // Active-play (veiled=false) still uses tight compact activeFitHalf (<= 2.22) so active cubes keep full size
+      const camActive = new THREE.PerspectiveCamera(18, 1, CAMERA_CONFIG.near, CAMERA_CONFIG.far);
+      const fitActive = fitTrayCamera(camActive, px, px, spec, true, false);
+      assert.ok(fitActive.fitHalf <= 2.22, `${gridSize}x${gridSize} ${px}px active-play fitHalf stays tight (${fitActive.fitHalf})`);
+    }
+  }
+});
+
 
