@@ -305,4 +305,99 @@ export const tests = [
       t.equal(s11Inspect.isAssay, true, 'S11 activates Assay dimming around TONIC path');
     },
   },
+  {
+    name: 'W6-S2-02: S11 shows cube-filter cue while unfiltered, desktop hover lifts Assay cubes, cube tap filters & Clear restores cue',
+    url: 'index.html?quality=25d&art=0',
+    viewports: ['desktop', 'mobile'],
+    async run(t) {
+      t.page.setDefaultTimeout(12000);
+      if (t.viewport === 'mobile') {
+        await t.page.setViewportSize({ width: 390, height: 844 });
+      }
+      await t.page.waitForFunction(() => Boolean(window.__game?.getState().dictReady));
+      await t.page.evaluate(() => window.__game.act('freezeFx', true));
+
+      const FORCED_4X4 = ['Qu', 'A', 'R', 'T', 'B', 'E', 'Z', 'O', 'P', 'I', 'N', 'E', 'C', 'A', 'S', 'S'];
+      await t.page.evaluate((faces) => {
+        window.__game.act('setForcedBoard', {
+          faces, veinIndices: [1, 10], mode: 'solo', ruleset: 'quartz', durationSec: 180, seed: 42,
+        });
+        window.__game.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true });
+        window.__game.act('finishRound', { immediateAssay: true });
+        window.__game.act('toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
+        window.__game.act('selectAssayWord', 'QUARTZ');
+        for (let i = 0; i < 4; i++) window.__game.step(200);
+      }, FORCED_4X4);
+      await t.waitFrames(3);
+
+      const init = await t.page.evaluate(() => {
+        const hint = document.getElementById('assay-hint-line');
+        const hr = hint ? hint.getBoundingClientRect() : { height: 0 };
+        const m = window.__game.getLayoutMetrics();
+        const dimCell = [...document.querySelectorAll('#aria-grid-mount [role="gridcell"]')]
+          .find((el) => /dimmed/i.test(el.getAttribute('aria-label') || ''));
+        const dimIdx = dimCell ? Number(dimCell.getAttribute('data-logical-index')) : -1;
+        const dimRect = dimCell ? dimCell.getBoundingClientRect() : null;
+        return {
+          screen: window.__game.getState().screen,
+          selectedWord: window.__game.getState().assaySelectedWord,
+          canFilter: m.canAssayCubeFilter,
+          hintHidden: hint?.hasAttribute('hidden') ?? true,
+          hintText: hint?.textContent || '',
+          hintHeight: hr.height,
+          dimIdx,
+          dimLabel: dimCell?.getAttribute('aria-label') || '',
+          dimCursor: dimCell ? getComputedStyle(dimCell).cursor : '',
+          dimCenter: dimRect ? { x: dimRect.left + dimRect.width * 0.5, y: dimRect.top + dimRect.height * 0.5 } : null,
+          howtoText: document.getElementById('rpanel-howto')?.textContent || '',
+        };
+      });
+
+      t.equal(init.screen, 'S11_ASSAY_BEAT3_FORENSICS', `[${t.viewport}] Opened in S11`);
+      t.equal(init.selectedWord, 'QUARTZ', `[${t.viewport}] Word QUARTZ is selected`);
+      t.equal(init.canFilter, true, `[${t.viewport}] canAssayCubeFilter is true`);
+      t.equal(init.hintHidden, false, `[${t.viewport}] S11 filter cue is visible while unfiltered with word selected`);
+      t.expect(init.hintHeight >= 10, `[${t.viewport}] S11 filter cue has positive rendered height (${init.hintHeight}px)`);
+      t.expect(/Tap any tray cube to filter words/i.test(init.hintText), `[${t.viewport}] Cue instructs tapping any tray cube ("${init.hintText}")`);
+      t.expect(/filter words using this cube/i.test(init.dimLabel), `[${t.viewport}] ARIA dimmed cube uses updated wording ("${init.dimLabel}")`);
+      t.equal(init.dimCursor, 'pointer', `[${t.viewport}] Assay cube exposes pointer cursor`);
+      t.expect(/Assay Forensics, tap any tray cube to filter words/i.test(init.howtoText), `[${t.viewport}] #rpanel-howto documents Assay cube filter`);
+
+      if (t.viewport === 'desktop' && init.dimCenter) {
+        await t.page.mouse.move(init.dimCenter.x, init.dimCenter.y);
+        await t.waitFrames(2);
+        const hovered = await t.page.evaluate(() => window.__game.getRenderStats().hoverLogicalIndex);
+        await t.shot('w6-s2-02-desktop-s11-hover-and-cue');
+        t.equal(hovered, init.dimIdx, `[desktop] Hovering dimmed Assay cube ${init.dimIdx} updates renderer hoverLogicalIndex`);
+      } else {
+        await t.shot('w6-s2-02-mobile-s11-cue');
+      }
+
+      // Click/tap the dimmed cube -> activates NK-08 filter, shows #btn-nk08-clear, hides idle cue
+      await t.page.click(`#aria-grid-mount [role="gridcell"][data-logical-index="${init.dimIdx}"]`);
+      await t.waitFrames(2);
+      const filtered = await t.page.evaluate(() => ({
+        filterLetter: window.__game.getState().assayFilterLetter,
+        clearHidden: document.getElementById('btn-nk08-clear')?.hasAttribute('hidden') ?? true,
+        hintHidden: document.getElementById('assay-hint-line')?.hasAttribute('hidden') ?? false,
+      }));
+      t.expect(Boolean(filtered.filterLetter), `[${t.viewport}] Activating dimmed cube applies filter (${filtered.filterLetter})`);
+      t.equal(filtered.clearHidden, false, `[${t.viewport}] #btn-nk08-clear is visible`);
+      t.equal(filtered.hintHidden, true, `[${t.viewport}] Idle filter cue hides while filter chip is active`);
+
+      // Click #btn-nk08-clear -> clears filter and restores idle cue
+      await t.page.click('#btn-nk08-clear');
+      await t.waitFrames(2);
+      const cleared = await t.page.evaluate(() => ({
+        filterLetter: window.__game.getState().assayFilterLetter,
+        clearHidden: document.getElementById('btn-nk08-clear')?.hasAttribute('hidden') ?? false,
+        hintHidden: document.getElementById('assay-hint-line')?.hasAttribute('hidden') ?? true,
+        hintText: document.getElementById('assay-hint-line')?.textContent || '',
+      }));
+      t.equal(cleared.filterLetter, null, `[${t.viewport}] Clearing removes cube filter`);
+      t.equal(cleared.clearHidden, true, `[${t.viewport}] #btn-nk08-clear hides`);
+      t.equal(cleared.hintHidden, false, `[${t.viewport}] Clearing restores idle filter cue`);
+      t.expect(/Tap any tray cube to filter words/i.test(cleared.hintText), `[${t.viewport}] Restored cue text matches`);
+    },
+  },
 ];

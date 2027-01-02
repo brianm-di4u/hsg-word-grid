@@ -297,13 +297,13 @@ test('W6-P-N02: mounts permanent pointer-events: auto 1:1 physical-rect ARIA gri
   assert.equal(gridEl.getAttribute('aria-readonly'), 'true');
   assert.ok(overlay.getCellButton(0).getAttribute('aria-label').includes('Step 1 of 3'));
   assert.ok(overlay.getCellButton(1).getAttribute('aria-label').includes('dimmed'));
-  assert.ok(overlay.getCellButton(1).getAttribute('aria-label').includes('filter missed words'));
+  assert.ok(overlay.getCellButton(1).getAttribute('aria-label').includes('filter words using this cube'));
 
   // Compact 256px 5x5 Assay foreshortens < 44px under angled 2.5D perspective -> omits NK-08 tap prompt (CD-WF2-08)
   const compactAssay5 = computeTrayLayout({ outerPx: 256, gridSize: 5, dpr: 2 });
   assert.ok(compactAssay5.projectedMinCubePx < 44);
   overlay.syncState({ layout: compactAssay5, isAssay: true, assayPath: [0, 6, 12], veiled: false });
-  assert.equal(overlay.getCellButton(1).getAttribute('aria-label').includes('filter missed words'), false);
+  assert.equal(overlay.getCellButton(1).getAttribute('aria-label').includes('filter words using this cube'), false);
 
   // Rotation updates visual->logical mapping cleanly
   overlay.syncState({ isAssay: false, rotation: 1, tracePath: [0], veiled: false });

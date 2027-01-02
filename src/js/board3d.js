@@ -7376,6 +7376,7 @@ export function createBoard3DRenderer(options = {}) {
 
         if (isAssay) {
           if (assaySet.has(i)) liftY += 0.085;
+          if (state.hoverLogicalIndex === i) liftY += assaySet.has(i) ? 0.024 : 0.036;
         } else {
           if (headIdx === i) {
             liftY += cubeState === 'bridge_3x_head' ? 0.132 : 0.115;

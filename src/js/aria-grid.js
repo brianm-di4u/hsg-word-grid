@@ -62,7 +62,7 @@ export function formatCellAriaLabel(opts = {}) {
     }
     if (veinMarker.ariaLabel) parts.push(veinMarker.ariaLabel);
     if (stepNum === 0 && Boolean(opts.canAssayFilter)) {
-      parts.push('filter missed words');
+      parts.push('filter words using this cube');
     }
   } else {
     if (veinMarker.ariaLabel) parts.push(veinMarker.ariaLabel);
@@ -843,6 +843,7 @@ export function createAriaGridOverlay(options = {}) {
         btn.setAttribute('data-logical-index', String(logicalIdx));
         btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
         btn.setAttribute('tabindex', vIdx === focusedVisualIndex ? '0' : '-1');
+        if (btn.style) btn.style.cursor = isAssayMode && !canAssayFilter ? 'default' : 'pointer';
         btn.setAttribute(
           'aria-label',
           formatCellAriaLabel({

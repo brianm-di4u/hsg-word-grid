@@ -979,7 +979,7 @@ export const tests = [
           t.equal(tapRes.applied, expectedFilter, `[${ren} ${vp.name} Assay 5x5] tapAssayCube(0).applied === ${expectedFilter}`);
           if (!expectedFilter) {
             t.equal(tapRes.reason, 'below_44px', `[${ren} ${vp.name} Assay 5x5] refusal reason is below_44px`);
-            t.equal(assay.sampleDimLabel.includes('filter missed words'), false, `[${ren} ${vp.name} Assay 5x5] ARIA omits NK-08 prompt below 44px`);
+            t.equal(assay.sampleDimLabel.includes('filter words using this cube'), false, `[${ren} ${vp.name} Assay 5x5] ARIA omits NK-08 prompt below 44px`);
           } else {
             await t.game('act', 'clearAssayFilter');
           }

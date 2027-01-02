@@ -4967,7 +4967,9 @@ export function createTrayRenderer(options = {}) {
     const isDimmed = state === 'assay_dim';
     const isRotating = Math.abs(thetaRad) >= 1e-5;
 
-    const hoverLift = isHovered && !isDimmed && !tumblePose ? PERSPECTIVE_25D.hoverLiftPx : 0;
+    const hoverLift = isHovered && !tumblePose
+      ? (isAssay ? Math.min(1.5, PERSPECTIVE_25D.hoverLiftPx) : PERSPECTIVE_25D.hoverLiftPx)
+      : 0;
     const extraLift = (pose.zLift || 0) + (tumblePose ? tumblePose.zLift : 0) + hoverLift;
     const rowScale = cellProj.rowScale || 1;
     const drawW = cellProj.width * (tumblePose ? tumblePose.scaleX : 1);
@@ -5667,8 +5669,10 @@ export function createTrayRenderer(options = {}) {
         const cellProj = byLogical[i];
         const pose = poses[i];
         const isDimmed = st === 'assay_dim';
-        const isHovered = !isAssay && viewState.hoverLogicalIndex === i;
-        const hoverLift = isHovered && !isDimmed ? PERSPECTIVE_25D.hoverLiftPx : 0;
+        const isHovered = viewState.hoverLogicalIndex === i;
+        const hoverLift = isHovered
+          ? (isAssay ? Math.min(1.5, PERSPECTIVE_25D.hoverLiftPx) : PERSPECTIVE_25D.hoverLiftPx)
+          : 0;
         const extraLift = (pose.zLift || 0) + hoverLift;
         const rowScale = cellProj.rowScale || 1;
         const drawW = cellProj.width;
@@ -5815,6 +5819,42 @@ export function createTrayRenderer(options = {}) {
         }
       }
       stats.lastFrameCubeDraws += cubeItems.length;
+
+      if (isAssay && viewState.hoverLogicalIndex >= 0) {
+        const hIt = cubeItems.find((it) => it.isHovered && it.rawW > 1.5 && it.rawH > 1.5);
+        if (hIt) {
+          ctx.save();
+          ctx.strokeStyle = BRASS_DECORATIVE.plateLit;
+          ctx.lineWidth = 1.8;
+          ctx.lineJoin = 'round';
+          if (hIt.topPoly && hIt.topPoly.length === 8) {
+            ctx.beginPath();
+            ctx.moveTo(hIt.topPoly[0].x, hIt.topPoly[0].y);
+            for (let p = 1; p < 8; p++) ctx.lineTo(hIt.topPoly[p].x, hIt.topPoly[p].y);
+            ctx.closePath();
+            ctx.stroke();
+          } else {
+            const bw = hIt.isCompressed ? hIt.rawW * hIt.bevelSx : hIt.rawW;
+            const bh = hIt.isCompressed ? hIt.rawH * hIt.bevelSy : hIt.rawH;
+            const hw = bw * 0.5;
+            const hh = bh * 0.5;
+            const cutX = bw * outerCut;
+            const cutY = bh * outerCut;
+            ctx.beginPath();
+            ctx.moveTo(hIt.cx - hw + cutX, hIt.cy - hh);
+            ctx.lineTo(hIt.cx + hw - cutX, hIt.cy - hh);
+            ctx.lineTo(hIt.cx + hw, hIt.cy - hh + cutY);
+            ctx.lineTo(hIt.cx + hw, hIt.cy + hh - cutY);
+            ctx.lineTo(hIt.cx + hw - cutX, hIt.cy + hh);
+            ctx.lineTo(hIt.cx - hw + cutX, hIt.cy + hh);
+            ctx.lineTo(hIt.cx - hw, hIt.cy + hh - cutY);
+            ctx.lineTo(hIt.cx - hw, hIt.cy - hh + cutY);
+            ctx.closePath();
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
 
       // Layer 3D: All 25 outer-rim crystal inclusion hairlines in 1 batched stroke on settled frames
       if (incItems && incItems.length) {

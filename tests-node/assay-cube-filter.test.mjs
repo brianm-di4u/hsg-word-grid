@@ -460,3 +460,60 @@ test('W1-S4-05 w2s3-route-witness: direct summary link clears incompatible filte
     ctrl.destroy();
   }
 });
+
+test('W6-S2-02: S11 keeps NK-08 cube-filter cue visible while unfiltered, forwards Assay hover when >=44px, updates ARIA wording & documents filter in How to Play', () => {
+  const env = makeFakeDom();
+  const ctrl = createGameController({
+    document: env.doc, window: env.win, clock: createVirtualClock(0, 1734000000000),
+    dict, cubesData: CUBES, specimensData: SPECS, storageBackend: makeBackend(), createCanvas: env.createCanvas,
+  });
+  try {
+    ctrl.act('setForcedBoard', { mode: 'solo', gridSize: 4, durationSec: 180, ruleset: 'quartz', faces: TRIAL_FACES, veinIndices: [1, 10], seed: 42 });
+    ctrl.act('tracePath', { path: [0, 1, 2, 3, 6], submit: true });
+    ctrl.act('finishRound', { immediateAssay: true });
+    ctrl.act('toggleAssayView', 'S11_ASSAY_BEAT3_FORENSICS');
+    ctrl.act('selectAssayWord', 'QUARTZ');
+
+    // 1. S11 filter cue visible even with a word selected when no filter is active
+    const hint = env.byId.get('assay-hint-line');
+    assert.equal(hint.hasAttribute('hidden'), false, 'S11 filter cue stays visible while a word is selected and unfiltered');
+    assert.match(hint.textContent, /Tap any tray cube to filter words/i);
+
+    // 2. ARIA dimmed cells carry updated wording 'filter words using this cube' and pointer cursor
+    const dimCell = env.byId.get('aria-grid-mount').querySelectorAll('[role="gridcell"]').find((c) => /dimmed/i.test(c.getAttribute('aria-label') || ''));
+    assert.ok(dimCell, 'Mounted dimmed Assay ARIA cell');
+    assert.match(dimCell.getAttribute('aria-label') || '', /filter words using this cube/i);
+    assert.equal(dimCell.style.cursor, 'pointer');
+
+    // 3. Mouse pointermove over a dimmed Assay cube updates renderer hoverLogicalIndex
+    const gridEl = env.byId.get('aria-grid-mount').children[0];
+    assert.ok(gridEl, 'Mounted ARIA grid wrapper exists');
+    const rects = ctrl.renderer.projectCellRects();
+    const cell15Rect = rects[15];
+    assert.ok(cell15Rect, 'Projected cell 15 rect exists');
+    gridEl.dispatchEvent({
+      type: 'pointermove',
+      pointerType: 'mouse',
+      pointerId: 1,
+      clientX: cell15Rect.cx,
+      clientY: cell15Rect.cy,
+      preventDefault() {},
+    });
+    assert.equal(ctrl.renderer.getRenderStats().hoverLogicalIndex, 15, 'Assay mouse hover updates renderer hoverLogicalIndex');
+
+    // 4. Activating cube filter hides idle cue; clearing filter restores cue
+    const filt = ctrl.act('tapAssayCube', 15);
+    assert.equal(filt.applied, true);
+    assert.equal(hint.hasAttribute('hidden'), true, 'Active cube filter hides idle cue');
+    ctrl.act('clearAssayFilter');
+    assert.equal(hint.hasAttribute('hidden'), false, 'Clearing cube filter restores idle cue');
+    assert.match(hint.textContent, /Tap any tray cube to filter words/i);
+
+    // 5. #rpanel-howto in src/index.html documents Assay Forensics cube filtering
+    const htmlSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.html'), 'utf8');
+    assert.match(htmlSrc, /Assay Forensics, tap any tray cube to filter words/i, '#rpanel-howto documents Assay cube filter');
+  } finally {
+    ctrl.destroy();
+  }
+});
+

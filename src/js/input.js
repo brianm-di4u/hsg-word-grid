@@ -1498,7 +1498,23 @@ export function createInputController(options = {}) {
   }
 
   function handlePointerMove(e) {
-    if (destroyed || veiled || isAssay) return;
+    if (destroyed || veiled) return;
+    if (isAssay) {
+      if (activePointerId === null && e.pointerType === 'mouse' && typeof callbacks.onHoverCell === 'function') {
+        const interactiveCubePx = layout && Number.isFinite(layout.projectedMinCubePx)
+          ? Math.min(layout.cubeSize, layout.projectedMinCubePx)
+          : (layout?.cubeSize || 0);
+        if (interactiveCubePx >= LAYOUT.minAssayInteractiveCubePx) {
+          const hoverPos = getLocalCoords(e);
+          const rotT = getActiveRotTransform();
+          const hit = resolveHitTest(hoverPos.x, hoverPos.y, getHitTestRotation(rotT), rotT);
+          setHoverLogical(hit ? hit.logicalIdx : -1);
+        } else {
+          setHoverLogical(-1);
+        }
+      }
+      return;
+    }
     if (e.pointerId != null && retiredPointers.has(e.pointerId)) return;
     if (checkDeadline()) return;
     if (activePointerId === null || e.pointerId !== activePointerId) {
@@ -2513,7 +2529,9 @@ export function createInputController(options = {}) {
   }
 
   function setAssayMode(nextAssay) {
-    isAssay = Boolean(nextAssay);
+    const next = Boolean(nextAssay);
+    if (next !== isAssay) setHoverLogical(-1);
+    isAssay = next;
     if (isAssay) {
       abortActiveDrag('enter_assay');
       chain = [];

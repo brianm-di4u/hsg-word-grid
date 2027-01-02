@@ -1373,8 +1373,12 @@ export function createGameController(opts = {}) {
       getTumbleElapsedMs: () => Number(renderer.peekRenderStats?.().tumbleElapsedMs) || 0,
       onSkipTumble: () => skipActiveTumble(),
       onHoverCell: (idx) => {
-        if (R.active && ui.getScreen() === S.S07_ACTIVE_PLAY && !rig.isVeiled()) {
+        const scr = ui.getScreen();
+        if (R.active && scr === S.S07_ACTIVE_PLAY && !rig.isVeiled()) {
           renderer.setState({ hoverLogicalIndex: idx });
+        } else if (inAssayScreen() && !rig.isVeiled()) {
+          renderer.setState({ hoverLogicalIndex: canAssayCubeFilterNow() ? idx : -1 });
+          renderer.requestRender();
         }
       },
       onAnyUserInput: (m) => {
@@ -1727,7 +1731,7 @@ export function createGameController(opts = {}) {
     else if (R.board) syncAria();
     else ariaGrid.syncLayout(tl, renderer.projectCellRects());
     syncCoverSafetyMask();
-    if (assay) syncAssayBar();
+    if (assay) { syncAssayBar(); syncAssayFilterCue(); }
     return lay;
   }
 
@@ -3410,9 +3414,40 @@ export function createGameController(opts = {}) {
     return R.nextDig;
   }
 
+  function canAssayCubeFilterNow() {
+    const tl = rendererInitialized ? renderer.getLayout() : ui.getLayout().assayTrayLayout;
+    const interactiveCubePx = tl && Number.isFinite(tl.projectedMinCubePx)
+      ? Math.min(tl.cubeSize, tl.projectedMinCubePx)
+      : (tl?.cubeSize || 0);
+    return Boolean(tl && interactiveCubePx >= LAYOUT.minAssayInteractiveCubePx);
+  }
+
+  function syncAssayFilterCue(wordOverride = R.assayWord) {
+    const hint = $('assay-hint-line');
+    if (!hint) return;
+    const w = normalizeWord(wordOverride);
+    const canFilter = canAssayCubeFilterNow();
+    if (R.filterCube >= 0) {
+      hint.setAttribute('hidden', '');
+      return;
+    }
+    if (canFilter) {
+      hint.textContent = w
+        ? 'Tap any tray cube to filter words'
+        : 'Tap any word to trace · Tap any tray cube to filter words';
+      hint.removeAttribute('hidden');
+      return;
+    }
+    if (!w) {
+      hint.textContent = 'Tap any word to trace on the tray & view its meaning';
+      hint.removeAttribute('hidden');
+    } else {
+      hint.setAttribute('hidden', '');
+    }
+  }
+
   function renderAssayDefinition(word) {
     const card = $('assay-def-card');
-    const hint = $('assay-hint-line');
     const w = normalizeWord(word);
     const lookupLabel = w ? `Lookup ${w}` : 'Lookup word';
     for (const id of ['btn-assay-wordcheck', 'btn-assay-wordcheck-mini']) {
@@ -3420,14 +3455,13 @@ export function createGameController(opts = {}) {
       b?.setAttribute?.('aria-label', lookupLabel);
       b?.setAttribute?.('title', lookupLabel);
     }
+    syncAssayFilterCue(w);
     if (!card) return;
     if (!w) {
       card.setAttribute('hidden', '');
-      if (hint) hint.removeAttribute('hidden');
       return;
     }
     card.removeAttribute('hidden');
-    if (hint) hint.setAttribute('hidden', '');
     if ($('assay-def-word')) $('assay-def-word').textContent = w;
     const badgeEl = $('assay-def-badge');
     const bodyEl = $('assay-def-body');
@@ -3929,6 +3963,7 @@ export function createGameController(opts = {}) {
     if (R.filterCube === idx) return clearCubeFilter();
     R.filterCube = idx; R.filterLetter = R.board.faces[idx]; R.assayShowAll = false;
     if (ui.getScreen() === S.S10_ASSAY_BEAT1_2_SUMMARY) ui.toggleAssayView(S.S11_ASSAY_BEAT3_FORENSICS);
+    syncAssayFilterCue();
     renderAssayList({ resync: true });
     ariaGrid.getAnnouncer().announcePolite(`Filtered by ${R.filterLetter}, ${R.filterCount} ${R.filterCount === 1 ? 'word' : 'words'}.`);
     return { applied: true, logicalIdx: idx, letter: R.filterLetter, count: R.filterCount };
@@ -3936,7 +3971,7 @@ export function createGameController(opts = {}) {
 
   function clearCubeFilter({ announce = true } = {}) {
     R.filterCube = -1; R.filterLetter = null; R.filterCount = 0; R.assayShowAll = false;
-    ui.setAssayForensicsMeta({ filterLetter: null, filterCount: 0, assayShowAll: false }); syncAssayBar(); renderAssayList({ resync: true });
+    ui.setAssayForensicsMeta({ filterLetter: null, filterCount: 0, assayShowAll: false }); syncAssayBar(); syncAssayFilterCue(); renderAssayList({ resync: true });
     if (announce) ariaGrid.getAnnouncer().announcePolite('Cube filter cleared.');
     return { applied: false, cleared: true };
   }
