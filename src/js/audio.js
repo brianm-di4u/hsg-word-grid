@@ -2216,6 +2216,8 @@ export function createAudioEngine(options = {}) {
   let motifCache = Object.create(null);
   let activeAmbNodes = [];
   let activeAmbGenGain = null;
+  let activeAmbRunningId = null;
+  const retiringAmbGens = [];
   const cosmeticRng = createRng(deriveSeed(options.seed ?? 20261202, 'live-audio'));
   const modalRef = { idx: -1 };
 
@@ -2611,19 +2613,27 @@ export function createAudioEngine(options = {}) {
     if (peakParts > concurrentPeakMusicParts) concurrentPeakMusicParts = peakParts;
   }
 
-  function stopAmbienceSources(fadeSec = 0) {
-    const nowSec = ctx ? ctx.currentTime : 0;
-    const clampedFade = fadeSec > 0 ? Math.max(0.004, Math.min(AUDIO.suspendRampMs / 1000, fadeSec)) : 0;
-    if (activeAmbGenGain) {
-      if (clampedFade > 0 && ctx) {
-        fadeGainNodeToZero(activeAmbGenGain, nowSec, clampedFade, false);
-      } else {
-        fadeGainNodeToZero(activeAmbGenGain, nowSec, 0.004, true);
-        try { activeAmbGenGain.disconnect?.(); } catch {}
-      }
-      activeAmbGenGain = null;
+  const AMB_CROSSFADE_OUT_SEC = 0.045;
+  const AMB_CROSSFADE_IN_SEC = 0.055;
+
+  function pruneRetiringAmbGens(nowSec) {
+    let write = 0;
+    for (let i = 0; i < retiringAmbGens.length; i++) {
+      if (retiringAmbGens[i].endSec > nowSec + 1e-6) retiringAmbGens[write++] = retiringAmbGens[i];
     }
-    for (const n of activeAmbNodes) {
+    retiringAmbGens.length = write;
+  }
+
+  function retireAmbienceGen(genGain, nodes, nowSec, clampedFade) {
+    if (genGain) {
+      if (clampedFade > 0 && ctx) {
+        fadeGainNodeToZero(genGain, nowSec, clampedFade, false);
+      } else {
+        fadeGainNodeToZero(genGain, nowSec, 0.004, true);
+        try { genGain.disconnect?.(); } catch {}
+      }
+    }
+    for (const n of nodes) {
       try {
         if (typeof n.stop === 'function') {
           if (clampedFade > 0 && ctx) n.stop(nowSec + clampedFade + 0.002);
@@ -2634,7 +2644,31 @@ export function createAudioEngine(options = {}) {
         try { if (typeof n.disconnect === 'function') n.disconnect(); } catch {}
       }
     }
+  }
+
+  function stopAmbienceSources(fadeSec = 0, opts = {}) {
+    const nowSec = ctx ? ctx.currentTime : 0;
+    pruneRetiringAmbGens(nowSec);
+    const allowCrossfade = Boolean(opts && opts.allowCrossfade);
+    const maxFadeSec = allowCrossfade ? 0.060 : (AUDIO.suspendRampMs / 1000);
+    const clampedFade = fadeSec > 0 ? Math.max(0.004, Math.min(maxFadeSec, fadeSec)) : 0;
+    if (!allowCrossfade && retiringAmbGens.length > 0) {
+      for (const gen of retiringAmbGens) {
+        retireAmbienceGen(gen.gain, gen.nodes, nowSec, clampedFade);
+      }
+      retiringAmbGens.length = 0;
+    }
+    const prevGain = activeAmbGenGain;
+    const prevNodes = activeAmbNodes;
+    activeAmbGenGain = null;
     activeAmbNodes = [];
+    activeAmbRunningId = null;
+    if (prevGain || prevNodes.length > 0) {
+      retireAmbienceGen(prevGain, prevNodes, nowSec, clampedFade);
+      if (allowCrossfade && clampedFade > 0 && ctx) {
+        retiringAmbGens.push({ gain: prevGain, nodes: prevNodes, endSec: nowSec + clampedFade + 0.005 });
+      }
+    }
   }
 
   function haltMusicLoop() {
@@ -2682,13 +2716,39 @@ export function createAudioEngine(options = {}) {
     return !destroyed && unlocked && !muted && !paused && !isHidden() && !settlementCut && ambienceVolume > 0;
   }
 
-  function startAmbienceIfEligible() {
-    stopAmbienceSources(0);
-    if (!shouldRunAmbience() || !ctx || !graph) return;
-    // Fade active_sluice to silence in Act 3 Last-Light (WF-4 §4B)
-    if (musicState === 'STATE_LAST_LIGHT' && ambienceState === 'active_sluice') return;
-    activeAmbGenGain = makeGain(ctx, 1.0, graph.buses.ambience);
-    activeAmbNodes = createAmbienceNodes(ctx, graph, ambienceState, ctx.currentTime + 0.02, null, cosmeticRng, activeAmbGenGain);
+  function startAmbienceIfEligible(opts = {}) {
+    const crossfade = Boolean(opts && opts.crossfade);
+    const eligible = shouldRunAmbience() && Boolean(ctx) && Boolean(graph)
+      && !(musicState === 'STATE_LAST_LIGHT' && ambienceState === 'active_sluice');
+    if (!eligible) {
+      const fadeOutSec = crossfade && shouldRunAmbience()
+        ? AMB_CROSSFADE_OUT_SEC
+        : Math.min(0.012, AUDIO.suspendRampMs / 1000);
+      stopAmbienceSources(fadeOutSec, { allowCrossfade: crossfade && shouldRunAmbience() });
+      return;
+    }
+    if (activeAmbNodes.length > 0 && activeAmbGenGain && activeAmbRunningId === ambienceState) {
+      return;
+    }
+    const hadRunning = activeAmbNodes.length > 0 && Boolean(activeAmbGenGain);
+    if (hadRunning) {
+      stopAmbienceSources(crossfade ? AMB_CROSSFADE_OUT_SEC : Math.min(0.012, AUDIO.suspendRampMs / 1000), { allowCrossfade: crossfade });
+    } else {
+      stopAmbienceSources(0);
+    }
+    const nowSec = ctx.currentTime;
+    const startSec = nowSec + 0.02;
+    const genGain = makeGain(ctx, 0.0001, graph.buses.ambience);
+    if (genGain?.gain?.setValueAtTime && genGain?.gain?.linearRampToValueAtTime) {
+      genGain.gain.setValueAtTime(0.0001, nowSec);
+      genGain.gain.setValueAtTime(0.0001, startSec);
+      genGain.gain.linearRampToValueAtTime(1.0, startSec + AMB_CROSSFADE_IN_SEC);
+    } else if (genGain?.gain) {
+      genGain.gain.value = 1.0;
+    }
+    activeAmbGenGain = genGain;
+    activeAmbRunningId = ambienceState;
+    activeAmbNodes = createAmbienceNodes(ctx, graph, ambienceState, startSec, null, cosmeticRng, activeAmbGenGain);
   }
 
   function pumpMusic() {
@@ -3110,9 +3170,17 @@ export function createAudioEngine(options = {}) {
 
   function setAmbience(nextAmb) {
     const resolved = resolveAudioTarget(nextAmb).id;
-    ambienceState = AMBIENCE_SET.has(resolved) ? resolved : 'title_bench';
-    if (shouldRunAmbience()) startAmbienceIfEligible();
-    else stopAmbienceSources();
+    const targetBed = AMBIENCE_SET.has(resolved) ? resolved : 'title_bench';
+    const unchanged = targetBed === ambienceState;
+    ambienceState = targetBed;
+    if (shouldRunAmbience()) {
+      if (unchanged && activeAmbNodes.length > 0 && activeAmbGenGain && activeAmbRunningId === ambienceState) {
+        return ambienceState;
+      }
+      startAmbienceIfEligible({ crossfade: true });
+    } else {
+      stopAmbienceSources(Math.min(0.012, AUDIO.suspendRampMs / 1000));
+    }
     return ambienceState;
   }
 

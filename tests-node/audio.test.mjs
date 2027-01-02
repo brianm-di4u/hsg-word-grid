@@ -1341,3 +1341,120 @@ test('W6-S5-02: reject_too_short broadens 420-850 Hz mid-band cedar body (Q 1.8-
   assert.ok(peelLpf, 'trace_peel opens LPF to >= 2 kHz band for clear phone-speaker release');
 });
 
+test('W6-S5-04: setAmbience crossfades genuine bed switches, no-ops redundant same-bed calls, and keeps pause retirement <= 15ms', () => {
+  const ctx = makeMockAudioContext({ currentTime: 1.0 });
+  const clk = createVirtualClock({ mode: CLOCK_MODES.FROZEN_DETERMINISTIC, initialNowMs: 1000 });
+  const engine = createAudioEngine({
+    clock: clk,
+    musicVolume: 0,
+    ambienceVolume: 0.55,
+    sfxVolume: 0.85,
+    createAudioContext: () => ctx,
+    setInterval: () => 1,
+    clearInterval: () => {},
+  });
+
+  // 1. Unlock starts title_bench with linear attack ramp from near-zero (0.0001) to 1.0 over 40-80ms
+  engine.unlock();
+  const titleSources = ctx.created.sources.filter((s) => s.loop);
+  const titleOscs = [...ctx.created.oscillators];
+  const titleGenGain = ctx.created.gains.find((g) => g.gain.events.some((e) => e.op === 'lin' && e.v === 1.0));
+  assert.equal(titleSources.length, 2, 'unlock starts 2 title_bench noise sources');
+  assert.ok(titleGenGain, 'initial title_bench ambience creates a ramped generation gain node');
+  const titleSet = titleGenGain.gain.events.filter((e) => e.op === 'set' && e.v <= 0.001);
+  const titleRamp = titleGenGain.gain.events.find((e) => e.op === 'lin' && e.v === 1.0);
+  assert.ok(titleSet.length >= 1 && titleRamp, 'title_bench starts near-zero and ramps linearly to 1.0');
+  const titleAttackMs = (titleRamp.t - titleSet[titleSet.length - 1].t) * 1000;
+  assert.ok(titleAttackMs >= 40 && titleAttackMs <= 80, `title_bench attack ramp ${titleAttackMs.toFixed(1)}ms within 40-80ms`);
+
+  // 2. Genuine switch: title_bench -> active_sluice
+  ctx.currentTime = 2.0;
+  const beforeSluiceGains = ctx.created.gains.length;
+  const beforeSluiceSources = ctx.created.sources.length;
+  const beforeSluiceOscs = ctx.created.oscillators.length;
+  engine.setAmbience('active_sluice');
+
+  // Retiring title_bench gain ramps to 0 over >=12ms (15-60ms) instead of immediate disconnect
+  assert.equal(titleGenGain.disconnected, false, 'retiring title_bench gain is NOT hard-disconnected during crossfade');
+  const titleFadeLin = titleGenGain.gain.events.find((e) => e.op === 'lin' && e.v <= 0.001 && e.t > 2.0);
+  const titleFadeZero = titleGenGain.gain.events.find((e) => e.op === 'set' && e.v === 0 && e.t > 2.0);
+  assert.ok(titleFadeLin && titleFadeZero, 'retiring title_bench gain schedules linear fade-out to 0');
+  const titleFadeMs = (titleFadeLin.t - 2.0) * 1000;
+  assert.ok(titleFadeMs >= 12 && titleFadeMs <= 60, `title_bench fade-out ${titleFadeMs.toFixed(1)}ms within 12-60ms`);
+  for (const n of [...titleSources, ...titleOscs]) {
+    assert.equal(n.disconnected, false, 'retiring title_bench source/LFO is not hard-disconnected at t=0');
+    assert.ok(n.stoppedAt !== null && n.stoppedAt >= 2.0 + 0.012, `retiring title_bench node stops after fade (${n.stoppedAt})`);
+  }
+
+  // Incoming active_sluice gain ramps from near-zero to 1.0 over 40-80ms
+  const sluiceGains = ctx.created.gains.slice(beforeSluiceGains);
+  const sluiceSources = ctx.created.sources.slice(beforeSluiceSources).filter((s) => s.loop);
+  const sluiceOscs = ctx.created.oscillators.slice(beforeSluiceOscs);
+  const sluiceGenGain = sluiceGains.find((g) => g.gain.events.some((e) => e.op === 'lin' && e.v === 1.0));
+  assert.equal(sluiceSources.length, 2, 'active_sluice creates 2 looping noise sources');
+  assert.ok(sluiceGenGain, 'active_sluice creates ramped generation gain');
+  const sluiceSet = sluiceGenGain.gain.events.filter((e) => e.op === 'set' && e.v <= 0.001);
+  const sluiceRamp = sluiceGenGain.gain.events.find((e) => e.op === 'lin' && e.v === 1.0);
+  const sluiceAttackMs = (sluiceRamp.t - sluiceSet[sluiceSet.length - 1].t) * 1000;
+  assert.ok(sluiceAttackMs >= 40 && sluiceAttackMs <= 80, `active_sluice attack ramp ${sluiceAttackMs.toFixed(1)}ms within 40-80ms`);
+
+  // 3. Genuine switch: active_sluice -> assay_porch
+  ctx.currentTime = 3.0;
+  const beforePorchGains = ctx.created.gains.length;
+  const beforePorchSources = ctx.created.sources.length;
+  const beforePorchOscs = ctx.created.oscillators.length;
+  engine.setAmbience('assay_porch');
+
+  assert.equal(sluiceGenGain.disconnected, false, 'retiring active_sluice gain is NOT hard-disconnected');
+  const sluiceFadeLin = sluiceGenGain.gain.events.find((e) => e.op === 'lin' && e.v <= 0.001 && e.t > 3.0);
+  assert.ok(sluiceFadeLin && (sluiceFadeLin.t - 3.0) * 1000 >= 12, 'active_sluice fades smoothly over >=12ms');
+  for (const n of [...sluiceSources, ...sluiceOscs]) {
+    assert.ok(n.stoppedAt !== null && n.stoppedAt >= 3.0 + 0.012, 'active_sluice nodes stop after crossfade');
+  }
+
+  const porchGains = ctx.created.gains.slice(beforePorchGains);
+  const porchSources = ctx.created.sources.slice(beforePorchSources).filter((s) => s.loop);
+  const porchOscs = ctx.created.oscillators.slice(beforePorchOscs);
+  const porchGenGain = porchGains.find((g) => g.gain.events.some((e) => e.op === 'lin' && e.v === 1.0));
+  assert.equal(porchSources.length, 2, 'assay_porch creates 2 looping noise sources');
+  assert.ok(porchGenGain, 'assay_porch creates ramped generation gain');
+
+  // 4. Redundant same-bed call: setAmbience('assay_porch') is a complete no-op
+  ctx.currentTime = 3.5;
+  const gainsBeforeRedundant = ctx.created.gains.length;
+  const sourcesBeforeRedundant = ctx.created.sources.length;
+  const oscsBeforeRedundant = ctx.created.oscillators.length;
+  const porchEventsBefore = porchGenGain.gain.events.length;
+  engine.setAmbience('assay_porch');
+
+  assert.equal(ctx.created.gains.length, gainsBeforeRedundant, 'redundant same-bed setAmbience creates 0 new gains');
+  assert.equal(ctx.created.sources.length, sourcesBeforeRedundant, 'redundant same-bed setAmbience creates 0 new sources');
+  assert.equal(ctx.created.oscillators.length, oscsBeforeRedundant, 'redundant same-bed setAmbience creates 0 new oscillators');
+  assert.equal(porchGenGain.gain.events.length, porchEventsBefore, 'redundant same-bed setAmbience does not disturb running gain');
+  for (const n of [...porchSources, ...porchOscs]) {
+    assert.equal(n.stoppedAt, null, 'redundant same-bed setAmbience does not stop running nodes');
+    assert.equal(n.disconnected, false, 'redundant same-bed setAmbience does not disconnect running nodes');
+  }
+
+  // 5. Pause retirement remains strictly <= 15ms (and also accelerates any still-retiring crossfade bed!)
+  ctx.currentTime = 4.0;
+  engine.setAmbience('title_bench'); // starts a 45ms crossfade out of assay_porch
+  ctx.currentTime = 4.01; // Pause 10ms later while assay_porch is still mid-crossfade
+  engine.suspendForPause('manual');
+
+  assert.equal(engine.getDebugState().activeAmbienceNodeCount, 0, 'Pause clears active ambience node count');
+  const pauseRetireMs = engine.getDebugState().lastRetireFadeMs;
+  assert.ok(pauseRetireMs > 0 && pauseRetireMs <= 15, `Pause retirement fade ${pauseRetireMs}ms <= 15ms`);
+  // Both active (title_bench) AND mid-crossfade retiring (assay_porch) nodes must stop within <= 15ms (+2ms stop margin)
+  for (const n of [...porchSources, ...porchOscs]) {
+    assert.ok(n.stoppedAt !== null && n.stoppedAt <= 4.01 + 0.017, `mid-crossfade retiring node accelerated to <=15ms on Pause (${n.stoppedAt})`);
+  }
+  const latestSources = ctx.created.sources.slice(-2);
+  for (const n of latestSources) {
+    assert.ok(n.stoppedAt !== null && n.stoppedAt <= 4.01 + 0.017, `active bed node stops within <=15ms on Pause (${n.stoppedAt})`);
+  }
+
+  engine.destroy();
+});
+
+

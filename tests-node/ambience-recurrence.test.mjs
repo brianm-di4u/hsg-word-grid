@@ -199,7 +199,7 @@ test('W4-S5-03: createAmbienceNodes derives rate modulation from existing 2 LFOs
     const engine = createAudioEngine({
       clock,
       musicVolume: 0, // Isolate ambience beds cleanly (soundtrack-off)
-      ambienceVolume: 0.55,
+      ambienceVolume: 0, // Initialize audio graph before snapshotting per-bed nodes (W6-S5-04 no-ops redundant same-bed setAmbience)
       sfxVolume: 0.8,
       createAudioContext: () => ctx,
       setInterval: () => 1,
@@ -212,6 +212,7 @@ test('W4-S5-03: createAmbienceNodes derives rate modulation from existing 2 LFOs
     const beforeFilters = ctx.created.filters.length;
 
     engine.setAmbience(bed);
+    engine.setVolumes({ ambienceVolume: 0.55 });
 
     const ambSources = ctx.created.sources.slice(beforeSources).filter((s) => s.loop);
     const ambOscs = ctx.created.oscillators.slice(beforeOscs);
